@@ -1,0 +1,105 @@
+/// What Accessibility reports for one window, reduced to what management decisions need.
+public struct WindowCandidate: Equatable, Sendable {
+  public let id: WindowID
+  public let role: String?
+  public let subrole: String?
+
+  public init(id: WindowID, role: String?, subrole: String?) {
+    self.id = id
+    self.role = role
+    self.subrole = subrole
+  }
+}
+
+/// Decides which windows Ballast manages. Titles and geometry play no part.
+public enum WindowClassifier {
+  /// Only standard document windows of other apps. Sheets, dialogs, floating panels and
+  /// Ballast's own windows are left alone. Launchers and agent apps are excluded earlier:
+  /// Ballast observes only regular (Dock) apps.
+  public static func isManageable(_ window: WindowCandidate, ownPID: Int32) -> Bool {
+    window.id.pid != ownPID && window.role == "AXWindow" && window.subrole == "AXStandardWindow"
+  }
+}
+
+/// Windows that started or stopped being tracked in one reconcile.
+public struct WindowDelta: Equatable, Sendable {
+  public var added: [WindowID] = []
+  public var removed: [WindowID] = []
+
+  public init(added: [WindowID] = [], removed: [WindowID] = []) {
+    self.added = added
+    self.removed = removed
+  }
+
+  public var isEmpty: Bool { added.isEmpty && removed.isEmpty }
+}
+
+/// Tracks live window identities across missed, duplicated and transient notifications.
+///
+/// A window that drops out of its app's Accessibility list (a background Finder tab, a window on
+/// another macOS Space, an app mid-update) stays tracked while the window server still has it.
+/// It closes only when its app quits, or when it is gone from the window server on
+/// `closureMisses` consecutive reconciles.
+public struct WindowTracker: Equatable, Sendable {
+  public static let closureMisses = 2
+
+  /// Tracked windows and their consecutive reconciles gone from the window server.
+  private var misses: [WindowID: Int] = [:]
+  /// Tracked windows the app's Accessibility list currently includes.
+  public private(set) var listed: Set<WindowID> = []
+
+  public init() {}
+
+  public var windows: Set<WindowID> { Set(misses.keys) }
+
+  /// Reconciles one app's windows.
+  /// - Parameters:
+  ///   - listed: the manageable windows the app's Accessibility list returned, in order; `nil`
+  ///     when the app did not answer, which never counts against its windows.
+  ///   - alive: every window the window server still has, any app.
+  public mutating func reconcile(pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>)
+    -> WindowDelta
+  {
+    guard let now else { return WindowDelta() }
+    var delta = WindowDelta()
+    let present = Set(now)
+    for window in now where misses.updateValue(0, forKey: window) == nil {
+      delta.added.append(window)
+    }
+    for window in misses.keys.sorted(by: order) where window.pid == pid && !present.contains(window)
+    {
+      listed.remove(window)
+      let missed = alive.contains(window) ? 0 : misses[window, default: 0] + 1
+      if missed >= Self.closureMisses {
+        misses[window] = nil
+        delta.removed.append(window)
+      } else {
+        misses[window] = missed
+      }
+    }
+    listed.formUnion(present)
+    return delta
+  }
+
+  /// Drops every window of apps no longer running. Quitting or crashing is definitive closure.
+  public mutating func retainApps(_ running: Set<Int32>) -> WindowDelta {
+    let gone = misses.keys.filter { !running.contains($0.pid) }.sorted(by: order)
+    for window in gone {
+      misses[window] = nil
+      listed.remove(window)
+    }
+    return WindowDelta(removed: gone)
+  }
+
+  private func order(_ a: WindowID, _ b: WindowID) -> Bool {
+    (a.pid, a.number) < (b.pid, b.number)
+  }
+}
+
+extension SpaceModel {
+  /// Applies a tracker delta: new windows join the focused Space, closed ones leave theirs.
+  public mutating func apply(_ delta: WindowDelta) {
+    for window in delta.added { adopt(window) }
+    for window in delta.removed { remove(window) }
+  }
+}
