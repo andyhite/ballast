@@ -1,0 +1,342 @@
+import Foundation
+
+/// The user's Ballast configuration: one human-editable, versioned JSON file.
+/// Holds only user intent; live window identity, focus and sizing never appear here.
+public struct Configuration: Codable, Equatable, Sendable {
+  public static let currentVersion = 1
+
+  public var version: Int
+  /// Global Spaces in order. IDs persist across launches and are never reused.
+  public var spaces: [SpaceEntry]
+  public var setups: [SetupEntry]
+  public var shortcuts: [Shortcut]
+  public var appRules: [AppRule]
+
+  public init(
+    spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
+    appRules: [AppRule] = []
+  ) {
+    self.version = Self.currentVersion
+    self.spaces = spaces
+    self.setups = setups
+    self.shortcuts = shortcuts
+    self.appRules = appRules
+  }
+
+  /// First-run configuration. Setups stay unsaved so Spaces distribute across displays.
+  public static let defaults = Configuration(
+    spaces: (1...4).map { SpaceEntry(id: UInt64($0), name: "Space \($0)") })
+
+  public struct SpaceEntry: Codable, Equatable, Sendable {
+    public var id: UInt64
+    public var name: String
+    public init(id: UInt64, name: String) {
+      self.id = id
+      self.name = name
+    }
+  }
+
+  /// A saved setup: which display and layout each listed Space gets.
+  public struct SetupEntry: Codable, Equatable, Sendable {
+    public var builtIn: Bool
+    public var externals: Int
+    public var spaces: [Placement]
+    public init(builtIn: Bool, externals: Int, spaces: [Placement]) {
+      self.builtIn = builtIn
+      self.externals = externals
+      self.spaces = spaces
+    }
+    public var setup: DisplaySetup { DisplaySetup(hasBuiltIn: builtIn, externalCount: externals) }
+  }
+
+  public struct Placement: Codable, Equatable, Sendable {
+    public var space: UInt64
+    /// `builtin` or `external-N` (1-based, left to right).
+    public var display: String
+    public var layout: String
+    public init(space: UInt64, display: String, layout: String) {
+      self.space = space
+      self.display = display
+      self.layout = layout
+    }
+  }
+
+  public struct Shortcut: Codable, Equatable, Sendable {
+    public var action: String
+    public var keys: String
+    public init(action: String, keys: String) {
+      self.action = action
+      self.keys = keys
+    }
+  }
+
+  public struct AppRule: Codable, Equatable, Sendable {
+    public enum Policy: String, Codable, Sendable { case tile, float, ignore }
+    public var bundleID: String
+    public var space: UInt64?
+    public var policy: Policy
+    public init(bundleID: String, space: UInt64? = nil, policy: Policy) {
+      self.bundleID = bundleID
+      self.space = space
+      self.policy = policy
+    }
+  }
+
+  public var spaceOrder: [SpaceID] { spaces.map { SpaceID(rawValue: $0.id) } }
+
+  /// The saved mapping for `setup`, or nil when the setup is unsaved.
+  public func mapping(for setup: DisplaySetup) -> SetupMapping? {
+    guard let entry = setups.first(where: { $0.setup == setup }) else { return nil }
+    var assignments: [SpaceID: SpaceAssignment] = [:]
+    for p in entry.spaces {
+      guard let role = ScreenRole(configName: p.display) else { continue }
+      assignments[SpaceID(rawValue: p.space)] = SpaceAssignment(
+        role: role, layout: LayoutName(p.layout))
+    }
+    return SetupMapping(assignments: assignments)
+  }
+
+  /// Replaces the saved mapping for `setup` only; every other setup is left as it is.
+  public mutating func setMapping(_ mapping: SetupMapping, for setup: DisplaySetup) {
+    let placements = spaceOrder.compactMap { id in
+      mapping.assignments[id].map {
+        Placement(space: id.rawValue, display: $0.role.configName, layout: $0.layout.rawValue)
+      }
+    }
+    let entry = SetupEntry(
+      builtIn: setup.hasBuiltIn, externals: setup.externalCount, spaces: placements)
+    if let i = setups.firstIndex(where: { $0.setup == setup }) {
+      setups[i] = entry
+    } else {
+      setups.append(entry)
+    }
+  }
+
+  // MARK: Validation
+
+  /// Every problem in this configuration, each at the field that causes it. Empty when valid.
+  /// Settings saves and file reloads both go through this.
+  public func validate() -> [ConfigurationIssue] {
+    var issues: [ConfigurationIssue] = []
+    func issue(_ path: String, _ message: String) {
+      issues.append(ConfigurationIssue(path: path, message: message))
+    }
+
+    if version != Self.currentVersion {
+      issue("version", "unsupported version \(version); expected \(Self.currentVersion)")
+    }
+    if spaces.isEmpty { issue("spaces", "at least one Space is required") }
+    var spaceIndex: [UInt64: Int] = [:]
+    for (i, s) in spaces.enumerated() {
+      if let first = spaceIndex[s.id] {
+        issue("spaces[\(i)].id", "duplicate Space ID \(s.id); also used by spaces[\(first)]")
+      } else {
+        spaceIndex[s.id] = i
+      }
+    }
+
+    var setupIndex: [DisplaySetup: Int] = [:]
+    for (i, setup) in setups.enumerated() {
+      let path = "setups[\(i)]"
+      if setup.externals < 0 || (!setup.builtIn && setup.externals == 0) {
+        issue("\(path).externals", "a setup needs at least one display")
+        continue
+      }
+      if let first = setupIndex[setup.setup] {
+        issue(path, "duplicate setup \(setup.setup.key); also defined by setups[\(first)]")
+      } else {
+        setupIndex[setup.setup] = i
+      }
+      let roles = setup.setup.roles
+      var placed: [UInt64: Int] = [:]
+      for (j, p) in setup.spaces.enumerated() {
+        let pPath = "\(path).spaces[\(j)]"
+        if spaceIndex[p.space] == nil {
+          issue("\(pPath).space", "unknown Space ID \(p.space); not listed in spaces")
+        }
+        if let first = placed[p.space] {
+          issue(
+            "\(pPath).space",
+            "ambiguous: Space \(p.space) is already assigned by \(path).spaces[\(first)]")
+        } else {
+          placed[p.space] = j
+        }
+        if ScreenRole(configName: p.display).map({ !roles.contains($0) }) ?? true {
+          let names = roles.map(\.configName).joined(separator: ", ")
+          issue("\(pPath).display", "unknown display \"\(p.display)\"; this setup has \(names)")
+        }
+        if !LayoutName.all.contains(LayoutName(p.layout)) {
+          let names = LayoutName.all.map(\.rawValue).joined(separator: ", ")
+          issue("\(pPath).layout", "unknown layout \"\(p.layout)\"; expected one of \(names)")
+        }
+      }
+    }
+
+    var actions: [String: Int] = [:]
+    for (i, s) in shortcuts.enumerated() {
+      if let first = actions[s.action] {
+        issue(
+          "shortcuts[\(i)].action",
+          "duplicate action \"\(s.action)\"; also bound by shortcuts[\(first)]")
+      } else {
+        actions[s.action] = i
+      }
+    }
+
+    var bundles: [String: Int] = [:]
+    for (i, r) in appRules.enumerated() {
+      if let first = bundles[r.bundleID] {
+        issue(
+          "appRules[\(i)].bundleID",
+          "duplicate rule for \"\(r.bundleID)\"; also defined by appRules[\(first)]")
+      } else {
+        bundles[r.bundleID] = i
+      }
+      if let space = r.space, spaceIndex[space] == nil {
+        issue("appRules[\(i)].space", "unknown Space ID \(space); not listed in spaces")
+      }
+    }
+    return issues
+  }
+
+  // MARK: JSON
+
+  /// Decodes and validates a configuration file.
+  public static func parse(_ data: Data) throws(ConfigurationError) -> Configuration {
+    struct Header: Decodable { var version: Int? }
+    let header: Header
+    do {
+      header = try JSONDecoder().decode(Header.self, from: data)
+    } catch {
+      throw ConfigurationError(issues: [issue(for: error)])
+    }
+    guard let version = header.version else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(path: "version", message: "missing; expected \(currentVersion)")
+      ])
+    }
+    guard version == currentVersion else {
+      let why = version > currentVersion ? "is newer than this Ballast supports" : "is unsupported"
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "version", message: "version \(version) \(why); expected \(currentVersion)")
+      ])
+    }
+    let config: Configuration
+    do {
+      config = try JSONDecoder().decode(Configuration.self, from: data)
+    } catch {
+      throw ConfigurationError(issues: [issue(for: error)])
+    }
+    let issues = config.validate()
+    guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
+    return config
+  }
+
+  public func encoded() throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(self)
+  }
+
+  private static func issue(for error: Error) -> ConfigurationIssue {
+    guard let error = error as? DecodingError else {
+      return ConfigurationIssue(path: "", message: "\(error)")
+    }
+    switch error {
+    case .keyNotFound(let key, let ctx):
+      return ConfigurationIssue(path: path(ctx.codingPath + [key]), message: "missing")
+    case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx), .dataCorrupted(let ctx):
+      let underlying = (ctx.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey]
+      return ConfigurationIssue(
+        path: path(ctx.codingPath),
+        message: (underlying as? String).map { "\(ctx.debugDescription) \($0)" }
+          ?? ctx.debugDescription)
+    @unknown default:
+      return ConfigurationIssue(path: "", message: "\(error)")
+    }
+  }
+
+  private static func path(_ keys: [CodingKey]) -> String {
+    keys.reduce(into: "") { out, key in
+      if let i = key.intValue {
+        out += "[\(i)]"
+      } else {
+        out += out.isEmpty ? key.stringValue : ".\(key.stringValue)"
+      }
+    }
+  }
+}
+
+/// One problem, located by its field path (`setups[1].spaces[0].layout`).
+public struct ConfigurationIssue: Equatable, Sendable, CustomStringConvertible {
+  public let path: String
+  public let message: String
+  public var description: String { path.isEmpty ? message : "\(path): \(message)" }
+}
+
+public struct ConfigurationError: Error, Equatable, CustomStringConvertible {
+  public let issues: [ConfigurationIssue]
+  public var description: String { issues.map(\.description).joined(separator: "\n") }
+}
+
+/// Reads and writes the configuration file. `active` is always the last valid configuration.
+public struct ConfigurationStore {
+  public static var defaultURL: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appending(path: ".config/ballast/config.json")
+  }
+
+  public let url: URL
+  public private(set) var active: Configuration = .defaults
+
+  public init(url: URL = defaultURL) { self.url = url }
+
+  /// Loads the file, writing defaults on first run. On any error `active` is unchanged.
+  public mutating func load() throws {
+    guard FileManager.default.fileExists(atPath: url.path) else {
+      try write(.defaults)
+      active = .defaults
+      return
+    }
+    active = try Configuration.parse(Data(contentsOf: url))
+  }
+
+  /// Validates and atomically writes `config`. Refuses to replace a file that is malformed,
+  /// invalid or from a newer Ballast, so a hand edit is never lost.
+  public mutating func save(_ config: Configuration) throws {
+    let issues = config.validate()
+    guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
+    if FileManager.default.fileExists(atPath: url.path) {
+      _ = try Configuration.parse(Data(contentsOf: url))
+    }
+    try write(config)
+    active = config
+  }
+
+  private func write(_ config: Configuration) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try config.encoded().write(to: url, options: .atomic)
+  }
+}
+
+extension ScreenRole {
+  /// The name used in the configuration file: `builtin` or `external-N`.
+  public var configName: String {
+    switch self {
+    case .builtIn: "builtin"
+    case .external(let n): "external-\(n)"
+    }
+  }
+
+  public init?(configName: String) {
+    if configName == "builtin" {
+      self = .builtIn
+    } else if configName.hasPrefix("external-"), let n = Int(configName.dropFirst(9)), n > 0 {
+      self = .external(n)
+    } else {
+      return nil
+    }
+  }
+}

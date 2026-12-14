@@ -4,6 +4,15 @@ public struct LayoutName: Hashable, Sendable {
   public init(_ rawValue: String) { self.rawValue = rawValue }
 
   public static let stack = LayoutName("stack")
+  public static let floating = LayoutName("floating")
+  public static let monocle = LayoutName("monocle")
+  public static let bsp = LayoutName("bsp")
+  public static let grid = LayoutName("grid")
+  public static let track = LayoutName("track")
+  public static let scrolling = LayoutName("scrolling")
+
+  /// Every layout a configuration may name.
+  public static let all: [LayoutName] = [stack, floating, monocle, bsp, grid, track, scrolling]
 }
 
 /// What a display setup saved for one Space: which screen role shows it and with which layout.

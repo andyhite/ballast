@@ -1,0 +1,224 @@
+import BallastCore
+import Foundation
+import Testing
+
+/// Four setups, every one of the seven layouts, shortcuts and app rules.
+private let fixture = """
+  {
+    "version": 1,
+    "spaces": [
+      {"id": 10, "name": "Code"}, {"id": 11, "name": "Web"}, {"id": 12, "name": "Chat"},
+      {"id": 13, "name": "Notes"}
+    ],
+    "setups": [
+      {"builtIn": true, "externals": 0, "spaces": [
+        {"space": 10, "display": "builtin", "layout": "stack"},
+        {"space": 11, "display": "builtin", "layout": "monocle"}
+      ]},
+      {"builtIn": true, "externals": 1, "spaces": [
+        {"space": 10, "display": "external-1", "layout": "bsp"},
+        {"space": 12, "display": "builtin", "layout": "floating"}
+      ]},
+      {"builtIn": false, "externals": 1, "spaces": [
+        {"space": 13, "display": "external-1", "layout": "grid"}
+      ]},
+      {"builtIn": true, "externals": 2, "spaces": [
+        {"space": 10, "display": "external-1", "layout": "track"},
+        {"space": 11, "display": "external-2", "layout": "scrolling"},
+        {"space": 12, "display": "builtin", "layout": "stack"}
+      ]}
+    ],
+    "shortcuts": [{"action": "layout.grid", "keys": "ctrl+opt+g"}],
+    "appRules": [
+      {"bundleID": "com.apple.Safari", "space": 11, "policy": "tile"},
+      {"bundleID": "com.apple.calculator", "policy": "float"}
+    ]
+  }
+  """
+
+private func data(_ s: String) -> Data { Data(s.utf8) }
+
+private func paths(_ json: String) -> [String] {
+  do {
+    _ = try Configuration.parse(data(json))
+    return []
+  } catch {
+    return error.issues.map(\.path)
+  }
+}
+
+/// The fixture with `old` replaced by `new` exactly once.
+private func edited(_ old: String, _ new: String) -> String {
+  precondition(fixture.contains(old))
+  return fixture.replacingOccurrences(of: old, with: new)
+}
+
+private func tempURL() -> URL {
+  FileManager.default.temporaryDirectory
+    .appending(path: "ballast-\(UUID().uuidString)/config.json")
+}
+
+@Suite struct ConfigurationTests {
+  @Test func fourSetupFixtureRoundTripsWithAllSevenLayouts() throws {
+    let config = try Configuration.parse(data(fixture))
+    #expect(config.setups.count == 4)
+    let used = Set(config.setups.flatMap(\.spaces).map(\.layout))
+    #expect(used == Set(LayoutName.all.map(\.rawValue)))
+    #expect(used.count == 7)
+
+    let again = try Configuration.parse(config.encoded())
+    #expect(again == config)
+    #expect(try again.encoded() == config.encoded())
+
+    let docked = DisplaySetup(hasBuiltIn: true, externalCount: 2)
+    #expect(
+      config.mapping(for: docked)?.assignments[config.spaceOrder[1]]
+        == SpaceAssignment(role: .external(2), layout: .scrolling))
+    #expect(config.mapping(for: DisplaySetup(hasBuiltIn: false, externalCount: 2)) == nil)
+  }
+
+  @Test func rejectsDuplicateIDs() {
+    #expect(
+      paths(
+        edited(
+          #"{"id": 13, "name": "Notes"}"#,
+          #"{"id": 13, "name": "Notes"}, {"id": 11, "name": "Copy"}"#))
+        == ["spaces[4].id"])
+    #expect(
+      paths(edited(#""builtIn": false, "externals": 1"#, #""builtIn": true, "externals": 1"#))
+        == ["setups[2]"])
+    #expect(
+      paths(
+        edited(
+          #""action": "layout.grid", "keys": "ctrl+opt+g"}"#,
+          #""action": "layout.grid", "keys": "a"}, {"action": "layout.grid", "keys": "b"}"#))
+        == ["shortcuts[1].action"])
+    #expect(
+      paths(edited(#""com.apple.calculator""#, #""com.apple.Safari""#)) == ["appRules[1].bundleID"])
+  }
+
+  @Test func rejectsDanglingReferences() {
+    #expect(
+      paths(
+        edited(#"{"space": 13, "display": "external-1""#, #"{"space": 99, "display": "external-1""#)
+      )
+        == ["setups[2].spaces[0].space"])
+    #expect(
+      paths(edited(#""space": 11, "policy""#, #""space": 42, "policy""#)) == ["appRules[0].space"])
+  }
+
+  @Test func rejectsAmbiguousOrMissingDisplayAssignments() {
+    #expect(
+      paths(
+        edited(
+          #"{"space": 12, "display": "builtin", "layout": "floating"}"#,
+          #"{"space": 10, "display": "builtin", "layout": "floating"}"#))
+        == ["setups[1].spaces[1].space"])
+    #expect(
+      paths(
+        edited(#"{"space": 13, "display": "external-1""#, #"{"space": 13, "display": "external-2""#)
+      )
+        == ["setups[2].spaces[0].display"])
+    #expect(
+      paths(edited(#""builtIn": false, "externals": 1"#, #""builtIn": false, "externals": 0"#))
+        == ["setups[2].externals"])
+  }
+
+  @Test func rejectsUnknownLayoutWithTheAllowedNames() throws {
+    let error = #expect(throws: ConfigurationError.self) {
+      try Configuration.parse(data(edited(#""layout": "grid""#, #""layout": "columns""#)))
+    }
+    #expect(error?.issues.map(\.path) == ["setups[2].spaces[0].layout"])
+    #expect(
+      error?.description.contains("stack, floating, monocle, bsp, grid, track, scrolling") == true)
+  }
+
+  @Test func rejectsUnsupportedFormats() {
+    #expect(paths(edited(#""version": 1"#, #""version": 2"#)) == ["version"])
+    #expect(paths(edited(#""version": 1,"#, "")) == ["version"])
+    #expect(paths(edited(#""policy": "float""#, #""policy": "maybe""#)) == ["appRules[1].policy"])
+    #expect(paths(edited(#""name": "Web""#, #""name": 5"#)) == ["spaces[1].name"])
+    #expect(paths("{ not json") == [""])
+    #expect(paths(#"{"version": 1}"#) == ["spaces"])
+  }
+
+  @Test func firstRunWritesWorkingDefaults() throws {
+    var store = ConfigurationStore(url: tempURL())
+    try store.load()
+    #expect(store.active == .defaults)
+    #expect(Configuration.defaults.validate().isEmpty)
+    #expect(try Configuration.parse(Data(contentsOf: store.url)) == .defaults)
+  }
+
+  @Test func neverOverwritesMalformedOrNewerFileAndKeepsLastValid() throws {
+    var store = ConfigurationStore(url: tempURL())
+    try store.load()
+    let valid = try Configuration.parse(data(fixture))
+    try store.save(valid)
+
+    for bad in [edited(#""version": 1"#, #""version": 2"#), "{ not json", edited("Chat", "Chat\"")]
+    {
+      try data(bad).write(to: store.url)
+      #expect(throws: ConfigurationError.self) { try store.load() }
+      #expect(store.active == valid)
+      #expect(throws: ConfigurationError.self) { try store.save(.defaults) }
+      #expect(try Data(contentsOf: store.url) == data(bad))
+      #expect(store.active == valid)
+    }
+    let leftovers = try FileManager.default.contentsOfDirectory(
+      atPath: store.url.deletingLastPathComponent().path)
+    #expect(leftovers == ["config.json"])
+  }
+
+  @Test func savingAnInvalidConfigurationChangesNothing() throws {
+    var store = ConfigurationStore(url: tempURL())
+    try store.load()
+    let before = try Data(contentsOf: store.url)
+    var invalid = Configuration.defaults
+    invalid.spaces.append(invalid.spaces[0])
+    #expect(throws: ConfigurationError.self) { try store.save(invalid) }
+    #expect(try Data(contentsOf: store.url) == before)
+    #expect(store.active == .defaults)
+  }
+
+  @Test func jsonHoldsNoRuntimeWindowData() throws {
+    let allowed: Set<String> = [
+      "version", "spaces", "id", "name", "setups", "builtIn", "externals", "space", "display",
+      "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy",
+    ]
+    func keys(_ value: Any) -> Set<String> {
+      if let dict = value as? [String: Any] {
+        return dict.reduce(into: Set(dict.keys)) { $0.formUnion(keys($1.value)) }
+      }
+      return (value as? [Any])?.reduce(into: []) { $0.formUnion(keys($1)) } ?? []
+    }
+    for config in [Configuration.defaults, try Configuration.parse(data(fixture))] {
+      let json = try JSONSerialization.jsonObject(with: config.encoded())
+      #expect(keys(json).isSubset(of: allowed))
+    }
+  }
+
+  @Test func editingOneMappingPreservesEveryUnrelatedSetup() throws {
+    var store = ConfigurationStore(url: tempURL())
+    try store.load()
+    try store.save(Configuration.parse(data(fixture)))
+    let original = store.active
+
+    var config = original
+    let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
+    var mapping = try #require(config.mapping(for: docked))
+    mapping.assignments[config.spaceOrder[0]]?.layout = .grid
+    config.setMapping(mapping, for: docked)
+    try store.save(config)
+
+    var reloaded = ConfigurationStore(url: store.url)
+    try reloaded.load()
+    let after = reloaded.active
+    #expect(after.setups[1].spaces[0].layout == "grid")
+    #expect(after.setups[1].spaces[1] == original.setups[1].spaces[1])
+    for i in [0, 2, 3] { #expect(after.setups[i] == original.setups[i]) }
+    #expect(after.spaces == original.spaces)
+    #expect(after.shortcuts == original.shortcuts)
+    #expect(after.appRules == original.appRules)
+  }
+}
