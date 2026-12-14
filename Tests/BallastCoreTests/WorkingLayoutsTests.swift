@@ -143,4 +143,19 @@ private struct Fixture {
     f.displays([panel, monitor])
     #expect(f.codeLayout == .stack)
   }
+
+  @Test func aFallbackPlacementIsNeverSaved() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let resolution = SpaceMapper.resolve(
+      setup: docked, spaceOrder: f.model.spaceOrder, focused: nil,
+      saved: SetupMapping(assignments: [:]))
+    let resolved = resolution.spaces[f.code]!
+    #expect(resolved.isFallback)
+    f.working.set(.grid, for: f.code, resolved: resolved)
+    let before = f.config
+    let saved = f.working.save(f.code, resolution: resolution, setup: docked, into: &f.config)
+    #expect(!saved)
+    #expect(f.config == before)
+  }
 }

@@ -35,7 +35,11 @@ public struct Space: Equatable, Sendable, Identifiable {
 /// Every change goes through its methods; everything else reads value copies.
 public struct SpaceModel: Equatable, Sendable {
   public private(set) var spaces: [Space]
-  public private(set) var focusedSpace: SpaceID
+  public private(set) var focusedSpace: SpaceID {
+    didSet { if focusedSpace != oldValue { previousSpace = oldValue } }
+  }
+  /// The Space focused before the current one, for "previous Space". Nil once it is removed.
+  public private(set) var previousSpace: SpaceID?
   private var location: [WindowID: SpaceID] = [:]
   private var nextID: UInt64
 
@@ -105,6 +109,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[d].floating.formUnion(gone.floating)
     for window in gone.windows { location[window] = destination }
     if focusedSpace == id { focusedSpace = destination }
+    if previousSpace == id { previousSpace = nil }
     spaces.remove(at: i)
     return true
   }
@@ -192,6 +197,16 @@ public struct SpaceModel: Equatable, Sendable {
     guard let i = spaceIndex(containing: window) else { return false }
     spaces[i].windows.removeAll { $0 == window }
     spaces[i].windows.insert(window, at: clamp(position, spaces[i].windows.count))
+    return true
+  }
+
+  /// Exchanges two windows' places in Space order. Both must share a Space.
+  @discardableResult
+  public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {
+    guard a != b, let i = spaceIndex(containing: a), location[b] == spaces[i].id,
+      let x = spaces[i].windows.firstIndex(of: a), let y = spaces[i].windows.firstIndex(of: b)
+    else { return false }
+    spaces[i].windows.swapAt(x, y)
     return true
   }
 

@@ -116,6 +116,55 @@ public struct SpaceLayoutState: Equatable, Sendable {
     maximized = maximized == window ? nil : window
   }
 
+  /// Grows `window` by `delta` points along `axis` (`.columns` is width; negative shrinks),
+  /// keeping every window at or above its minimum. A floating window, or any window in
+  /// Floating, changes its own frame in `input`, kept between its minimum and the work area.
+  /// A tiled one moves the current layout's dividers: Stack's primary split (width only),
+  /// BSP, Track and Scrolling (width only). Monocle and Grid keep no sizing to change.
+  /// Returns whether anything changed.
+  @discardableResult
+  public mutating func resize(
+    _ window: WindowID, axis: GridLayout.Axis, by delta: CGFloat, in input: inout LayoutInput
+  ) -> Bool {
+    guard delta.isFinite, input.windows.contains(window) else { return false }
+    if input.floating.contains(window) || layout == .floating {
+      let area = LayoutGeometry.workArea(
+        bounds: input.bounds, reserved: input.reserved, gap: input.gap
+      ).area
+      let before = LayoutGeometry.reachable(
+        input.frames[window], in: area, minimum: input.minimum(of: window))
+      let after = LayoutGeometry.resized(
+        before, axis: axis, by: delta, minimum: input.minimum(of: window), in: area)
+      input.frames[window] = after
+      return after != before
+    }
+    let old = self
+    switch layout {
+    case .stack where axis == .columns: resizeStack(window, by: delta, input)
+    case .bsp: bspSizing = BSPLayout.resize(bspSizing, input, window: window, axis: axis, by: delta)
+    case .track:
+      trackSizing = TrackLayout.resize(trackSizing, input, window: window, axis: axis, by: delta)
+    case .scrolling where axis == .columns:
+      scrollSizing = ScrollingLayout.resize(scrollSizing, input, window: window, by: delta)
+    default: break
+    }
+    return self != old
+  }
+
+  /// Moves Stack's split so `window` (the primary, or one in the column) grows by `delta`,
+  /// clamped so the primary and the column keep their minimum widths.
+  private mutating func resizeStack(_ window: WindowID, by delta: CGFloat, _ input: LayoutInput) {
+    let tiles = StackLayout.arrange(input, primaryRatio: primaryRatio).tiles
+    guard tiles.count > 1, let i = tiles.firstIndex(where: { $0.window == window }) else { return }
+    let primary = tiles[0].frame.width
+    let total = primary + tiles[1].frame.width
+    let columnMinimum = tiles.dropFirst().map { input.minimum(of: $0.window).width }.max()!
+    let lower = min(input.minimum(of: tiles[0].window).width, primary)
+    let upper = max(total - columnMinimum, primary)
+    let width = min(max(primary + (i == 0 ? delta : -delta).rounded(), lower), upper)
+    primaryRatio = width / total
+  }
+
   /// Call whenever a window gains focus: focusing a different window ends the maximize.
   public mutating func focusChanged(to window: WindowID?) {
     if maximized != window { maximized = nil }

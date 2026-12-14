@@ -215,6 +215,24 @@ public enum LayoutGeometry {
       y: min(max(frame.minY, area.minY), area.maxY - height), width: width, height: height)
   }
 
+  /// `frame` grown by `delta` along `axis` (`.columns` is width), keeping its top-left corner,
+  /// at least `minimum` (as far as `area` allows) and at most `area`. A frame that would grow
+  /// past the area's far edge moves back inside it.
+  public static func resized(
+    _ frame: CGRect, axis: GridLayout.Axis, by delta: CGFloat, minimum: CGSize, in area: CGRect
+  ) -> CGRect {
+    var r = frame.standardized
+    if axis == .columns {
+      r.size.width = min(max(r.width + delta.rounded(), min(minimum.width, area.width)), area.width)
+      if r.maxX > area.maxX { r.origin.x = max(area.minX, area.maxX - r.width) }
+    } else {
+      r.size.height = min(
+        max(r.height + delta.rounded(), min(minimum.height, area.height)), area.height)
+      if r.maxY > area.maxY { r.origin.y = max(area.minY, area.maxY - r.height) }
+    }
+    return r
+  }
+
   /// Starts an arrangement with every floating window placed reachably.
   static func arrangement(floating input: LayoutInput) -> (Arrangement, gap: CGFloat) {
     let (area, gap) = workArea(bounds: input.bounds, reserved: input.reserved, gap: input.gap)

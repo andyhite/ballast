@@ -1,0 +1,205 @@
+import CoreGraphics
+
+/// A direction on screen.
+public enum Heading: Sendable, CaseIterable {
+  case left, right, up, down
+}
+
+/// Every window and Space operation, whichever menu, bar or key starts it. Each acts on
+/// identities (window and Space IDs); coordinates only choose a neighbour.
+public enum WindowAction: Equatable, Sendable {
+  /// Focuses the nearest window of the focused Space toward a heading.
+  case focus(Heading)
+  /// Focuses the next or previous window in Space order, wrapping. Reaches windows the
+  /// layout had no room for, which are revealed on focus.
+  case focusNext, focusPrevious
+  /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
+  case swap(Heading)
+  /// Grows the focused window by points along an axis (`.columns` is width); negative shrinks.
+  case resize(GridLayout.Axis, by: CGFloat)
+  /// Floats the focused window, or tiles it again.
+  case toggleFloat
+  case showSpace(SpaceID)
+  /// Shows the Space at a 0-based position in Space order.
+  case showSpaceAt(Int)
+  /// Shows the Space focused before the current one; repeating toggles back.
+  case showPreviousSpace
+  /// Moves the focused window to a Space. Without `follow`, focus stays at the source.
+  case send(to: SpaceID, follow: Bool)
+  /// Focuses the Space shown on the display toward a heading.
+  case focusDisplay(Heading)
+  /// Sends the focused window to the Space shown on the display toward a heading.
+  case sendToDisplay(Heading, follow: Bool)
+  /// Shows a Space in a layout for this setup session; nothing is saved.
+  case setLayout(LayoutName, for: SpaceID)
+  /// Save to This Setup: keeps a Space's temporary layout in the current setup's mapping.
+  case saveLayout(SpaceID)
+  /// Arranges every shown Space again.
+  case tile
+  /// Shows every window Ballast hid.
+  case showAll
+}
+
+/// What the desktop does after `WindowActions.plan` changed the model.
+public enum ActionStep: Equatable, Sendable {
+  /// Nothing: an edge, an empty Space or an invalid destination.
+  case none
+  /// Give `window` focus (the model already did), revealing it if the layout hid it.
+  case focus(WindowID)
+  /// Show the Space on its display and focus its focus target.
+  case show(SpaceID)
+  /// The model moved the window from `from` (at `position`) to `to`; hide or show it,
+  /// putting it back on failure.
+  case send(WindowID, from: SpaceID, at: Int, to: SpaceID, follow: Bool)
+  /// Order or floating changed: arrange the focused Space again.
+  case arrange
+  /// Resize the window in its layout (see `SpaceLayoutState.resize`).
+  case resize(WindowID, GridLayout.Axis, by: CGFloat)
+}
+
+/// What the desktop looks like for choosing neighbours.
+public struct ActionContext: Equatable, Sendable {
+  /// Where the last pass placed the focused Space's windows, tiles and floats.
+  public var frames: [WindowFrame]
+  /// Each shown Space and its display's frame.
+  public var displays: [SpaceID: CGRect]
+
+  public init(frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:]) {
+    self.frames = frames
+    self.displays = displays
+  }
+}
+
+public enum WindowActions {
+  /// Applies `action` to `model` and returns what the desktop must do. The model changes only
+  /// in focus, window order, floating and membership: no Space is ever created or removed
+  /// and no saved setup is read or written. Layout actions, `tile` and `showAll` change no
+  /// model and plan nothing here.
+  public static func plan(_ action: WindowAction, model: inout SpaceModel, context: ActionContext)
+    -> ActionStep
+  {
+    let focused = model.focusedSpace
+    let window = model.focusTarget
+    switch action {
+    case .focus(let heading):
+      guard let window, let target = neighbor(of: window, toward: heading, model, context),
+        model.focus(target)
+      else { return .none }
+      return .focus(target)
+    case .focusNext, .focusPrevious:
+      guard let window, let windows = model.space(focused)?.windows, windows.count > 1,
+        let i = windows.firstIndex(of: window)
+      else { return .none }
+      let step = action == .focusNext ? 1 : windows.count - 1
+      let target = windows[(i + step) % windows.count]
+      model.focus(target)
+      return .focus(target)
+    case .swap(let heading):
+      guard let window, let target = neighbor(of: window, toward: heading, model, context),
+        model.swap(window, target)
+      else { return .none }
+      return .arrange
+    case .resize(let axis, let delta):
+      guard let window, delta.isFinite, delta != 0 else { return .none }
+      return .resize(window, axis, by: delta)
+    case .toggleFloat:
+      guard let window, let space = model.space(focused) else { return .none }
+      model.setFloating(window, !space.floating.contains(window))
+      return .arrange
+    case .showSpace(let id):
+      return model.space(id) == nil ? .none : .show(id)
+    case .showSpaceAt(let position):
+      let order = model.spaceOrder
+      return order.indices.contains(position) ? .show(order[position]) : .none
+    case .showPreviousSpace:
+      return model.previousSpace.flatMap(model.space).map { ActionStep.show($0.id) } ?? .none
+    case .send(let target, let follow):
+      return send(window, to: target, follow: follow, &model)
+    case .focusDisplay(let heading):
+      return display(toward: heading, model, context).map(ActionStep.show) ?? .none
+    case .sendToDisplay(let heading, let follow):
+      guard let target = display(toward: heading, model, context) else { return .none }
+      return send(window, to: target, follow: follow, &model)
+    case .setLayout, .saveLayout, .tile, .showAll:
+      return .none
+    }
+  }
+
+  /// The candidate nearest `origin` toward `heading`: its centre lies beyond `origin`'s that
+  /// way, its far edge reaches past `origin`'s, and it overlaps `origin` across the heading.
+  /// Ties go to the shortest distance along the heading, then across it, then the earliest.
+  /// A candidate centred exactly on `origin` (a float stacked on it) is never a neighbour;
+  /// next/previous reaches it.
+  public static func nearest<ID>(
+    from origin: CGRect, toward heading: Heading, among candidates: [(ID, CGRect)]
+  ) -> ID? {
+    let horizontal = heading == .left || heading == .right
+    func along(_ r: CGRect) -> CGFloat {
+      switch heading {
+      case .left: origin.midX - r.midX
+      case .right: r.midX - origin.midX
+      case .up: origin.midY - r.midY
+      case .down: r.midY - origin.midY
+      }
+    }
+    func beyond(_ r: CGRect) -> Bool {
+      switch heading {
+      case .left: r.minX < origin.minX
+      case .right: r.maxX > origin.maxX
+      case .up: r.minY < origin.minY
+      case .down: r.maxY > origin.maxY
+      }
+    }
+    func overlaps(_ r: CGRect) -> Bool {
+      horizontal
+        ? r.minY < origin.maxY && r.maxY > origin.minY
+        : r.minX < origin.maxX && r.maxX > origin.minX
+    }
+    func rank(_ i: Int) -> (CGFloat, CGFloat, Int) {
+      let r = candidates[i].1
+      return (along(r), horizontal ? abs(r.midY - origin.midY) : abs(r.midX - origin.midX), i)
+    }
+    return candidates.indices
+      .filter {
+        let r = candidates[$0].1
+        return along(r) > 0 && beyond(r) && overlaps(r)
+      }
+      .min { rank($0) < rank($1) }
+      .map { candidates[$0].0 }
+  }
+
+  private static func neighbor(
+    of window: WindowID, toward heading: Heading, _ model: SpaceModel, _ context: ActionContext
+  ) -> WindowID? {
+    guard let members = model.space(model.focusedSpace).map({ Set($0.windows) }) else {
+      return nil
+    }
+    let frames = context.frames.filter { members.contains($0.window) }
+    guard let origin = frames.first(where: { $0.window == window })?.frame else { return nil }
+    return nearest(
+      from: origin, toward: heading,
+      among: frames.filter { $0.window != window }.map { ($0.window, $0.frame) })
+  }
+
+  private static func display(
+    toward heading: Heading, _ model: SpaceModel, _ context: ActionContext
+  )
+    -> SpaceID?
+  {
+    guard let origin = context.displays[model.focusedSpace] else { return nil }
+    let others = model.spaceOrder.compactMap { id in
+      context.displays[id].flatMap { id == model.focusedSpace ? nil : (id, $0) }
+    }
+    return nearest(from: origin, toward: heading, among: others)
+  }
+
+  private static func send(
+    _ window: WindowID?, to target: SpaceID, follow: Bool, _ model: inout SpaceModel
+  ) -> ActionStep {
+    guard let window, let from = model.spaceID(containing: window), from != target,
+      model.space(target) != nil, let position = model.space(from)?.windows.firstIndex(of: window),
+      model.move(window, to: target)
+    else { return .none }
+    return .send(window, from: from, at: position, to: target, follow: follow)
+  }
+}

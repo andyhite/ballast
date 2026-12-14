@@ -79,7 +79,7 @@ struct BarView: View {
     let spaces = controller.state.spaces.filter { $0.screen == screen }
     let shown = spaces.first(where: \.shown)?.id
     HStack(spacing: 8) {
-      SpaceBar(spaces: spaces) { controller.show($0) }
+      SpaceBar(spaces: spaces) { controller.perform(.showSpace($0)) }
         .frame(maxWidth: .infinity, alignment: .leading)
       AppBar(windows: controller.state.windows.filter { $0.space == shown })
         .frame(maxWidth: .infinity, alignment: .trailing)

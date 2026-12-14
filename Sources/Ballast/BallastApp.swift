@@ -35,27 +35,66 @@ struct BallastApp: App {
         Button("Resume") { controller.start() }
         if let report = controller.report { Text(report) }
       case .running:
-        Button("Tile Windows") { controller.tile() }
-        Button("Show All Windows") { controller.showAll() }
+        Button("Tile Windows") { controller.perform(.tile) }
+        Button("Show All Windows") { controller.perform(.showAll) }
         Button("Pause") { controller.pause() }
         if let report = controller.report { Text(report) }
         Menu("Spaces") {
           ForEach(controller.state.spaces) { space in
-            Button("\(space.shown ? "✓ " : "")\(space.name)") { controller.show(space.id) }
+            Button("\(space.shown ? "✓ " : "")\(space.name)") {
+              controller.perform(.showSpace(space.id))
+            }
+          }
+          Divider()
+          Button("Previous Space") { controller.perform(.showPreviousSpace) }
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Button("Display \(heading.title)") { controller.perform(.focusDisplay(heading)) }
           }
         }
         if let space = controller.state.spaces.first(where: \.focused) {
           Menu("Layout") {
             ForEach(LayoutName.all, id: \.self) { layout in
               Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
-                controller.setLayout(layout, for: space.id)
+                controller.perform(.setLayout(layout, for: space.id))
               }
+            }
+            if controller.unsavedLayout(of: space.id) != nil {
+              Divider()
+              Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
+            }
+          }
+        }
+        Menu("Focused Window") {
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Button("Focus \(heading.title)") { controller.perform(.focus(heading)) }
+          }
+          Button("Focus Next") { controller.perform(.focusNext) }
+          Button("Focus Previous") { controller.perform(.focusPrevious) }
+          Divider()
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Button("Swap \(heading.title)") { controller.perform(.swap(heading)) }
+          }
+          Divider()
+          Button("Wider") { controller.perform(.resize(.columns, by: Controller.resizeStep)) }
+          Button("Narrower") { controller.perform(.resize(.columns, by: -Controller.resizeStep)) }
+          Button("Taller") { controller.perform(.resize(.rows, by: Controller.resizeStep)) }
+          Button("Shorter") { controller.perform(.resize(.rows, by: -Controller.resizeStep)) }
+          Button("Float or Tile") { controller.perform(.toggleFloat) }
+          Divider()
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Button("Send to Display \(heading.title)") {
+              controller.perform(.sendToDisplay(heading, follow: false))
             }
           }
         }
         Menu("Send Focused Window To") {
           ForEach(controller.state.spaces) { space in
-            Button(space.name) { controller.send(to: space.id) }
+            Button(space.name) { controller.perform(.send(to: space.id, follow: false)) }
+          }
+        }
+        Menu("Send and Follow") {
+          ForEach(controller.state.spaces) { space in
+            Button(space.name) { controller.perform(.send(to: space.id, follow: true)) }
           }
         }
         Menu("Windows") {
@@ -227,8 +266,30 @@ final class Controller {
     return working.layout(of: space, resolved: resolved)
   }
 
+  /// Points one Wider, Narrower, Taller or Shorter step resizes by.
+  static let resizeStep: CGFloat = 50
+
+  /// The one entry for window and Space actions, from the menu, the bars and Settings. Layout
+  /// actions change the temporary layouts here; the rest run on the observer.
+  func perform(_ action: WindowAction) {
+    switch action {
+    case .setLayout(let layout, let space): setLayout(layout, for: space)
+    case .saveLayout(let space): saveToThisSetup(space)
+    default: observer?.run(action)
+    }
+  }
+
+  /// Shows `space` in `layout` until changed, a setup change or relaunch; saves nothing.
+  private func setLayout(_ layout: LayoutName, for space: SpaceID) {
+    guard let liveSetup, let resolved = config.resolution(for: liveSetup).spaces[space] else {
+      return
+    }
+    working.set(layout, for: space, resolved: resolved)
+    observer?.setWorking(working, changed: space)
+  }
+
   /// Save to This Setup: writes only `space`'s temporary layout into the live setup.
-  func saveToThisSetup(_ space: SpaceID) {
+  private func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
     var working = working
     let saved = write(
@@ -236,7 +297,9 @@ final class Controller {
         working.save(
           space, resolution: config.resolution(for: liveSetup), setup: liveSetup, into: &config)
       }, destinations: [:])
-    if saved { self.working = working }
+    guard saved else { return }
+    self.working = working
+    observer?.setWorking(working)
   }
 
   private func refreshDisplays() {
@@ -244,6 +307,7 @@ final class Controller {
     else { return }
     liveSetup = placement.setup
     working.sync(setup: placement.setup)
+    observer?.setWorking(working)
   }
 
   var status: String {
@@ -274,6 +338,7 @@ final class Controller {
         onReport: { report in DispatchQueue.main.async { self.report = report } })
     self.observer = observer
     watchWorkspace(observer)
+    observer.setWorking(working)
     observer.setConfiguration(config)
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
@@ -287,14 +352,6 @@ final class Controller {
       BarView(controller: self, screen: $0)
     }
   }
-
-  func tile() { observer?.tile() }
-  func show(_ space: SpaceID) { observer?.show(space) }
-  /// Shows `space` in `layout` until changed or relaunch; saves nothing.
-  func setLayout(_ layout: LayoutName, for space: SpaceID) {
-    observer?.setLayout(layout, for: space)
-  }
-  func showAll() { observer?.showAll() }
 
   /// Shows every hidden window and stops observing until Resume.
   func pause() {
@@ -310,11 +367,6 @@ final class Controller {
     guard gate.isObserving, let observer else { return NSApplication.shared.terminate(nil) }
     stopWatching()
     observer.pause { DispatchQueue.main.async { NSApplication.shared.terminate(nil) } }
-  }
-
-  func send(to space: SpaceID) {
-    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
-    observer?.send(focusedWindowOf: pid, to: space)
   }
 
   /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa

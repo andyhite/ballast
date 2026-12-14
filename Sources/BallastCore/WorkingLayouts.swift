@@ -35,14 +35,15 @@ public struct WorkingLayouts: Equatable, Sendable {
   /// "Save to This Setup": writes `space`'s temporary layout into the saved mapping for the
   /// current setup, touching no other Space and no other setup. A setup that was never saved
   /// gets its current resolved placement for every Space first, so saving one layout does not
-  /// move the rest. Returns false when there was nothing unsaved to save.
+  /// move the rest. Returns false when there was nothing unsaved to save, or when the Space's
+  /// placement is a fallback (its saved display is missing), which must never be saved.
   @discardableResult
   public mutating func save(
     _ space: SpaceID, resolution: SpaceResolution, setup: DisplaySetup,
     into configuration: inout Configuration
   ) -> Bool {
     guard setup == session, let layout = overrides[space], let resolved = resolution.spaces[space],
-      layout != resolved.layout
+      layout != resolved.layout, !resolved.isFallback
     else { return false }
     configuration.assign(SpaceAssignment(role: resolved.role, layout: layout), to: space, in: setup)
     overrides[space] = nil

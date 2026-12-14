@@ -114,7 +114,7 @@ private struct SpaceRow: View {
         Text("Unsaved: \(unsaved.title)")
           .foregroundStyle(.orange)
           .accessibilityLabel("\(name) has an unsaved temporary layout, \(unsaved.title)")
-        Button("Save to This Setup") { controller.saveToThisSetup(id) }
+        Button("Save to This Setup") { controller.perform(.saveLayout(id)) }
           .accessibilityLabel("Save \(unsaved.title) layout of \(name) to this setup")
       }
       Spacer()
@@ -224,4 +224,15 @@ private struct RemoveSpaceSheet: View {
 
 extension LayoutName {
   var title: String { self == .bsp ? "BSP" : rawValue.capitalized }
+}
+
+extension Heading {
+  var title: String {
+    switch self {
+    case .left: "Left"
+    case .right: "Right"
+    case .up: "Up"
+    case .down: "Down"
+    }
+  }
 }

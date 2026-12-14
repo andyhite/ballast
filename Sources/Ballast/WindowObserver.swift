@@ -105,9 +105,10 @@ final class WindowObserver: @unchecked Sendable {
   /// Bumped on the main thread by every display, sleep or wake event, before the worker sees
   /// it; a pass that sees it move is working with stale screens and stops writing.
   private let epoch = Atomic<UInt64>(0)
-  /// The layout each Space shows, chosen from the menu for this session; until chosen, the
-  /// one the current setup saved.
-  private var layouts: [SpaceID: LayoutName] = [:]
+  /// Temporary layouts for this setup session, owned by the Controller and pushed here.
+  private var working = WorkingLayouts()
+  /// Where the last pass placed each shown Space's windows, for choosing neighbours.
+  private var placedFrames: [SpaceID: [WindowFrame]] = [:]
   /// Sizing and viewport per Space and display, so two displays never share a strip or tree.
   private var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
   /// Shown-Space windows the layout had no room for, hidden until they fit again.
@@ -211,23 +212,18 @@ final class WindowObserver: @unchecked Sendable {
       self.asleep = false
     }
   }
-  /// Tiles every shown Space with its layout on its own display. Runs on the worker thread,
-  /// so a slow app delays only the pass, never the menu.
-  func tile() { perform { self.tilePass() } }
-  /// Shows `space` in `layout` for this session (nothing is saved), tiling it when shown.
-  func setLayout(_ layout: LayoutName, for space: SpaceID) {
+  /// Takes the Controller's temporary layouts; arranges `changed` again when it is shown.
+  func setWorking(_ working: WorkingLayouts, changed space: SpaceID? = nil) {
     perform {
-      self.layouts[space] = layout
+      self.working = working
       self.publish()
-      if self.isShown(space) { self.tilePass() }
+      if let space, self.isShown(space) { self.tilePass() }
     }
   }
-  /// Shows a Space on its display, concealing what it replaces there, all or nothing.
-  func show(_ space: SpaceID) {
-    perform { if self.timer != nil { self.switchSpace(to: space, raise: true) } }
+  /// Runs one shared window or Space action (menus, bars and keys all come here).
+  func run(_ action: WindowAction) {
+    perform { if self.timer != nil { self.act(action) } }
   }
-  /// Shows every window Ballast hid; picking a Space hides the others again.
-  func showAll() { perform { if self.timer != nil { self.revealAll() } } }
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
   func pause(then done: @escaping @Sendable () -> Void) {
@@ -239,11 +235,6 @@ final class WindowObserver: @unchecked Sendable {
       done()
     }
   }
-  /// Moves the focused window of app `pid` to another Space, concealing it if that Space is
-  /// not shown.
-  func send(focusedWindowOf pid: pid_t, to space: SpaceID) {
-    perform { self.sendFocused(of: pid, to: space) }
-  }
 
   private func perform(_ block: @escaping () -> Void) {
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
@@ -251,6 +242,43 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   // MARK: Worker thread
+
+  /// Plans `action` against the model, then carries it out on the desktop.
+  private func act(_ action: WindowAction) {
+    switch action {
+    case .tile: return tilePass()
+    case .showAll: return revealAll()
+    default: break
+    }
+    guard !settling else { return report("Displays are changing: nothing moved") }
+    let targets = plan()?.targets ?? []
+    let context = ActionContext(
+      frames: placedFrames[model.focusedSpace] ?? [],
+      displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }))
+    switch WindowActions.plan(action, model: &model, context: context) {
+    case .none:
+      publish()
+    case .focus(let id):
+      // A window the layout hid shows over the work area once it is the focus target.
+      if followsFocus || overflowed.contains(id) { tilePass() }
+      raise(id)
+      publish()
+    case .show(let space):
+      switchSpace(to: space, raise: true)
+    case .send(let id, let from, let position, let to, let follow):
+      send(id, from: from, at: position, to: to, follow: follow)
+    case .arrange:
+      tilePass()
+    case .resize(let id, let axis, let delta):
+      guard let target = targets.first(where: { $0.space == model.focusedSpace }) else { return }
+      var report = FrameReport()
+      var failures: [String] = []
+      tile(target, raising: true, report: &report, failures: &failures) { state, input in
+        state.resize(id, axis: axis, by: delta, in: &input)
+      }
+      publish()
+    }
+  }
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
   /// (a crash, a pause, lost permission) come back from the recovery state before any new
@@ -425,14 +453,16 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Arranges one shown Space on its display. Its windows on other screens move there.
+  /// `adjust` changes the sizing or a floating frame before arranging (a resize).
   private func tile(
     _ target: PlacementPlan.Target, raising: Bool, report: inout FrameReport,
-    failures: inout [String]
+    failures: inout [String],
+    adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) {
     guard let space = model.space(target.space) else { return }
     let client = AXFrameClient(apps: apps)
     let now = ProcessInfo.processInfo.systemUptime
-    let layout = layouts[space.id] ?? target.layout
+    let layout = layout(of: space.id)
     let screen = target.screen
     let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
     var current = applier.read(candidates, now: now, client: client, report: &report)
@@ -444,13 +474,14 @@ final class WindowObserver: @unchecked Sendable {
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty else { return }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
-    let input = LayoutInput(
+    var input = LayoutInput(
       bounds: screen.visible, reserved: screen.reserved, windows: members,
       floating: space.floating, minimums: applier.learnedMinimums, frames: current)
     let key = LayoutKey(space: space.id, screen: screen.id)
     var state = layoutStates[key] ?? SpaceLayoutState()
     state.select(layout)
     state.windowsChanged(input)
+    adjust(&state, &input)
     var arrangement = state.arrange(input, focus: space.lastFocus)
     state.follow(input, focus: space.lastFocus)
     layoutStates[key] = state
@@ -462,6 +493,7 @@ final class WindowObserver: @unchecked Sendable {
       arrangement.raised = focus
     }
     let placed = arrangement.tiles + arrangement.floats
+    placedFrames[space.id] = placed
     let hide = arrangement.overflow.filter { concealer.concealed[$0] == nil }
     guard savePending(hide) else { return failures.append("could not save recovery state") }
     let switched = concealer.switchSpaces(
@@ -535,15 +567,15 @@ final class WindowObserver: @unchecked Sendable {
   private func switchSpace(to target: SpaceID, raise: Bool) {
     guard let to = model.space(target) else { return }
     guard !settling else { return report("Displays are changing: stayed") }
-    let (visible, focused) = (setup.visible, model.focusedSpace)
-    let from = model.space(focused)?.name ?? ""
+    let (visible, before) = (setup.visible, model)
+    let from = model.space(before.focusedSpace)?.name ?? ""
     guard setup.show(target) else {
       return report("Stayed on \(from): no display to show \(to.name) on")
     }
     model.focusSpace(target)
     guard let result = showShownSpaces(failure: "Stayed on \(from)") else {
       for space in visible.values { setup.show(space) }
-      model.focusSpace(focused)
+      model = before
       return publish()
     }
     // The switch showed every window of `target`; a pass hides again what its layout has no
@@ -580,13 +612,14 @@ final class WindowObserver: @unchecked Sendable {
     return result
   }
 
-  private func sendFocused(of pid: pid_t, to target: SpaceID) {
-    guard timer != nil, let app = apps[pid],
-      let element: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = windowID(element, pid: pid), let from = model.spaceID(containing: id),
-      from != target, let position = model.space(from)?.windows.firstIndex(of: id),
-      let name = model.space(target)?.name, model.move(id, to: target)
-    else { return }
+  /// Finishes a send the model already made: hides the window when its new Space is not
+  /// shown, else arranges it there, putting it back if that fails. With `follow` its Space is
+  /// shown and it keeps focus; without, focus returns to the source's next window when the
+  /// source is shown and has one.
+  private func send(
+    _ id: WindowID, from: SpaceID, at position: Int, to target: SpaceID, follow: Bool
+  ) {
+    let name = model.space(target)?.name ?? ""
     let outgoing = !isShown(target) && isConcealable(id) ? [id] : []
     guard savePending(outgoing) else {
       model.move(id, to: from, at: position)
@@ -602,8 +635,14 @@ final class WindowObserver: @unchecked Sendable {
     }
     save()
     report("Sent \(label(id)) to \(name)")
-    // A Space another display shows takes the window there.
-    if isShown(target) { tilePass() }
+    if follow {
+      switchSpace(to: target, raise: true)
+      // The source, when still shown on another display, closes the gap.
+      if isShown(from) { tilePass() }
+      return
+    }
+    if isShown(target) || isShown(from) { tilePass() }
+    if isShown(from), let back = model.space(from)?.lastFocus { raise(back) }
   }
 
   private var settling: Bool { settleTimer != nil || asleep }
@@ -644,9 +683,10 @@ final class WindowObserver: @unchecked Sendable {
     space.map { setup.visible.values.contains($0) } ?? false
   }
 
-  /// The session's layout for `space`, else the one the current setup saved, else Stack.
+  /// The temporary layout for `space`, else the one the current setup saved, else Stack.
   private func layout(of space: SpaceID) -> LayoutName {
-    layouts[space] ?? setup.current?.resolution.spaces[space]?.layout ?? .stack
+    guard let resolved = setup.current?.resolution.spaces[space] else { return .stack }
+    return working.layout(of: space, resolved: resolved)
   }
 
   /// The window that has keyboard focus, in any app.
@@ -756,9 +796,12 @@ final class WindowObserver: @unchecked Sendable {
     "\(apps[id.pid]?.info.name ?? "pid \(id.pid)") #\(id.number)"
   }
 
+  /// Raises `id` and makes it its app's main window, so a window of an app that is already
+  /// frontmost (one with windows on two displays) still takes focus.
   private func raise(_ id: WindowID) {
     guard let app = apps[id.pid], let element = app.windows[id] else { return }
     AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
   }
 
