@@ -33,10 +33,22 @@ struct BallastApp: App {
         Button("Start") { controller.start() }
       case .running:
         Button("Tile Windows") { controller.tile() }
-        if let lastPass = controller.lastPass { Text("Last pass: \(lastPass)") }
+        if let report = controller.report { Text(report) }
+        Menu("Spaces") {
+          ForEach(controller.state.spaces) { space in
+            Button("\(space.shown ? "✓ " : "")\(space.name)") { controller.show(space.id) }
+          }
+        }
+        Menu("Send Focused Window To") {
+          ForEach(controller.state.spaces) { space in
+            Button(space.name) { controller.send(to: space.id) }
+          }
+        }
         Menu("Windows") {
-          ForEach(controller.windows) { window in
-            Text("\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")")
+          ForEach(controller.state.windows) { window in
+            Text(
+              "\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")"
+                + (window.concealed ? " (hidden)" : ""))
           }
         }
       }
@@ -52,10 +64,12 @@ struct BallastApp: App {
 @MainActor @Observable
 final class Controller {
   private(set) var gate = AccessGate()
-  private(set) var windows: [WindowSummary] = []
-  private(set) var lastPass: String?
+  private(set) var state = ObserverState()
+  /// The last tile pass or Space switch; a failed switch says why it stayed.
+  private(set) var report: String?
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
+  @ObservationIgnored private var screenToken: NSObjectProtocol?
 
   init() {
     refreshTrust()
@@ -68,7 +82,7 @@ final class Controller {
     switch gate.state {
     case .needsPermission: "Accessibility permission needed"
     case .ready: "Ready to observe windows"
-    case .running: "Observing \(windows.count) windows"
+    case .running: "Observing \(state.windows.count) windows"
     case .suspended: "Suspended: Accessibility was revoked"
     }
   }
@@ -83,29 +97,37 @@ final class Controller {
     let observer =
       observer
       ?? WindowObserver(
-        onChange: { summaries in
+        onChange: { state in
           DispatchQueue.main.async {
-            if self.windows != summaries { self.windows = summaries }
+            if self.state != state { self.state = state }
           }
         },
-        onPass: { summary in DispatchQueue.main.async { self.lastPass = summary } })
+        onReport: { report in DispatchQueue.main.async { self.report = report } })
     self.observer = observer
     watchWorkspace(observer)
+    observer.setScreens(Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
+  }
+
+  func tile() { observer?.tile() }
+  func show(_ space: SpaceID) { observer?.show(space) }
+
+  func send(to space: SpaceID) {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+    observer?.send(focusedWindowOf: pid, to: space)
   }
 
   /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa
   /// origin is (0, 0) and whose top edge is y = 0 for Accessibility.
-  func tile() {
+  private static func screens() -> [ScreenArea] {
     let screens = NSScreen.screens
     let primaryHeight = screens.first?.frame.height ?? 0
-    observer?.tile(
-      screens: screens.map { screen in
-        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
-        return ScreenArea(
-          id: (number as? NSNumber)?.uint32Value ?? 0, frame: screen.frame,
-          visible: screen.visibleFrame, primaryHeight: primaryHeight)
-      })
+    return screens.map { screen in
+      let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
+      return ScreenArea(
+        id: (number as? NSNumber)?.uint32Value ?? 0, frame: screen.frame,
+        visible: screen.visibleFrame, primaryHeight: primaryHeight)
+    }
   }
 
   private func refreshTrust() {
@@ -117,10 +139,17 @@ final class Controller {
   private func stopObserving() {
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
+    if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
+    screenToken = nil
     observer?.stop()
   }
 
   private func watchWorkspace(_ observer: WindowObserver) {
+    screenToken = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { _ in
+      MainActor.assumeIsolated { observer.setScreens(Self.screens()) }
+    }
     let center = NSWorkspace.shared.notificationCenter
     func on(_ name: Notification.Name, _ handle: @escaping @Sendable (NSRunningApplication) -> Void)
     {

@@ -21,6 +21,20 @@ struct WindowSummary: Sendable, Identifiable, Equatable {
   let id: WindowID
   let app: String
   let listed: Bool
+  let concealed: Bool
+}
+
+/// One Space, for the menu.
+struct SpaceSummary: Sendable, Identifiable, Equatable {
+  let id: SpaceID
+  let name: String
+  let shown: Bool
+}
+
+/// What the menu shows.
+struct ObserverState: Sendable, Equatable {
+  var windows: [WindowSummary] = []
+  var spaces: [SpaceSummary] = []
 }
 
 /// Owns every Accessibility call on a dedicated thread with its own run loop, so an unresponsive
@@ -51,22 +65,28 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  private let onChange: @Sendable ([WindowSummary]) -> Void
-  private let onPass: @Sendable (String) -> Void
+  private let onChange: @Sendable (ObserverState) -> Void
+  /// The last tile pass or Space switch, in words; a failed switch says why.
+  private let onReport: @Sendable (String) -> Void
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
   private var tracker = WindowTracker()
-  private var model = SpaceModel(names: ["Main"])
+  private var model = SpaceModel(names: Configuration.defaults.spaces.map(\.name))
   private var timer: CFRunLoopTimer?
   private var applier = FrameApplier()
+  private var concealer = Concealer()
+  /// The Space whose windows are on screen; every other Space's windows are concealed.
+  /// ponytail: one shown Space across all displays; per-display Spaces come with the mapping.
+  private lazy var shown = model.focusedSpace
+  private var screens: [ScreenArea] = []
 
   init(
-    onChange: @escaping @Sendable ([WindowSummary]) -> Void,
-    onPass: @escaping @Sendable (String) -> Void
+    onChange: @escaping @Sendable (ObserverState) -> Void,
+    onReport: @escaping @Sendable (String) -> Void
   ) {
     self.onChange = onChange
-    self.onPass = onPass
+    self.onReport = onReport
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
       runLoop = CFRunLoopGetCurrent()
@@ -100,9 +120,20 @@ final class WindowObserver: @unchecked Sendable {
       if event == "activated" { self.focus(app) }
     }
   }
-  /// Tiles every managed window with Stack on the screen it is on. Runs on the worker thread,
-  /// so a slow app delays only the pass, never the menu.
-  func tile(screens: [ScreenArea]) { perform { self.tilePass(screens) } }
+  /// Screens as Accessibility sees them; the main thread sends them whenever they change.
+  func setScreens(_ screens: [ScreenArea]) { perform { self.screens = screens } }
+  /// Tiles the shown Space's windows with Stack on the screen each is on. Runs on the worker
+  /// thread, so a slow app delays only the pass, never the menu.
+  func tile() { perform { self.tilePass() } }
+  /// Shows a Space, concealing the current one's windows, all or nothing.
+  func show(_ space: SpaceID) {
+    perform { if self.timer != nil { self.switchSpace(to: space, raise: true) } }
+  }
+  /// Moves the focused window of app `pid` to another Space, concealing it if that Space is
+  /// not shown.
+  func send(focusedWindowOf pid: pid_t, to space: SpaceID) {
+    perform { self.sendFocused(of: pid, to: space) }
+  }
 
   private func perform(_ block: @escaping () -> Void) {
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
@@ -172,8 +203,8 @@ final class WindowObserver: @unchecked Sendable {
       guard let id = windowID(element, pid: app.info.pid),
         case .success(let frame) = Self.readFrame(element)
       else { return logWindow(app, element, notification) }
-      // Own writes are expected; only hand drags are worth noting. Neither starts a pass.
-      if applier.note(id, frame: frame) == .user {
+      // Own writes and parking are expected; only hand drags are worth noting. None starts a pass.
+      if concealer.concealed[id] == nil, applier.note(id, frame: frame) == .user {
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
       }
     default:
@@ -203,6 +234,7 @@ final class WindowObserver: @unchecked Sendable {
     for id in delta.removed {
       app.windows[id] = nil
       applier.forget(id)
+      concealer.forget(id)
     }
     apply(delta, reason: app.info.name)
   }
@@ -215,43 +247,125 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
-  private func tilePass(_ screens: [ScreenArea]) {
+  private func tilePass() {
     // No screens (lid closed mid-change, displays settling): no target exists, write nothing.
-    guard timer != nil, !screens.isEmpty else { return }
+    guard timer != nil, !screens.isEmpty, let space = model.space(shown) else { return }
     let client = AXFrameClient(apps: apps)
     let now = ProcessInfo.processInfo.systemUptime
     var report = FrameReport()
-    let candidates = model.spaces.flatMap(\.windows).filter {
-      tracker.listed.contains($0) && apps[$0.pid]?.windows[$0] != nil
-    }
+    let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
     let current = applier.read(candidates, now: now, client: client, report: &report)
       .filter { id, _ in isTileable(id) }
     for (index, screen) in screens.enumerated() {
-      for space in model.spaces {
-        let members = space.windows.filter {
-          current[$0].flatMap { ScreenArea.index(of: $0, in: screens) } == index
-        }
-        guard !members.isEmpty else { continue }
-        let arrangement = StackLayout.arrange(
-          LayoutInput(
-            bounds: screen.visible, windows: members, floating: space.floating,
-            minimums: applier.learnedMinimums, frames: current))
-        applier.apply(
-          arrangement.tiles + arrangement.floats, current: current, now: now, client: client,
-          report: &report)
+      let members = space.windows.filter {
+        current[$0].flatMap { ScreenArea.index(of: $0, in: screens) } == index
       }
+      guard !members.isEmpty else { continue }
+      let arrangement = StackLayout.arrange(
+        LayoutInput(
+          bounds: screen.visible, windows: members, floating: space.floating,
+          minimums: applier.learnedMinimums, frames: current))
+      applier.apply(
+        arrangement.tiles + arrangement.floats, current: current, now: now, client: client,
+        report: &report)
     }
     windowLog.info("tile pass: \(report.summary, privacy: .public)")
-    onPass(report.summary)
+    onReport("Last pass: \(report.summary)")
+  }
+
+  /// Conceals the shown Space's windows and reveals `target`'s, all or nothing. On failure
+  /// the model goes back to the shown Space and the reason is reported.
+  private func switchSpace(to target: SpaceID, raise: Bool) {
+    guard target != shown, let to = model.space(target), let from = model.space(shown) else {
+      return
+    }
+    guard !screens.isEmpty else {
+      model.focusSpace(shown)
+      return report("Stayed on \(from.name): no screens to place windows on")
+    }
+    let result = concealer.switchSpaces(
+      conceal: from.windows.filter(isConcealable), reveal: to.windows, screens: screens,
+      client: AXFrameClient(apps: apps))
+    if let failure = result.failure {
+      model.focusSpace(shown)
+      return report("Stayed on \(from.name): \(describe(failure))")
+    }
+    shown = target
+    model.focusSpace(target)
+    if raise, let id = to.lastFocus { self.raise(id) }
+    report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
+  }
+
+  private func sendFocused(of pid: pid_t, to target: SpaceID) {
+    guard timer != nil, let app = apps[pid],
+      let element: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
+      let id = windowID(element, pid: pid), let from = model.spaceID(containing: id),
+      from != target, let position = model.space(from)?.windows.firstIndex(of: id),
+      let name = model.space(target)?.name, model.move(id, to: target)
+    else { return }
+    let result = concealer.switchSpaces(
+      conceal: target != shown && isConcealable(id) ? [id] : [],
+      reveal: target == shown ? [id] : [], screens: screens, client: AXFrameClient(apps: apps))
+    if let failure = result.failure {
+      model.move(id, to: from, at: position)
+      return report("Kept \(label(id)) where it was: \(describe(failure))")
+    }
+    report("Sent \(label(id)) to \(name)")
+  }
+
+  private func report(_ text: String) {
+    windowLog.info("\(text, privacy: .public)")
+    onReport(text)
+    publish()
+  }
+
+  private func describe(_ failure: SwitchFailure) -> String {
+    let reason =
+      switch failure.error {
+      case .frame(.unresponsive): "the app is not responding"
+      case .frame(.rejected): "the window refused"
+      case .noSafeSpot: "no position hides it on these displays and it would not minimize"
+      case .notRestored: "it did not come back on screen"
+      }
+    var text =
+      "could not \(failure.step == .conceal ? "hide" : "show") \(label(failure.window)), \(reason)"
+    if !failure.stranded.isEmpty {
+      text += "; not put back: " + failure.stranded.map(label).joined(separator: ", ")
+    }
+    return text
+  }
+
+  private func label(_ id: WindowID) -> String {
+    "\(apps[id.pid]?.info.name ?? "pid \(id.pid)") #\(id.number)"
+  }
+
+  private func raise(_ id: WindowID) {
+    guard let app = apps[id.pid], let element = app.windows[id] else { return }
+    AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+  }
+
+  /// Listed by its app, so Accessibility can reach it.
+  private func isPresent(_ id: WindowID) -> Bool {
+    tracker.listed.contains(id) && apps[id.pid]?.windows[id] != nil
   }
 
   /// Minimized and fullscreen windows and hidden apps keep their state.
   private func isTileable(_ id: WindowID) -> Bool {
     guard let app = apps[id.pid], let element = app.windows[id] else { return false }
-    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
     let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
+    return minimized != true && isConcealable(id)
+  }
+
+  /// Windows Ballast may hide: present, not fullscreen (macOS gives those their own Space),
+  /// app not hidden by the user. Minimized ones are passed on; the concealer leaves them alone.
+  private func isConcealable(_ id: WindowID) -> Bool {
+    guard isPresent(id), let app = apps[id.pid], let element = app.windows[id] else {
+      return false
+    }
+    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
     let fullscreen: Bool? = attribute(element, "AXFullScreen")
-    return hidden != true && minimized != true && fullscreen != true
+    return hidden != true && fullscreen != true
   }
 
   static func readFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
@@ -264,11 +378,14 @@ final class WindowObserver: @unchecked Sendable {
     return .success(CGRect(origin: origin, size: size))
   }
 
+  /// Records focus. Focus landing on a window of a hidden Space (Cmd-Tab, Dock, Mission
+  /// Control) shows that Space.
   private func focus(_ app: App) {
     guard let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
       let id = windowID(window, pid: app.info.pid), model.focus(id)
     else { return }
     windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
+    if model.focusedSpace != shown { switchSpace(to: model.focusedSpace, raise: false) }
   }
 
   /// The app's manageable windows, or `nil` when it did not answer in time.
@@ -320,19 +437,36 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func publish() {
-    let summaries = model.spaces.flatMap(\.windows).map { id in
+    let windows = model.spaces.flatMap(\.windows).map { id in
       WindowSummary(
-        id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", listed: tracker.listed.contains(id)
-      )
+        id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",
+        listed: tracker.listed.contains(id), concealed: concealer.concealed[id] != nil)
     }
-    onChange(summaries)
+    let spaces = model.spaces.map { SpaceSummary(id: $0.id, name: $0.name, shown: $0.id == shown) }
+    onChange(ObserverState(windows: windows, spaces: spaces))
   }
 
   /// Frames through Accessibility. Position, then size, then position again when the size
   /// changed, so a move to another display is not clamped by the display it left. Only a
   /// timeout is an error: anything else the app refuses shows up in the readback.
-  private struct AXFrameClient: FrameClient {
+  private struct AXFrameClient: ConcealClient {
     let apps: [pid_t: App]
+
+    func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+      guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
+      var value: CFTypeRef?
+      let result = AXUIElementCopyAttributeValue(
+        element, kAXMinimizedAttribute as CFString, &value)
+      guard result == .success else { return .failure(FrameError(result)) }
+      return .success((value as? Bool) == true)
+    }
+
+    func setMinimized(_ minimized: Bool, of window: WindowID) -> Result<Void, FrameError> {
+      guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
+      let flag = minimized ? kCFBooleanTrue! : kCFBooleanFalse!
+      let result = AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, flag)
+      return result == .cannotComplete ? .failure(.unresponsive) : .success(())
+    }
 
     func frame(of window: WindowID) -> Result<CGRect, FrameError> {
       guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
