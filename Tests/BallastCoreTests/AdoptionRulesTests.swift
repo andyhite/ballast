@@ -38,7 +38,9 @@ struct AdoptionRulesTests {
       config.adoption(of: "com.apple.calculator", resizable: true)
         == .place(space: s[2], floating: true))
     #expect(config.adoption(of: "com.apple.finder", resizable: true) == .ignore)
-    #expect(config.adoption(of: "org.example.none", resizable: true) == .place(space: nil, floating: false))
+    #expect(
+      config.adoption(of: "org.example.none", resizable: true)
+        == .place(space: nil, floating: false))
     #expect(config.adoption(of: nil, resizable: true) == .place(space: nil, floating: false))
   }
 
