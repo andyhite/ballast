@@ -279,3 +279,145 @@ public enum FloatingLayout {
     return LayoutGeometry.arrangement(floating: all).0
   }
 }
+
+/// Tiles in a near-even grid, filled row by row in Space order. A partial last row
+/// shares the full width, so the grid has no holes.
+public enum GridLayout {
+  public struct Shape: Equatable, Sendable {
+    public let columns: Int
+    public let rows: Int
+    /// Tiles on screen; the remaining tiled windows overflow.
+    public let count: Int
+
+    public init(columns: Int, rows: Int, count: Int) {
+      (self.columns, self.rows, self.count) = (columns, rows, count)
+    }
+
+    /// Tiles in the last row; fewer than `columns` when it is partial.
+    public var lastRow: Int { count - (rows - 1) * columns }
+  }
+
+  /// Divider positions as relative column widths and row heights. Each applies while the
+  /// grid has that many columns or rows; otherwise sizes are even.
+  public struct Sizing: Equatable, Sendable {
+    public var columns: [CGFloat]
+    public var rows: [CGFloat]
+
+    public init(columns: [CGFloat] = [], rows: [CGFloat] = []) {
+      (self.columns, self.rows) = (columns, rows)
+    }
+  }
+
+  public enum Axis: Sendable { case columns, rows }
+
+  public static func arrange(_ input: LayoutInput, sizing: Sizing = Sizing()) -> Arrangement {
+    let (start, gap) = LayoutGeometry.arrangement(floating: input)
+    var result = start
+    let tiled = input.tiled
+    let grid = Grid(tiled.map(input.minimum(of:)), area: result.workArea, gap: gap, sizing: sizing)
+    result.tiles = zip(tiled, grid.cells).map { WindowFrame($0, $1) }
+    result.overflow = Array(tiled.dropFirst(grid.shape.count))
+    return result
+  }
+
+  public static func shape(_ input: LayoutInput) -> Shape {
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+    return Grid.shape(input.tiled.map(input.minimum(of:)), area: area, gap: gap)
+  }
+
+  /// Moves the divider after column or row `divider` by `delta` points (right or down),
+  /// keeping both neighbours at or above their minimums. Returns the sizing to arrange with.
+  public static func resize(
+    _ sizing: Sizing, _ input: LayoutInput, _ axis: Axis, divider: Int, by delta: CGFloat
+  ) -> Sizing {
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+    let grid = Grid(input.tiled.map(input.minimum(of:)), area: area, gap: gap, sizing: sizing)
+    var lengths = (axis == .columns ? grid.columns : grid.rows).map(\.length)
+    let mins = axis == .columns ? grid.columnMinimums : grid.rowMinimums
+    guard divider >= 0, divider + 1 < lengths.count, delta.isFinite else { return sizing }
+    let lower = min(0, mins[divider] - lengths[divider])
+    let upper = max(0, lengths[divider + 1] - mins[divider + 1])
+    let d = min(max(delta.rounded(), lower), upper)
+    lengths[divider] += d
+    lengths[divider + 1] -= d
+    var result = sizing
+    if axis == .columns { result.columns = lengths } else { result.rows = lengths }
+    return result
+  }
+
+  /// One grid's geometry: column and row segments, the partial last row and every cell.
+  struct Grid {
+    let shape: Shape
+    let columns, rows: [(origin: CGFloat, length: CGFloat)]
+    let columnMinimums, rowMinimums: [CGFloat]
+    let cells: [CGRect]
+
+    init(_ minimums: [CGSize], area: CGRect, gap: CGFloat, sizing: Sizing) {
+      let shape = Grid.shape(minimums, area: area, gap: gap)
+      let (columnMinimums, rowMinimums, lastMinimums) = Grid.minimums(shape, minimums)
+      let columns = LayoutGeometry.split(
+        origin: area.minX, length: area.width, minimums: columnMinimums,
+        weights: sizing.columns.count == shape.columns ? sizing.columns : nil, gap: gap)
+      let rows = LayoutGeometry.split(
+        origin: area.minY, length: area.height, minimums: rowMinimums,
+        weights: sizing.rows.count == shape.rows ? sizing.rows : nil, gap: gap)
+      let last =
+        shape.lastRow == shape.columns
+        ? columns
+        : LayoutGeometry.split(
+          origin: area.minX, length: area.width, minimums: lastMinimums, gap: gap)
+      self.shape = shape
+      (self.columns, self.rows) = (columns, rows)
+      (self.columnMinimums, self.rowMinimums) = (columnMinimums, rowMinimums)
+      cells = (0..<shape.count).map { i in
+        let (r, c) = (i / shape.columns, i % shape.columns)
+        let x = r == shape.rows - 1 ? last[c] : columns[c]
+        return CGRect(x: x.origin, y: rows[r].origin, width: x.length, height: rows[r].length)
+      }
+    }
+
+    /// Minimum widths of the columns (over full rows) and of the last row's tiles, and
+    /// minimum heights of the rows.
+    static func minimums(_ shape: Shape, _ minimums: [CGSize]) -> (
+      columns: [CGFloat], rows: [CGFloat], last: [CGFloat]
+    ) {
+      guard shape.count > 0 else { return ([], [], []) }
+      let n = shape.columns
+      let full = shape.lastRow == n ? shape.rows : shape.rows - 1
+      let columns = (0..<n).map { c in (0..<full).map { minimums[$0 * n + c].width }.max() ?? 0 }
+      let rows = (0..<shape.rows).map { r in
+        minimums[(r * n)..<min(shape.count, (r + 1) * n)].map(\.height).max() ?? 0
+      }
+      let last = minimums[((shape.rows - 1) * n)..<shape.count].map(\.width)
+      return (columns, rows, last)
+    }
+
+    /// The longest prefix of `minimums` that fits some grid, in its best shape: cells
+    /// closest to square, then fewest empty cells, then fewest columns.
+    static func shape(_ minimums: [CGSize], area: CGRect, gap: CGFloat) -> Shape {
+      // ponytail: O(n³) search, fine for a Space's window count.
+      for count in stride(from: minimums.count, through: 1, by: -1) {
+        var best: (shape: Shape, score: CGFloat)?
+        for columns in 1...count {
+          let rows = (count + columns - 1) / columns
+          let shape = Shape(columns: columns, rows: rows, count: count)
+          let (cols, rowMins, last) = Grid.minimums(shape, Array(minimums[..<count]))
+          guard
+            count == 1
+              || (LayoutGeometry.fitCount(area.width, minimums: cols, gap: gap) == columns
+                && LayoutGeometry.fitCount(area.width, minimums: last, gap: gap) == last.count
+                && LayoutGeometry.fitCount(area.height, minimums: rowMins, gap: gap) == rows)
+          else { continue }
+          let aspect =
+            (max(area.width, 1) / CGFloat(columns)) / (max(area.height, 1) / CGFloat(rows))
+          let score = abs(log(aspect)) + CGFloat(rows * columns - count) / CGFloat(count)
+          if best == nil || score < best!.score { best = (shape, score) }
+        }
+        if let best { return best.shape }
+      }
+      return Shape(columns: 0, rows: 0, count: 0)
+    }
+  }
+}
