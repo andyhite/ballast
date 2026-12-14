@@ -116,6 +116,34 @@ public struct SpaceModel: Equatable, Sendable {
     return true
   }
 
+  /// Follows `configuration`'s Spaces by ID: names and order become its own and new IDs join
+  /// empty, so no window is adopted again. A Space it no longer lists hands its windows to
+  /// `destinations[id]`; an empty one just goes. One still holding windows with no destination
+  /// stays, last, so no window loses its Space. Returns where each removed Space's windows went.
+  @discardableResult
+  public mutating func reconcile(
+    with configuration: Configuration, destinations: [SpaceID: SpaceID] = [:]
+  ) -> [SpaceID: SpaceID] {
+    let order = configuration.spaceOrder
+    for entry in configuration.spaces {
+      let id = SpaceID(rawValue: entry.id)
+      if let i = index(of: id) {
+        spaces[i].name = entry.name
+      } else {
+        spaces.append(Space(id: id, name: entry.name))
+      }
+    }
+    let listed = Set(order)
+    var removed: [SpaceID: SpaceID] = [:]
+    for space in spaces where !listed.contains(space.id) {
+      let into = destinations[space.id] ?? (space.windows.isEmpty ? order.first : nil)
+      if let into, removeSpace(space.id, into: into) { removed[space.id] = into }
+    }
+    spaces = order.compactMap(space) + spaces.filter { !listed.contains($0.id) }
+    nextID = max(nextID, configuration.nextSpaceID ?? 0, (order.map(\.rawValue).max() ?? 0) + 1)
+    return removed
+  }
+
   // MARK: Windows
 
   /// Starts tracking a window at the end of a Space (default: the focused one).

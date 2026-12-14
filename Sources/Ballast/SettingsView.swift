@@ -61,6 +61,18 @@ struct SettingsView: View {
     .formStyle(.grouped)
     .frame(minWidth: 680, minHeight: 420)
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
+    .alert(
+      "The configuration file changed",
+      isPresented: Binding(get: { controller.heldEdit != nil }, set: { _ in })
+    ) {
+      Button("Reload File", role: .cancel) { controller.resolveHeldEdit(keep: false) }
+      Button("Keep My Change") { controller.resolveHeldEdit(keep: true) }
+    } message: {
+      Text(
+        "config.json was edited outside Settings since Ballast read it, so this change was not "
+          + "saved. Reload File shows the file and drops the change. Keep My Change applies it "
+          + "on top of the file as it is now.")
+    }
   }
 }
 
@@ -142,6 +154,8 @@ private struct SpaceRow: View {
       return
     }
     controller.edit { $0.renameSpace(id, to: trimmed) }
+    // A held or refused rename shows the saved name again; a saved one arrives as `name`.
+    draft = name
   }
 
   private func move(_ offset: Int) {
@@ -195,7 +209,7 @@ private struct RemoveSpaceSheet: View {
         Button("Remove Space", role: .destructive) {
           // Read the choice now: the Return shortcut can fire a closure built before the pick.
           if let into = destination ?? controller.config.spaceOrder.first(where: { $0 != space }) {
-            controller.edit { try $0.removeSpace(space, into: into) }
+            controller.removeSpace(space, into: into)
           }
           dismiss()
         }

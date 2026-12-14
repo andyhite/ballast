@@ -68,6 +68,9 @@ struct BallastApp: App {
       }
       Divider()
       SettingsButton()
+      Button("Open Config File") { controller.openConfigFile() }
+      Button("Reload Config") { controller.reload() }
+      if let error = controller.configError { Text(error) }
       Divider()
       Button("Quit Ballast") { controller.quit() }
         .keyboardShortcut("q")
@@ -103,8 +106,11 @@ final class Controller {
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
-  /// Why the last load or Settings save was refused, if it was.
+  /// Why the last load, reload or Settings save was refused, if it was.
   private(set) var configError: String?
+  /// A Settings change held back because the file changed since Ballast read it. Settings asks
+  /// whether to reload the file (dropping it) or keep it (applying it on top of the file).
+  private(set) var heldEdit: HeldEdit?
   private(set) var liveSetup: DisplaySetup?
   private(set) var working = WorkingLayouts()
 
@@ -123,18 +129,89 @@ final class Controller {
     }
   }
 
+  struct HeldEdit {
+    let change: (inout Configuration) throws -> Void
+    let destinations: [SpaceID: SpaceID]
+  }
+
   /// Validates and writes one Settings edit. A refused write (an invalid result, or a file that
-  /// no longer parses) leaves both the file and `config` unchanged.
-  func edit(_ change: (inout Configuration) throws -> Void) {
+  /// no longer parses) leaves both the file and `config` unchanged; a file edited elsewhere
+  /// since it was read holds the edit until Settings gets an answer.
+  func edit(_ change: @escaping (inout Configuration) throws -> Void) {
+    write(change, destinations: [:])
+  }
+
+  /// Removes `space` from the configuration and hands its windows to `destination`.
+  func removeSpace(_ space: SpaceID, into destination: SpaceID) {
+    write({ try $0.removeSpace(space, into: destination) }, destinations: [space: destination])
+  }
+
+  @discardableResult
+  private func write(
+    _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID]
+  ) -> Bool {
     var next = config
     do {
       try change(&next)
       try store.save(next)
-      config = store.active
-      configError = nil
-      observer?.setConfiguration(config)
+    } catch is ConfigurationStore.StaleFile {
+      heldEdit = HeldEdit(change: change, destinations: destinations)
+      return false
     } catch {
       configError = "\(error)"
+      return false
+    }
+    configError = nil
+    apply(store.active, destinations: destinations)
+    return true
+  }
+
+  /// Reads the file again through the same validation as Settings. An unchanged file applies
+  /// nothing; an invalid one, or one that drops a Space still holding windows (a file cannot
+  /// say where they go), is refused and changes nothing.
+  @discardableResult
+  func reload() -> Bool {
+    do {
+      let file = try store.read()
+      let stranded = RecoveryStore().load().stranded(from: config, to: file.configuration)
+      guard stranded.isEmpty else {
+        let names = stranded.map { "“\($0.name)”" }.joined(separator: ", ")
+        configError =
+          "Not reloaded: the file removes \(names), which still "
+          + "\(stranded.count == 1 ? "holds" : "hold") windows. "
+          + "Remove a Space in Settings to choose where its windows go."
+        return false
+      }
+      store.accept(file)
+      configError = nil
+      if file.configuration != config { apply(file.configuration, destinations: [:]) }
+      return true
+    } catch {
+      configError = "Not reloaded: \(error)"
+      return false
+    }
+  }
+
+  /// Answers the held edit: reload the file and drop the edit, or reload and apply the edit on
+  /// top of the file as it is now, so neither side's changes are lost.
+  func resolveHeldEdit(keep: Bool) {
+    guard let held = heldEdit else { return }
+    heldEdit = nil
+    if reload(), keep { write(held.change, destinations: held.destinations) }
+  }
+
+  func openConfigFile() {
+    if !NSWorkspace.shared.open(store.url) {
+      NSWorkspace.shared.activateFileViewerSelecting([store.url])
+    }
+  }
+
+  private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
+    config = next
+    if let observer {
+      observer.setConfiguration(next, destinations: destinations)
+    } else {
+      try? RecoveryStore().moveSpaces(destinations)
     }
   }
 
@@ -150,11 +227,12 @@ final class Controller {
   func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
     var working = working
-    edit { config in
-      working.save(
-        space, resolution: config.resolution(for: liveSetup), setup: liveSetup, into: &config)
-    }
-    if configError == nil { self.working = working }
+    let saved = write(
+      { config in
+        working.save(
+          space, resolution: config.resolution(for: liveSetup), setup: liveSetup, into: &config)
+      }, destinations: [:])
+    if saved { self.working = working }
   }
 
   private func refreshDisplays() {

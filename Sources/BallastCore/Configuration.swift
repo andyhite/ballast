@@ -305,8 +305,21 @@ public struct ConfigurationStore {
       .appending(path: ".config/ballast/config.json")
   }
 
+  /// The file as read: its configuration and the exact bytes it came from.
+  public struct File: Sendable {
+    public let configuration: Configuration
+    let data: Data
+  }
+
+  /// The file changed outside Ballast since it was last read or written; nothing was written.
+  public struct StaleFile: Error, CustomStringConvertible {
+    public var description: String { "the configuration file changed since Ballast read it" }
+  }
+
   public let url: URL
   public private(set) var active: Configuration = .defaults
+  /// The bytes last read or written. A file that holds anything else was edited elsewhere.
+  private var known: Data?
 
   public init(url: URL = defaultURL) { self.url = url }
 
@@ -317,25 +330,51 @@ public struct ConfigurationStore {
       active = .defaults
       return
     }
-    active = try Configuration.parse(Data(contentsOf: url))
+    accept(try read())
+  }
+
+  /// Reads and validates the file as it is now, by path, so an editor that replaces the file
+  /// is read like one that writes in place. Changes nothing until `accept`.
+  public func read() throws -> File {
+    let data: Data
+    do {
+      data = try Data(contentsOf: url)
+    } catch {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "", message: "cannot read \(url.path): \(error.localizedDescription)")
+      ])
+    }
+    return File(configuration: try Configuration.parse(data), data: data)
+  }
+
+  /// Makes `file` the active configuration and the version later saves must find on disk.
+  public mutating func accept(_ file: File) {
+    active = file.configuration
+    known = file.data
   }
 
   /// Validates and atomically writes `config`. Refuses to replace a file that is malformed,
-  /// invalid or from a newer Ballast, so a hand edit is never lost.
+  /// invalid or from a newer Ballast, so a hand edit is never lost, and throws `StaleFile`
+  /// for a valid file that changed since it was last read or written.
   public mutating func save(_ config: Configuration) throws {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
     if FileManager.default.fileExists(atPath: url.path) {
-      _ = try Configuration.parse(Data(contentsOf: url))
+      let data = try Data(contentsOf: url)
+      _ = try Configuration.parse(data)
+      guard data == known else { throw StaleFile() }
     }
     try write(config)
     active = config
   }
 
-  private func write(_ config: Configuration) throws {
+  private mutating func write(_ config: Configuration) throws {
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try config.encoded().write(to: url, options: .atomic)
+    let data = try config.encoded()
+    try data.write(to: url, options: .atomic)
+    known = data
   }
 }
 

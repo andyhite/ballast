@@ -86,7 +86,7 @@ final class WindowObserver: @unchecked Sendable {
   private var timer: CFRunLoopTimer?
   private var applier = FrameApplier()
   private var concealer = Concealer()
-  /// The configuration's Spaces (read at Start) and saved setups (read every pass).
+  /// The configuration's Spaces (followed by ID) and saved setups (read every pass).
   private var config = Configuration.defaults
   /// The arrangement for the current displays and the Space each display shows; every other
   /// Space's windows are concealed.
@@ -156,11 +156,26 @@ final class WindowObserver: @unchecked Sendable {
       if event == "activated" { self.focus(app) }
     }
   }
-  /// The configuration's Spaces take effect at the next Start; saved setups at once.
-  func setConfiguration(_ config: Configuration) {
+  /// Takes a new configuration. Running, the Spaces follow it by ID at once (a removed Space's
+  /// windows go to `destinations`, unmatched recovery windows too) and the desktop changes only
+  /// where the arrangement does, raising nothing. Stopped, only the saved recovery state
+  /// follows the removals; the next Start reads the rest.
+  func setConfiguration(_ config: Configuration, destinations: [SpaceID: SpaceID] = [:]) {
     perform {
       self.config = config
-      if self.timer != nil { self.settle() }
+      guard self.timer != nil else {
+        do {
+          try self.store.moveSpaces(destinations)
+        } catch {
+          windowLog.error(
+            "recovery state not saved: \(error.localizedDescription, privacy: .public)")
+        }
+        return
+      }
+      for (id, into) in self.model.reconcile(with: config, destinations: destinations) {
+        self.recovery.moveSpace(id, into: into)
+      }
+      self.applyConfiguration()
     }
   }
   /// Displays or screens changed (docking, a lid, a resolution). Bursts are coalesced into
@@ -383,7 +398,7 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Tiles every shown Space with its layout on its own display. Writes nothing while the
   /// displays settle or have no screens, and stops when they change again mid-pass.
-  private func tilePass() {
+  private func tilePass(raising: Bool = true) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
       return report("Displays are changing: nothing moved")
@@ -398,7 +413,7 @@ final class WindowObserver: @unchecked Sendable {
         failures.append("displays changed, stopped")
         break
       }
-      tile(target, report: &report, failures: &failures)
+      tile(target, raising: raising, report: &report, failures: &failures)
     }
     let summary = ([report.summary] + failures).joined(separator: "; ")
     windowLog.info("tile pass: \(summary, privacy: .public)")
@@ -408,7 +423,8 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Arranges one shown Space on its display. Its windows on other screens move there.
   private func tile(
-    _ target: PlacementPlan.Target, report: inout FrameReport, failures: inout [String]
+    _ target: PlacementPlan.Target, raising: Bool, report: inout FrameReport,
+    failures: inout [String]
   ) {
     guard let space = model.space(target.space) else { return }
     let client = AXFrameClient(apps: apps)
@@ -452,7 +468,7 @@ final class WindowObserver: @unchecked Sendable {
     overflowed.subtract(switched.revealed)
     overflowed.formUnion(switched.concealed)
     applier.apply(placed, current: current, now: now, client: client, report: &report)
-    if let raised = arrangement.raised { raise(raised) }
+    if raising, let raised = arrangement.raised { raise(raised) }
   }
 
   private struct LayoutKey: Hashable {
@@ -498,6 +514,17 @@ final class WindowObserver: @unchecked Sendable {
       model.focus(now)
       publish()
     }
+  }
+
+  /// Applies a configuration change without moving focus: when the arrangement changed, shows
+  /// and tiles the shown Spaces; otherwise only the menu updates. While displays settle, the
+  /// pending placement pass reads the new configuration instead.
+  private func applyConfiguration() {
+    guard !settling, setup.displaysChanged(displays, model: model, saved: config.mappings),
+      let result = showShownSpaces(failure: "Kept windows where they were")
+    else { return publish() }
+    overflowed.subtract(result.revealed)
+    tilePass(raising: false)
   }
 
   /// Shows `target` on its display, concealing what it replaces there, all or nothing. On

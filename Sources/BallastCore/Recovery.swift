@@ -42,6 +42,11 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   public struct SavedSpace: Codable, Equatable, Sendable {
     public var id: UInt64
     public var windows: [WindowKey]
+
+    public init(id: UInt64, windows: [WindowKey]) {
+      self.id = id
+      self.windows = windows
+    }
   }
 
   public var spaces: [SavedSpace] = []
@@ -81,13 +86,34 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       }
       + carried.hidden
   }
+
+  /// Spaces `old` lists and `new` drops that still hold windows. A file cannot say where those
+  /// windows go, so a reload that strands any is refused.
+  public func stranded(from old: Configuration, to new: Configuration) -> [Configuration.SpaceEntry]
+  {
+    let kept = Set(new.spaces.map(\.id))
+    let occupied = Set(spaces.filter { !$0.windows.isEmpty }.map(\.id))
+    return old.spaces.filter { !kept.contains($0.id) && occupied.contains($0.id) }
+  }
+
+  /// Hands a removed Space's saved windows to the end of `destination`.
+  public mutating func moveSpace(_ id: UInt64, into destination: UInt64) {
+    if shown == id { shown = destination }
+    guard let i = spaces.firstIndex(where: { $0.id == id }) else { return }
+    let moved = spaces.remove(at: i).windows
+    if let d = spaces.firstIndex(where: { $0.id == destination }) {
+      spaces[d].windows += moved
+    } else {
+      spaces.append(SavedSpace(id: destination, windows: moved))
+    }
+  }
 }
 
 /// What an earlier session left, matched against live windows as they appear. A saved window
 /// matches only the live window with the same number in the same process (pid and start
 /// time); titles play no part, so a reused pid or window number never matches.
 public struct Recovery: Sendable {
-  private let placement: [WindowKey: (space: SpaceID, rank: Int)]
+  private var placement: [WindowKey: (space: SpaceID, rank: Int)]
   private var placed: [WindowID: Int] = [:]
   /// The parts not matched yet; carried into every save until matched or gone.
   public private(set) var leftover: RecoveryState
@@ -119,6 +145,15 @@ public struct Recovery: Sendable {
     placed[window] = rank
     for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll { $0 == key } }
     return true
+  }
+
+  /// A removed Space's unmatched windows come back at the end of `destination` instead.
+  public mutating func moveSpace(_ id: SpaceID, into destination: SpaceID) {
+    let base = (placement.values.filter { $0.space == destination }.map(\.rank).max() ?? -1) + 1
+    for (key, spot) in placement where spot.space == id {
+      placement[key] = (destination, base + spot.rank)
+    }
+    leftover.moveSpace(id.rawValue, into: destination.rawValue)
   }
 
   /// The hide record left for this window, no longer carried.
@@ -166,6 +201,14 @@ public struct RecoveryStore: Sendable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     try encoder.encode(state).write(to: url, options: .atomic)
+  }
+
+  /// Hands each removed Space's saved windows to its destination, for the next session.
+  public func moveSpaces(_ destinations: [SpaceID: SpaceID]) throws {
+    guard !destinations.isEmpty else { return }
+    var state = load()
+    for (id, into) in destinations { state.moveSpace(id.rawValue, into: into.rawValue) }
+    try save(state)
   }
 }
 
