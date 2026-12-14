@@ -1,0 +1,270 @@
+import CoreGraphics
+
+/// Resizable tracks over the Space order. A track is a run of consecutive tiled windows:
+/// with `.columns` orientation tracks sit side by side and their windows stack inside them,
+/// with `.rows` tracks stack and their windows sit side by side. Tracks are boundaries in
+/// the Space order, never Spaces of their own and never a list of members: swapping two
+/// windows across a boundary exchanges their places and leaves the boundary where it was.
+/// Every window starts as its own track; tracks that cannot fit overflow, and so do
+/// windows that cannot fit inside their track.
+public enum TrackLayout {
+  public typealias Axis = GridLayout.Axis
+
+  public enum Direction: Sendable { case previous, next }
+
+  public struct Track: Equatable, Sendable {
+    /// Relative length along the orientation.
+    public fileprivate(set) var width: CGFloat
+    /// Each slot's relative length across the orientation, one per window, in order.
+    public fileprivate(set) var shares: [CGFloat]
+  }
+
+  /// Track boundaries and sizes, by position in the tiled order.
+  public struct Sizing: Equatable, Sendable {
+    public var orientation: Axis
+    public fileprivate(set) var tracks: [Track] = []
+    /// The tiled order `tracks` describes. Only used to notice which positions left and
+    /// which windows are new; the current order always decides who sits where.
+    fileprivate var seen: [WindowID] = []
+
+    public init(orientation: Axis = .columns) { self.orientation = orientation }
+
+    /// The same boundaries for the tiled order `tiled`. Positions of windows that left
+    /// (closed, moved away, floated) are dropped, and a track whose last window left
+    /// disappears. A new window joins the track it lands inside, else becomes its own track.
+    public func matched(to tiled: [WindowID]) -> Sizing {
+      guard tiled != seen else { return self }
+      let present = Set(tiled)
+      let old = Set(seen)
+      var kept: [Track] = []
+      var position = 0
+      for track in tracks {
+        var survivor = Track(width: track.width, shares: [])
+        for share in track.shares {
+          if present.contains(seen[position]) { survivor.shares.append(share) }
+          position += 1
+        }
+        if !survivor.shares.isEmpty { kept.append(survivor) }
+      }
+      var result = Sizing(orientation: orientation)
+      result.seen = tiled
+      let width = mean(kept.map(\.width))
+      var (t, k) = (0, 0)
+      for window in tiled {
+        if old.contains(window) {
+          if k == 0 { result.tracks.append(Track(width: kept[t].width, shares: [])) }
+          result.tracks[result.tracks.count - 1].shares.append(kept[t].shares[k])
+          k += 1
+          if k == kept[t].shares.count { (t, k) = (t + 1, 0) }
+        } else if k > 0 {
+          result.tracks[result.tracks.count - 1].shares.append(mean(kept[t].shares))
+        } else {
+          result.tracks.append(Track(width: width, shares: [1]))
+        }
+      }
+      return result
+    }
+
+    /// The windows of each track, for the tiled order `tiled`.
+    public func groups(_ tiled: [WindowID]) -> [[WindowID]] {
+      var rest = tiled[...]
+      return matched(to: tiled).tracks.map { track in
+        defer { rest = rest.dropFirst(track.shares.count) }
+        return Array(rest.prefix(track.shares.count))
+      }
+    }
+  }
+
+  /// A Track operation's result: the sizing to arrange with and, when the window has to
+  /// move, the Space-order position to pass to `SpaceModel.reorder`.
+  public struct Change: Equatable, Sendable {
+    public let sizing: Sizing
+    public let position: Int?
+  }
+
+  public static func arrange(_ input: LayoutInput, sizing: Sizing = Sizing()) -> Arrangement {
+    let (start, gap) = LayoutGeometry.arrangement(floating: input)
+    var result = start
+    let plan = Plan(input, area: result.workArea, gap: gap, sizing: sizing)
+    result.tiles = plan.frames
+    let placed = Set(result.tiles.map(\.window))
+    result.overflow = input.tiled.filter { !placed.contains($0) }
+    return result
+  }
+
+  /// Moves `window` into the neighbouring track: to the end of the previous one or the
+  /// start of the next. A track left empty disappears. Unchanged at the outer tracks.
+  public static func group(
+    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, toward direction: Direction
+  ) -> Change {
+    var result = sizing.matched(to: input.tiled)
+    let groups = result.groups(input.tiled)
+    guard let t = groups.firstIndex(where: { $0.contains(window) }) else {
+      return Change(sizing: result, position: nil)
+    }
+    let target = direction == .previous ? t - 1 : t + 1
+    guard groups.indices.contains(target) else { return Change(sizing: result, position: nil) }
+    let k = groups[t].firstIndex(of: window)!
+    let share = mean(result.tracks[target].shares)
+    if direction == .previous {
+      result.tracks[target].shares.append(share)
+    } else {
+      result.tracks[target].shares.insert(share, at: 0)
+    }
+    result.tracks[t].shares.remove(at: k)
+    if result.tracks[t].shares.isEmpty { result.tracks.remove(at: t) }
+    let position: Int?
+    if direction == .previous {
+      position =
+        k == 0 ? nil : moving(window, beside: groups[target].last!, after: true, &result, input)
+    } else {
+      position =
+        k == groups[t].count - 1
+        ? nil : moving(window, beside: groups[target].first!, after: false, &result, input)
+    }
+    return Change(sizing: result, position: position)
+  }
+
+  /// Splits `window` out of its track into a track of its own: before the track when it is
+  /// the track's first window, else after it. Unchanged when it is alone already.
+  public static func split(_ sizing: Sizing, _ input: LayoutInput, window: WindowID) -> Change {
+    var result = sizing.matched(to: input.tiled)
+    let groups = result.groups(input.tiled)
+    guard let t = groups.firstIndex(where: { $0.contains(window) }), groups[t].count > 1 else {
+      return Change(sizing: result, position: nil)
+    }
+    let k = groups[t].firstIndex(of: window)!
+    let alone = Track(width: mean(result.tracks.map(\.width)), shares: [1])
+    result.tracks[t].shares.remove(at: k)
+    result.tracks.insert(alone, at: k == 0 ? t : t + 1)
+    let position =
+      k == 0 || k == groups[t].count - 1
+      ? nil : moving(window, beside: groups[t].last!, after: true, &result, input)
+    return Change(sizing: result, position: position)
+  }
+
+  /// Grows `window` by `delta` points (negative shrinks). Along the orientation this moves
+  /// the boundary after its track, or before it for the last track; across it, the divider
+  /// after the window inside its track, or before it for the track's last window. Both sides
+  /// keep their minimums. Unchanged when the window is alone on that axis or overflowed.
+  public static func resize(
+    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
+  ) -> Sizing {
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+    let plan = Plan(input, area: area, gap: gap, sizing: sizing)
+    var result = plan.sizing
+    guard delta.isFinite, let t = plan.lanes.firstIndex(where: { $0.items.contains(window) })
+    else { return result }
+    if axis == result.orientation {
+      let lanes = plan.lanes
+      guard
+        let widths = moved(
+          lanes.map(\.main.length), lanes.map(\.minimum), t, delta,
+          weights: result.tracks[..<lanes.count].map(\.width))
+      else { return result }
+      for (i, width) in widths.enumerated() { result.tracks[i].width = width }
+    } else {
+      let lane = plan.lanes[t]
+      guard
+        let shares = moved(
+          lane.cross.map(\.length), lane.crossMinimums, lane.items.firstIndex(of: window)!, delta,
+          weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
+      else { return result }
+      result.tracks[t].shares.replaceSubrange(0..<shares.count, with: shares)
+    }
+    return result
+  }
+
+  /// Moves the boundary after item `i` (before it for the last item) so `i` grows by
+  /// `delta`, clamped to both sides' minimums, and returns the new lengths as weights on
+  /// the scale of `weights`. Nil for a single item.
+  private static func moved(
+    _ lengths: [CGFloat], _ minimums: [CGFloat], _ i: Int, _ delta: CGFloat, weights: [CGFloat]
+  ) -> [CGFloat]? {
+    guard lengths.count > 1 else { return nil }
+    let (a, b, d) = i + 1 < lengths.count ? (i, i + 1, delta) : (i - 1, i, -delta)
+    var lengths = lengths
+    let lower = min(0, minimums[a] - lengths[a])
+    let upper = max(0, lengths[b] - minimums[b])
+    let move = min(max(d.rounded(), lower), upper)
+    lengths[a] += move
+    lengths[b] -= move
+    let scale = weights.reduce(0, +) / max(lengths.reduce(0, +), 1)
+    return lengths.map { $0 * scale }
+  }
+
+  /// Moves `window` beside `anchor` in Space order, records the new tiled order in `sizing`
+  /// and returns the position for `SpaceModel.reorder`.
+  private static func moving(
+    _ window: WindowID, beside anchor: WindowID, after: Bool, _ sizing: inout Sizing,
+    _ input: LayoutInput
+  ) -> Int {
+    var order = input.windows
+    order.removeAll { $0 == window }
+    let position = order.firstIndex(of: anchor)! + (after ? 1 : 0)
+    order.insert(window, at: position)
+    sizing.seen = order.filter { !input.floating.contains($0) }
+    return position
+  }
+
+  /// One arrangement's geometry: every track on screen with its windows that fit.
+  struct Plan {
+    struct Lane {
+      let main: (origin: CGFloat, length: CGFloat)
+      let minimum: CGFloat
+      let items: [WindowID]
+      let cross: [(origin: CGFloat, length: CGFloat)]
+      let crossMinimums: [CGFloat]
+    }
+
+    let sizing: Sizing
+    var lanes: [Lane] = []
+    var frames: [WindowFrame] = []
+
+    init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
+      let tiled = input.tiled
+      self.sizing = sizing.matched(to: tiled)
+      let columns = sizing.orientation == .columns
+      let along = { (s: CGSize) in columns ? s.width : s.height }
+      let across = { (s: CGSize) in columns ? s.height : s.width }
+      let (mainOrigin, mainLength) = columns ? (area.minX, area.width) : (area.minY, area.height)
+      let (crossOrigin, crossLength) = columns ? (area.minY, area.height) : (area.minX, area.width)
+
+      // Windows that fit inside each track, then the tracks that fit beside each other.
+      let fitted = self.sizing.groups(tiled).map { group in
+        let minimums = group.map { across(input.minimum(of: $0)) }
+        return Array(
+          group.prefix(LayoutGeometry.fitCount(crossLength, minimums: minimums, gap: gap)))
+      }
+      let minimums = fitted.map { $0.map { along(input.minimum(of: $0)) }.max() ?? 0 }
+      let count = LayoutGeometry.fitCount(mainLength, minimums: minimums, gap: gap)
+      let mains = LayoutGeometry.split(
+        origin: mainOrigin, length: mainLength, minimums: Array(minimums[..<count]),
+        weights: self.sizing.tracks[..<count].map(\.width), gap: gap)
+      for (t, main) in mains.enumerated() {
+        let items = fitted[t]
+        let crossMinimums = items.map { across(input.minimum(of: $0)) }
+        let cross = LayoutGeometry.split(
+          origin: crossOrigin, length: crossLength, minimums: crossMinimums,
+          weights: Array(self.sizing.tracks[t].shares.prefix(items.count)), gap: gap)
+        lanes.append(
+          Lane(
+            main: main, minimum: minimums[t], items: items, cross: cross,
+            crossMinimums: crossMinimums))
+        for (window, c) in zip(items, cross) {
+          frames.append(
+            WindowFrame(
+              window,
+              columns
+                ? CGRect(x: main.origin, y: c.origin, width: main.length, height: c.length)
+                : CGRect(x: c.origin, y: main.origin, width: c.length, height: main.length)))
+        }
+      }
+    }
+  }
+}
+
+private func mean(_ values: [CGFloat]) -> CGFloat {
+  values.isEmpty ? 1 : values.reduce(0, +) / CGFloat(values.count)
+}

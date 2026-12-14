@@ -42,6 +42,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public private(set) var primaryRatio: CGFloat
   /// BSP divider ratios, kept the same way.
   public private(set) var bspSizing = BSPLayout.Sizing()
+  /// Track boundaries and sizes, kept the same way.
+  public private(set) var trackSizing = TrackLayout.Sizing()
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
   /// The layout Monocle was toggled from; nil unless Monocle is a session choice.
@@ -57,6 +59,14 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public mutating func setPrimaryRatio(_ ratio: CGFloat) { primaryRatio = ratio }
 
   public mutating func setBSPSizing(_ sizing: BSPLayout.Sizing) { bspSizing = sizing }
+
+  public mutating func setTrackSizing(_ sizing: TrackLayout.Sizing) { trackSizing = sizing }
+
+  /// Call after the Space's windows change, whatever layout shows, so Track boundaries
+  /// follow closes and moves made while another layout was in use.
+  public mutating func windowsChanged(_ input: LayoutInput) {
+    trackSizing = trackSizing.matched(to: input.tiled)
+  }
 
   /// A new display setup resolved this Space. It follows the setup's layout unless Monocle
   /// was toggled on in this session, which stays until toggled off.
@@ -99,6 +109,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     case .floating: result = FloatingLayout.arrange(input)
     case .grid: result = GridLayout.arrange(input)
     case .bsp: result = BSPLayout.arrange(input, sizing: bspSizing)
+    case .track: result = TrackLayout.arrange(input, sizing: trackSizing)
     default: result = StackLayout.arrange(input, primaryRatio: primaryRatio)
     }
     guard let window = maximized, input.windows.contains(window) else { return result }

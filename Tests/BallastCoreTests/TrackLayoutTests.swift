@@ -1,0 +1,306 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let laptop = CGRect(x: 0, y: 0, width: 1440, height: 900)
+private let external = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+
+/// One Space of `count` windows, its Track sizing, and the operations the app would run.
+private struct Fixture {
+  var model = SpaceModel(names: ["Main", "Other"])
+  let id: SpaceID
+  let w: [WindowID]
+  var sizing: TrackLayout.Sizing
+  var bounds = laptop
+  var gap: CGFloat = 0
+  var minimums: [WindowID: CGSize] = [:]
+
+  init(_ count: Int, orientation: TrackLayout.Axis = .columns) {
+    id = model.focusedSpace
+    w = (0..<count).map { WindowID(pid: 400, number: $0) }
+    for window in w { model.adopt(window) }
+    sizing = TrackLayout.Sizing(orientation: orientation)
+  }
+
+  var input: LayoutInput {
+    let space = model.space(id)!
+    return LayoutInput(
+      bounds: bounds, gap: gap, windows: space.windows, floating: space.floating,
+      minimums: minimums)
+  }
+
+  var groups: [[WindowID]] { sizing.groups(input.tiled) }
+
+  /// The tracks as window numbers.
+  var numbers: [[Int]] { groups.map { $0.map(\.number) } }
+
+  /// Applies a Track change the way the app would: reorder the model, keep the sizing.
+  mutating func apply(_ change: TrackLayout.Change, _ window: WindowID) -> Int? {
+    if let p = change.position { model.reorder(window, to: p) }
+    sizing = change.sizing
+    return change.position
+  }
+
+  @discardableResult
+  mutating func group(_ i: Int, _ direction: TrackLayout.Direction) -> Int? {
+    apply(TrackLayout.group(sizing, input, window: w[i], toward: direction), w[i])
+  }
+
+  @discardableResult
+  mutating func split(_ i: Int) -> Int? {
+    apply(TrackLayout.split(sizing, input, window: w[i]), w[i])
+  }
+
+  mutating func resize(_ i: Int, _ axis: TrackLayout.Axis, by delta: CGFloat) {
+    sizing = TrackLayout.resize(sizing, input, window: w[i], axis: axis, by: delta)
+  }
+
+  @discardableResult
+  func arrange(sourceLocation: SourceLocation = #_sourceLocation) -> Arrangement {
+    let input = input
+    let result = TrackLayout.arrange(input, sizing: sizing)
+    expectUsable(result, input, sourceLocation: sourceLocation)
+    #expect(
+      groups.flatMap { $0 } == input.tiled, "tracks are not the Space order",
+      sourceLocation: sourceLocation)
+    return result
+  }
+
+  func frame(_ i: Int) -> CGRect? { arrange().frame(revealing: w[i]) }
+}
+
+@Suite struct TrackLayoutTests {
+  @Test func groupingAndSplittingMoveBoundaries() {
+    var f = Fixture(4)
+    #expect(f.numbers == [[0], [1], [2], [3]], "every window starts as its own track")
+    let start = f.arrange()
+    #expect(start.tiles.map(\.frame.width) == [360, 360, 360, 360])
+
+    #expect(f.group(1, .previous) == nil, "a track's first window groups without moving")
+    #expect(f.numbers == [[0, 1], [2], [3]])
+    #expect(f.frame(0) == CGRect(x: 0, y: 0, width: 480, height: 450))
+    #expect(f.frame(1) == CGRect(x: 0, y: 450, width: 480, height: 450))
+    #expect(f.frame(2) == CGRect(x: 480, y: 0, width: 480, height: 900))
+
+    // Outer tracks have no neighbour on that side.
+    let before = f.sizing
+    #expect(f.group(0, .previous) == nil && f.group(3, .next) == nil)
+    #expect(f.sizing == before)
+
+    f.group(2, .previous)
+    #expect(f.numbers == [[0, 1, 2], [3]], "the emptied track disappears")
+    #expect(f.frame(3) == CGRect(x: 720, y: 0, width: 720, height: 900))
+
+    // A middle window has to cross the rest of its track to reach the next one.
+    #expect(f.group(1, .next) == 2)
+    #expect(f.model.space(f.id)!.windows == [f.w[0], f.w[2], f.w[1], f.w[3]])
+    #expect(f.numbers == [[0, 2], [1, 3]])
+
+    #expect(f.split(2) == nil, "a track's last window splits out after it")
+    #expect(f.numbers == [[0], [2], [1, 3]])
+    #expect(f.split(1) == nil, "a track's first window splits out before it")
+    #expect(f.numbers == [[0], [2], [1], [3]])
+    #expect(f.split(1) == nil && f.numbers == [[0], [2], [1], [3]], "already alone")
+    #expect(f.arrange().tiles.map(\.frame) == start.tiles.map(\.frame))
+
+    // A middle window splits out after its track.
+    var g = Fixture(3)
+    g.group(1, .previous)
+    g.group(2, .previous)
+    #expect(g.split(1) == 2)
+    #expect(g.numbers == [[0, 2], [1]])
+    g.arrange()
+  }
+
+  @Test func resizeMovesTrackBoundariesAndSharesWithinMinimums() {
+    var f = Fixture(3)
+    f.minimums = [f.w[2]: CGSize(width: 600, height: 100)]
+    f.group(1, .previous)
+    f.resize(0, .columns, by: 1000)
+    #expect(f.frame(0)?.width == 840)
+    #expect(f.frame(1)?.width == 840, "a track resizes as one")
+    #expect(f.frame(2)?.width == 600)
+    // The last track grows by moving the boundary before it, down to track 0's minimum.
+    f.resize(2, .columns, by: 5000)
+    #expect(f.frame(0)?.width == LayoutGeometry.minimumTile.width)
+    // Within a track: the last window grows by moving the divider before it.
+    f.resize(1, .rows, by: 100)
+    #expect(f.frame(0)?.height == 350)
+    #expect(f.frame(1)?.height == 550)
+    let alone = f.sizing
+    f.resize(2, .rows, by: 50)
+    #expect(f.sizing == alone, "a window alone in its track has no divider across it")
+
+    for orientation: TrackLayout.Axis in [.columns, .rows] {
+      var r = Fixture(5, orientation: orientation)
+      r.gap = 8
+      r.group(1, .previous)
+      r.group(4, .previous)
+      let first = r.arrange()
+      let sizing = r.sizing
+      for i in 0..<5 {
+        for axis: TrackLayout.Axis in [.columns, .rows] {
+          r.sizing = sizing
+          r.resize(i, axis, by: 0)
+          #expect(r.arrange() == first)
+          r.resize(i, axis, by: 37)
+          r.resize(i, axis, by: -37)
+          #expect(r.arrange() == first, "grow then shrink must come back exactly")
+        }
+      }
+    }
+  }
+
+  @Test func rowsOrientationStacksTracks() {
+    var f = Fixture(3, orientation: .rows)
+    f.group(1, .previous)
+    #expect(f.frame(0) == CGRect(x: 0, y: 0, width: 720, height: 450))
+    #expect(f.frame(1) == CGRect(x: 720, y: 0, width: 720, height: 450))
+    #expect(f.frame(2) == CGRect(x: 0, y: 450, width: 1440, height: 450))
+    f.resize(0, .rows, by: 100)
+    #expect(f.frame(1)?.height == 550)
+    f.resize(1, .columns, by: -120)
+    #expect(f.frame(0)?.width == 840)
+  }
+
+  @Test func swapAcrossABoundaryExchangesPlaces() {
+    var f = Fixture(4)
+    f.group(1, .previous)
+    f.group(3, .previous)
+    f.resize(0, .columns, by: 200)
+    let before = f.arrange()
+    f.model.reorder(f.w[1], to: 2)
+    #expect(f.numbers == [[0, 2], [1, 3]], "the boundary stays where it was")
+    let after = f.arrange()
+    #expect(after.frame(revealing: f.w[2]) == before.frame(revealing: f.w[1]))
+    #expect(after.frame(revealing: f.w[1]) == before.frame(revealing: f.w[2]))
+    #expect(after.frame(revealing: f.w[0]) == before.frame(revealing: f.w[0]))
+    #expect(after.frame(revealing: f.w[3]) == before.frame(revealing: f.w[3]))
+  }
+
+  @Test func closingAtBoundariesKeepsTheOtherTracks() {
+    var f = Fixture(5)
+    f.group(1, .previous)
+    f.group(4, .previous)
+    #expect(f.numbers == [[0, 1], [2], [3, 4]])
+
+    f.model.remove(f.w[2])
+    #expect(f.numbers == [[0, 1], [3, 4]], "closing a track's last item removes the track")
+    #expect(f.frame(3)?.width == 720)
+    f.model.remove(f.w[3])
+    #expect(f.numbers == [[0, 1], [4]], "the track's next window leads it")
+    f.model.remove(f.w[1])
+    #expect(f.numbers == [[0], [4]])
+    f.arrange()
+
+    // New windows: their own track at a boundary, inside a track they join it.
+    let late = WindowID(pid: 401, number: 0)
+    f.model.adopt(late)
+    #expect(f.groups == [[f.w[0]], [f.w[4]], [late]])
+    f.group(4, .previous)
+    let inside = WindowID(pid: 401, number: 1)
+    f.model.adopt(inside)
+    f.model.reorder(inside, to: 1)
+    #expect(f.groups == [[f.w[0], inside, f.w[4]], [late]])
+    f.arrange()
+
+    // Floating a window takes it out of its track; unfloating brings it back on its own.
+    f.model.setFloating(late, true)
+    #expect(f.groups == [[f.w[0], inside, f.w[4]]])
+    f.arrange()
+    for gone in [f.w[0], inside, f.w[4], late] { f.model.remove(gone) }
+    #expect(f.groups.isEmpty)
+    #expect(f.arrange().tiles.isEmpty)
+  }
+
+  @Test func constrainedTracksAndWindowsOverflow() {
+    var f = Fixture(5)
+    f.minimums = Dictionary(uniqueKeysWithValues: f.w.map { ($0, CGSize(width: 600, height: 500)) })
+    var result = f.arrange()
+    #expect(result.tiles.map(\.window) == Array(f.w[..<2]))
+    #expect(result.overflow == Array(f.w[2...]))
+
+    f.group(1, .previous)
+    result = f.arrange()
+    #expect(result.tiles.map(\.window) == [f.w[0], f.w[2]], "w1 cannot fit under w0")
+    #expect(result.overflow == [f.w[1], f.w[3], f.w[4]])
+    let sizing = f.sizing
+    f.resize(1, .rows, by: 100)
+    f.resize(4, .columns, by: 100)
+    #expect(f.sizing == sizing, "overflowed windows have no boundary to move")
+    f.resize(0, .columns, by: 1000)
+    #expect(f.frame(2)?.width == 600, "on-screen minimums hold beside overflow")
+
+    for bounds in [
+      CGRect(x: 0, y: 0, width: 300, height: 200), CGRect(x: 0, y: 0, width: 200, height: 300),
+    ] {
+      for orientation: TrackLayout.Axis in [.columns, .rows] {
+        var tiny = Fixture(9, orientation: orientation)
+        tiny.bounds = bounds
+        tiny.gap = 10
+        tiny.group(1, .previous)
+        tiny.group(2, .previous)
+        tiny.group(6, .previous)
+        tiny.model.setFloating(tiny.w[4], true)
+        tiny.arrange()
+      }
+    }
+  }
+
+  @Test func setupAndLayoutChangesWhileGroupedResurrectNothing() {
+    var f = Fixture(5)
+    let (id, other) = (f.id, f.model.spaceOrder[1])
+    let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
+    let alone = DisplaySetup(hasBuiltIn: true, externalCount: 0)
+    let saved: [DisplaySetup: SetupMapping] = [
+      alone: SetupMapping(assignments: [
+        f.id: SpaceAssignment(role: .builtIn, layout: .track),
+        other: SpaceAssignment(role: .builtIn, layout: .stack),
+      ]),
+      docked: SetupMapping(assignments: [
+        f.id: SpaceAssignment(role: .external(1), layout: .grid),
+        other: SpaceAssignment(role: .builtIn, layout: .stack),
+      ]),
+    ]
+    func resolved(_ setup: DisplaySetup, _ model: SpaceModel) -> ResolvedSpace {
+      SpaceMapper.resolve(
+        setup: setup, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
+        saved: saved[setup]
+      ).spaces[id]!
+    }
+
+    var state = SpaceLayoutState(layout: resolved(alone, f.model).layout)
+    #expect(state.layout == .track)
+    f.group(1, .previous)
+    f.group(3, .previous)
+    state.setTrackSizing(f.sizing)
+    #expect(f.numbers == [[0, 1], [2, 3], [4]])
+    let grouped = state.arrange(f.input, focus: nil)
+    #expect(grouped == f.arrange())
+
+    // Docking keeps the groups; the bigger display only rescales them.
+    state.setupChanged(resolved(docked, f.model))
+    #expect(state.layout == .grid)
+    f.bounds = external
+    expectUsable(state.arrange(f.input, focus: nil), f.input)
+
+    // While Grid shows: one window closes, one leaves, one arrives, the leaver comes back.
+    let fresh = WindowID(pid: 401, number: 0)
+    f.model.remove(f.w[1])
+    f.model.move(f.w[3], to: other)
+    f.model.adopt(fresh, into: f.id)
+    state.windowsChanged(f.input)
+    f.model.move(f.w[3], to: f.id)
+    state.windowsChanged(f.input)
+
+    state.setupChanged(resolved(alone, f.model))
+    #expect(state.layout == .track)
+    f.bounds = laptop
+    f.sizing = state.trackSizing
+    #expect(f.groups == [[f.w[0]], [f.w[2]], [f.w[4]], [fresh], [f.w[3]]])
+    let back = state.arrange(f.input, focus: nil)
+    expectUsable(back, f.input)
+    #expect(back.tiles.map(\.window) == f.model.space(f.id)!.windows)
+    #expect(!back.tiles.map(\.window).contains(f.w[1]), "a closed window stays gone")
+  }
+}
