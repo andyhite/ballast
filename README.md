@@ -1,0 +1,106 @@
+# Ballast
+
+A tiling window manager for macOS 15 or later. Ballast runs from the menu bar.
+
+## Build and package
+
+From the checkout root, with Xcode selected (`xcode-select -p`):
+
+```sh
+scripts/package
+```
+
+This builds `build/Ballast.app`, verifies it, and zips it into `build/Ballast-<version>-<build>.zip`. Then it unpacks the zip into a temporary folder and verifies that copy as well. It never installs or launches the app.
+
+| Command | What it does |
+| --- | --- |
+| `scripts/build` | Builds `build/Ballast.app` in release mode and signs it |
+| `scripts/verify [app]` | Checks the bundle identifier (`io.github.andyhite.ballast`), the version against `Resources/Info.plist`, the executable and the signature. Exits nonzero on any mismatch. |
+| `scripts/package` | Build, verify, zip, then verify the unzipped copy |
+
+The version comes from `Resources/Info.plist`. `CFBundleShortVersionString` is the release version and `CFBundleVersion` is the build number. Raise both before you hand out a new build.
+
+### Signing
+
+macOS links the Accessibility permission to the app's code signature. Which signature you use decides whether the permission survives a rebuild.
+
+- **Ad-hoc (default).** `scripts/build` signs with `-`. Use this for local testing only. Every rebuild gets a new signature, so macOS treats each one as a new app. After you replace the app, remove Ballast from System Settings → Privacy & Security → Accessibility and grant permission again.
+- **Stable identity.** Sign with a certificate from your keychain. Replacement builds then keep the Accessibility permission:
+
+  ```sh
+  security find-identity -p codesigning          # list the identities you can use
+  BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
+  ```
+
+  An Apple Development or Developer ID certificate works. So does a self-signed code-signing certificate made in Keychain Access → Certificate Assistant → Create a Certificate. Sign every build you hand out with the same identity.
+
+`scripts/verify` reports which kind of signature an app has. Notarization is not set up. If you copy a build to another Mac, Gatekeeper will block its first launch. Open it with Control-click → Open.
+
+## Install
+
+1. Unzip `Ballast-<version>-<build>.zip`.
+2. Move `Ballast.app` to `/Applications`.
+3. Open it. A Ballast icon appears in the menu bar; Ballast has no Dock icon.
+
+To replace a build, choose **Quit Ballast** from the menu first. Then put the new app in its place and open it. If you opened a second copy, the new copy quits and the running one stays.
+
+## First run
+
+1. Click the menu bar icon and choose **Grant Accessibility…**.
+2. Turn Ballast on in System Settings → Privacy & Security → Accessibility.
+3. Back in the menu, choose **Start**. The menu then shows "Observing N windows".
+
+Ballast checks the permission every two seconds. If you revoke it, Ballast stops managing windows. Without the permission it cannot move windows, so any window it hid stays hidden. To bring them back, grant the permission again, choose **Start**, then **Pause** or **Quit Ballast**.
+
+On the first launch Ballast writes a default configuration to `~/.config/ballast/config.json`.
+
+## Editing your setup
+
+- **Settings…** (⌘,) edits Spaces, app rules and shortcuts. Each change is checked and saved to the config file immediately.
+- **Open Config File** opens the JSON file in your default editor. After you edit it, choose **Reload Config**. Ballast refuses a file that does not parse, fails validation, or removes a Space that still holds windows. The menu then shows why, and the running configuration stays as it was. To remove a Space that holds windows, use Settings, which asks where they go.
+- If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
+- A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
+
+## Shortcuts
+
+All default keys use ⌃⌥ (Control-Option). You can change or clear any key in Settings → Shortcuts. **Restore Defaults** puts them back. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
+
+| Keys | Action |
+| --- | --- |
+| ⌃⌥ H / J / K / L | Focus left / down / up / right |
+| ⌃⌥⇧ H / J / K / L | Swap left / down / up / right |
+| ⌃⌥ N / P | Focus next / previous |
+| ⌃⌥ 1–9 | Show Space 1–9 |
+| ⌃⌥⇧ 1–9 | Send the focused window to Space 1–9 |
+| ⌃⌥⌘ 1–9 | Send to Space 1–9 and follow |
+| ⌃⌥ \` | Previous Space |
+| ⌃⌥ S / F / M / B / G / T / C | Stack / Floating / Monocle / BSP / Grid / Track / Scrolling layout |
+| ⌃⌥ Space | Cycle layout |
+| ⌃⌥ Z | Toggle Monocle |
+| ⌃⌥ Return | Maximize or restore |
+| ⌃⌥⇧ F | Float or tile |
+| ⌃⌥⌘ ← / → / ↑ / ↓ | Narrower / wider / shorter / taller (hold the keys to repeat) |
+| ⌃⌥ [ / ] / \\ | Group with previous track / group with next track / split out of track |
+| ⌃⌥⇧ T | Rotate tracks |
+| ⌃⌥ , / . | Focus the display on the left / right |
+| ⌃⌥⇧ , / . | Send to the display on the left / right |
+| ⌃⌥ R | Tile windows |
+
+## Recovery
+
+Ballast hides windows that are not on a shown Space. It hides them by moving them off-screen or by minimizing them. If windows go missing:
+
+- **Show All Windows** (in the menu) brings back every hidden window.
+- **Pause** shows every hidden window and stops managing windows until you choose **Resume**.
+- **Quit Ballast** shows every hidden window before it exits.
+
+Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, open it again and choose **Start**. It reads this file and takes those windows back, so **Show All Windows**, **Pause** and **Quit Ballast** can bring them back. Windows Ballast minimized are also in the Dock.
+
+## Uninstall
+
+1. Choose **Quit Ballast** from the menu. This shows any hidden windows.
+2. Delete `/Applications/Ballast.app`.
+3. Remove the permission: `tccutil reset Accessibility io.github.andyhite.ballast`, or remove Ballast from System Settings → Privacy & Security → Accessibility.
+4. Optionally, delete your configuration and recovery state: `rm -rf ~/.config/ballast ~/Library/Application\ Support/Ballast`.
+
+Ballast installs no login items, background services or updaters.

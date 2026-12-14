@@ -1,0 +1,40 @@
+#!/bin/sh
+# Checks a built Ballast.app without launching it: bundle identifier, version, executable and
+# code signature. Usage: scripts/verify [path/to/Ballast.app] (default build/Ballast.app).
+set -eu
+cd "$(dirname "$0")/.."
+
+app=${1:-build/Ballast.app}
+plist="$app/Contents/Info.plist"
+expected_id=io.github.andyhite.ballast
+fail() { echo "scripts/verify: $*" >&2; exit 1; }
+key() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || fail "$1 has no $2"; }
+
+[ -d "$app" ] || fail "no app at $app (run scripts/build)"
+plutil -lint "$plist" >/dev/null || fail "$plist is not a valid property list"
+
+id=$(key "$plist" CFBundleIdentifier)
+[ "$id" = "$expected_id" ] || fail "bundle identifier is $id, expected $expected_id"
+
+version=$(key "$plist" CFBundleShortVersionString)
+build=$(key "$plist" CFBundleVersion)
+[ "$version" = "$(key Resources/Info.plist CFBundleShortVersionString)" ] \
+  && [ "$build" = "$(key Resources/Info.plist CFBundleVersion)" ] \
+  || fail "version $version ($build) differs from Resources/Info.plist"
+
+exe="$app/Contents/MacOS/$(key "$plist" CFBundleExecutable)"
+[ -f "$exe" ] && [ -x "$exe" ] || fail "executable $exe is missing or not executable"
+file "$exe" | grep -q 'Mach-O.*executable' || fail "$exe is not a Mach-O executable"
+
+codesign --verify --strict --deep "$app" || fail "signature does not verify"
+info=$(codesign --display --verbose=2 "$app" 2>&1)
+signed_id=$(printf '%s\n' "$info" | sed -n 's/^Identifier=//p')
+[ "$signed_id" = "$expected_id" ] || fail "signed identifier is $signed_id, expected $expected_id"
+signer=$(printf '%s\n' "$info" | sed -n 's/^Authority=//p' | head -n 1)
+case "$info" in *Signature=adhoc*) signer="ad-hoc (local only)" ;; esac
+
+echo "Verified $app"
+echo "  identifier  $id"
+echo "  version     $version ($build)"
+echo "  executable  $(file -b "$exe")"
+echo "  signature   ${signer:-unknown}"
