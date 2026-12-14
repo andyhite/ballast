@@ -40,6 +40,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Stack's primary share of the width. Monocle and maximize leave it alone, so leaving
   /// them restores the same sizing.
   public private(set) var primaryRatio: CGFloat
+  /// BSP divider ratios, kept the same way.
+  public private(set) var bspSizing = BSPLayout.Sizing()
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
   /// The layout Monocle was toggled from; nil unless Monocle is a session choice.
@@ -53,6 +55,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public var isMonocle: Bool { layout == .monocle }
 
   public mutating func setPrimaryRatio(_ ratio: CGFloat) { primaryRatio = ratio }
+
+  public mutating func setBSPSizing(_ sizing: BSPLayout.Sizing) { bspSizing = sizing }
 
   /// A new display setup resolved this Space. It follows the setup's layout unless Monocle
   /// was toggled on in this session, which stays until toggled off.
@@ -94,6 +98,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     case .monocle: return MonocleLayout.arrange(input, focus: focus)
     case .floating: result = FloatingLayout.arrange(input)
     case .grid: result = GridLayout.arrange(input)
+    case .bsp: result = BSPLayout.arrange(input, sizing: bspSizing)
     default: result = StackLayout.arrange(input, primaryRatio: primaryRatio)
     }
     guard let window = maximized, input.windows.contains(window) else { return result }

@@ -1,0 +1,127 @@
+import CoreGraphics
+
+/// Recursive binary subdivision derived from Space order. Divider `i` splits the `i`-th
+/// tiled pane off from every pane after it, so a new last window splits only the last pane
+/// and a removed window's pane collapses into its neighbour. Dividers cross the work area's
+/// longer side first (side by side in landscape, stacked in portrait), then alternate.
+/// Windows that cannot fit beside the panes before them overflow, in Space order.
+public enum BSPLayout {
+  public typealias Axis = GridLayout.Axis
+
+  /// Each divider's share for its first side, by divider position. Positions, not windows,
+  /// own the ratios: there is no tree beyond the Space order. Missing ratios split evenly.
+  public struct Sizing: Equatable, Sendable {
+    public var ratios: [CGFloat]
+
+    public init(ratios: [CGFloat] = []) { self.ratios = ratios }
+
+    func ratio(_ divider: Int) -> CGFloat {
+      guard divider < ratios.count, ratios[divider].isFinite else { return 0.5 }
+      return min(max(ratios[divider], 0), 1)
+    }
+  }
+
+  public static func arrange(_ input: LayoutInput, sizing: Sizing = Sizing()) -> Arrangement {
+    let (start, gap) = LayoutGeometry.arrangement(floating: input)
+    var result = start
+    let tree = Tree(input, area: result.workArea, gap: gap, sizing: sizing)
+    result.tiles = zip(input.tiled, tree.panes).map { WindowFrame($0, $1) }
+    result.overflow = Array(input.tiled.dropFirst(tree.panes.count))
+    return result
+  }
+
+  /// Grows `window` along `axis` by `delta` points (negative shrinks) by moving the divider
+  /// that bounds it there: its own when that divider runs across `axis`, else the nearest
+  /// one before it that does. Both sides keep their minimums. Returns the sizing to arrange
+  /// with; unchanged when no divider applies.
+  public static func resize(
+    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
+  ) -> Sizing {
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+    let tree = Tree(input, area: area, gap: gap, sizing: sizing)
+    guard delta.isFinite, let j = input.tiled.firstIndex(of: window), j < tree.panes.count
+    else { return sizing }
+    let divider: Int
+    let move: CGFloat
+    if j < tree.nodes.count, tree.nodes[j].axis == axis {
+      (divider, move) = (j, delta)
+    } else if let i = (0..<j).last(where: { tree.nodes[$0].axis == axis }) {
+      (divider, move) = (i, -delta)
+    } else {
+      return sizing
+    }
+    let node = tree.nodes[divider]
+    let total = node.length - gap
+    let lower = min(node.firstMinimum, node.first)
+    let upper = max(total - node.restMinimum, node.first)
+    let first = min(max(node.first + move.rounded(), lower), upper)
+    var result = Sizing(ratios: tree.nodes.indices.map(sizing.ratio))
+    result.ratios[divider] = total > 0 ? first / total : 0.5
+    return result
+  }
+
+  /// One subdivision's geometry: a pane per fitting window and every divider's node.
+  struct Tree {
+    struct Node {
+      let axis: Axis
+      /// The node's length along `axis`, its first side's, and both sides' minimums.
+      let length, first, firstMinimum, restMinimum: CGFloat
+    }
+
+    var panes: [CGRect] = []
+    var nodes: [Node] = []
+
+    init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
+      let minimums = input.tiled.map(input.minimum(of:))
+      guard !minimums.isEmpty else { return }
+      let wide = area.width >= area.height
+      let axis = { (i: Int) -> Axis in wide == i.isMultiple(of: 2) ? .columns : .rows }
+
+      // The longest Space-order prefix whose subdivision fits, with each subtree's minimum.
+      // ponytail: O(n²) prefix search, fine for a Space's window count.
+      var count = minimums.count
+      var subtree: [CGSize] = []
+      while true {
+        subtree = Array(minimums[..<count])
+        for i in stride(from: count - 2, through: 0, by: -1) {
+          let (m, rest) = (minimums[i], subtree[i + 1])
+          subtree[i] =
+            axis(i) == .columns
+            ? CGSize(width: m.width + gap + rest.width, height: max(m.height, rest.height))
+            : CGSize(width: max(m.width, rest.width), height: m.height + gap + rest.height)
+        }
+        if count == 1 || (subtree[0].width <= area.width && subtree[0].height <= area.height) {
+          break
+        }
+        count -= 1
+      }
+
+      var rect = area
+      for i in 0..<count - 1 {
+        let columns = axis(i) == .columns
+        let along = { (s: CGSize) in columns ? s.width : s.height }
+        let (origin, length) = columns ? (rect.minX, rect.width) : (rect.minY, rect.height)
+        let ratio = sizing.ratio(i)
+        let parts = LayoutGeometry.split(
+          origin: origin, length: length, minimums: [along(minimums[i]), along(subtree[i + 1])],
+          weights: [ratio, 1 - ratio], gap: gap)
+        let (first, rest) = (parts[0], parts[1])
+        nodes.append(
+          Node(
+            axis: axis(i), length: length, first: first.length,
+            firstMinimum: along(minimums[i]), restMinimum: along(subtree[i + 1])))
+        if columns {
+          panes.append(
+            CGRect(x: first.origin, y: rect.minY, width: first.length, height: rect.height))
+          rect = CGRect(x: rest.origin, y: rect.minY, width: rest.length, height: rect.height)
+        } else {
+          panes.append(
+            CGRect(x: rect.minX, y: first.origin, width: rect.width, height: first.length))
+          rect = CGRect(x: rect.minX, y: rest.origin, width: rect.width, height: rest.length)
+        }
+      }
+      panes.append(rect)
+    }
+  }
+}
