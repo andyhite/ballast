@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+echo 'Bootstrap check: macOS Swift toolchain only (ballast#5x0w adds lint, tests and app build).'
+xcrun --sdk macosx swiftc -typecheck - <<'SWIFT'
+import AppKit
+import SwiftUI
+SWIFT

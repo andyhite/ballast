@@ -1,0 +1,8 @@
+{
+	"check": "scripts/check",
+	"budget": {
+		"issue": 10,
+		"run": 50
+	},
+	"push": false
+}
