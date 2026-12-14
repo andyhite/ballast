@@ -1,0 +1,213 @@
+import BallastCore
+import Testing
+
+// Displays. Externals are ordered left to right, so in the two-external shape the left
+// monitor (21) is external(1) even though it is reported second.
+private let builtInPanel = DisplayDescriptor(
+  id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982))
+private let rightMonitor = DisplayDescriptor(
+  id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1512, y: 0, width: 2560, height: 1440))
+private let leftMonitor = DisplayDescriptor(
+  id: 21, isBuiltIn: false, frame: DisplayFrame(x: -2560, y: 0, width: 2560, height: 1440))
+
+/// One display shape: the snapshot macOS reports, which handle fills each role, and the
+/// saved role and layout of each of the five Spaces (by index).
+private struct Shape: Sendable {
+  let name: String
+  let setup: DisplaySetup
+  let snapshot: [DisplayDescriptor]
+  let displays: [ScreenRole: UInt32]
+  let roles: [ScreenRole]
+  let layouts: [String]
+
+  func saved(_ s: [SpaceID]) -> SetupMapping {
+    SetupMapping(
+      assignments: Dictionary(
+        uniqueKeysWithValues: s.indices.map {
+          (s[$0], SpaceAssignment(role: roles[$0], layout: LayoutName(layouts[$0])))
+        }))
+  }
+}
+
+private let shapes: [Shape] = [
+  Shape(
+    name: "laptop", setup: DisplaySetup(hasBuiltIn: true, externalCount: 0),
+    snapshot: [builtInPanel], displays: [.builtIn: 1],
+    roles: [.builtIn, .builtIn, .builtIn, .builtIn, .builtIn],
+    layouts: ["stack", "columns", "monocle", "stack", "rows"]),
+  Shape(
+    name: "docked", setup: DisplaySetup(hasBuiltIn: true, externalCount: 1),
+    snapshot: [rightMonitor, builtInPanel], displays: [.builtIn: 1, .external(1): 20],
+    roles: [.builtIn, .external(1), .external(1), .builtIn, .external(1)],
+    layouts: ["columns", "stack", "monocle", "stack", "rows"]),
+  Shape(
+    name: "desk", setup: DisplaySetup(hasBuiltIn: false, externalCount: 1),
+    snapshot: [rightMonitor], displays: [.external(1): 20],
+    roles: [.external(1), .external(1), .external(1), .external(1), .external(1)],
+    layouts: ["rows", "columns", "stack", "monocle", "stack"]),
+  Shape(
+    name: "two externals", setup: DisplaySetup(hasBuiltIn: false, externalCount: 2),
+    snapshot: [rightMonitor, leftMonitor], displays: [.external(1): 21, .external(2): 20],
+    roles: [.external(1), .external(2), .external(2), .external(1), .external(2)],
+    layouts: ["stack", "rows", "stack", "columns", "monocle"]),
+]
+
+struct Transition: Sendable, CustomTestStringConvertible {
+  let from: Int
+  let to: Int
+  var testDescription: String { "\(shapes[from].name) -> \(shapes[to].name)" }
+}
+
+private let transitions: [Transition] = shapes.indices.flatMap { a in
+  shapes.indices.filter { $0 != a }.map { Transition(from: a, to: $0) }
+}
+
+private func w(_ pid: Int32, _ number: Int) -> WindowID { WindowID(pid: pid, number: number) }
+
+/// Mail holds two windows of one app plus another app; Code holds a float; Empty is empty.
+private func makeModel() -> SpaceModel {
+  var m = SpaceModel(names: ["Mail", "Code", "Empty", "Music", "Notes"])
+  let s = m.spaceOrder
+  m.adopt(w(100, 1), into: s[0])
+  m.adopt(w(100, 2), into: s[0])
+  m.adopt(w(200, 1), into: s[0])
+  m.adopt(w(300, 1), into: s[1], floating: true)
+  m.adopt(w(400, 1), into: s[1])
+  m.adopt(w(500, 1), into: s[3])
+  m.adopt(w(600, 1), into: s[4])
+  m.focus(w(200, 1))
+  return m
+}
+
+private let startWindows: [[WindowID]] = [
+  [w(100, 1), w(100, 2), w(200, 1)], [w(300, 1), w(400, 1)], [], [w(500, 1)], [w(600, 1)],
+]
+/// After moving 100/2 to the front of Notes and the float 300/1 to Music.
+private let movedWindows: [[WindowID]] = [
+  [w(100, 1), w(200, 1)], [w(400, 1)], [], [w(500, 1), w(300, 1)], [w(100, 2), w(600, 1)],
+]
+
+/// Asserts the arrangement and the model after arriving in `shape`.
+private func expectArranged(
+  _ tracker: SetupTracker, _ model: SpaceModel, _ s: [SpaceID], _ shape: Shape,
+  windows: [[WindowID]], floatIn: Int, focus: WindowID
+) {
+  // Membership, order, floats and focus: exactly as expected, nothing duplicated or added.
+  #expect(model.spaceOrder == s)
+  #expect(model.spaces.map(\.windows) == windows)
+  #expect(model.spaces.map(\.floating) == s.indices.map { $0 == floatIn ? [w(300, 1)] : [] })
+  let all = windows.flatMap { $0 }
+  #expect(Set(all).count == all.count)
+  #expect(model.focusTarget == focus)
+
+  guard let arrangement = tracker.current else {
+    Issue.record("no arrangement for \(shape.name)")
+    return
+  }
+  #expect(arrangement.placement.setup == shape.setup)
+  #expect(arrangement.placement.displays == shape.displays)
+
+  // Every Space exactly once, on its saved role, display and layout. No temporary Spaces.
+  let resolution = arrangement.resolution
+  #expect(Set(resolution.spaces.keys) == Set(s))
+  for (i, id) in s.enumerated() {
+    #expect(
+      resolution.spaces[id]
+        == ResolvedSpace(
+          role: shape.roles[i], layout: LayoutName(shape.layouts[i]), isFallback: false),
+      "\(shape.name) Space \(i)")
+    #expect(
+      arrangement.display(of: id) == shape.displays[shape.roles[i]], "\(shape.name) Space \(i)")
+  }
+
+  // Each window targets the display of the Space it is in now, not an earlier placement.
+  for (i, group) in windows.enumerated() {
+    for window in group {
+      #expect(model.spaceID(containing: window) == s[i])
+      #expect(
+        model.spaceID(containing: window).flatMap(arrangement.display(of:))
+          == shape.displays[shape.roles[i]])
+    }
+  }
+
+  // One Space shown per display; the focused Space is shown; the rest stay inactive.
+  #expect(Set(resolution.visible.keys) == Set(shape.setup.roles))
+  for (role, id) in resolution.visible { #expect(resolution.spaces[id]?.role == role) }
+  #expect(Set(resolution.visible.values).count == resolution.visible.count)
+  let focusedIndex = s.firstIndex(of: model.focusedSpace)!
+  #expect(resolution.visible[shape.roles[focusedIndex]] == model.focusedSpace)
+  #expect(resolution.visible.count < s.count)
+}
+
+@Suite struct SetupTransitionTests {
+  @Test func coversAllTwelveDirectedTransitions() {
+    #expect(transitions.count == 12)
+    #expect(Set(transitions.map(\.testDescription)).count == 12)
+  }
+
+  @Test(arguments: transitions)
+  func roundTripKeepsGroupsAndTheMoveOnTheOtherSetupWins(_ t: Transition) {
+    let a = shapes[t.from]
+    let b = shapes[t.to]
+    var model = makeModel()
+    let s = model.spaceOrder
+    let saved = Dictionary(uniqueKeysWithValues: shapes.map { ($0.setup, $0.saved(s)) })
+    var tracker = SetupTracker()
+    func notify(_ snapshot: [DisplayDescriptor]) -> Bool {
+      tracker.displaysChanged(snapshot, model: model, saved: saved)
+    }
+
+    #expect(notify(a.snapshot))
+    expectArranged(tracker, model, s, a, windows: startWindows, floatIn: 1, focus: w(200, 1))
+
+    // Focus a window on a display B lacks, when A has one.
+    let departing = s.indices.first {
+      !b.setup.roles.contains(a.roles[$0]) && !startWindows[$0].isEmpty
+    }
+    if let i = departing { model.focus(startWindows[i].last!) }
+    let focus = departing.map { startWindows[$0].last! } ?? w(200, 1)
+
+    #expect(notify(b.snapshot))
+    expectArranged(tracker, model, s, b, windows: startWindows, floatIn: 1, focus: focus)
+
+    // Repeated and reordered identical notifications change nothing.
+    let arrived = tracker.current
+    #expect(!notify(b.snapshot))
+    #expect(!notify(b.snapshot.reversed()))
+    #expect(tracker.current == arrived)
+
+    // Change groups on B: a manual move must win when A returns.
+    model.move(w(100, 2), to: s[4], at: 0)
+    model.move(w(300, 1), to: s[3])
+    model.focus(w(100, 2))
+
+    #expect(notify(a.snapshot))
+    expectArranged(tracker, model, s, a, windows: movedWindows, floatIn: 3, focus: w(100, 2))
+    #expect(!notify(a.snapshot))
+  }
+
+  @Test func clamshellIntermediateSnapshotKeepsTheLastArrangement() {
+    let docked = shapes[1]
+    let desk = shapes[2]
+    var model = makeModel()
+    let s = model.spaceOrder
+    let saved = Dictionary(uniqueKeysWithValues: shapes.map { ($0.setup, $0.saved(s)) })
+    var tracker = SetupTracker()
+    func notify(_ snapshot: [DisplayDescriptor]) -> Bool {
+      tracker.displaysChanged(snapshot, model: model, saved: saved)
+    }
+
+    #expect(notify(docked.snapshot))
+    // Music is on the built-in display, which is about to close.
+    model.focus(w(500, 1))
+
+    // Closing the lid reports no active display before the external comes back alone.
+    let beforeLid = tracker.current
+    #expect(!notify([]))
+    #expect(tracker.current == beforeLid)
+
+    #expect(notify(desk.snapshot))
+    expectArranged(tracker, model, s, desk, windows: startWindows, floatIn: 1, focus: w(500, 1))
+    #expect(!notify(desk.snapshot))
+  }
+}
