@@ -18,31 +18,6 @@ struct ObservedApp: Sendable {
   let bundleID: String?
 }
 
-/// One tracked window, for the menu and the App Bar.
-struct WindowSummary: Sendable, Identifiable, Equatable {
-  let id: WindowID
-  let app: String
-  let title: String
-  let space: SpaceID
-  /// Its Space's focus target.
-  let active: Bool
-  let listed: Bool
-  let concealed: Bool
-}
-
-/// One Space, for the menu and the bars.
-struct SpaceSummary: Sendable, Identifiable, Equatable {
-  let id: SpaceID
-  let name: String
-  /// The display the current setup assigns it to.
-  let screen: UInt32?
-  /// A display shows it.
-  let shown: Bool
-  /// The focused Space: where new windows go and the Layout menu applies.
-  let focused: Bool
-  let layout: LayoutName
-}
-
 /// What the menu shows.
 struct ObserverState: Sendable, Equatable {
   var windows: [WindowSummary] = []

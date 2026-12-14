@@ -40,10 +40,10 @@ struct BallastApp: App {
         Button("Pause") { controller.pause() }
         if let report = controller.report { Text(report) }
         Menu("Spaces") {
-          ForEach(controller.state.spaces) { space in
-            Button("\(space.shown ? "✓ " : "")\(space.name)") {
-              controller.perform(.showSpace(space.id))
-            }
+          let entries = SpaceBar.entries(
+            spaces: controller.state.spaces, windows: controller.state.windows)
+          ForEach(entries) { entry in
+            SpaceMenu(entry: entry, controller: controller)
           }
           Divider()
           Button("Previous Space") { controller.perform(.showPreviousSpace) }

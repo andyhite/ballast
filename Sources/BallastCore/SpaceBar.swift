@@ -1,0 +1,127 @@
+/// One tracked window, for the menu and the bars.
+public struct WindowSummary: Sendable, Identifiable, Equatable {
+  public let id: WindowID
+  public let app: String
+  /// The window's title; empty when it has none.
+  public let title: String
+  public let space: SpaceID
+  /// Its Space's focus target.
+  public let active: Bool
+  public let listed: Bool
+  public let concealed: Bool
+
+  public init(
+    id: WindowID, app: String, title: String = "", space: SpaceID, active: Bool = false,
+    listed: Bool = true, concealed: Bool = false
+  ) {
+    self.id = id
+    self.app = app
+    self.title = title
+    self.space = space
+    self.active = active
+    self.listed = listed
+    self.concealed = concealed
+  }
+}
+
+/// One Space, for the menu and the bars.
+public struct SpaceSummary: Sendable, Identifiable, Equatable {
+  public let id: SpaceID
+  public let name: String
+  /// The display the current setup assigns it to.
+  public let screen: UInt32?
+  /// A display shows it.
+  public let shown: Bool
+  /// The focused Space: where new windows go and the Layout menu applies.
+  public let focused: Bool
+  public let layout: LayoutName
+
+  public init(
+    id: SpaceID, name: String, screen: UInt32?, shown: Bool, focused: Bool, layout: LayoutName
+  ) {
+    self.id = id
+    self.name = name
+    self.screen = screen
+    self.shown = shown
+    self.focused = focused
+    self.layout = layout
+  }
+}
+
+/// A window with a label that tells it apart from its app's other windows in the same Space.
+public struct BarWindow: Sendable, Identifiable, Equatable {
+  public let window: WindowSummary
+  public let label: String
+
+  public var id: WindowID { window.id }
+}
+
+/// One app's windows within a Space, in Space order.
+public struct AppGroup: Sendable, Identifiable, Equatable {
+  public let pid: Int32
+  public let app: String
+  public let windows: [BarWindow]
+
+  public var id: Int32 { pid }
+}
+
+/// One Space as its display's Space Bar shows it.
+public struct SpaceBarEntry: Sendable, Identifiable, Equatable {
+  public let space: SpaceSummary
+  /// Apps in the order their first window appears in the Space.
+  public let apps: [AppGroup]
+
+  public var id: SpaceID { space.id }
+
+  /// What VoiceOver reads after the name: the apps and their window counts, or that it is empty.
+  public var contents: String {
+    guard !apps.isEmpty else { return "No windows" }
+    return apps.map { $0.windows.count == 1 ? $0.app : "\($0.app), \($0.windows.count) windows" }
+      .joined(separator: "; ")
+  }
+}
+
+public enum SpaceBar {
+  /// The Spaces assigned to `screen`, in global order, each with its windows. Empty Spaces stay.
+  public static func entries(
+    for screen: UInt32, spaces: [SpaceSummary], windows: [WindowSummary]
+  ) -> [SpaceBarEntry] {
+    entries(spaces: spaces.filter { $0.screen == screen }, windows: windows)
+  }
+
+  /// Every given Space, in the given order, each with its windows. Empty Spaces stay.
+  public static func entries(spaces: [SpaceSummary], windows: [WindowSummary])
+    -> [SpaceBarEntry]
+  {
+    let bySpace = Dictionary(grouping: windows, by: \.space)
+    return spaces.map { space in
+      var groups: [(pid: Int32, windows: [WindowSummary])] = []
+      for window in bySpace[space.id] ?? [] {
+        if let i = groups.firstIndex(where: { $0.pid == window.id.pid }) {
+          groups[i].windows.append(window)
+        } else {
+          groups.append((window.id.pid, [window]))
+        }
+      }
+      return SpaceBarEntry(
+        space: space,
+        apps: groups.map {
+          AppGroup(pid: $0.pid, app: $0.windows[0].app, windows: labeled($0.windows))
+        })
+    }
+  }
+
+  /// "App — Title", or the app alone for an untitled window; labels that would repeat get
+  /// their position among the repeats, so every window of an app reads differently.
+  static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
+    let bases = windows.map { $0.title.isEmpty ? $0.app : "\($0.app) — \($0.title)" }
+    var seen: [String: Int] = [:]
+    return zip(windows, bases).map { window, base in
+      guard bases.filter({ $0 == base }).count > 1 else {
+        return BarWindow(window: window, label: base)
+      }
+      seen[base, default: 0] += 1
+      return BarWindow(window: window, label: "\(base) (\(seen[base]!))")
+    }
+  }
+}

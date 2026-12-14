@@ -76,10 +76,11 @@ struct BarView: View {
   let screen: UInt32
 
   var body: some View {
-    let spaces = controller.state.spaces.filter { $0.screen == screen }
-    let shown = spaces.first(where: \.shown)?.id
+    let entries = SpaceBar.entries(
+      for: screen, spaces: controller.state.spaces, windows: controller.state.windows)
+    let shown = entries.first(where: \.space.shown)?.id
     HStack(spacing: 8) {
-      SpaceBar(spaces: spaces) { controller.perform(.showSpace($0)) }
+      SpaceBarRow(entries: entries, controller: controller)
         .frame(maxWidth: .infinity, alignment: .leading)
       AppBar(windows: controller.state.windows.filter { $0.space == shown }) {
         controller.perform($0)
@@ -94,31 +95,132 @@ struct BarView: View {
   }
 }
 
-/// The screen's Spaces in global order; a menu when they do not fit.
-private struct SpaceBar: View {
-  let spaces: [SpaceSummary]
-  let show: (SpaceID) -> Void
+/// The display's Spaces in global order: each name (switches to it, layout in its context
+/// menu) followed by its app icons. When they do not fit, one menu reaches the same things.
+private struct SpaceBarRow: View {
+  let entries: [SpaceBarEntry]
+  let controller: Controller
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
-      HStack(spacing: 2) {
-        ForEach(spaces) { space in
-          Button {
-            show(space.id)
-          } label: {
-            Text(space.name).fontWeight(space.shown ? .semibold : .regular)
+      HStack(spacing: 8) {
+        ForEach(entries) { entry in
+          HStack(spacing: 1) {
+            Button {
+              controller.perform(.showSpace(entry.id))
+            } label: {
+              Text(entry.space.name)
+                .fontWeight(entry.space.shown ? .semibold : .regular)
+                .foregroundStyle(
+                  entry.apps.isEmpty ? HierarchicalShapeStyle.secondary : .primary)
+            }
+            .contextMenu { SpaceItems(space: entry.space, controller: controller) }
+            .accessibilityLabel(entry.space.name)
+            .accessibilityValue(entry.contents)
+            .accessibilityAddTraits(entry.space.shown ? .isSelected : [])
+            ForEach(entry.apps) { group in
+              AppButton(group: group) { controller.perform(.focusWindow($0)) }
+            }
           }
-          .accessibilityAddTraits(space.shown ? .isSelected : [])
         }
       }
       .fixedSize()
-      Menu(spaces.first(where: \.shown)?.name ?? "Spaces") {
-        ForEach(spaces) { space in
-          Button("\(space.shown ? "✓ " : "")\(space.name)") { show(space.id) }
+      Menu(entries.first(where: \.space.shown)?.space.name ?? "Spaces") {
+        ForEach(entries) { entry in
+          SpaceMenu(entry: entry, controller: controller)
         }
       }
       .fixedSize()
       .accessibilityLabel("Spaces")
+    }
+  }
+}
+
+/// One Space as a submenu: Show, every window by label, then Layout and Save to This Setup.
+/// The crowded Space Bar and the menu bar's Spaces menu both use it.
+struct SpaceMenu: View {
+  let entry: SpaceBarEntry
+  let controller: Controller
+
+  var body: some View {
+    Menu("\(entry.space.shown ? "✓ " : "")\(entry.space.name)") {
+      Button("Show \(entry.space.name)") { controller.perform(.showSpace(entry.id)) }
+      Divider()
+      if entry.apps.isEmpty {
+        Text("No windows")
+      }
+      ForEach(entry.apps.flatMap(\.windows)) { item in
+        WindowItem(item: item) { controller.perform(.focusWindow($0)) }
+      }
+      Divider()
+      SpaceItems(space: entry.space, controller: controller)
+    }
+    .accessibilityValue(entry.contents)
+  }
+}
+
+/// Layout choice and Save to This Setup for one Space, in its context menu or submenu.
+private struct SpaceItems: View {
+  let space: SpaceSummary
+  let controller: Controller
+
+  var body: some View {
+    Menu("Layout") {
+      ForEach(LayoutName.all, id: \.self) { layout in
+        Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
+          controller.perform(.setLayout(layout, for: space.id))
+        }
+      }
+    }
+    if controller.unsavedLayout(of: space.id) != nil {
+      Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
+    }
+  }
+}
+
+/// An app's icon: one window focuses on click; several open a menu of their labels.
+private struct AppButton: View {
+  let group: AppGroup
+  let focus: (WindowID) -> Void
+
+  var body: some View {
+    if group.windows.count == 1, let only = group.windows.first {
+      Button {
+        focus(only.id)
+      } label: {
+        AppIcon(pid: group.pid)
+      }
+      .help(only.label)
+      .accessibilityLabel(only.label)
+    } else {
+      let name = "\(group.app), \(group.windows.count) windows"
+      Menu {
+        ForEach(group.windows) { item in WindowItem(item: item, focus: focus) }
+      } label: {
+        AppIcon(pid: group.pid)
+      }
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help(name)
+      .accessibilityLabel(name)
+    }
+  }
+}
+
+/// One window in a menu, by its label; its Space's focus target is checked.
+private struct WindowItem: View {
+  let item: BarWindow
+  let focus: (WindowID) -> Void
+
+  var body: some View {
+    Button {
+      focus(item.id)
+    } label: {
+      Label {
+        Text("\(item.window.active ? "✓ " : "")\(item.label)")
+      } icon: {
+        AppIcon(pid: item.window.id.pid)
+      }
     }
   }
 }
