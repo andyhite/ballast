@@ -34,22 +34,22 @@ private let shapes: [Shape] = [
     name: "laptop", setup: DisplaySetup(hasBuiltIn: true, externalCount: 0),
     snapshot: [builtInPanel], displays: [.builtIn: 1],
     roles: [.builtIn, .builtIn, .builtIn, .builtIn, .builtIn],
-    layouts: ["stack", "columns", "monocle", "stack", "rows"]),
+    layouts: ["stack", "bsp", "monocle", "stack", "grid"]),
   Shape(
     name: "docked", setup: DisplaySetup(hasBuiltIn: true, externalCount: 1),
     snapshot: [rightMonitor, builtInPanel], displays: [.builtIn: 1, .external(1): 20],
     roles: [.builtIn, .external(1), .external(1), .builtIn, .external(1)],
-    layouts: ["columns", "stack", "monocle", "stack", "rows"]),
+    layouts: ["bsp", "stack", "monocle", "stack", "grid"]),
   Shape(
     name: "desk", setup: DisplaySetup(hasBuiltIn: false, externalCount: 1),
     snapshot: [rightMonitor], displays: [.external(1): 20],
     roles: [.external(1), .external(1), .external(1), .external(1), .external(1)],
-    layouts: ["rows", "columns", "stack", "monocle", "stack"]),
+    layouts: ["grid", "bsp", "stack", "monocle", "stack"]),
   Shape(
     name: "two externals", setup: DisplaySetup(hasBuiltIn: false, externalCount: 2),
     snapshot: [rightMonitor, leftMonitor], displays: [.external(1): 21, .external(2): 20],
     roles: [.external(1), .external(2), .external(2), .external(1), .external(2)],
-    layouts: ["stack", "rows", "stack", "columns", "monocle"]),
+    layouts: ["stack", "grid", "stack", "bsp", "monocle"]),
 ]
 
 struct Transition: Sendable, CustomTestStringConvertible {
@@ -77,6 +77,26 @@ private func makeModel() -> SpaceModel {
   m.adopt(w(600, 1), into: s[4])
   m.focus(w(200, 1))
   return m
+}
+
+/// The saved form users keep: one validated configuration read back from its JSON. Setups hold
+/// only a role and layout per Space; Space order, shortcuts and app rules stay global.
+private func configuredMappings(_ model: SpaceModel) throws -> [DisplaySetup: SetupMapping] {
+  let s = model.spaceOrder
+  var config = Configuration(
+    spaces: model.spaces.map { .init(id: $0.id.rawValue, name: $0.name) },
+    shortcuts: [.init(action: "focus-space-1", keys: "ctrl+1")],
+    appRules: [.init(bundleID: "com.apple.mail", space: s[0].rawValue, policy: .tile)])
+  for shape in shapes { config.setMapping(shape.saved(s), for: shape.setup) }
+  let read = try Configuration.parse(config.encoded())
+  #expect(read == config)
+  #expect(read.spaceOrder == s)
+  var saved: [DisplaySetup: SetupMapping] = [:]
+  for shape in shapes {
+    saved[shape.setup] = try #require(read.mapping(for: shape.setup))
+    #expect(saved[shape.setup] == shape.saved(s), "\(shape.name)")
+  }
+  return saved
 }
 
 private let startWindows: [[WindowID]] = [
@@ -146,12 +166,12 @@ private func expectArranged(
   }
 
   @Test(arguments: transitions)
-  func roundTripKeepsGroupsAndTheMoveOnTheOtherSetupWins(_ t: Transition) {
+  func roundTripKeepsGroupsAndTheMoveOnTheOtherSetupWins(_ t: Transition) throws {
     let a = shapes[t.from]
     let b = shapes[t.to]
     var model = makeModel()
     let s = model.spaceOrder
-    let saved = Dictionary(uniqueKeysWithValues: shapes.map { ($0.setup, $0.saved(s)) })
+    let saved = try configuredMappings(model)
     var tracker = SetupTracker()
     func notify(_ snapshot: [DisplayDescriptor]) -> Bool {
       tracker.displaysChanged(snapshot, model: model, saved: saved)
@@ -186,12 +206,12 @@ private func expectArranged(
     #expect(!notify(a.snapshot))
   }
 
-  @Test func clamshellIntermediateSnapshotKeepsTheLastArrangement() {
+  @Test func clamshellIntermediateSnapshotKeepsTheLastArrangement() throws {
     let docked = shapes[1]
     let desk = shapes[2]
     var model = makeModel()
     let s = model.spaceOrder
-    let saved = Dictionary(uniqueKeysWithValues: shapes.map { ($0.setup, $0.saved(s)) })
+    let saved = try configuredMappings(model)
     var tracker = SetupTracker()
     func notify(_ snapshot: [DisplayDescriptor]) -> Bool {
       tracker.displaysChanged(snapshot, model: model, saved: saved)
