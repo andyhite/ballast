@@ -57,6 +57,7 @@ public struct WindowTracker: Equatable, Sendable {
   ///   - listed: the manageable windows the app's Accessibility list returned, in order; `nil`
   ///     when the app did not answer, which never counts against its windows.
   ///   - alive: every window the window server still has, any app.
+  @discardableResult
   public mutating func reconcile(pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>)
     -> WindowDelta
   {
@@ -82,6 +83,7 @@ public struct WindowTracker: Equatable, Sendable {
   }
 
   /// Drops every window of apps no longer running. Quitting or crashing is definitive closure.
+  @discardableResult
   public mutating func retainApps(_ running: Set<Int32>) -> WindowDelta {
     let gone = misses.keys.filter { !running.contains($0.pid) }.sorted(by: order)
     for window in gone {
