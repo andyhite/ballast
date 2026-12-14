@@ -100,6 +100,13 @@ public enum LayoutGeometry {
   /// Width of a floating window that must stay on screen for it to be reachable.
   public static let visibleWidth: CGFloat = 80
 
+  /// Whether `bounds` minus `reserved` leaves at least `minimumWorkArea`.
+  public static func keepsReserved(bounds: CGRect, reserved: EdgeInsets) -> Bool {
+    let full = bounds.standardized
+    return full.width - reserved.left - reserved.right >= minimumWorkArea.width
+      && full.height - reserved.top - reserved.bottom >= minimumWorkArea.height
+  }
+
   /// The rectangle tiles fill and the gap between them: `bounds` minus reserved insets
   /// and the outer gap, on whole points. The gap shrinks on tiny displays.
   public static func workArea(bounds: CGRect, reserved: EdgeInsets, gap: CGFloat)
@@ -110,7 +117,7 @@ public enum LayoutGeometry {
       x: full.minX + reserved.left, y: full.minY + reserved.top,
       width: full.width - reserved.left - reserved.right,
       height: full.height - reserved.top - reserved.bottom)
-    if r.width < minimumWorkArea.width || r.height < minimumWorkArea.height { r = full }
+    if !keepsReserved(bounds: full, reserved: reserved) { r = full }
     let gap = max(0, min(gap, (min(r.width, r.height) / 8).rounded(.down))).rounded(.down)
     let minX = (r.minX + gap).rounded(.up)
     let minY = (r.minY + gap).rounded(.up)

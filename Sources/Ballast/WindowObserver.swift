@@ -21,14 +21,17 @@ struct ObservedApp: Sendable {
 struct WindowSummary: Sendable, Identifiable, Equatable {
   let id: WindowID
   let app: String
+  let space: SpaceID
   let listed: Bool
   let concealed: Bool
 }
 
-/// One Space, for the menu.
+/// One Space, for the menu and the bars.
 struct SpaceSummary: Sendable, Identifiable, Equatable {
   let id: SpaceID
   let name: String
+  /// The display the current setup assigns it to.
+  let screen: UInt32?
   /// A display shows it.
   let shown: Bool
   /// The focused Space: where new windows go and the Layout menu applies.
@@ -442,8 +445,8 @@ final class WindowObserver: @unchecked Sendable {
     guard !members.isEmpty else { return }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
     let input = LayoutInput(
-      bounds: screen.visible, windows: members, floating: space.floating,
-      minimums: applier.learnedMinimums, frames: current)
+      bounds: screen.visible, reserved: screen.reserved, windows: members,
+      floating: space.floating, minimums: applier.learnedMinimums, frames: current)
     let key = LayoutKey(space: space.id, screen: screen.id)
     var state = layoutStates[key] ?? SpaceLayoutState()
     state.select(layout)
@@ -871,15 +874,17 @@ final class WindowObserver: @unchecked Sendable {
 
   private func publish() {
     save()
-    let windows = model.spaces.flatMap(\.windows).map { id in
-      WindowSummary(
-        id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",
-        listed: tracker.listed.contains(id), concealed: concealer.concealed[id] != nil)
+    let windows = model.spaces.flatMap { space in
+      space.windows.map { id in
+        WindowSummary(
+          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", space: space.id,
+          listed: tracker.listed.contains(id), concealed: concealer.concealed[id] != nil)
+      }
     }
     let spaces = model.spaces.map {
       SpaceSummary(
-        id: $0.id, name: $0.name, shown: isShown($0.id), focused: $0.id == model.focusedSpace,
-        layout: layout(of: $0.id))
+        id: $0.id, name: $0.name, screen: setup.current?.display(of: $0.id),
+        shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id))
     }
     onChange(ObserverState(windows: windows, spaces: spaces))
   }

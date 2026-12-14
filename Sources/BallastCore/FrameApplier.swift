@@ -7,20 +7,45 @@ public struct ScreenArea: Equatable, Sendable {
   public let id: UInt32
   /// The whole display.
   public let frame: CGRect
-  /// The display minus the menu bar and Dock: what layouts may fill.
+  /// The display minus the menu bar and Dock.
   public let visible: CGRect
+  /// The compact strip both Ballast bars share at the top of `visible`, below any camera
+  /// housing. Nil without bars, or when reserving it would leave too small a work area.
+  public let bar: CGRect?
+
+  /// Height of the bar strip: a compact toolbar.
+  public static let barHeight: CGFloat = 28
 
   /// - Parameters:
   ///   - frame, visible: `NSScreen.frame` and `visibleFrame` (Cocoa: y up from the primary's
   ///     bottom-left).
   ///   - primaryHeight: the height of the display whose Cocoa origin is (0, 0).
-  public init(id: UInt32, frame: CGRect, visible: CGRect, primaryHeight: CGFloat) {
+  ///   - bars: reserve the bar strip.
+  ///   - cutoutTop: `NSScreen.safeAreaInsets.top`, the camera housing's depth.
+  public init(
+    id: UInt32, frame: CGRect, visible: CGRect, primaryHeight: CGFloat, bars: Bool = false,
+    cutoutTop: CGFloat = 0
+  ) {
     self.id = id
     self.frame = Self.flip(frame, primaryHeight)
     self.visible = Self.flip(visible, primaryHeight)
+    bar = bars ? Self.strip(frame: self.frame, visible: self.visible, cutoutTop: cutoutTop) : nil
   }
 
-  static func flip(_ r: CGRect, _ primaryHeight: CGFloat) -> CGRect {
+  /// What layouts keep clear of: the bar strip, when there is one.
+  public var reserved: EdgeInsets {
+    bar.map { EdgeInsets(top: $0.maxY - visible.minY) } ?? EdgeInsets()
+  }
+
+  private static func strip(frame: CGRect, visible: CGRect, cutoutTop: CGFloat) -> CGRect? {
+    let top = max(visible.minY, frame.minY + cutoutTop).rounded(.up)
+    let strip = CGRect(x: visible.minX, y: top, width: visible.width, height: barHeight)
+    let reserved = EdgeInsets(top: strip.maxY - visible.minY)
+    return LayoutGeometry.keepsReserved(bounds: visible, reserved: reserved) ? strip : nil
+  }
+
+  /// Converts between Cocoa and Accessibility rectangles; its own inverse.
+  public static func flip(_ r: CGRect, _ primaryHeight: CGFloat) -> CGRect {
     let r = r.standardized
     return CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
   }

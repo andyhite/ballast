@@ -103,6 +103,7 @@ final class Controller {
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?
+  @ObservationIgnored private let bars = BarHost()
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
@@ -125,7 +126,10 @@ final class Controller {
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.refreshDisplays() }
+      MainActor.assumeIsolated {
+        self?.refreshDisplays()
+        self?.refreshBars()
+      }
     }
   }
 
@@ -273,6 +277,15 @@ final class Controller {
     observer.setConfiguration(config)
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
+    refreshBars()
+  }
+
+  /// One bar panel per screen while observing; none otherwise.
+  private func refreshBars() {
+    let screens = gate.state == .running ? Self.screens() : []
+    bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0) {
+      BarView(controller: self, screen: $0)
+    }
   }
 
   func tile() { observer?.tile() }
@@ -288,6 +301,7 @@ final class Controller {
     guard gate.pause() else { return }
     stopWatching()
     observer?.pause {}
+    refreshBars()
   }
 
   /// Shows every hidden window before exiting. Anything that would not come back keeps its
@@ -312,7 +326,8 @@ final class Controller {
       let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
       return ScreenArea(
         id: (number as? NSNumber)?.uint32Value ?? 0, frame: screen.frame,
-        visible: screen.visibleFrame, primaryHeight: primaryHeight)
+        visible: screen.visibleFrame, primaryHeight: primaryHeight, bars: true,
+        cutoutTop: screen.safeAreaInsets.top)
     }
   }
 
@@ -325,6 +340,7 @@ final class Controller {
   private func stopObserving() {
     stopWatching()
     observer?.stop()
+    refreshBars()
   }
 
   private func stopWatching() {
