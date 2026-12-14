@@ -1,0 +1,26 @@
+#!/bin/sh
+# Builds build/Ballast.app from the Swift package. All output stays in this checkout.
+set -eu
+cd "$(dirname "$0")/.."
+
+for tool in swift codesign plutil; do
+  command -v "$tool" >/dev/null || { echo "scripts/build: missing $tool (install Xcode and run xcode-select)" >&2; exit 1; }
+done
+
+swift build -c release --product Ballast
+bin="$(swift build -c release --show-bin-path)/Ballast"
+
+app=build/Ballast.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$bin" "$app/Contents/MacOS/Ballast"
+cp Resources/Info.plist "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+
+# Ad-hoc by default; set BALLAST_CODESIGN_IDENTITY to a local signing identity so
+# Accessibility grants survive rebuilds.
+codesign --force --sign "${BALLAST_CODESIGN_IDENTITY:--}" \
+  --identifier io.github.andyhite.ballast "$app"
+codesign --verify --strict "$app"
+
+echo "Built $(pwd)/$app"

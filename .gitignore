@@ -1,1 +1,5 @@
 .kata.local.toml
+/.build/
+/build/
+/.evidence/
+.swiftpm/

@@ -1,9 +1,25 @@
 #!/bin/sh
+# Roundhouse gate: lint, automated tests, app build. Any failure exits nonzero.
+# Never launches Ballast, requests Accessibility or touches real windows.
 set -eu
+set -o pipefail
 cd "$(dirname "$0")/.."
 
-echo 'Bootstrap check: macOS Swift toolchain only (ballast#5x0w adds lint, tests and app build).'
-xcrun --sdk macosx swiftc -typecheck - <<'SWIFT'
-import AppKit
-import SwiftUI
-SWIFT
+command -v swift >/dev/null || { echo "scripts/check: missing swift (install Xcode)" >&2; exit 1; }
+xcrun --find swift-format >/dev/null || { echo "scripts/check: missing swift-format (install Xcode 16+)" >&2; exit 1; }
+
+echo '== lint'
+xcrun swift-format lint --strict --recursive Package.swift Sources Tests
+
+echo '== test'
+log=.build/check-test.log
+mkdir -p .build
+swift test 2>&1 | tee "$log"
+# swift test exits 0 when the package has no tests; require at least one passing test.
+grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$log" || {
+  echo 'scripts/check: no tests ran' >&2
+  exit 1
+}
+
+echo '== build'
+scripts/build
