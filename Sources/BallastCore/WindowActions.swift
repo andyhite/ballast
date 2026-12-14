@@ -13,6 +13,11 @@ public enum WindowAction: Equatable, Sendable {
   /// Focuses the next or previous window in Space order, wrapping. Reaches windows the
   /// layout had no room for, which are revealed on focus.
   case focusNext, focusPrevious
+  /// Focuses one window wherever it is; a Space no display shows is shown first. A window
+  /// the layout hid or obscured is revealed or raised, as for any focus.
+  case focusWindow(WindowID)
+  /// Moves a window to a position (clamped) in its Space's order, which every layout reads.
+  case reorder(WindowID, to: Int)
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
   case swap(Heading)
   /// Grows the focused window by points along an axis (`.columns` is width); negative shrinks.
@@ -112,6 +117,17 @@ public enum WindowActions {
       let target = windows[(i + step) % windows.count]
       model.focus(target)
       return .focus(target)
+    case .focusWindow(let target):
+      guard let space = model.spaceID(containing: target), model.focus(target) else {
+        return .none
+      }
+      return context.displays[space] == nil && space != focused ? .show(space) : .focus(target)
+    case .reorder(let target, let position):
+      guard let space = model.spaceID(containing: target).flatMap(model.space),
+        space.windows.firstIndex(of: target) != min(max(position, 0), space.windows.count - 1),
+        model.reorder(target, to: position)
+      else { return .none }
+      return .arrange
     case .swap(let heading):
       guard let window, let target = neighbor(of: window, toward: heading, model, context),
         model.swap(window, target)

@@ -18,11 +18,14 @@ struct ObservedApp: Sendable {
   let bundleID: String?
 }
 
-/// One tracked window, for the menu.
+/// One tracked window, for the menu and the App Bar.
 struct WindowSummary: Sendable, Identifiable, Equatable {
   let id: WindowID
   let app: String
+  let title: String
   let space: SpaceID
+  /// Its Space's focus target.
+  let active: Bool
   let listed: Bool
   let concealed: Bool
 }
@@ -61,6 +64,7 @@ final class WindowObserver: @unchecked Sendable {
   private static let windowNotifications = [
     kAXUIElementDestroyedNotification, kAXMovedNotification, kAXResizedNotification,
     kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
+    kAXTitleChangedNotification,
   ]
 
   private final class App {
@@ -117,6 +121,8 @@ final class WindowObserver: @unchecked Sendable {
   /// The last pass placed windows by focus (Monocle, Scrolling, overflow), so a focus change
   /// needs another pass.
   private var followsFocus = false
+  /// Each tracked window's title, read when first seen and on every title change.
+  private var titles: [WindowID: String] = [:]
   private let store = RecoveryStore()
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
@@ -434,6 +440,12 @@ final class WindowObserver: @unchecked Sendable {
     case kAXFocusedWindowChangedNotification:
       reconcile(app, alive: Self.aliveWindows())
       focus(app)
+    case kAXTitleChangedNotification:
+      guard let id = windowID(element, pid: app.info.pid), app.windows[id] != nil else { return }
+      let title: String = attribute(element, kAXTitleAttribute) ?? ""
+      guard titles[id] != title else { return }
+      titles[id] = title
+      publish()
     case kAXMovedNotification, kAXResizedNotification:
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
       guard let id = windowID(element, pid: app.info.pid),
@@ -462,6 +474,7 @@ final class WindowObserver: @unchecked Sendable {
     if let listed {
       for (id, element) in listed where app.windows[id] == nil {
         app.windows[id] = element
+        titles[id] = attribute(element, kAXTitleAttribute) ?? ""
         for name in Self.windowNotifications {
           AXObserverAddNotification(app.observer, element, name as CFString, refcon)
         }
@@ -494,6 +507,7 @@ final class WindowObserver: @unchecked Sendable {
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       model.remove(id)
+      titles[id] = nil
     }
     if placed { applyPlacement() }
     publish()
@@ -977,6 +991,8 @@ final class WindowObserver: @unchecked Sendable {
       switchSpace(to: model.focusedSpace, raise: false)
     } else if followsFocus, before != id {
       tilePass()
+    } else {
+      publish()
     }
   }
 
@@ -1044,8 +1060,9 @@ final class WindowObserver: @unchecked Sendable {
     let windows = model.spaces.flatMap { space in
       space.windows.map { id in
         WindowSummary(
-          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", space: space.id,
-          listed: tracker.listed.contains(id), concealed: concealer.concealed[id] != nil)
+          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", title: titles[id] ?? "",
+          space: space.id, active: id == space.lastFocus, listed: tracker.listed.contains(id),
+          concealed: concealer.concealed[id] != nil)
       }
     }
     let spaces = model.spaces.map {

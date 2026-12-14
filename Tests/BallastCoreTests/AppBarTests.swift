@@ -1,0 +1,120 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+/// One Space holding `count` windows of one app, the first focused; a second, empty Space.
+private func space(_ count: Int) -> (SpaceModel, [WindowID], SpaceID, SpaceID) {
+  var model = SpaceModel(names: ["One", "Two"])
+  let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
+  let ids = (0..<count).map { WindowID(pid: 40, number: $0) }
+  for id in ids { model.adopt(id, into: one) }
+  model.focus(ids[0])
+  return (model, ids, one, two)
+}
+
+/// How `layout` places Space One's windows with its current focus target.
+private func arrange(_ layout: LayoutName, _ model: SpaceModel, _ id: SpaceID) -> Arrangement {
+  let space = model.space(id)!
+  let input = LayoutInput(bounds: screen, windows: space.windows, floating: space.floating)
+  return SpaceLayoutState(layout: layout).arrange(input, focus: space.lastFocus)
+}
+
+private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
+  var rest = whole[...]
+  for id in part {
+    guard let i = rest.firstIndex(of: id) else { return false }
+    rest = rest[(i + 1)...]
+  }
+  return true
+}
+
+@Suite struct AppBarTests {
+  @Test func sameAppWindowsReadByTitleAndNeverTheSame() {
+    let labels = AppBar.labels([
+      ("Safari", "Apple"), ("Safari", "Apple"), ("Safari", " "), ("Safari", ""),
+      ("Notes", "Apple"),
+    ])
+    #expect(labels == ["Apple", "Apple (2)", "Safari", "Safari (2)", "Apple (3)"])
+  }
+
+  @Test func aDropLandsWhereItsCentreReaches() {
+    let centers: [CGFloat] = [10, 30, 50, 70]
+    #expect(AppBar.dropPosition(of: 0, at: 55, centers: centers) == 2)
+    #expect(AppBar.dropPosition(of: 0, at: 500, centers: centers) == 3)
+    #expect(AppBar.dropPosition(of: 3, at: -5, centers: centers) == 0)
+    #expect(AppBar.dropPosition(of: 1, at: 31, centers: centers) == 1)
+  }
+
+  @Test func selectingAnObscuredMonocleWindowRaisesIt() {
+    var (model, ids, one, _) = space(3)
+    #expect(arrange(.monocle, model, one).overflow.contains(ids[2]))
+    let step = WindowActions.plan(
+      .focusWindow(ids[2]), model: &model, context: ActionContext(displays: [one: screen]))
+    #expect(step == .focus(ids[2]))
+    let after = arrange(.monocle, model, one)
+    #expect(after.raised == ids[2])
+    #expect(after.tiles.map(\.window) == [ids[2]])
+  }
+
+  @Test func selectingAScrolledOutWindowRevealsIt() {
+    var (model, ids, one, _) = space(5)
+    #expect(arrange(.scrolling, model, one).overflow.contains(ids[4]))
+    let step = WindowActions.plan(
+      .focusWindow(ids[4]), model: &model, context: ActionContext(displays: [one: screen]))
+    #expect(step == .focus(ids[4]))
+    #expect(arrange(.scrolling, model, one).tiles.map(\.window).contains(ids[4]))
+  }
+
+  @Test func selectingAWindowOfAHiddenSpaceShowsThatSpaceFocusedOnIt() {
+    var (model, ids, one, two) = space(2)
+    let other = WindowID(pid: 50, number: 1)
+    let third = WindowID(pid: 50, number: 2)
+    model.adopt(other, into: two)
+    model.adopt(third, into: two)
+    let step = WindowActions.plan(
+      .focusWindow(third), model: &model, context: ActionContext(displays: [one: screen]))
+    #expect(step == .show(two))
+    #expect(model.focusTarget == third)
+    #expect(model.space(one)?.lastFocus == ids[0])
+  }
+
+  @Test func selectingAnUnknownWindowDoesNothing() {
+    var (model, _, _, _) = space(2)
+    let before = model
+    let step = WindowActions.plan(
+      .focusWindow(WindowID(pid: 99, number: 9)), model: &model, context: ActionContext())
+    #expect(step == .none)
+    #expect(model == before)
+  }
+
+  @Test func reorderingPersistsAcrossEveryLayout() {
+    var (model, ids, one, _) = space(4)
+    model.setFloating(ids[1], true)
+    let step = WindowActions.plan(.reorder(ids[3], to: 0), model: &model, context: .init())
+    #expect(step == .arrange)
+    let order = [ids[3], ids[0], ids[1], ids[2]]
+    #expect(model.space(one)?.windows == order)
+    for layout in LayoutName.all {
+      let result = arrange(layout, model, one)
+      for part in [result.tiles, result.floats] {
+        #expect(isSubsequence(part.map(\.window), of: order), "\(layout)")
+      }
+      #expect(isSubsequence(result.overflow, of: order), "\(layout)")
+      #expect(model.space(one)?.windows == order)
+    }
+    #expect(arrange(.stack, model, one).tiles.first?.window == ids[3])
+  }
+
+  @Test func reorderingToTheSamePlaceOrAnUnknownWindowArrangesNothing() {
+    var (model, ids, _, _) = space(3)
+    #expect(WindowActions.plan(.reorder(ids[0], to: -1), model: &model, context: .init()) == .none)
+    #expect(WindowActions.plan(.reorder(ids[2], to: 9), model: &model, context: .init()) == .none)
+    #expect(
+      WindowActions.plan(
+        .reorder(WindowID(pid: 99, number: 9), to: 0), model: &model, context: .init()) == .none)
+    #expect(
+      WindowActions.plan(.reorder(ids[2], to: 0), model: &model, context: .init()) == .arrange)
+  }
+}

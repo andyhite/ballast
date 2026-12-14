@@ -103,6 +103,22 @@ struct BallastApp: App {
           Button("Split Out of Track") { controller.perform(.splitTrack) }
           Button("Rotate Tracks") { controller.perform(.rotateTracks) }
         }
+        Menu("Space Windows") {
+          let windows = controller.state.windows.filter {
+            $0.space == controller.state.spaces.first(where: \.focused)?.id
+          }
+          let labels = AppBar.labels(windows.map { ($0.app, $0.title) })
+          ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+            Button("\(window.active ? "✓ " : "")\(labels[i])") {
+              controller.perform(.focusWindow(window.id))
+            }
+          }
+          if let i = windows.firstIndex(where: \.active) {
+            Divider()
+            Button("Move Earlier") { controller.perform(.reorder(windows[i].id, to: i - 1)) }
+            Button("Move Later") { controller.perform(.reorder(windows[i].id, to: i + 1)) }
+          }
+        }
         Menu("Send Focused Window To") {
           ForEach(controller.state.spaces) { space in
             Button(space.name) { controller.perform(.send(to: space.id, follow: false)) }

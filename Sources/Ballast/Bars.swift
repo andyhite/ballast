@@ -81,8 +81,10 @@ struct BarView: View {
     HStack(spacing: 8) {
       SpaceBar(spaces: spaces) { controller.perform(.showSpace($0)) }
         .frame(maxWidth: .infinity, alignment: .leading)
-      AppBar(windows: controller.state.windows.filter { $0.space == shown })
-        .frame(maxWidth: .infinity, alignment: .trailing)
+      AppBar(windows: controller.state.windows.filter { $0.space == shown }) {
+        controller.perform($0)
+      }
+      .frame(maxWidth: .infinity, alignment: .trailing)
     }
     .padding(.horizontal, 8)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -121,43 +123,104 @@ private struct SpaceBar: View {
   }
 }
 
-/// The shown Space's windows in Space order: icons with names, then icons alone, then a menu.
+/// The shown Space's windows in Space order, floats and windows the layout hid included:
+/// icons with titles, then icons alone, then a menu. Click focuses; drag reorders.
 private struct AppBar: View {
   let windows: [WindowSummary]
+  let perform: (WindowAction) -> Void
 
   var body: some View {
+    let labels = BallastCore.AppBar.labels(windows.map { ($0.app, $0.title) })
     ViewThatFits(in: .horizontal) {
-      items(named: true)
-      items(named: false)
+      WindowItems(windows: windows, labels: labels, named: true, perform: perform)
+      WindowItems(windows: windows, labels: labels, named: false, perform: perform)
       Menu("\(windows.count) Windows") {
-        ForEach(windows) { window in
-          Label {
-            Text(window.app)
-          } icon: {
-            icon(window)
+        ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+          Button {
+            perform(.focusWindow(window.id))
+          } label: {
+            Label {
+              Text("\(window.active ? "✓ " : "")\(labels[i])")
+            } icon: {
+              AppIcon(pid: window.id.pid)
+            }
           }
         }
       }
       .fixedSize()
+      .accessibilityLabel("Windows")
     }
   }
+}
 
-  private func items(named: Bool) -> some View {
-    HStack(spacing: 6) {
-      ForEach(windows) { window in
-        HStack(spacing: 4) {
-          icon(window)
-          if named { Text(window.app).lineLimit(1) }
+/// One button per window. The Space's focus target is semibold and underlined, not only
+/// tinted. Dragging an item drops it at the place its centre reaches.
+private struct WindowItems: View {
+  let windows: [WindowSummary]
+  let labels: [String]
+  let named: Bool
+  let perform: (WindowAction) -> Void
+  @State private var centers: [WindowID: CGFloat] = [:]
+  @State private var dragging: WindowID?
+  @State private var offset: CGFloat = 0
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+        Button {
+          perform(.focusWindow(window.id))
+        } label: {
+          HStack(spacing: 4) {
+            AppIcon(pid: window.id.pid)
+            if named {
+              Text(labels[i]).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
+            }
+          }
+          .fontWeight(window.active ? .semibold : .regular)
+          .overlay(alignment: .bottom) {
+            if window.active { Capsule().frame(height: 2).offset(y: 3) }
+          }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(window.app)
+        .help("\(window.app): \(labels[i])")
+        .accessibilityLabel("\(window.app), \(labels[i])")
+        .accessibilityAddTraits(window.active ? .isSelected : [])
+        .accessibilityAction(named: "Move Earlier") { perform(.reorder(window.id, to: i - 1)) }
+        .accessibilityAction(named: "Move Later") { perform(.reorder(window.id, to: i + 1)) }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.frame(in: .named(Self.space)).midX
+        } action: {
+          centers[window.id] = $0
+        }
+        .offset(x: dragging == window.id ? offset : 0)
+        .zIndex(dragging == window.id ? 1 : 0)
+        .highPriorityGesture(
+          DragGesture(minimumDistance: 6)
+            .onChanged { drag in
+              dragging = window.id
+              offset = drag.translation.width
+            }
+            .onEnded { drag in
+              let x = (centers[window.id] ?? 0) + drag.translation.width
+              let position = BallastCore.AppBar.dropPosition(
+                of: i, at: x, centers: windows.map { centers[$0.id] ?? 0 })
+              dragging = nil
+              offset = 0
+              perform(.reorder(window.id, to: position))
+            })
       }
     }
+    .coordinateSpace(.named(Self.space))
     .fixedSize()
   }
 
-  private func icon(_ window: WindowSummary) -> some View {
-    Image(nsImage: NSRunningApplication(processIdentifier: window.id.pid)?.icon ?? NSImage())
+  private static let space = "WindowItems"
+}
+
+private struct AppIcon: View {
+  let pid: pid_t
+
+  var body: some View {
+    Image(nsImage: NSRunningApplication(processIdentifier: pid)?.icon ?? NSImage())
       .resizable()
       .frame(width: 16, height: 16)
   }
