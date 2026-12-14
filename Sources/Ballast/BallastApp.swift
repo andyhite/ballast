@@ -196,6 +196,8 @@ final class Controller {
   @ObservationIgnored private var recorder: Any?
   /// The resize key being held, repeating until it is released or a constraint stops it.
   @ObservationIgnored private var held: String?
+  /// Each Space Bar name's frame in its bar, per screen, for window drops.
+  @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
 
   init() {
     do { try store.load() } catch { configError = "\(error)" }
@@ -525,6 +527,27 @@ final class Controller {
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0) {
       BarView(controller: self, screen: $0)
     }
+    pushSpaceBar()
+  }
+
+  /// Where a Space Bar name is in its screen's bar (top-left origin), or nil once it is gone.
+  func placeSpaceBarItem(_ space: SpaceID, on screen: UInt32, at frame: CGRect?) {
+    guard spaceBarItems[screen]?[space] != frame else { return }
+    spaceBarItems[screen, default: [:]][space] = frame
+    pushSpaceBar()
+  }
+
+  /// Gives the observer every Space Bar name as a drop destination, in Accessibility
+  /// coordinates: the bar strip's origin plus the name's place in the bar.
+  private func pushSpaceBar() {
+    var origins: [UInt32: CGPoint] = [:]
+    for screen in Self.screens() { origins[screen.id] = screen.bar?.origin }
+    observer?.setSpaceBar(
+      spaceBarItems.flatMap { screen, items in
+        origins[screen].map { origin in
+          items.map { ($0.key, $0.value.offsetBy(dx: origin.x, dy: origin.y)) }
+        } ?? []
+      })
   }
 
   /// Shows every hidden window and stops observing until Resume.

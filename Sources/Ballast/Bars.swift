@@ -80,7 +80,7 @@ struct BarView: View {
       for: screen, spaces: controller.state.spaces, windows: controller.state.windows)
     let shown = entries.first(where: \.space.shown)?.id
     HStack(spacing: 8) {
-      SpaceBarRow(entries: entries, controller: controller)
+      SpaceBarRow(entries: entries, screen: screen, controller: controller)
         .frame(maxWidth: .infinity, alignment: .leading)
       AppBar(windows: controller.state.windows.filter { $0.space == shown }) {
         controller.perform($0)
@@ -96,9 +96,11 @@ struct BarView: View {
 }
 
 /// The display's Spaces in global order: each name (switches to it, layout in its context
-/// menu) followed by its app icons. When they do not fit, one menu reaches the same things.
+/// menu, a window dropped on it moves there) followed by its app icons. When they do not
+/// fit, one menu reaches the same things.
 private struct SpaceBarRow: View {
   let entries: [SpaceBarEntry]
+  let screen: UInt32
   let controller: Controller
 
   var body: some View {
@@ -118,6 +120,12 @@ private struct SpaceBarRow: View {
             .accessibilityLabel(entry.space.name)
             .accessibilityValue(entry.contents)
             .accessibilityAddTraits(entry.space.shown ? .isSelected : [])
+            .onGeometryChange(for: CGRect.self) {
+              $0.frame(in: .global)
+            } action: {
+              controller.placeSpaceBarItem(entry.id, on: screen, at: $0)
+            }
+            .onDisappear { controller.placeSpaceBarItem(entry.id, on: screen, at: nil) }
             ForEach(entry.apps) { group in
               AppButton(group: group) { controller.perform(.focusWindow($0)) }
             }

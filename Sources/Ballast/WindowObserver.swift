@@ -102,6 +102,14 @@ final class WindowObserver: @unchecked Sendable {
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
   private var saved: RecoveryState?
+  /// Windows being moved or resized by hand, each with where Ballast left it, until the
+  /// mouse button comes up.
+  private var drags: [WindowID: CGRect] = [:]
+  /// The display epoch when the current drags began; a drag across a display change is dropped.
+  private var dragEpoch: UInt64 = 0
+  private var dragTimer: CFRunLoopTimer?
+  /// Each Space Bar destination's Space and frame, from the main thread.
+  private var spaceBar: [(SpaceID, CGRect)] = []
 
   init(
     onChange: @escaping @Sendable (ObserverState) -> Void,
@@ -202,6 +210,8 @@ final class WindowObserver: @unchecked Sendable {
       if let space, self.isShown(space) { self.tilePass() }
     }
   }
+  /// Takes where each Space Bar destination is, for drops.
+  func setSpaceBar(_ targets: [(SpaceID, CGRect)]) { perform { self.spaceBar = targets } }
   /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
   /// gets, on the worker thread, whether a resize changed anything (false for other actions
   /// and when nothing ran), so a held key stops at the constraint.
@@ -376,6 +386,9 @@ final class WindowObserver: @unchecked Sendable {
     self.timer = nil
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     settleTimer = nil
+    drags = [:]
+    if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
+    dragTimer = nil
     for pid in Array(apps.keys) { forget(pid) }
     windowLog.info("observation suspended")
     publish()
@@ -428,11 +441,91 @@ final class WindowObserver: @unchecked Sendable {
       else { return logWindow(app, element, notification) }
       // Own writes and parking are expected, and while displays settle macOS moves windows
       // itself; only hand drags are worth noting. None starts a pass.
+      let before = applier.applied(id)
       if !settling, concealer.concealed[id] == nil, applier.note(id, frame: frame) == .user {
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
+        if fullscreen != true { noteDrag(id, at: frame, from: before) }
       }
     default:
       logWindow(app, element, notification)
+    }
+  }
+
+  /// Starts following a hand drag of `id`: a change only a held left button under the
+  /// pointer can make. Programmatic moves, Ballast's own writes and windows of hidden Spaces
+  /// never start one.
+  private func noteDrag(_ id: WindowID, at frame: CGRect, from before: CGRect?) {
+    guard drags[id] == nil, Self.buttonDown,
+      let pointer = CGEvent(source: nil)?.location,
+      frame.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(pointer),
+      let space = model.spaceID(containing: id), isShown(space),
+      let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame
+    else { return }
+    if drags.isEmpty { dragEpoch = epoch.load(ordering: .relaxed) }
+    drags[id] = start
+    guard dragTimer == nil else { return }
+    let timer = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0
+    ) { [unowned self] _ in if !Self.buttonDown { endDrags() } }
+    dragTimer = timer
+    CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+  }
+
+  /// How often a drag checks for the button coming up, and how far outside a window's frame
+  /// the pointer may be while resizing it by an edge.
+  private static let dragPoll: CFTimeInterval = 0.03
+  private static let edgeSlop: CGFloat = 12
+
+  private static var buttonDown: Bool {
+    CGEventSource.buttonState(.combinedSessionState, button: .left)
+  }
+
+  /// The button came up: each dragged window's drop runs once. A drag that spanned a display
+  /// change, sleep or pause moves nothing; the Spaces are arranged again so no window stays
+  /// where it was dropped.
+  private func endDrags() {
+    if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
+    dragTimer = nil
+    let ended = drags
+    drags = [:]
+    guard timer != nil, !ended.isEmpty else { return }
+    guard !settling, !stale(since: dragEpoch), let plan = plan(),
+      let pointer = CGEvent(source: nil)?.location
+    else {
+      report("Displays changed during the drag: nothing moved")
+      if !settling { tilePass(raising: false) }
+      return
+    }
+    let displays = model.spaceOrder.compactMap { id in
+      plan.targets.first { $0.space == id }.map { (id, $0.screen.frame) }
+    }
+    let client = AXFrameClient(apps: apps)
+    for (id, start) in ended.sorted(by: { byNumber($0.key, $1.key) }) {
+      guard isPresent(id), concealer.concealed[id] == nil,
+        let space = model.spaceID(containing: id).flatMap(model.space), isShown(space.id),
+        case .success(let end) = client.frame(of: id)
+      else { continue }
+      let outcome = WindowDrag(window: id, start: start, end: end, pointer: pointer).resolve(
+        space: space.id, frames: placedFrames[space.id] ?? [], floats: space.floating,
+        floating: space.floating.contains(id) || layout(of: space.id) == .floating,
+        displays: displays, spaceBar: spaceBar)
+      windowLog.info("drop \(self.label(id), privacy: .public): \(String(describing: outcome))")
+      switch outcome {
+      case .none, .keep:
+        break
+      case .restore:
+        tilePass(raising: false)
+      case .exchange(let target):
+        model.focus(id)
+        model.swap(id, target)
+        tilePass(raising: false)
+      case .run(let actions):
+        model.focus(id)
+        for action in actions { act(action) }
+        // An action that found nothing to do still puts the window back; a pass after one
+        // that did writes nothing.
+        tilePass(raising: false)
+      }
     }
   }
 

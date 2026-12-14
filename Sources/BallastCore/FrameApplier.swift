@@ -217,6 +217,9 @@ public struct FrameApplier: Sendable {
     }
   }
 
+  /// The frame Ballast last verified for `window`, cleared once the user moves it.
+  public func applied(_ window: WindowID) -> CGRect? { applied[window] }
+
   /// Classifies a moved or resized notification. A hand drag clears what Ballast assumed
   /// about the window, so the next pass judges it afresh.
   public mutating func note(_ window: WindowID, frame: CGRect) -> FrameChange {
