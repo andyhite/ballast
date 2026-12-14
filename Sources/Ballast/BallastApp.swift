@@ -31,8 +31,13 @@ struct BallastApp: App {
         Button("Grant Accessibility…") { controller.grant() }
       case .ready:
         Button("Start") { controller.start() }
+      case .paused:
+        Button("Resume") { controller.start() }
+        if let report = controller.report { Text(report) }
       case .running:
         Button("Tile Windows") { controller.tile() }
+        Button("Show All Windows") { controller.showAll() }
+        Button("Pause") { controller.pause() }
         if let report = controller.report { Text(report) }
         Menu("Spaces") {
           ForEach(controller.state.spaces) { space in
@@ -55,7 +60,7 @@ struct BallastApp: App {
       Divider()
       SettingsButton()
       Divider()
-      Button("Quit Ballast") { NSApplication.shared.terminate(nil) }
+      Button("Quit Ballast") { controller.quit() }
         .keyboardShortcut("q")
     }
     Settings { SettingsView(controller: controller) }
@@ -155,6 +160,7 @@ final class Controller {
     case .ready: "Ready to observe windows"
     case .running: "Observing \(state.windows.count) windows"
     case .suspended: "Suspended: Accessibility was revoked"
+    case .paused: "Paused: hidden windows were shown"
     }
   }
 
@@ -182,6 +188,22 @@ final class Controller {
 
   func tile() { observer?.tile() }
   func show(_ space: SpaceID) { observer?.show(space) }
+  func showAll() { observer?.showAll() }
+
+  /// Shows every hidden window and stops observing until Resume.
+  func pause() {
+    guard gate.pause() else { return }
+    stopWatching()
+    observer?.pause {}
+  }
+
+  /// Shows every hidden window before exiting. Anything that would not come back keeps its
+  /// recovery record for the next launch.
+  func quit() {
+    guard gate.isObserving, let observer else { return NSApplication.shared.terminate(nil) }
+    stopWatching()
+    observer.pause { DispatchQueue.main.async { NSApplication.shared.terminate(nil) } }
+  }
 
   func send(to space: SpaceID) {
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
@@ -208,11 +230,15 @@ final class Controller {
   }
 
   private func stopObserving() {
+    stopWatching()
+    observer?.stop()
+  }
+
+  private func stopWatching() {
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
     screenToken = nil
-    observer?.stop()
   }
 
   private func watchWorkspace(_ observer: WindowObserver) {

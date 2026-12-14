@@ -1,0 +1,199 @@
+import CoreGraphics
+import Foundation
+
+/// A window identity that outlives a Ballast session: the window-server number plus its
+/// process, told apart from a later process that reuses the pid by its start time.
+public struct WindowKey: Codable, Hashable, Sendable {
+  public let pid: Int32
+  /// When the owning process started, in seconds since 1970.
+  public let started: Double
+  public let number: Int
+
+  public init(pid: Int32, started: Double, number: Int) {
+    self.pid = pid
+    self.started = started
+    self.number = number
+  }
+
+  public var id: WindowID { WindowID(pid: pid, number: number) }
+}
+
+/// A window Ballast hid or is about to hide, and the frame to give back.
+public struct RecoveryRecord: Codable, Equatable, Sendable {
+  public let window: WindowKey
+  public let restore: CGRect
+  /// Where Ballast parked it; `nil` when minimized, or written before the hide happened.
+  public let parked: CGRect?
+  /// Ballast minimized it.
+  public let minimized: Bool
+
+  public init(window: WindowKey, restore: CGRect, parked: CGRect? = nil, minimized: Bool = false) {
+    self.window = window
+    self.restore = restore
+    self.parked = parked
+    self.minimized = minimized
+  }
+}
+
+/// The least Ballast needs to give windows back after a crash, a pause or lost permission:
+/// each Space's window order, the shown Space and every window Ballast hid. Kept apart from
+/// the editable configuration; not a backup of anything else.
+public struct RecoveryState: Codable, Equatable, Sendable {
+  public struct SavedSpace: Codable, Equatable, Sendable {
+    public var id: UInt64
+    public var windows: [WindowKey]
+  }
+
+  public var spaces: [SavedSpace] = []
+  public var shown: UInt64?
+  public var hidden: [RecoveryRecord] = []
+
+  public init() {}
+
+  /// A snapshot of the running session. `pending` are windows about to be hidden, with the
+  /// frames to restore; `carried` is what an earlier session left that is not matched yet.
+  /// Windows `key` cannot name are left out.
+  public init(
+    model: SpaceModel, shown: SpaceID, concealer: Concealer, pending: [WindowID: CGRect] = [:],
+    carried: RecoveryState = RecoveryState(), key: (WindowID) -> WindowKey?
+  ) {
+    spaces = model.spaces.map { space in
+      SavedSpace(
+        id: space.id.rawValue,
+        windows: space.windows.compactMap(key)
+          + (carried.spaces.first { $0.id == space.id.rawValue }?.windows ?? []))
+    }
+    self.shown = shown.rawValue
+    let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
+    hidden =
+      concealer.concealed.keys.sorted(by: byNumber).compactMap { id in
+        guard let key = key(id), let record = concealer.concealed[id] else { return nil }
+        return switch record.method {
+        case .parked(let frame): RecoveryRecord(window: key, restore: record.restore, parked: frame)
+        case .minimized: RecoveryRecord(window: key, restore: record.restore, minimized: true)
+        }
+      }
+      + pending.keys.sorted(by: byNumber).compactMap { id in
+        guard concealer.concealed[id] == nil, let key = key(id), let frame = pending[id] else {
+          return nil
+        }
+        return RecoveryRecord(window: key, restore: frame)
+      }
+      + carried.hidden
+  }
+}
+
+/// What an earlier session left, matched against live windows as they appear. A saved window
+/// matches only the live window with the same number in the same process (pid and start
+/// time); titles play no part, so a reused pid or window number never matches.
+public struct Recovery: Sendable {
+  private let placement: [WindowKey: (space: SpaceID, rank: Int)]
+  private var placed: [WindowID: Int] = [:]
+  /// The parts not matched yet; carried into every save until matched or gone.
+  public private(set) var leftover: RecoveryState
+
+  public init(_ state: RecoveryState = RecoveryState()) {
+    leftover = state
+    var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
+    for space in state.spaces {
+      for (rank, key) in space.windows.enumerated() {
+        placement[key] = (SpaceID(rawValue: space.id), rank)
+      }
+    }
+    self.placement = placement
+  }
+
+  /// The Space shown when the state was saved.
+  public var shown: SpaceID? { leftover.shown.map(SpaceID.init(rawValue:)) }
+
+  /// Puts a newly seen window back in its saved Space, ahead of windows adopted since and
+  /// behind the saved windows that preceded it. False for a window the state does not know.
+  public mutating func place(_ window: WindowID, key: WindowKey, in model: inout SpaceModel)
+    -> Bool
+  {
+    guard let (space, rank) = placement[key], model.space(space) != nil,
+      model.adopt(window, into: space)
+    else { return false }
+    let ahead = model.space(space)!.windows.filter { placed[$0].map { $0 < rank } ?? false }
+    model.reorder(window, to: ahead.count)
+    placed[window] = rank
+    for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll { $0 == key } }
+    return true
+  }
+
+  /// The hide record left for this window, no longer carried.
+  public mutating func takeRecord(for key: WindowKey) -> RecoveryRecord? {
+    guard let i = leftover.hidden.firstIndex(where: { $0.window == key }) else { return nil }
+    return leftover.hidden.remove(at: i)
+  }
+
+  /// Gives a record back to be carried, when its window could not be dealt with yet.
+  public mutating func keep(_ record: RecoveryRecord) { leftover.hidden.append(record) }
+
+  /// Drops leftovers whose window verifiably no longer exists: its process ended, its pid now
+  /// belongs to another process, or the window server no longer has it.
+  public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>) {
+    func gone(_ key: WindowKey) -> Bool {
+      started(key.pid) != key.started || !alive.contains(key.id)
+    }
+    leftover.hidden.removeAll { gone($0.window) }
+    for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll(where: gone) }
+  }
+}
+
+/// Reads and atomically writes the recovery state, apart from the configuration file.
+public struct RecoveryStore: Sendable {
+  public static var defaultURL: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appending(path: "Library/Application Support/Ballast/recovery.json")
+  }
+
+  public let url: URL
+
+  public init(url: URL = defaultURL) { self.url = url }
+
+  /// The saved state; empty when there is none or it cannot be read.
+  public func load() -> RecoveryState {
+    (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(RecoveryState.self, from: $0) }
+      ?? RecoveryState()
+  }
+
+  public func save(_ state: RecoveryState) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try encoder.encode(state).write(to: url, options: .atomic)
+  }
+}
+
+extension Concealer {
+  /// Takes over a hide an earlier session recorded. True: the window is still hidden (parked
+  /// off every screen, or minimized) and now recorded here. False: it is verifiably reachable,
+  /// put back if needed, and nothing is recorded. On failure the caller keeps the record.
+  public mutating func adopt(
+    _ record: RecoveryRecord, screens: [ScreenArea], client: some ConcealClient
+  ) -> Result<Bool, ConcealError> {
+    let window = record.window.id
+    let minimized: Bool
+    let frame: CGRect
+    switch client.isMinimized(window).flatMap({ m in client.frame(of: window).map { (m, $0) } }) {
+    case .failure(let error): return .failure(.frame(error))
+    case .success(let state): (minimized, frame) = state
+    }
+    if minimized {
+      // Minimized by Ballast (or before its record was finished): keep it Ballast's. Minimized
+      // after Ballast parked it: the user's, so only the frame it will come back to is Ballast's.
+      let method: Concealment.Method = record.parked == nil ? .minimized : .parked(frame)
+      insert(window, Concealment(method: method, restore: record.restore))
+      return .success(true)
+    }
+    if Self.exposure(frame, on: screens) <= Self.maxExposure {
+      insert(window, Concealment(method: .parked(frame), restore: record.restore))
+      return .success(true)
+    }
+    if Self.isReachable(frame, on: screens) { return .success(false) }
+    insert(window, Concealment(method: .parked(frame), restore: record.restore))
+    return reveal(window, screens: screens, client: client).map { false }
+  }
+}

@@ -134,4 +134,18 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(!gate.isObserving)
     #expect(gate.start() == true)
   }
+
+  @Test func pauseStopsUntilResumeAndRevocationNeedsPermission() {
+    var gate = AccessGate()
+    gate.update(trusted: true)
+    #expect(gate.pause() == false)
+    gate.start()
+    #expect(gate.pause() == true)
+    #expect(gate.state == .paused && !gate.isObserving)
+    #expect(gate.start() == true)
+    gate.pause()
+    gate.update(trusted: false)
+    #expect(gate.state == .needsPermission)
+    #expect(gate.start() == false)
+  }
 }

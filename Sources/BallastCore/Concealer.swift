@@ -205,6 +205,11 @@ public struct Concealer: Sendable {
   /// Drops the record of a closed window.
   public mutating func forget(_ window: WindowID) { concealed[window] = nil }
 
+  /// Records a hide made earlier, for `adopt`.
+  mutating func insert(_ window: WindowID, _ concealment: Concealment) {
+    concealed[window] = concealment
+  }
+
   private mutating func rollback(
     _ report: inout SwitchReport, _ failure: SwitchFailure, _ screens: [ScreenArea],
     _ client: some ConcealClient

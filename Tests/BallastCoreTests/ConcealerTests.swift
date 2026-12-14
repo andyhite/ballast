@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 private let notes1 = WindowID(pid: 20, number: 201)
@@ -33,6 +34,7 @@ private final class FakeClient: ConcealClient {
   var refuseMinimize: Set<Int32> = []
   var unresponsive: Set<Int32> = []
   var minimizeCalls: [WindowID] = []
+  var frameWrites: [WindowID] = []
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
@@ -51,6 +53,7 @@ private final class FakeClient: ConcealClient {
       frame.origin.y = min(max(frame.minY, bounds.minY), bounds.maxY - frame.height)
     }
     frames[window] = frame
+    frameWrites.append(window)
     return .success(())
   }
 
@@ -237,5 +240,166 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     #expect(
       failure(concealer.reveal(notes1, screens: [laptop], client: client)) == .frame(.unresponsive))
     #expect(concealer.concealed[notes1] != nil)
+  }
+}
+
+private func key(_ id: WindowID, started: Double = 1000) -> WindowKey {
+  WindowKey(pid: id.pid, started: started, number: id.number)
+}
+
+/// Hides `windows` on `screens` and returns what a crash would leave on disk.
+private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client: FakeClient)
+  -> RecoveryState
+{
+  var model = SpaceModel(names: ["One", "Two"])
+  for id in windows { model.adopt(id, into: model.spaceOrder[1]) }
+  var concealer = Concealer()
+  for id in windows { _ = concealer.conceal(id, screens: screens, client: client) }
+  return RecoveryState(
+    model: model, shown: model.spaceOrder[0], concealer: concealer, key: { key($0) })
+}
+
+@Suite struct RecoveryTests {
+  let window = CGRect(x: 100, y: 100, width: 800, height: 600)
+
+  @Test func savedStateComesBackWithSpaceOrderBeforeNewWindows() throws {
+    var model = SpaceModel(names: ["One", "Two"])
+    let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
+    for id in [terminal, notes1, notes2] { model.adopt(id) }
+    model.move(notes1, to: two)
+    model.move(notes2, to: two, at: 0)
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var concealer = Concealer()
+    _ = concealer.conceal(notes1, screens: [laptop], client: client)
+    // notes2 is about to be hidden: its record exists before anything moves.
+    let state = RecoveryState(
+      model: model, shown: one, concealer: concealer, pending: [notes2: window],
+      key: { key($0) })
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    #expect(store.load() == RecoveryState())
+    try store.save(state)
+    let loaded = store.load()
+    #expect(loaded == state)
+    #expect(
+      loaded.hidden == [
+        RecoveryRecord(window: key(notes1), restore: window, parked: client.frames[notes1]),
+        RecoveryRecord(window: key(notes2), restore: window),
+      ])
+
+    // Relaunch: a new window shows up first, then the survivors in another order.
+    var recovery = Recovery(loaded)
+    var relaunched = SpaceModel(names: ["One", "Two"])
+    relaunched.focusSpace(two)
+    if let shown = recovery.shown { relaunched.focusSpace(shown) }
+    #expect(relaunched.focusedSpace == one)
+    let newcomer = WindowID(pid: 50, number: 501)
+    relaunched.adopt(newcomer, into: two)
+    for id in [notes1, terminal, notes2] {
+      #expect(recovery.place(id, key: key(id), in: &relaunched))
+    }
+    #expect(relaunched.space(two)?.windows == [notes2, notes1, newcomer])
+    #expect(relaunched.space(one)?.windows == [terminal])
+    #expect(recovery.leftover.spaces.allSatisfy { $0.windows.isEmpty })
+    #expect(recovery.takeRecord(for: key(notes1)) == loaded.hidden[0])
+    #expect(recovery.leftover.hidden == [loaded.hidden[1]])
+  }
+
+  @Test func aReusedPidOrWindowNumberIsNeverTouched() {
+    let client = FakeClient([notes1: window, notes2: window])
+    var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
+    // Same pid and number, but a process that started later.
+    let impostor = key(notes1, started: 2000)
+    var model = SpaceModel(names: ["One", "Two"])
+    #expect(!recovery.place(notes1, key: impostor, in: &model))
+    #expect(model.spaceID(containing: notes1) == nil)
+    #expect(recovery.takeRecord(for: impostor) == nil)
+    // notes1's process was replaced; notes2's still runs but the window server lost the window.
+    recovery.prune(started: { _ in 2000 }, alive: [notes1, notes2])
+    #expect(recovery.leftover.hidden.isEmpty)
+    var other = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
+    other.prune(started: { _ in 1000 }, alive: [notes1])
+    #expect(other.leftover.hidden.map(\.window) == [key(notes1)])
+    #expect(other.leftover.spaces[1].windows == [key(notes1)])
+  }
+
+  @Test func stillParkedWindowStaysHiddenThenComesBackExactly() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    var concealer = Concealer()
+    #expect(concealer.adopt(state.hidden[0], screens: [laptop], client: client) == .success(true))
+    #expect(hidden(client.frames[notes1]!, [laptop]))
+    #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
+    #expect(client.frames[notes1] == window)
+    #expect(concealer.concealed.isEmpty)
+  }
+
+  @Test func crashBeforeTheHideLeavesTheWindowAlone() {
+    let client = FakeClient([notes1: window])
+    let record = RecoveryRecord(window: key(notes1), restore: window)
+    var concealer = Concealer()
+    #expect(concealer.adopt(record, screens: [laptop], client: client) == .success(false))
+    #expect(client.frameWrites.isEmpty && client.minimizeCalls.isEmpty)
+    #expect(concealer.concealed.isEmpty)
+  }
+
+  @Test func crashBetweenMinimizeAndItsRecordStillUnminimizes() {
+    let client = FakeClient([clamper: window])
+    client.minimized = [clamper]
+    let record = RecoveryRecord(window: key(clamper), restore: window)
+    var concealer = Concealer()
+    #expect(concealer.adopt(record, screens: [laptop], client: client) == .success(true))
+    #expect(ok(concealer.reveal(clamper, screens: [laptop], client: client)))
+    #expect(client.minimized.isEmpty)
+  }
+
+  @Test func windowTheUserMinimizedAfterParkingStaysMinimized() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    client.minimized = [notes1]
+    var concealer = Concealer()
+    #expect(concealer.adopt(state.hidden[0], screens: [laptop], client: client) == .success(true))
+    #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
+    #expect(client.minimized == [notes1] && client.minimizeCalls.isEmpty)
+    #expect(client.frames[notes1] == window)
+  }
+
+  @Test func disconnectedMonitorWindowComesBackOnARemainingScreen() {
+    let onRight = CGRect(x: 2000, y: 100, width: 800, height: 600)
+    let client = FakeClient([notes1: onRight])
+    let state = crashedSession([notes1], screens: [laptop, right], client: client)
+    var concealer = Concealer()
+    #expect(concealer.adopt(state.hidden[0], screens: [laptop], client: client) == .success(true))
+    #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
+    #expect(Concealer.isReachable(client.frames[notes1]!, on: [laptop]))
+  }
+
+  @Test func parkedWindowLeftHalfOnScreenIsPutBack() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    client.frames[notes1] = CGRect(x: 1300, y: 100, width: 800, height: 600)
+    var concealer = Concealer()
+    #expect(concealer.adopt(state.hidden[0], screens: [laptop], client: client) == .success(false))
+    #expect(client.frames[notes1] == window)
+    #expect(concealer.concealed.isEmpty)
+  }
+
+  @Test func recordIsClearedOnlyAfterAVerifiedReveal() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    client.unresponsive = [notes1.pid]
+    var concealer = Concealer()
+    #expect(
+      concealer.adopt(state.hidden[0], screens: [laptop], client: client)
+        == .failure(.frame(.unresponsive)))
+    client.unresponsive = []
+    _ = concealer.adopt(state.hidden[0], screens: [laptop], client: client)
+    client.unresponsive = [notes1.pid]
+    _ = concealer.reveal(notes1, screens: [laptop], client: client)
+    let model = SpaceModel(names: ["One"])
+    let saved = RecoveryState(
+      model: model, shown: model.focusedSpace, concealer: concealer, key: { key($0) })
+    #expect(saved.hidden.map(\.restore) == [window])
   }
 }

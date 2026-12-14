@@ -56,12 +56,15 @@ final class WindowObserver: @unchecked Sendable {
     let info: ObservedApp
     let element: AXUIElement
     let observer: AXObserver
+    /// When the process started; names its windows across Ballast sessions.
+    let started: Double?
     var windows: [WindowID: AXUIElement] = [:]
 
     init(info: ObservedApp, element: AXUIElement, observer: AXObserver) {
       self.info = info
       self.element = element
       self.observer = observer
+      started = WindowObserver.processStart(info.pid)
     }
   }
 
@@ -78,8 +81,12 @@ final class WindowObserver: @unchecked Sendable {
   private var concealer = Concealer()
   /// The Space whose windows are on screen; every other Space's windows are concealed.
   /// ponytail: one shown Space across all displays; per-display Spaces come with the mapping.
-  private lazy var shown = model.focusedSpace
+  private var shown: SpaceID
   private var screens: [ScreenArea] = []
+  private let store = RecoveryStore()
+  /// What the last session left that no live window has matched yet.
+  private var recovery = Recovery()
+  private var saved: RecoveryState?
 
   init(
     onChange: @escaping @Sendable (ObserverState) -> Void,
@@ -87,6 +94,7 @@ final class WindowObserver: @unchecked Sendable {
   ) {
     self.onChange = onChange
     self.onReport = onReport
+    shown = model.focusedSpace
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
       runLoop = CFRunLoopGetCurrent()
@@ -125,9 +133,22 @@ final class WindowObserver: @unchecked Sendable {
   /// Tiles the shown Space's windows with Stack on the screen each is on. Runs on the worker
   /// thread, so a slow app delays only the pass, never the menu.
   func tile() { perform { self.tilePass() } }
-  /// Shows a Space, concealing the current one's windows, all or nothing.
+  /// Shows a Space, concealing every other Space's windows, all or nothing.
   func show(_ space: SpaceID) {
     perform { if self.timer != nil { self.switchSpace(to: space, raise: true) } }
+  }
+  /// Shows every window Ballast hid; picking a Space hides the others again.
+  func showAll() { perform { if self.timer != nil { self.revealAll() } } }
+  /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
+  /// worker thread, also when nothing was being observed.
+  func pause(then done: @escaping @Sendable () -> Void) {
+    perform {
+      if self.timer != nil {
+        self.revealAll()
+        self.end()
+      }
+      done()
+    }
   }
   /// Moves the focused window of app `pid` to another Space, concealing it if that Space is
   /// not shown.
@@ -142,21 +163,36 @@ final class WindowObserver: @unchecked Sendable {
 
   // MARK: Worker thread
 
+  /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
+  /// (a crash, a pause, lost permission) come back from the recovery state before any new
+  /// window is adopted.
   private func begin(_ launched: [ObservedApp]) {
     guard timer == nil else { return }
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
-    for app in launched { observe(app) }
+    recovery = Recovery(store.load())
+    saved = nil
+    model = SpaceModel(names: Configuration.defaults.spaces.map(\.name))
+    tracker = WindowTracker()
+    applier = FrameApplier()
+    concealer = Concealer()
+    if let space = recovery.shown { model.focusSpace(space) }
+    shown = model.focusedSpace
     timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
     ) { [unowned self] _ in reconcileAll() }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+    for app in launched { observe(app) }
+    recovery.prune(started: Self.processStart, alive: Self.aliveWindows())
+    switchSpace(to: shown, raise: false)
+    save()
     windowLog.info("observing \(self.apps.count) apps")
   }
 
-  /// Stops observing. Tracked identities and Space membership are kept, so a later Start
-  /// reconciles against them instead of adopting windows twice.
+  /// Stops observing. The recovery state is saved first, so the next Start, Resume or launch
+  /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
     guard let timer else { return }
+    save()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
     for pid in Array(apps.keys) { forget(pid) }
@@ -241,10 +277,32 @@ final class WindowObserver: @unchecked Sendable {
 
   private func apply(_ delta: WindowDelta, reason: String) {
     guard !delta.isEmpty else { return }
-    for id in delta.added { windowLog.info("\(reason, privacy: .public): opened \(id.number)") }
-    for id in delta.removed { windowLog.info("\(reason, privacy: .public): closed \(id.number)") }
-    model.apply(delta)
+    for id in delta.added {
+      windowLog.info("\(reason, privacy: .public): opened \(id.number)")
+      let key = key(id)
+      if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true { model.adopt(id) }
+      if let key, let record = recovery.takeRecord(for: key) { takeOver(id, record) }
+    }
+    for id in delta.removed {
+      windowLog.info("\(reason, privacy: .public): closed \(id.number)")
+      model.remove(id)
+    }
     publish()
+  }
+
+  /// Takes over a window an earlier session hid. It stays hidden unless its Space is shown;
+  /// a record that cannot be checked yet is kept.
+  private func takeOver(_ id: WindowID, _ record: RecoveryRecord) {
+    let client = AXFrameClient(apps: apps)
+    switch concealer.adopt(record, screens: screens, client: client) {
+    case .failure:
+      recovery.keep(record)
+      windowLog.info("kept recovery record for \(self.label(id), privacy: .public)")
+    case .success(true) where model.spaceID(containing: id) == shown && isRevealable(id):
+      _ = concealer.reveal(id, screens: screens, client: client)
+    case .success:
+      break
+    }
   }
 
   private func tilePass() {
@@ -273,25 +331,33 @@ final class WindowObserver: @unchecked Sendable {
     onReport("Last pass: \(report.summary)")
   }
 
-  /// Conceals the shown Space's windows and reveals `target`'s, all or nothing. On failure
+  /// Conceals every other Space's windows and reveals `target`'s, all or nothing. The windows
+  /// about to be hidden are saved first; with no saved record nothing is hidden. On failure
   /// the model goes back to the shown Space and the reason is reported.
   private func switchSpace(to target: SpaceID, raise: Bool) {
-    guard target != shown, let to = model.space(target), let from = model.space(shown) else {
-      return
-    }
+    guard let to = model.space(target), let from = model.space(shown) else { return }
+    let outgoing = model.spaces.filter { $0.id != target }.flatMap(\.windows)
+      .filter { concealer.concealed[$0] == nil && isConcealable($0) }
+    let incoming = to.windows.filter { concealer.concealed[$0] != nil && isRevealable($0) }
+    guard target != shown || !outgoing.isEmpty || !incoming.isEmpty else { return }
     guard !screens.isEmpty else {
       model.focusSpace(shown)
       return report("Stayed on \(from.name): no screens to place windows on")
     }
+    guard savePending(outgoing) else {
+      model.focusSpace(shown)
+      return report("Stayed on \(from.name): could not save recovery state")
+    }
     let result = concealer.switchSpaces(
-      conceal: from.windows.filter(isConcealable), reveal: to.windows, screens: screens,
-      client: AXFrameClient(apps: apps))
+      conceal: outgoing, reveal: incoming, screens: screens, client: AXFrameClient(apps: apps))
     if let failure = result.failure {
       model.focusSpace(shown)
+      save()
       return report("Stayed on \(from.name): \(describe(failure))")
     }
     shown = target
     model.focusSpace(target)
+    save()
     if raise, let id = to.lastFocus { self.raise(id) }
     report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
   }
@@ -303,14 +369,90 @@ final class WindowObserver: @unchecked Sendable {
       from != target, let position = model.space(from)?.windows.firstIndex(of: id),
       let name = model.space(target)?.name, model.move(id, to: target)
     else { return }
+    let outgoing = target != shown && isConcealable(id) ? [id] : []
+    guard savePending(outgoing) else {
+      model.move(id, to: from, at: position)
+      return report("Kept \(label(id)) where it was: could not save recovery state")
+    }
     let result = concealer.switchSpaces(
-      conceal: target != shown && isConcealable(id) ? [id] : [],
-      reveal: target == shown ? [id] : [], screens: screens, client: AXFrameClient(apps: apps))
+      conceal: outgoing, reveal: target == shown ? [id] : [], screens: screens,
+      client: AXFrameClient(apps: apps))
     if let failure = result.failure {
       model.move(id, to: from, at: position)
+      save()
       return report("Kept \(label(id)) where it was: \(describe(failure))")
     }
+    save()
     report("Sent \(label(id)) to \(name)")
+  }
+
+  /// Reveals every window Ballast hid. One Ballast minimized in an app the user hid stays
+  /// minimized, since showing it would unhide the app; its record is kept, as is the record
+  /// of any window that did not verifiably come back.
+  private func revealAll() {
+    let client = AXFrameClient(apps: apps)
+    var kept: [WindowID] = []
+    for id in concealer.concealed.keys.sorted(by: { ($0.pid, $0.number) < ($1.pid, $1.number) }) {
+      if !isRevealable(id) {
+        kept.append(id)
+      } else if case .failure = concealer.reveal(id, screens: screens, client: client) {
+        kept.append(id)
+      }
+    }
+    save()
+    report(
+      kept.isEmpty
+        ? "Showing all windows"
+        : "Showing all windows except " + kept.map(label).joined(separator: ", "))
+  }
+
+  /// Records the frames of windows about to be hidden before anything moves. Minimized
+  /// windows are skipped: the concealer leaves them alone.
+  private func savePending(_ windows: [WindowID]) -> Bool {
+    guard !windows.isEmpty else { return true }
+    let client = AXFrameClient(apps: apps)
+    var pending: [WindowID: CGRect] = [:]
+    for id in windows {
+      guard case .success(false) = client.isMinimized(id),
+        case .success(let frame) = client.frame(of: id)
+      else { continue }
+      pending[id] = frame
+    }
+    return save(pending: pending)
+  }
+
+  /// Writes the recovery state when it changed. False when it could not be written.
+  @discardableResult
+  private func save(pending: [WindowID: CGRect] = [:]) -> Bool {
+    guard timer != nil else { return true }
+    let state = RecoveryState(
+      model: model, shown: shown, concealer: concealer, pending: pending,
+      carried: recovery.leftover, key: key)
+    guard state != saved else { return true }
+    do {
+      try store.save(state)
+      saved = state
+      return true
+    } catch {
+      windowLog.error("recovery state not saved: \(error.localizedDescription, privacy: .public)")
+      return false
+    }
+  }
+
+  private func key(_ id: WindowID) -> WindowKey? {
+    apps[id.pid]?.started.map { WindowKey(pid: id.pid, started: $0, number: id.number) }
+  }
+
+  /// When `pid`'s process started, or `nil` when there is no such process.
+  static func processStart(_ pid: pid_t) -> Double? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
+      return nil
+    }
+    let start = info.kp_proc.p_starttime
+    return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
   }
 
   private func report(_ text: String) {
@@ -357,15 +499,27 @@ final class WindowObserver: @unchecked Sendable {
     return minimized != true && isConcealable(id)
   }
 
-  /// Windows Ballast may hide: present, not fullscreen (macOS gives those their own Space),
-  /// app not hidden by the user. Minimized ones are passed on; the concealer leaves them alone.
+  /// Windows Ballast may hide: present, named across sessions so the hide can be recovered,
+  /// not fullscreen (macOS gives those their own Space), app not hidden by the user.
+  /// Minimized ones are passed on; the concealer leaves them alone.
   private func isConcealable(_ id: WindowID) -> Bool {
-    guard isPresent(id), let app = apps[id.pid], let element = app.windows[id] else {
+    guard isPresent(id), key(id) != nil, let app = apps[id.pid], let element = app.windows[id]
+    else {
       return false
     }
     let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
     let fullscreen: Bool? = attribute(element, "AXFullScreen")
     return hidden != true && fullscreen != true
+  }
+
+  /// False for a window Ballast minimized in an app the user hid: unminimizing it would
+  /// unhide the app.
+  private func isRevealable(_ id: WindowID) -> Bool {
+    guard concealer.concealed[id]?.method == .minimized, let app = apps[id.pid] else {
+      return true
+    }
+    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
+    return hidden != true
   }
 
   static func readFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
@@ -437,6 +591,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func publish() {
+    save()
     let windows = model.spaces.flatMap(\.windows).map { id in
       WindowSummary(
         id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",

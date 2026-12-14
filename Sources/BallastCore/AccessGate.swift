@@ -8,6 +8,8 @@ public enum ManagerState: Equatable, Sendable {
   case running
   /// Trust was revoked while running: observation stopped until trust returns and Start is pressed.
   case suspended
+  /// The user paused: hidden windows were shown and observation stopped until Resume.
+  case paused
 }
 
 /// The one place deciding when observation may run. Nothing here prompts: the system
@@ -23,17 +25,25 @@ public struct AccessGate: Equatable, Sendable {
   public mutating func update(trusted: Bool) {
     switch (state, trusted) {
     case (.needsPermission, true), (.suspended, true): state = .ready
-    case (.ready, false): state = .needsPermission
+    case (.ready, false), (.paused, false): state = .needsPermission
     case (.running, false): state = .suspended
     default: break
     }
   }
 
-  /// The user pressed Start. Returns whether observation begins.
+  /// The user pressed Start or Resume. Returns whether observation begins.
   @discardableResult
   public mutating func start() -> Bool {
-    guard state == .ready else { return false }
+    guard state == .ready || state == .paused else { return false }
     state = .running
+    return true
+  }
+
+  /// The user pressed Pause. Returns whether observation stops.
+  @discardableResult
+  public mutating func pause() -> Bool {
+    guard state == .running else { return false }
+    state = .paused
     return true
   }
 }
