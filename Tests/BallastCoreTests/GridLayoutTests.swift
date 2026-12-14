@@ -29,7 +29,8 @@ private func expectGrid(
   let reading = result.tiles.sorted {
     ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX)
   }
-  #expect(reading == result.tiles, "row-major order permutes windows", sourceLocation: sourceLocation)
+  #expect(
+    reading == result.tiles, "row-major order permutes windows", sourceLocation: sourceLocation)
   if input.gap == 0, !result.tiles.isEmpty {
     let covered = result.tiles.reduce(0) { $0 + $1.frame.width * $1.frame.height }
     #expect(
@@ -97,7 +98,8 @@ private func expectGrid(
 
   @Test func noRoundingDriftOnAwkwardSizes() {
     for bounds in [
-      CGRect(x: 3, y: 7, width: 1001, height: 777), CGRect(x: -1920, y: 0, width: 1919, height: 1081),
+      CGRect(x: 3, y: 7, width: 1001, height: 777),
+      CGRect(x: -1920, y: 0, width: 1919, height: 1081),
     ] {
       for count in 1...17 {
         let input = LayoutInput(bounds: bounds, windows: windows(count))
@@ -152,10 +154,11 @@ private func expectGrid(
     let input = LayoutInput(
       bounds: laptop, windows: w, minimums: [w[3]: CGSize(width: 1000, height: 600)])
     let result = GridLayout.arrange(input)
-    #expect(result.tiles.map(\.frame.size) == [
-      CGSize(width: 440, height: 300), CGSize(width: 1000, height: 300),
-      CGSize(width: 440, height: 600), CGSize(width: 1000, height: 600),
-    ])
+    #expect(
+      result.tiles.map(\.frame.size) == [
+        CGSize(width: 440, height: 300), CGSize(width: 1000, height: 300),
+        CGSize(width: 440, height: 600), CGSize(width: 1000, height: 600),
+      ])
     expectGrid(result, input)
   }
 
@@ -205,7 +208,8 @@ private func expectGrid(
 
   @Test func dividerResizeMovesOneBoundaryWithinMinimums() {
     let w = windows(6)
-    let input = LayoutInput(bounds: laptop, windows: w, minimums: [w[1]: CGSize(width: 300, height: 0)])
+    let input = LayoutInput(
+      bounds: laptop, windows: w, minimums: [w[1]: CGSize(width: 300, height: 0)])
     let even = GridLayout.arrange(input)
     #expect(even.tiles.prefix(3).map(\.frame.width) == [480, 480, 480])
 
@@ -217,9 +221,10 @@ private func expectGrid(
 
     // Column 1 stops at its 300pt minimum.
     sizing = GridLayout.resize(sizing, input, .columns, divider: 0, by: 500)
-    #expect(GridLayout.arrange(input, sizing: sizing).tiles.prefix(3).map(\.frame.width) == [
-      660, 300, 480,
-    ])
+    #expect(
+      GridLayout.arrange(input, sizing: sizing).tiles.prefix(3).map(\.frame.width) == [
+        660, 300, 480,
+      ])
 
     sizing = GridLayout.resize(sizing, input, .rows, divider: 0, by: -150)
     let rows = GridLayout.arrange(input, sizing: sizing)
