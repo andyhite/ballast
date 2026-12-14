@@ -209,5 +209,5 @@ private struct RemoveSpaceSheet: View {
 }
 
 extension LayoutName {
-  fileprivate var title: String { self == .bsp ? "BSP" : rawValue.capitalized }
+  var title: String { self == .bsp ? "BSP" : rawValue.capitalized }
 }

@@ -44,6 +44,15 @@ struct BallastApp: App {
             Button("\(space.shown ? "✓ " : "")\(space.name)") { controller.show(space.id) }
           }
         }
+        if let space = controller.state.spaces.first(where: \.shown) {
+          Menu("Layout") {
+            ForEach(LayoutName.all, id: \.self) { layout in
+              Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
+                controller.setLayout(layout, for: space.id)
+              }
+            }
+          }
+        }
         Menu("Send Focused Window To") {
           ForEach(controller.state.spaces) { space in
             Button(space.name) { controller.send(to: space.id) }
@@ -188,6 +197,10 @@ final class Controller {
 
   func tile() { observer?.tile() }
   func show(_ space: SpaceID) { observer?.show(space) }
+  /// Shows `space` in `layout` until changed or relaunch; saves nothing.
+  func setLayout(_ layout: LayoutName, for space: SpaceID) {
+    observer?.setLayout(layout, for: space)
+  }
   func showAll() { observer?.showAll() }
 
   /// Shows every hidden window and stops observing until Resume.

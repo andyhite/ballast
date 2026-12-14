@@ -29,6 +29,7 @@ struct SpaceSummary: Sendable, Identifiable, Equatable {
   let id: SpaceID
   let name: String
   let shown: Bool
+  let layout: LayoutName
 }
 
 /// What the menu shows.
@@ -83,6 +84,15 @@ final class WindowObserver: @unchecked Sendable {
   /// ponytail: one shown Space across all displays; per-display Spaces come with the mapping.
   private var shown: SpaceID
   private var screens: [ScreenArea] = []
+  /// The layout each Space shows, chosen from the menu for this session; Stack until chosen.
+  private var layouts: [SpaceID: LayoutName] = [:]
+  /// Sizing and viewport per Space and display, so two displays never share a strip or tree.
+  private var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
+  /// Shown-Space windows the layout had no room for, hidden until they fit again.
+  private var overflowed: Set<WindowID> = []
+  /// The last pass placed windows by focus (Monocle, Scrolling, overflow), so a focus change
+  /// needs another pass.
+  private var followsFocus = false
   private let store = RecoveryStore()
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
@@ -130,9 +140,17 @@ final class WindowObserver: @unchecked Sendable {
   }
   /// Screens as Accessibility sees them; the main thread sends them whenever they change.
   func setScreens(_ screens: [ScreenArea]) { perform { self.screens = screens } }
-  /// Tiles the shown Space's windows with Stack on the screen each is on. Runs on the worker
-  /// thread, so a slow app delays only the pass, never the menu.
+  /// Tiles the shown Space's windows with its layout on the screen each is on. Runs on the
+  /// worker thread, so a slow app delays only the pass, never the menu.
   func tile() { perform { self.tilePass() } }
+  /// Shows `space` in `layout` for this session (nothing is saved), tiling it when shown.
+  func setLayout(_ layout: LayoutName, for space: SpaceID) {
+    perform {
+      self.layouts[space] = layout
+      self.publish()
+      if space == self.shown { self.tilePass() }
+    }
+  }
   /// Shows a Space, concealing every other Space's windows, all or nothing.
   func show(_ space: SpaceID) {
     perform { if self.timer != nil { self.switchSpace(to: space, raise: true) } }
@@ -311,24 +329,66 @@ final class WindowObserver: @unchecked Sendable {
     let client = AXFrameClient(apps: apps)
     let now = ProcessInfo.processInfo.systemUptime
     var report = FrameReport()
+    let layout = layouts[space.id] ?? .stack
+    overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
-    let current = applier.read(candidates, now: now, client: client, report: &report)
+    var current = applier.read(candidates, now: now, client: client, report: &report)
       .filter { id, _ in isTileable(id) }
+    // Windows the layout hid take part where they will come back to.
+    for id in space.windows where overflowed.contains(id) && isConcealable(id) {
+      current[id] = concealer.concealed[id]?.restore
+    }
+    var failures: [String] = []
+    followsFocus = layout == .monocle || layout == .scrolling
     for (index, screen) in screens.enumerated() {
       let members = space.windows.filter {
         current[$0].flatMap { ScreenArea.index(of: $0, in: screens) } == index
       }
       guard !members.isEmpty else { continue }
-      let arrangement = StackLayout.arrange(
-        LayoutInput(
-          bounds: screen.visible, windows: members, floating: space.floating,
-          minimums: applier.learnedMinimums, frames: current))
-      applier.apply(
-        arrangement.tiles + arrangement.floats, current: current, now: now, client: client,
-        report: &report)
+      let input = LayoutInput(
+        bounds: screen.visible, windows: members, floating: space.floating,
+        minimums: applier.learnedMinimums, frames: current)
+      let key = LayoutKey(space: space.id, screen: screen.id)
+      var state = layoutStates[key] ?? SpaceLayoutState()
+      state.select(layout)
+      state.windowsChanged(input)
+      var arrangement = state.arrange(input, focus: space.lastFocus)
+      state.follow(input, focus: space.lastFocus)
+      layoutStates[key] = state
+      if !arrangement.overflow.isEmpty { followsFocus = true }
+      // Focus always reaches a window: one the layout has no room for shows over the work area.
+      if let focus = space.lastFocus, let i = arrangement.overflow.firstIndex(of: focus) {
+        arrangement.overflow.remove(at: i)
+        arrangement.floats.append(WindowFrame(focus, arrangement.workArea))
+        arrangement.raised = focus
+      }
+      let placed = arrangement.tiles + arrangement.floats
+      let hide = arrangement.overflow.filter { concealer.concealed[$0] == nil }
+      guard savePending(hide) else {
+        failures.append("could not save recovery state")
+        continue
+      }
+      let switched = concealer.switchSpaces(
+        conceal: hide, reveal: placed.map(\.window).filter(overflowed.contains),
+        screens: screens, client: client)
+      if let failure = switched.failure {
+        failures.append(describe(failure))
+        continue
+      }
+      overflowed.subtract(switched.revealed)
+      overflowed.formUnion(switched.concealed)
+      applier.apply(placed, current: current, now: now, client: client, report: &report)
+      if let raised = arrangement.raised { raise(raised) }
     }
-    windowLog.info("tile pass: \(report.summary, privacy: .public)")
-    onReport("Last pass: \(report.summary)")
+    let summary = ([report.summary] + failures).joined(separator: "; ")
+    windowLog.info("tile pass (\(layout.rawValue, privacy: .public)): \(summary, privacy: .public)")
+    onReport("Last pass: \(summary)")
+    publish()
+  }
+
+  private struct LayoutKey: Hashable {
+    let space: SpaceID
+    let screen: UInt32
   }
 
   /// Conceals every other Space's windows and reveals `target`'s, all or nothing. The windows
@@ -358,8 +418,14 @@ final class WindowObserver: @unchecked Sendable {
     shown = target
     model.focusSpace(target)
     save()
+    // The switch showed every window of `target`; a pass hides again what its layout has no
+    // room for. A Stack Space without overflow keeps the frames it had.
+    let hadOverflow = !overflowed.isDisjoint(with: result.revealed)
+    overflowed.subtract(result.revealed)
+    followsFocus = false
     if raise, let id = to.lastFocus { self.raise(id) }
     report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
+    if hadOverflow || (layouts[target] ?? .stack) != .stack { tilePass() }
   }
 
   private func sendFocused(of pid: pid_t, to target: SpaceID) {
@@ -536,10 +602,16 @@ final class WindowObserver: @unchecked Sendable {
   /// Control) shows that Space.
   private func focus(_ app: App) {
     guard let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = windowID(window, pid: app.info.pid), model.focus(id)
+      let id = windowID(window, pid: app.info.pid)
     else { return }
+    let before = model.space(shown)?.lastFocus
+    guard model.focus(id) else { return }
     windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
-    if model.focusedSpace != shown { switchSpace(to: model.focusedSpace, raise: false) }
+    if model.focusedSpace != shown {
+      switchSpace(to: model.focusedSpace, raise: false)
+    } else if followsFocus, before != id {
+      tilePass()
+    }
   }
 
   /// The app's manageable windows, or `nil` when it did not answer in time.
@@ -597,7 +669,10 @@ final class WindowObserver: @unchecked Sendable {
         id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",
         listed: tracker.listed.contains(id), concealed: concealer.concealed[id] != nil)
     }
-    let spaces = model.spaces.map { SpaceSummary(id: $0.id, name: $0.name, shown: $0.id == shown) }
+    let spaces = model.spaces.map {
+      SpaceSummary(
+        id: $0.id, name: $0.name, shown: $0.id == shown, layout: layouts[$0.id] ?? .stack)
+    }
     onChange(ObserverState(windows: windows, spaces: spaces))
   }
 

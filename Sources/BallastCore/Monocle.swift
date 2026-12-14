@@ -84,6 +84,16 @@ public struct SpaceLayoutState: Equatable, Sendable {
     if previous == nil { layout = resolved.layout }
   }
 
+  /// Shows `layout` for this session, chosen directly. Every layout's sizing is kept, so
+  /// coming back to one restores it. Choosing Monocle remembers the layout it came from, so
+  /// toggling Monocle returns there; any other choice ends Monocle. A change ends maximize.
+  public mutating func select(_ layout: LayoutName) {
+    guard layout != self.layout else { return }
+    maximized = nil
+    previous = layout == .monocle ? self.layout : nil
+    self.layout = layout
+  }
+
   /// Enters Monocle from the current layout, or leaves it for the layout it came from
   /// (Stack when the setup assigned Monocle). Ends any maximize.
   public mutating func toggleMonocle() {
@@ -111,7 +121,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     if maximized != window { maximized = nil }
   }
 
-  /// Places the Space's windows. Layouts not built yet fall back to Stack.
+  /// Places the Space's windows with the current layout.
   public func arrange(_ input: LayoutInput, focus: WindowID?) -> Arrangement {
     var result: Arrangement
     switch layout {
