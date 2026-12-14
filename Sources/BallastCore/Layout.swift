@@ -74,6 +74,9 @@ public struct Arrangement: Equatable, Sendable {
   public var floats: [WindowFrame] = []
   /// Tiled windows that do not fit, in Space order. They are off screen until focused.
   public var overflow: [WindowID] = []
+  /// The window that must be frontmost where windows overlap: Monocle's shown window or a
+  /// maximized one. Nil when nothing overlaps.
+  public var raised: WindowID?
 
   public init(workArea: CGRect) { self.workArea = workArea }
 
