@@ -110,6 +110,14 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     let added = config.addSpace(named: "New")
     #expect(added != s[3])
     #expect(!s.contains(added))
+
+    // s[3] was "Space 4"; with "New" as the fourth, the next default must not repeat a name.
+    config.renameSpace(s[1], to: "Space 5")
+    let unnamed = config.addSpace()
+    let names = config.spaces.map(\.name)
+    #expect(Set(names).count == names.count)
+    #expect(config.spaces.last?.name == "Space 6")
+    #expect(config.spaces.last?.id == unnamed.rawValue)
   }
 
   @Test func removalRefusesTheLastSpaceAndBadDestinations() throws {

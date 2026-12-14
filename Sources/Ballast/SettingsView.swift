@@ -51,7 +51,7 @@ struct SettingsView: View {
             remove: { removing = pair.0 })
         }
         Button("Add Space") {
-          controller.edit { $0.addSpace(named: "Space \($0.spaces.count + 1)") }
+          controller.edit { $0.addSpace() }
         }
       }
       if let error = controller.configError {
@@ -193,7 +193,10 @@ private struct RemoveSpaceSheet: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         Button("Remove Space", role: .destructive) {
-          if let target { controller.edit { try $0.removeSpace(space, into: target) } }
+          // Read the choice now: the Return shortcut can fire a closure built before the pick.
+          if let into = destination ?? controller.config.spaceOrder.first(where: { $0 != space }) {
+            controller.edit { try $0.removeSpace(space, into: into) }
+          }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)

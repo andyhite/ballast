@@ -1,11 +1,15 @@
 /// Edits the Settings window makes. Each keeps every saved setup's assignments keyed by Space
 /// ID, so renaming or reordering never moves a Space, and none leaves a dangling reference.
 extension Configuration {
-  /// Appends a Space with an ID that was never used before.
+  /// Appends a Space with an ID that was never used before. Without a name it gets the first
+  /// "Space N" no other Space has, so names in menus and VoiceOver stay unambiguous.
   @discardableResult
-  public mutating func addSpace(named name: String) -> SpaceID {
+  public mutating func addSpace(named name: String? = nil) -> SpaceID {
     let id = max(nextSpaceID ?? 0, (spaces.map(\.id).max() ?? 0) + 1)
-    spaces.append(SpaceEntry(id: id, name: name))
+    let taken = Set(spaces.map(\.name))
+    let fallback = ((spaces.count + 1)...).lazy.map { "Space \($0)" }
+      .first { !taken.contains($0) }!
+    spaces.append(SpaceEntry(id: id, name: name ?? fallback))
     nextSpaceID = id + 1
     return SpaceID(rawValue: id)
   }
