@@ -1,0 +1,177 @@
+/// Stable identity of a Space. Never reused and independent of the Space's name.
+public struct SpaceID: Hashable, Sendable, CustomStringConvertible {
+  public let rawValue: UInt64
+  public var description: String { "space-\(rawValue)" }
+}
+
+/// Live identity of a managed window: owning process plus a per-process window number,
+/// so two windows of the same app stay distinct.
+public struct WindowID: Hashable, Sendable {
+  public let pid: Int32
+  public let number: Int
+
+  public init(pid: Int32, number: Int) {
+    self.pid = pid
+    self.number = number
+  }
+}
+
+/// Read-only view of one Space. Only `SpaceModel` can change it.
+public struct Space: Equatable, Sendable, Identifiable {
+  public let id: SpaceID
+  public internal(set) var name: String
+  /// Every member window, floating ones included, in Space order.
+  public internal(set) var windows: [WindowID] = []
+  public internal(set) var floating: Set<WindowID> = []
+  /// Members, most recently focused first.
+  var recency: [WindowID] = []
+
+  /// The window to focus when this Space is shown.
+  public var lastFocus: WindowID? { recency.first }
+}
+
+/// The single owner of Space identity, window membership, window order and focus.
+/// Every change goes through its methods; everything else reads value copies.
+public struct SpaceModel: Equatable, Sendable {
+  public private(set) var spaces: [Space]
+  public private(set) var focusedSpace: SpaceID
+  private var location: [WindowID: SpaceID] = [:]
+  private var nextID: UInt64
+
+  /// Creates one Space per name, in order, focusing the first. Needs at least one name.
+  public init(names: [String]) {
+    precondition(!names.isEmpty, "SpaceModel needs at least one Space")
+    spaces = names.enumerated().map {
+      Space(id: SpaceID(rawValue: UInt64($0.offset)), name: $0.element)
+    }
+    focusedSpace = spaces[0].id
+    nextID = UInt64(names.count)
+  }
+
+  public var spaceOrder: [SpaceID] { spaces.map(\.id) }
+
+  public func space(_ id: SpaceID) -> Space? { spaces.first { $0.id == id } }
+
+  public func spaceID(containing window: WindowID) -> SpaceID? { location[window] }
+
+  /// The window that should hold focus now, if the focused Space has any.
+  public var focusTarget: WindowID? { space(focusedSpace)?.lastFocus }
+
+  // MARK: Spaces
+
+  @discardableResult
+  public mutating func addSpace(named name: String) -> SpaceID {
+    let id = SpaceID(rawValue: nextID)
+    nextID += 1
+    spaces.append(Space(id: id, name: name))
+    return id
+  }
+
+  @discardableResult
+  public mutating func rename(_ id: SpaceID, to name: String) -> Bool {
+    guard let i = index(of: id) else { return false }
+    spaces[i].name = name
+    return true
+  }
+
+  /// Moves a Space to `position` in the Space order (clamped).
+  @discardableResult
+  public mutating func moveSpace(_ id: SpaceID, to position: Int) -> Bool {
+    guard let i = index(of: id) else { return false }
+    let space = spaces.remove(at: i)
+    spaces.insert(space, at: clamp(position, spaces.count))
+    return true
+  }
+
+  @discardableResult
+  public mutating func focusSpace(_ id: SpaceID) -> Bool {
+    guard index(of: id) != nil else { return false }
+    focusedSpace = id
+    return true
+  }
+
+  // MARK: Windows
+
+  /// Starts tracking a window at the end of a Space (default: the focused one).
+  /// A window already tracked is left where it is, so repeated notifications are harmless.
+  @discardableResult
+  public mutating func adopt(_ window: WindowID, into id: SpaceID? = nil, floating: Bool = false)
+    -> Bool
+  {
+    guard location[window] == nil, let i = index(of: id ?? focusedSpace) else { return false }
+    spaces[i].windows.append(window)
+    spaces[i].recency.append(window)
+    if floating { spaces[i].floating.insert(window) }
+    location[window] = spaces[i].id
+    return true
+  }
+
+  /// Stops tracking a closed window. The Space's next focus is its most recently focused
+  /// remaining window.
+  @discardableResult
+  public mutating func remove(_ window: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: window) else { return false }
+    detach(window, from: i)
+    location[window] = nil
+    return true
+  }
+
+  /// Explicitly moves a window to another Space, at `position` (clamped) or the end.
+  /// It becomes the destination's focus target; the source falls back to its next most recent.
+  @discardableResult
+  public mutating func move(_ window: WindowID, to id: SpaceID, at position: Int? = nil) -> Bool {
+    guard let from = spaceIndex(containing: window), let to = index(of: id) else { return false }
+    if from == to { return reorder(window, to: position ?? spaces[to].windows.count) }
+    let wasFloating = spaces[from].floating.contains(window)
+    detach(window, from: from)
+    spaces[to].windows.insert(
+      window, at: clamp(position ?? spaces[to].windows.count, spaces[to].windows.count))
+    spaces[to].recency.insert(window, at: 0)
+    if wasFloating { spaces[to].floating.insert(window) }
+    location[window] = id
+    return true
+  }
+
+  /// Moves a window to `position` (clamped) within its own Space.
+  @discardableResult
+  public mutating func reorder(_ window: WindowID, to position: Int) -> Bool {
+    guard let i = spaceIndex(containing: window) else { return false }
+    spaces[i].windows.removeAll { $0 == window }
+    spaces[i].windows.insert(window, at: clamp(position, spaces[i].windows.count))
+    return true
+  }
+
+  /// Records that a managed window gained focus; its Space becomes the focused Space.
+  /// Untracked windows (panels, dialogs) are ignored.
+  @discardableResult
+  public mutating func focus(_ window: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: window) else { return false }
+    spaces[i].recency.removeAll { $0 == window }
+    spaces[i].recency.insert(window, at: 0)
+    focusedSpace = spaces[i].id
+    return true
+  }
+
+  @discardableResult
+  public mutating func setFloating(_ window: WindowID, _ floating: Bool) -> Bool {
+    guard let i = spaceIndex(containing: window) else { return false }
+    if floating { spaces[i].floating.insert(window) } else { spaces[i].floating.remove(window) }
+    return true
+  }
+
+  // MARK: Private
+
+  private func index(of id: SpaceID) -> Int? { spaces.firstIndex { $0.id == id } }
+
+  private func spaceIndex(containing window: WindowID) -> Int? {
+    location[window].flatMap(index(of:))
+  }
+
+  private mutating func detach(_ window: WindowID, from i: Int) {
+    spaces[i].windows.removeAll { $0 == window }
+    spaces[i].recency.removeAll { $0 == window }
+    spaces[i].floating.remove(window)
+  }
+
+  private func clamp(_ position: Int, _ count: Int) -> Int { min(max(position, 0), count) }
+}
