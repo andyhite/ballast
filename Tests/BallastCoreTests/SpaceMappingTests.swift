@@ -28,7 +28,9 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
     ])
 
     let dock = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: s[1], saved: saved)
-    #expect(dock.spaces[s[1]] == ResolvedSpace(role: .external(1), layout: LayoutName("columns"), isFallback: false))
+    #expect(
+      dock.spaces[s[1]]
+        == ResolvedSpace(role: .external(1), layout: LayoutName("columns"), isFallback: false))
     #expect(dock.visible[.external(1)] == s[1])
     #expect(dock.visible[.builtIn] == s[0])
 
@@ -76,9 +78,11 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
 
   @Test func visiblePrefersFocusedThenValidPriorThenFirst() {
     let s = ids(4)
-    let saved = SetupMapping(assignments: Dictionary(uniqueKeysWithValues: s.map {
-      ($0, SpaceAssignment(role: .builtIn))
-    }))
+    let saved = SetupMapping(
+      assignments: Dictionary(
+        uniqueKeysWithValues: s.map {
+          ($0, SpaceAssignment(role: .builtIn))
+        }))
     func visible(focused: SpaceID?, prior: [ScreenRole: SpaceID]) -> SpaceID? {
       SpaceMapper.resolve(
         setup: laptop, spaceOrder: s, focused: focused, saved: saved, priorVisible: prior
@@ -87,7 +91,8 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
     #expect(visible(focused: s[2], prior: [.builtIn: s[1]]) == s[2])
     #expect(visible(focused: nil, prior: [.builtIn: s[1]]) == s[1])
     // A prior pointing at a Space that is not on this display is ignored.
-    #expect(visible(focused: nil, prior: [.builtIn: SpaceModel(names: ["x"]).spaceOrder[0]]) == s[0])
+    #expect(
+      visible(focused: nil, prior: [.builtIn: SpaceModel(names: ["x"]).spaceOrder[0]]) == s[0])
     #expect(visible(focused: nil, prior: [:]) == s[0])
   }
 
