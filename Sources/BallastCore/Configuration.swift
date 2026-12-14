@@ -103,6 +103,11 @@ public struct Configuration: Codable, Equatable, Sendable {
     return SetupMapping(assignments: assignments)
   }
 
+  /// Every saved setup's mapping.
+  public var mappings: [DisplaySetup: SetupMapping] {
+    Dictionary(setups.map { ($0.setup, mapping(for: $0.setup)!) }) { first, _ in first }
+  }
+
   /// Replaces the saved mapping for `setup` only; every other setup is left as it is.
   public mutating func setMapping(_ mapping: SetupMapping, for setup: DisplaySetup) {
     let placements = spaceOrder.compactMap { id in

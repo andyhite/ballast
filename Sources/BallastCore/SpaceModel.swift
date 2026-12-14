@@ -49,6 +49,14 @@ public struct SpaceModel: Equatable, Sendable {
     nextID = UInt64(names.count)
   }
 
+  /// One Space per configured entry, with the configuration's IDs, focusing the first.
+  public init(configuration: Configuration) {
+    precondition(!configuration.spaces.isEmpty, "SpaceModel needs at least one Space")
+    spaces = configuration.spaces.map { Space(id: SpaceID(rawValue: $0.id), name: $0.name) }
+    focusedSpace = spaces[0].id
+    nextID = max(configuration.nextSpaceID ?? 0, (configuration.spaces.map(\.id).max() ?? 0) + 1)
+  }
+
   public var spaceOrder: [SpaceID] { spaces.map(\.id) }
 
   public func space(_ id: SpaceID) -> Space? { spaces.first { $0.id == id } }

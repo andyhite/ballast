@@ -44,7 +44,7 @@ struct BallastApp: App {
             Button("\(space.shown ? "✓ " : "")\(space.name)") { controller.show(space.id) }
           }
         }
-        if let space = controller.state.spaces.first(where: \.shown) {
+        if let space = controller.state.spaces.first(where: \.focused) {
           Menu("Layout") {
             ForEach(LayoutName.all, id: \.self) { layout in
               Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
@@ -132,6 +132,7 @@ final class Controller {
       try store.save(next)
       config = store.active
       configError = nil
+      observer?.setConfiguration(config)
     } catch {
       configError = "\(error)"
     }
@@ -191,7 +192,8 @@ final class Controller {
         onReport: { report in DispatchQueue.main.async { self.report = report } })
     self.observer = observer
     watchWorkspace(observer)
-    observer.setScreens(Self.screens())
+    observer.setConfiguration(config)
+    observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
   }
 
@@ -258,9 +260,23 @@ final class Controller {
     screenToken = NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { _ in
-      MainActor.assumeIsolated { observer.setScreens(Self.screens()) }
+      MainActor.assumeIsolated {
+        observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
+      }
     }
     let center = NSWorkspace.shared.notificationCenter
+    for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+      workspaceTokens.append(
+        center.addObserver(forName: name, object: nil, queue: .main) { _ in observer.willSleep() })
+    }
+    for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+      workspaceTokens.append(
+        center.addObserver(forName: name, object: nil, queue: .main) { _ in
+          MainActor.assumeIsolated {
+            observer.didWake(ActiveDisplays.snapshot(), screens: Self.screens())
+          }
+        })
+    }
     func on(_ name: Notification.Name, _ handle: @escaping @Sendable (NSRunningApplication) -> Void)
     {
       workspaceTokens.append(

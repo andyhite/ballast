@@ -1,0 +1,339 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+// The pure half of a display change: SetupTracker picks the arrangement, PlacementPlan says
+// what one pass hides, shows and tiles where, Concealer.repark re-hides what the old screens
+// left showing, FocusRestore decides whether focus comes back.
+
+private func display(_ id: UInt32, builtIn: Bool, x: Double) -> DisplayDescriptor {
+  DisplayDescriptor(
+    id: id, isBuiltIn: builtIn, frame: DisplayFrame(x: x, y: 0, width: 1000, height: 800))
+}
+
+/// A screen in Accessibility coordinates (y down from the primary's top).
+private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
+  let cocoa = CGRect(x: x, y: -800, width: 1000, height: 800)
+  return ScreenArea(id: id, frame: cocoa, visible: cocoa, primaryHeight: 0)
+}
+
+private let laptop = display(1, builtIn: true, x: 0)
+private let monitorA = display(20, builtIn: false, x: 1000)
+private let monitorB = display(21, builtIn: false, x: 2000)
+private let screens: [UInt32: ScreenArea] = [
+  1: screen(1, x: 0), 20: screen(20, x: 1000), 21: screen(21, x: 2000),
+]
+
+private struct Setup {
+  let name: String
+  let displays: [DisplayDescriptor]
+  var screens: [ScreenArea] { displays.map { PlacementPassTests.screenFor($0.id) } }
+}
+
+private let laptopOnly = Setup(name: "laptop", displays: [laptop])
+private let docked = Setup(name: "docked", displays: [laptop, monitorA])
+private let clamshell = Setup(name: "clamshell", displays: [monitorA])
+private let twoExternals = Setup(name: "two externals", displays: [monitorA, monitorB])
+
+private func w(_ pid: Int32, _ n: Int) -> WindowID { WindowID(pid: pid, number: n) }
+
+/// Four Spaces with saved Stack and Floating assignments for each of the four setups.
+private func makeConfig() -> Configuration {
+  var config = Configuration(spaces: (1...4).map { .init(id: UInt64($0), name: "Space \($0)") })
+  let s = config.spaceOrder
+  func save(_ setup: DisplaySetup, _ roles: [ScreenRole]) {
+    config.setMapping(
+      SetupMapping(
+        assignments: Dictionary(
+          uniqueKeysWithValues: s.indices.map {
+            (
+              s[$0],
+              SpaceAssignment(role: roles[$0], layout: $0.isMultiple(of: 2) ? .stack : .floating)
+            )
+          })), for: setup)
+  }
+  save(DisplaySetup(hasBuiltIn: true, externalCount: 0), [.builtIn, .builtIn, .builtIn, .builtIn])
+  save(
+    DisplaySetup(hasBuiltIn: true, externalCount: 1),
+    [.external(1), .builtIn, .external(1), .builtIn])
+  save(
+    DisplaySetup(hasBuiltIn: false, externalCount: 1),
+    [.external(1), .external(1), .external(1), .external(1)])
+  save(
+    DisplaySetup(hasBuiltIn: false, externalCount: 2),
+    [.external(1), .external(2), .external(2), .external(1)])
+  return config
+}
+
+private func makeModel(_ config: Configuration) -> SpaceModel {
+  var model = SpaceModel(configuration: config)
+  let s = model.spaceOrder
+  model.adopt(w(10, 1), into: s[0])
+  model.adopt(w(10, 2), into: s[0])
+  model.adopt(w(20, 1), into: s[1])
+  model.adopt(w(30, 1), into: s[2], floating: true)
+  model.adopt(w(40, 1), into: s[3])
+  model.focus(w(10, 1))
+  return model
+}
+
+/// Every window is shown on its Space's display or hidden, exactly once; every display shows
+/// one Space with its saved layout; no Space is added.
+private func expectPlaced(
+  _ plan: PlacementPlan, _ tracker: SetupTracker, _ model: SpaceModel, _ config: Configuration,
+  _ setup: Setup, concealed: Set<WindowID> = []
+) {
+  let arrangement = tracker.current!
+  #expect(model.spaceOrder == config.spaceOrder, "\(setup.name)")
+  #expect(plan.targets.count == setup.displays.count, "\(setup.name)")
+  #expect(Set(plan.targets.map(\.screen.id)) == Set(setup.displays.map(\.id)), "\(setup.name)")
+  let saved = config.mapping(for: arrangement.placement.setup)!
+  for target in plan.targets {
+    #expect(target.layout == saved.assignments[target.space]?.layout, "\(setup.name)")
+    #expect(arrangement.display(of: target.space) == target.screen.id, "\(setup.name)")
+  }
+  let shown = plan.targets.flatMap { model.space($0.space)!.windows }
+  let hidden = plan.conceal + concealed.filter { !plan.reveal.contains($0) }
+  let all = model.spaces.flatMap(\.windows)
+  #expect((shown + hidden).sorted(by: order) == all.sorted(by: order), "\(setup.name)")
+  #expect(Set(shown).isDisjoint(with: plan.conceal), "\(setup.name)")
+  #expect(Set(plan.reveal).isSubset(of: concealed), "\(setup.name)")
+  // The focused Space is shown on its display.
+  #expect(plan.targets.contains { $0.space == model.focusedSpace }, "\(setup.name)")
+}
+
+private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (b.pid, b.number) }
+
+@Suite struct PlacementPassTests {
+  static func screenFor(_ id: UInt32) -> ScreenArea { screens[id]! }
+
+  @Test func dockMoveUndockRedockThroughSleepAndLidAcrossAllFourSetups() throws {
+    let config = makeConfig()
+    var model = makeModel(config)
+    let s = model.spaceOrder
+    var tracker = SetupTracker()
+    var concealed: Set<WindowID> = []
+
+    func arrive(_ setup: Setup, changes: Bool = true) throws -> PlacementPlan {
+      #expect(notify(&tracker, setup.displays, model: model, saved: config.mappings) == changes)
+      let plan = try #require(
+        PlacementPlan(
+          model: model, arrangement: tracker.current!, visible: tracker.visible,
+          screens: setup.screens, concealed: concealed))
+      expectPlaced(plan, tracker, model, config, setup, concealed: concealed)
+      concealed.subtract(plan.reveal)
+      concealed.formUnion(plan.conceal)
+      return plan
+    }
+    /// A lid closing or the Mac sleeping: no active display, no screens.
+    func zeroScreens() {
+      let before = tracker
+      #expect(!notify(&tracker, [], model: model, saved: config.mappings))
+      #expect(tracker == before)
+      #expect(
+        PlacementPlan(
+          model: model, arrangement: tracker.current!, visible: tracker.visible, screens: [],
+          concealed: concealed) == nil)
+    }
+
+    for _ in 0..<2 {
+      _ = try arrive(laptopOnly)
+      // Dock: Space 1 goes to the monitor, Space 2 shows on the laptop.
+      var plan = try arrive(docked)
+      #expect(Set(plan.targets.map(\.space)) == [s[0], s[1]])
+      #expect(plan.targets.first { $0.space == s[1] }?.layout == .floating)
+      // Move a window while docked: it now belongs to Space 4.
+      model.move(w(10, 2), to: s[3])
+      // Undock with the lid closing first: a zero-screen interval writes nothing.
+      zeroScreens()
+      _ = try arrive(clamshell)
+      // Sleep and wake on the same displays: nothing changes.
+      zeroScreens()
+      _ = try arrive(clamshell, changes: false)
+      _ = try arrive(twoExternals)
+      // Redock: the moved window stays in Space 4, shown with its Space only.
+      plan = try arrive(docked)
+      #expect(model.spaceID(containing: w(10, 2)) == s[3])
+      #expect(model.space(s[3])!.windows == [w(40, 1), w(10, 2)])
+      model.move(w(10, 2), to: s[0], at: 1)
+    }
+    #expect(model.spaces.count == 4)
+  }
+
+  @Test func aWindowOpenedOrClosedMidTransitionIsCountedOnce() throws {
+    let config = makeConfig()
+    var model = makeModel(config)
+    var windows = WindowTracker()
+    _ = windows.reconcile(pid: 10, listed: [w(10, 1), w(10, 2)], alive: nil)
+    var tracker = SetupTracker()
+    tracker.displaysChanged(docked.displays, model: model, saved: config.mappings)
+
+    // The lid closes; while no screens exist an app opens one window and closes another,
+    // and the notifications arrive twice.
+    tracker.displaysChanged([], model: model, saved: config.mappings)
+    let alive: Set<WindowID> = [w(10, 1), w(10, 3)]
+    for _ in 0..<3 {
+      model.apply(windows.reconcile(pid: 10, listed: [w(10, 1), w(10, 3)], alive: alive))
+    }
+    tracker.displaysChanged(clamshell.displays, model: model, saved: config.mappings)
+
+    let all = model.spaces.flatMap(\.windows)
+    #expect(all.filter { $0 == w(10, 3) }.count == 1)
+    #expect(!all.contains(w(10, 2)))
+    #expect(Set(all).count == all.count)
+    let plan = try #require(
+      PlacementPlan(
+        model: model, arrangement: tracker.current!, visible: tracker.visible,
+        screens: clamshell.screens, concealed: []))
+    let shown = plan.targets.flatMap { model.space($0.space)!.windows }
+    #expect((shown + plan.conceal).filter { $0 == w(10, 3) }.count == 1)
+  }
+
+  @Test func repeatedNotificationsKeepTheMenuChoiceAndChangeNothing() {
+    let config = makeConfig()
+    let model = makeModel(config)
+    let s = model.spaceOrder
+    var tracker = SetupTracker()
+    #expect(notify(&tracker, docked.displays, model: model, saved: config.mappings))
+    // Space 3 shares the monitor with Space 1; show it from the menu.
+    let showed = tracker.show(s[2])
+    #expect(showed)
+    #expect(tracker.visible[.external(1)] == s[2])
+    #expect(!notify(&tracker, docked.displays, model: model, saved: config.mappings))
+    #expect(
+      !notify(&tracker, docked.displays.reversed(), model: model, saved: config.mappings))
+    #expect(tracker.visible[.external(1)] == s[2])
+    #expect(tracker.visible[.builtIn] == s[1])
+  }
+
+  @Test func savingANewAssignmentRearrangesWithoutNewDisplays() {
+    var config = makeConfig()
+    let model = makeModel(config)
+    let s = model.spaceOrder
+    var tracker = SetupTracker()
+    tracker.displaysChanged(docked.displays, model: model, saved: config.mappings)
+    config.assign(
+      SpaceAssignment(role: .external(1), layout: .floating), to: s[1],
+      in: DisplaySetup(hasBuiltIn: true, externalCount: 1))
+    #expect(notify(&tracker, docked.displays, model: model, saved: config.mappings))
+    #expect(tracker.current?.resolution.spaces[s[1]]?.role == .external(1))
+  }
+
+  @Test func screensThatHaveNotCaughtUpWriteNothing() {
+    let config = makeConfig()
+    let model = makeModel(config)
+    var tracker = SetupTracker()
+    tracker.displaysChanged(docked.displays, model: model, saved: config.mappings)
+    // NSScreen still lists only the laptop: the monitor's Spaces have nowhere to go yet.
+    #expect(
+      PlacementPlan(
+        model: model, arrangement: tracker.current!, visible: tracker.visible,
+        screens: laptopOnly.screens, concealed: []) == nil)
+  }
+
+  @Test(
+    arguments: [
+      // before, now, target -> raised
+      (nil, nil, w(1, 1), nil),  // focus never moved
+      (nil, w(9, 9), w(1, 1), w(1, 1)),  // macOS focused a hidden window
+      (w(1, 1), w(1, 1), w(1, 1), nil),  // still focused: nothing to steal back
+      (w(1, 1), w(2, 1), w(1, 1), nil),  // the user focused another shown window: moved on
+      (w(1, 1), w(9, 9), w(1, 1), w(1, 1)),  // macOS left focus on a hidden window
+      (w(1, 1), nil, w(1, 1), w(1, 1)),  // focus fell to nothing
+      (w(2, 1), w(2, 1), w(1, 1), nil),  // focus did not move: a repeat steals nothing
+      (w(1, 1), w(2, 1), nil, nil),
+    ] as [(WindowID?, WindowID?, WindowID?, WindowID?)])
+  func focusComesBackOnlyIfTheUserHasNotMovedOn(
+    _ before: WindowID?, _ now: WindowID?, _ target: WindowID?, _ raised: WindowID?
+  ) {
+    #expect(
+      FocusRestore.window(before: before, now: now, target: target, onScreen: [w(1, 1), w(2, 1)])
+        == raised)
+  }
+
+  @Test func windowsTheOldScreenLeftShowingAreHiddenAgain() throws {
+    let laptopScreen = screens[1]!
+    let monitor = screens[20]!
+    let window = w(5, 1)
+    let restore = CGRect(x: 1100, y: 100, width: 600, height: 400)
+    let client = Server([window: restore])
+    var concealer = Concealer()
+    #expect(try concealer.conceal(window, screens: [laptopScreen, monitor], client: client).get())
+    let parked = client.frames[window]!
+
+    // Still hidden on the same screens: nothing is written.
+    client.writes = 0
+    #expect(throws: Never.self) {
+      try concealer.repark(window, screens: [laptopScreen, monitor], client: client).get()
+    }
+    #expect(client.writes == 0)
+
+    // The monitor goes away and macOS pulls the window onto the laptop.
+    client.frames[window] = CGRect(x: 100, y: 100, width: 600, height: 400)
+    try concealer.repark(window, screens: [laptopScreen], client: client).get()
+    #expect(Concealer.exposure(client.frames[window]!, on: [laptopScreen]) <= Concealer.maxExposure)
+    #expect(client.frames[window] != parked)
+    #expect(concealer.concealed[window]?.restore == restore)
+
+    // Shown again on the laptop alone, it comes back where it can be reached.
+    try concealer.reveal(window, screens: [laptopScreen], client: client).get()
+    #expect(Concealer.isReachable(client.frames[window]!, on: [laptopScreen]))
+  }
+
+  @Test func aWindowThatWillNotMoveKeepsItsRecord() {
+    let laptopScreen = screens[1]!
+    let window = w(5, 1)
+    let restore = CGRect(x: 100, y: 100, width: 600, height: 400)
+    let client = Server([window: restore])
+    var concealer = Concealer()
+    _ = concealer.conceal(window, screens: [laptopScreen], client: client)
+    let record = concealer.concealed[window]
+    client.frames[window] = restore
+    client.unresponsive = true
+    #expect(throws: ConcealError.self) {
+      try concealer.repark(window, screens: [laptopScreen], client: client).get()
+    }
+    #expect(concealer.concealed[window] == record)
+  }
+}
+
+/// Any position is taken; an unresponsive app answers nothing.
+private final class Server: ConcealClient {
+  var frames: [WindowID: CGRect]
+  var minimized: Set<WindowID> = []
+  var unresponsive = false
+  var writes = 0
+
+  init(_ frames: [WindowID: CGRect]) { self.frames = frames }
+
+  func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    if unresponsive { return .failure(.unresponsive) }
+    return frames[window].map { .success($0) } ?? .failure(.rejected)
+  }
+
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  {
+    if unresponsive { return .failure(.unresponsive) }
+    frames[window] = target
+    writes += 1
+    return .success(())
+  }
+
+  func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    if unresponsive { return .failure(.unresponsive) }
+    return .success(minimized.contains(window))
+  }
+
+  func setMinimized(_ flag: Bool, of window: WindowID) -> Result<Void, FrameError> {
+    if unresponsive { return .failure(.unresponsive) }
+    if flag { minimized.insert(window) } else { minimized.remove(window) }
+    return .success(())
+  }
+}
+
+private func notify(
+  _ tracker: inout SetupTracker, _ displays: [DisplayDescriptor], model: SpaceModel,
+  saved: [DisplaySetup: SetupMapping]
+) -> Bool {
+  tracker.displaysChanged(displays, model: model, saved: saved)
+}

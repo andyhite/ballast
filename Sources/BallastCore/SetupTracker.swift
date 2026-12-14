@@ -14,12 +14,14 @@ public struct ScreenArrangement: Equatable, Sendable {
 /// its current Space, so no earlier placement is replayed.
 public struct SetupTracker: Equatable, Sendable {
   public private(set) var current: ScreenArrangement?
+  /// The Space each display shows now: the arrangement's choice, then every `show` since.
+  public private(set) var visible: [ScreenRole: SpaceID] = [:]
 
   public init() {}
 
   /// Returns true when the arrangement changed. A snapshot with no active display (a lid
   /// closing before the external reports) keeps the current arrangement, and a repeat of the
-  /// same snapshot changes nothing.
+  /// same snapshot changes nothing, including which Space each display shows.
   @discardableResult
   public mutating func displaysChanged(
     _ displays: [DisplayDescriptor], model: SpaceModel, saved: [DisplaySetup: SetupMapping]
@@ -29,10 +31,78 @@ public struct SetupTracker: Equatable, Sendable {
     }
     let resolution = SpaceMapper.resolve(
       setup: placement.setup, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
-      saved: saved[placement.setup], priorVisible: current?.resolution.visible ?? [:])
-    let next = ScreenArrangement(placement: placement, resolution: resolution)
-    guard next != current else { return false }
-    current = next
+      saved: saved[placement.setup], priorVisible: visible)
+    guard placement != current?.placement || resolution.spaces != current?.resolution.spaces
+    else { return false }
+    current = ScreenArrangement(placement: placement, resolution: resolution)
+    visible = resolution.visible
     return true
+  }
+
+  /// Shows `space` on the display it is assigned to. False without an arrangement or for a
+  /// Space the arrangement does not know.
+  @discardableResult
+  public mutating func show(_ space: SpaceID) -> Bool {
+    guard let role = current?.resolution.spaces[space]?.role else { return false }
+    visible[role] = space
+    return true
+  }
+}
+
+/// What one placement pass does under an arrangement: the screen and layout each shown Space
+/// fills, the windows of Spaces no display shows (to hide) and the hidden windows of shown
+/// Spaces (to show). Built fresh for every pass, so nothing from an earlier setup is replayed.
+public struct PlacementPlan: Equatable, Sendable {
+  public struct Target: Equatable, Sendable {
+    public let space: SpaceID
+    public let screen: ScreenArea
+    public let layout: LayoutName
+  }
+
+  /// Shown Spaces in Space order, one per display.
+  public let targets: [Target]
+  public let conceal: [WindowID]
+  public let reveal: [WindowID]
+
+  /// Nil when a display the arrangement uses has no screen: the screens have not caught up
+  /// with the displays (or there are none), so nothing may be written yet.
+  public init?(
+    model: SpaceModel, arrangement: ScreenArrangement, visible: [ScreenRole: SpaceID],
+    screens: [ScreenArea], concealed: Set<WindowID>
+  ) {
+    let shown = Set(visible.values)
+    var targets: [Target] = []
+    for space in model.spaces where shown.contains(space.id) {
+      guard let resolved = arrangement.resolution.spaces[space.id],
+        let display = arrangement.placement.displays[resolved.role],
+        let screen = screens.first(where: { $0.id == display })
+      else { return nil }
+      targets.append(Target(space: space.id, screen: screen, layout: resolved.layout))
+    }
+    guard !targets.isEmpty else { return nil }
+    self.targets = targets
+    conceal = model.spaces.filter { !shown.contains($0.id) }.flatMap(\.windows)
+      .filter { !concealed.contains($0) }
+    reveal = model.spaces.filter { shown.contains($0.id) }.flatMap(\.windows)
+      .filter(concealed.contains)
+  }
+}
+
+/// Which window gets focus back after a display change, if any.
+public enum FocusRestore {
+  /// - Parameters:
+  ///   - before: the window focused when the change began.
+  ///   - now: the window focused after the change settled.
+  ///   - target: the focused Space's focus target.
+  ///   - onScreen: windows of shown Spaces that are not hidden.
+  /// - Returns: `target` when macOS moved focus during the change, to nothing or to a window
+  ///   not on screen. Nil when focus did not move (repeated notifications steal nothing), when
+  ///   `target` already has it, or when the user moved on to another window on screen.
+  public static func window(
+    before: WindowID?, now: WindowID?, target: WindowID?, onScreen: Set<WindowID>
+  ) -> WindowID? {
+    guard let target, now != target, now != before else { return nil }
+    if let now, onScreen.contains(now) { return nil }
+    return target
   }
 }

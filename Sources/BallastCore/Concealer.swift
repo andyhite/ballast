@@ -202,6 +202,32 @@ public struct Concealer: Sendable {
     return report
   }
 
+  /// Hides again a parked window that a display change left showing, keeping the frame it
+  /// comes back to. One still hidden on the new screens only has its parked frame updated.
+  /// Minimized windows need nothing. On failure the record is kept as it was.
+  public mutating func repark(
+    _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
+  ) -> Result<Void, ConcealError> {
+    guard let record = concealed[window], case .parked = record.method else { return .success(()) }
+    let frame: CGRect
+    switch client.frame(of: window) {
+    case .failure(let error): return .failure(.frame(error))
+    case .success(let now): frame = now
+    }
+    if Self.exposure(frame, on: screens) <= Self.maxExposure {
+      concealed[window] = Concealment(method: .parked(frame), restore: record.restore)
+      return .success(())
+    }
+    concealed[window] = nil
+    let result = conceal(window, screens: screens, client: client)
+    guard case .success(true) = result, let method = concealed[window]?.method else {
+      concealed[window] = record
+      return result.map { _ in () }
+    }
+    concealed[window] = Concealment(method: method, restore: record.restore)
+    return .success(())
+  }
+
   /// Drops the record of a closed window.
   public mutating func forget(_ window: WindowID) { concealed[window] = nil }
 
