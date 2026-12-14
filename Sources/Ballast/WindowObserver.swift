@@ -52,15 +52,21 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private let onChange: @Sendable ([WindowSummary]) -> Void
+  private let onPass: @Sendable (String) -> Void
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
   private var tracker = WindowTracker()
   private var model = SpaceModel(names: ["Main"])
   private var timer: CFRunLoopTimer?
+  private var applier = FrameApplier()
 
-  init(onChange: @escaping @Sendable ([WindowSummary]) -> Void) {
+  init(
+    onChange: @escaping @Sendable ([WindowSummary]) -> Void,
+    onPass: @escaping @Sendable (String) -> Void
+  ) {
     self.onChange = onChange
+    self.onPass = onPass
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
       runLoop = CFRunLoopGetCurrent()
@@ -94,6 +100,9 @@ final class WindowObserver: @unchecked Sendable {
       if event == "activated" { self.focus(app) }
     }
   }
+  /// Tiles every managed window with Stack on the screen it is on. Runs on the worker thread,
+  /// so a slow app delays only the pass, never the menu.
+  func tile(screens: [ScreenArea]) { perform { self.tilePass(screens) } }
 
   private func perform(_ block: @escaping () -> Void) {
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
@@ -158,9 +167,15 @@ final class WindowObserver: @unchecked Sendable {
     case kAXFocusedWindowChangedNotification:
       reconcile(app, alive: Self.aliveWindows())
       focus(app)
-    case kAXResizedNotification:
+    case kAXMovedNotification, kAXResizedNotification:
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
-      logWindow(app, element, fullscreen == true ? "resized (fullscreen)" : "resized")
+      guard let id = windowID(element, pid: app.info.pid),
+        case .success(let frame) = Self.readFrame(element)
+      else { return logWindow(app, element, notification) }
+      // Own writes are expected; only hand drags are worth noting. Neither starts a pass.
+      if applier.note(id, frame: frame) == .user {
+        logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
+      }
     default:
       logWindow(app, element, notification)
     }
@@ -185,7 +200,10 @@ final class WindowObserver: @unchecked Sendable {
       }
     }
     let delta = tracker.reconcile(pid: app.info.pid, listed: listed?.map(\.0), alive: alive)
-    for id in delta.removed { app.windows[id] = nil }
+    for id in delta.removed {
+      app.windows[id] = nil
+      applier.forget(id)
+    }
     apply(delta, reason: app.info.name)
   }
 
@@ -195,6 +213,55 @@ final class WindowObserver: @unchecked Sendable {
     for id in delta.removed { windowLog.info("\(reason, privacy: .public): closed \(id.number)") }
     model.apply(delta)
     publish()
+  }
+
+  private func tilePass(_ screens: [ScreenArea]) {
+    // No screens (lid closed mid-change, displays settling): no target exists, write nothing.
+    guard timer != nil, !screens.isEmpty else { return }
+    let client = AXFrameClient(apps: apps)
+    let now = ProcessInfo.processInfo.systemUptime
+    var report = FrameReport()
+    let candidates = model.spaces.flatMap(\.windows).filter {
+      tracker.listed.contains($0) && apps[$0.pid]?.windows[$0] != nil
+    }
+    let current = applier.read(candidates, now: now, client: client, report: &report)
+      .filter { id, _ in isTileable(id) }
+    for (index, screen) in screens.enumerated() {
+      for space in model.spaces {
+        let members = space.windows.filter {
+          current[$0].flatMap { ScreenArea.index(of: $0, in: screens) } == index
+        }
+        guard !members.isEmpty else { continue }
+        let arrangement = StackLayout.arrange(
+          LayoutInput(
+            bounds: screen.visible, windows: members, floating: space.floating,
+            minimums: applier.learnedMinimums, frames: current))
+        applier.apply(
+          arrangement.tiles + arrangement.floats, current: current, now: now, client: client,
+          report: &report)
+      }
+    }
+    windowLog.info("tile pass: \(report.summary, privacy: .public)")
+    onPass(report.summary)
+  }
+
+  /// Minimized and fullscreen windows and hidden apps keep their state.
+  private func isTileable(_ id: WindowID) -> Bool {
+    guard let app = apps[id.pid], let element = app.windows[id] else { return false }
+    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
+    let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
+    let fullscreen: Bool? = attribute(element, "AXFullScreen")
+    return hidden != true && minimized != true && fullscreen != true
+  }
+
+  static func readFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
+    var origin = CGPoint.zero
+    var size = CGSize.zero
+    let position = axValue(element, kAXPositionAttribute, .cgPoint, &origin)
+    guard position == .success else { return .failure(FrameError(position)) }
+    let extent = axValue(element, kAXSizeAttribute, .cgSize, &size)
+    guard extent == .success else { return .failure(FrameError(extent)) }
+    return .success(CGRect(origin: origin, size: size))
   }
 
   private func focus(_ app: App) {
@@ -260,6 +327,69 @@ final class WindowObserver: @unchecked Sendable {
     }
     onChange(summaries)
   }
+
+  /// Frames through Accessibility. Position, then size, then position again when the size
+  /// changed, so a move to another display is not clamped by the display it left. Only a
+  /// timeout is an error: anything else the app refuses shows up in the readback.
+  private struct AXFrameClient: FrameClient {
+    let apps: [pid_t: App]
+
+    func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+      guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
+      return WindowObserver.readFrame(element)
+    }
+
+    func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<
+      Void, FrameError
+    > {
+      guard let app = apps[window.pid], let element = app.windows[window] else {
+        return .failure(.rejected)
+      }
+      // Enhanced UI (set for assistive tech by Chrome and Electron apps) animates and
+      // reverts programmatic frames; switch it off for the write only.
+      let enhancedUI = "AXEnhancedUserInterface" as CFString
+      var enhanced: CFTypeRef?
+      let wasEnhanced =
+        AXUIElementCopyAttributeValue(app.element, enhancedUI, &enhanced) == .success
+        && (enhanced as? Bool) == true
+      if wasEnhanced { AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanFalse) }
+      defer {
+        if wasEnhanced { AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanTrue) }
+      }
+      var origin = target.origin
+      var size = target.size
+      let position = AXValueCreate(.cgPoint, &origin)!
+      let resize = size != current.size
+      var steps: [(String, AXValue)] = []
+      if origin != current.origin || resize { steps.append((kAXPositionAttribute, position)) }
+      if resize {
+        steps.append((kAXSizeAttribute, AXValueCreate(.cgSize, &size)!))
+        steps.append((kAXPositionAttribute, position))
+      }
+      for (name, value) in steps {
+        if AXUIElementSetAttributeValue(element, name as CFString, value) == .cannotComplete {
+          return .failure(.unresponsive)
+        }
+      }
+      return .success(())
+    }
+  }
+}
+
+extension FrameError {
+  init(_ error: AXError) { self = error == .cannotComplete ? .unresponsive : .rejected }
+}
+
+private func axValue(
+  _ element: AXUIElement, _ name: String, _ type: AXValueType, _ out: UnsafeMutableRawPointer
+) -> AXError {
+  var value: CFTypeRef?
+  let result = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+  guard result == .success else { return result }
+  guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+    AXValueGetValue(value as! AXValue, type, out)
+  else { return .failure }
+  return .success
 }
 
 private func axCallback(

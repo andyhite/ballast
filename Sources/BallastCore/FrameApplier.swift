@@ -1,0 +1,242 @@
+import CoreGraphics
+
+/// One display's rectangles in Accessibility coordinates: origin at the primary display's
+/// top-left, y growing down, in points. Displays left of or above the primary have negative
+/// origins; mixed backing scales share the same point space.
+public struct ScreenArea: Equatable, Sendable {
+  public let id: UInt32
+  /// The whole display.
+  public let frame: CGRect
+  /// The display minus the menu bar and Dock: what layouts may fill.
+  public let visible: CGRect
+
+  /// - Parameters:
+  ///   - frame, visible: `NSScreen.frame` and `visibleFrame` (Cocoa: y up from the primary's
+  ///     bottom-left).
+  ///   - primaryHeight: the height of the display whose Cocoa origin is (0, 0).
+  public init(id: UInt32, frame: CGRect, visible: CGRect, primaryHeight: CGFloat) {
+    self.id = id
+    self.frame = Self.flip(frame, primaryHeight)
+    self.visible = Self.flip(visible, primaryHeight)
+  }
+
+  static func flip(_ r: CGRect, _ primaryHeight: CGFloat) -> CGRect {
+    let r = r.standardized
+    return CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+  }
+
+  /// The screen a window belongs to: the one it overlaps most, else the nearest.
+  public static func index(of window: CGRect, in screens: [ScreenArea]) -> Int? {
+    func overlap(_ s: ScreenArea) -> CGFloat {
+      let i = s.frame.intersection(window)
+      return i.isNull ? 0 : i.width * i.height
+    }
+    func distance(_ s: ScreenArea) -> CGFloat {
+      let dx = max(s.frame.minX - window.midX, 0, window.midX - s.frame.maxX)
+      let dy = max(s.frame.minY - window.midY, 0, window.midY - s.frame.maxY)
+      return dx * dx + dy * dy
+    }
+    guard !screens.isEmpty else { return nil }
+    let best = screens.indices.max { overlap(screens[$0]) < overlap(screens[$1]) }!
+    if overlap(screens[best]) > 0 { return best }
+    return screens.indices.min { distance(screens[$0]) < distance(screens[$1]) }
+  }
+}
+
+public enum FrameError: Error, Equatable, Sendable {
+  /// The app did not answer within the messaging timeout.
+  case unresponsive
+  /// The window refused or no longer exists.
+  case rejected
+}
+
+/// Reads and writes window frames. Ballast's Accessibility client is the real one.
+public protocol FrameClient {
+  func frame(of window: WindowID) -> Result<CGRect, FrameError>
+  /// Requests `target`; `current` lets the client skip unchanged components.
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+}
+
+public enum FrameOutcome: Equatable, Sendable {
+  case unchanged
+  /// Written and verified by readback.
+  case moved
+  /// The app kept a different frame after every attempt; Ballast accepts it until the target
+  /// changes.
+  case clamped(CGRect)
+  case failed(FrameError)
+}
+
+/// What one pass did.
+public struct FrameReport: Equatable, Sendable {
+  public var outcomes: [WindowID: FrameOutcome] = [:]
+  /// `setFrame` calls made.
+  public var writes = 0
+
+  public init() {}
+
+  public func count(_ match: (FrameOutcome) -> Bool) -> Int { outcomes.values.filter(match).count }
+
+  public var summary: String {
+    let clamped = count { if case .clamped = $0 { true } else { false } }
+    let failed = count { if case .failed = $0 { true } else { false } }
+    return
+      "\(count { $0 == .moved }) moved, \(count { $0 == .unchanged }) unchanged, "
+      + "\(clamped) clamped, \(failed) failed, \(writes) writes"
+  }
+}
+
+/// Who changed a window's frame.
+public enum FrameChange: Equatable, Sendable {
+  case own
+  case user
+}
+
+/// Applies layout frames to windows with bounded effort. Only changed frames are written,
+/// every write is verified by readback, an app that clamps is accepted rather than fought,
+/// and an unresponsive app is asked once per pass then left alone for `cooldown`.
+public struct FrameApplier: Sendable {
+  /// Frames within this many points of each other are equal.
+  public static let tolerance: CGFloat = 1
+  /// Writes per window per pass, retries included.
+  public static let maxAttempts = 3
+  /// Seconds an unresponsive app is skipped before the next attempt.
+  public static let cooldown: Double = 5
+
+  private struct Settled: Sendable {
+    let target: CGRect
+    let actual: CGRect
+  }
+
+  /// Targets the app would not take, with the frame it kept.
+  private var settled: [WindowID: Settled] = [:]
+  /// The last frame Ballast verified per window; a notification at that frame is its own.
+  private var applied: [WindowID: CGRect] = [:]
+  private var unresponsiveUntil: [Int32: Double] = [:]
+  /// Sizes apps refused to go below, for `LayoutInput.minimums`.
+  public private(set) var learnedMinimums: [WindowID: CGSize] = [:]
+
+  public init() {}
+
+  public static func same(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+      && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+  }
+
+  /// Reads current frames. Windows of apps in cooldown, or that fail, are reported failed and
+  /// left out; an app that times out is not asked again this pass.
+  public mutating func read(
+    _ windows: [WindowID], now: Double, client: some FrameClient, report: inout FrameReport
+  ) -> [WindowID: CGRect] {
+    var frames: [WindowID: CGRect] = [:]
+    for window in windows {
+      if isCoolingDown(window.pid, now) {
+        report.outcomes[window] = .failed(.unresponsive)
+        continue
+      }
+      switch client.frame(of: window) {
+      case .success(let frame): frames[window] = frame
+      case .failure(let error): fail(window, error, now, &report)
+      }
+    }
+    return frames
+  }
+
+  /// Writes every target that differs from `current`. Windows missing from `current` are skipped.
+  public mutating func apply(
+    _ targets: [WindowFrame], current: [WindowID: CGRect], now: Double,
+    client: some FrameClient, report: inout FrameReport
+  ) {
+    for target in targets {
+      guard var frame = current[target.window] else { continue }
+      let window = target.window
+      let goal = target.frame.integral
+      if Self.same(frame, goal) {
+        settle(window, at: frame, &report, .unchanged)
+        continue
+      }
+      if let s = settled[window], Self.same(s.target, goal), Self.same(s.actual, frame) {
+        settle(window, at: frame, &report, .unchanged)
+        continue
+      }
+      var outcome: FrameOutcome?
+      for _ in 0..<Self.maxAttempts {
+        if isCoolingDown(window.pid, now) {
+          outcome = .failed(.unresponsive)
+          break
+        }
+        report.writes += 1
+        let written = client.setFrame(goal, current: frame, of: window).flatMap {
+          client.frame(of: window)
+        }
+        switch written {
+        case .failure(let error):
+          fail(window, error, now, &report)
+          outcome = .failed(error)
+        case .success(let readback):
+          frame = readback
+          if Self.same(readback, goal) { outcome = .moved }
+        }
+        if outcome != nil { break }
+      }
+      guard let outcome else {
+        clamp(window, goal: goal, actual: frame, &report)
+        continue
+      }
+      if outcome == .moved {
+        settled[window] = nil
+        settle(window, at: frame, &report, .moved)
+      } else {
+        report.outcomes[window] = outcome
+      }
+    }
+  }
+
+  /// Classifies a moved or resized notification. A hand drag clears what Ballast assumed
+  /// about the window, so the next pass judges it afresh.
+  public mutating func note(_ window: WindowID, frame: CGRect) -> FrameChange {
+    if let mine = applied[window], Self.same(mine, frame) { return .own }
+    applied[window] = nil
+    settled[window] = nil
+    return .user
+  }
+
+  /// Drops everything known about a closed window.
+  public mutating func forget(_ window: WindowID) {
+    settled[window] = nil
+    applied[window] = nil
+    learnedMinimums[window] = nil
+  }
+
+  private func isCoolingDown(_ pid: Int32, _ now: Double) -> Bool {
+    (unresponsiveUntil[pid] ?? -.infinity) > now
+  }
+
+  private mutating func fail(
+    _ window: WindowID, _ error: FrameError, _ now: Double, _ report: inout FrameReport
+  ) {
+    if error == .unresponsive { unresponsiveUntil[window.pid] = now + Self.cooldown }
+    report.outcomes[window] = .failed(error)
+  }
+
+  private mutating func settle(
+    _ window: WindowID, at frame: CGRect, _ report: inout FrameReport, _ outcome: FrameOutcome
+  ) {
+    applied[window] = frame
+    report.outcomes[window] = outcome
+  }
+
+  private mutating func clamp(
+    _ window: WindowID, goal: CGRect, actual: CGRect, _ report: inout FrameReport
+  ) {
+    settled[window] = Settled(target: goal, actual: actual)
+    let known = learnedMinimums[window] ?? .zero
+    let width = actual.width > goal.width + Self.tolerance ? actual.width : 0
+    let height = actual.height > goal.height + Self.tolerance ? actual.height : 0
+    if width > known.width || height > known.height {
+      learnedMinimums[window] = CGSize(
+        width: max(known.width, width), height: max(known.height, height))
+    }
+    settle(window, at: actual, &report, .clamped(actual))
+  }
+}

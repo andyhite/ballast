@@ -32,6 +32,8 @@ struct BallastApp: App {
       case .ready:
         Button("Start") { controller.start() }
       case .running:
+        Button("Tile Windows") { controller.tile() }
+        if let lastPass = controller.lastPass { Text("Last pass: \(lastPass)") }
         Menu("Windows") {
           ForEach(controller.windows) { window in
             Text("\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")")
@@ -51,6 +53,7 @@ struct BallastApp: App {
 final class Controller {
   private(set) var gate = AccessGate()
   private(set) var windows: [WindowSummary] = []
+  private(set) var lastPass: String?
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
 
@@ -79,14 +82,30 @@ final class Controller {
     guard gate.start() else { return }
     let observer =
       observer
-      ?? WindowObserver { summaries in
-        DispatchQueue.main.async {
-          if self.windows != summaries { self.windows = summaries }
-        }
-      }
+      ?? WindowObserver(
+        onChange: { summaries in
+          DispatchQueue.main.async {
+            if self.windows != summaries { self.windows = summaries }
+          }
+        },
+        onPass: { summary in DispatchQueue.main.async { self.lastPass = summary } })
     self.observer = observer
     watchWorkspace(observer)
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
+  }
+
+  /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa
+  /// origin is (0, 0) and whose top edge is y = 0 for Accessibility.
+  func tile() {
+    let screens = NSScreen.screens
+    let primaryHeight = screens.first?.frame.height ?? 0
+    observer?.tile(
+      screens: screens.map { screen in
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
+        return ScreenArea(
+          id: (number as? NSNumber)?.uint32Value ?? 0, frame: screen.frame,
+          visible: screen.visibleFrame, primaryHeight: primaryHeight)
+      })
   }
 
   private func refreshTrust() {
