@@ -213,7 +213,7 @@ private struct WindowItems: View {
     .fixedSize()
   }
 
-  private static let space = "WindowItems"
+  nonisolated private static let space = "WindowItems"
 }
 
 private struct AppIcon: View {
