@@ -56,9 +56,10 @@ public struct WindowTracker: Equatable, Sendable {
   /// - Parameters:
   ///   - listed: the manageable windows the app's Accessibility list returned, in order; `nil`
   ///     when the app did not answer, which never counts against its windows.
-  ///   - alive: every window the window server still has, any app.
+  ///   - alive: every window the window server still has, any app; `nil` when it could not
+  ///     be read, which never counts against a window.
   @discardableResult
-  public mutating func reconcile(pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>)
+  public mutating func reconcile(pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?)
     -> WindowDelta
   {
     guard let now else { return WindowDelta() }
@@ -70,7 +71,7 @@ public struct WindowTracker: Equatable, Sendable {
     for window in misses.keys.sorted(by: order) where window.pid == pid && !present.contains(window)
     {
       listed.remove(window)
-      let missed = alive.contains(window) ? 0 : misses[window, default: 0] + 1
+      let missed = alive?.contains(window) ?? true ? 0 : misses[window, default: 0] + 1
       if missed >= Self.closureMisses {
         misses[window] = nil
         delta.removed.append(window)

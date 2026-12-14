@@ -73,6 +73,12 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(
       tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1]).removed == [finderTab2])
     #expect(tracker.windows == [finderTab1])
+    // An unreadable window list never counts as a miss.
+    tracker.reconcile(pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])
+    for _ in 0..<5 {
+      #expect(tracker.reconcile(pid: 10, listed: [finderTab1], alive: nil).isEmpty)
+    }
+    #expect(tracker.windows == [finderTab1, finderTab2])
   }
 
   @Test func unresponsiveAppNeverLosesWindows() {

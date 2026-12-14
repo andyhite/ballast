@@ -322,6 +322,11 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     other.prune(started: { _ in 1000 }, alive: [notes1])
     #expect(other.leftover.hidden.map(\.window) == [key(notes1)])
     #expect(other.leftover.spaces[1].windows == [key(notes1)])
+    // An unreadable window list verifies nothing, so every record and Space entry stays.
+    var unread = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
+    let before = unread.leftover
+    unread.prune(started: { _ in 1000 }, alive: nil)
+    #expect(unread.leftover == before)
   }
 
   @Test func stillParkedWindowStaysHiddenThenComesBackExactly() {

@@ -131,8 +131,10 @@ public struct Recovery: Sendable {
   public mutating func keep(_ record: RecoveryRecord) { leftover.hidden.append(record) }
 
   /// Drops leftovers whose window verifiably no longer exists: its process ended, its pid now
-  /// belongs to another process, or the window server no longer has it.
-  public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>) {
+  /// belongs to another process, or the window server no longer has it. `alive` is `nil` when
+  /// the window server could not be read; nothing is verified then, so nothing is dropped.
+  public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
+    guard let alive else { return }
     func gone(_ key: WindowKey) -> Bool {
       started(key.pid) != key.started || !alive.contains(key.id)
     }

@@ -256,7 +256,7 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
-  private func reconcile(_ app: App, alive: Set<WindowID>) {
+  private func reconcile(_ app: App, alive: Set<WindowID>?) {
     let listed = manageableWindows(app)
     if let listed {
       for (id, element) in listed where app.windows[id] == nil {
@@ -576,11 +576,11 @@ final class WindowObserver: @unchecked Sendable {
     windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public) \(number)")
   }
 
-  /// Every window the window server has, on any macOS Space, minimized or not. Needs no
-  /// Screen Recording access: only numbers and owners are read.
-  private static func aliveWindows() -> Set<WindowID> {
+  /// Every window the window server has, on any macOS Space, minimized or not; `nil` when the
+  /// list could not be read. Needs no Screen Recording access: only numbers and owners are read.
+  private static func aliveWindows() -> Set<WindowID>? {
     guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
-    else { return [] }
+    else { return nil }
     return Set(
       info.compactMap { entry in
         guard let pid = entry[kCGWindowOwnerPID as String] as? Int32,
