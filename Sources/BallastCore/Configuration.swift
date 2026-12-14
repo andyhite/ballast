@@ -11,6 +11,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var setups: [SetupEntry]
   public var shortcuts: [Shortcut]
   public var appRules: [AppRule]
+  /// The ID the next added Space gets. Written once a Space is added or removed, so an ID is
+  /// never handed out twice, even after the highest one is deleted.
+  public var nextSpaceID: UInt64?
 
   public init(
     spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
@@ -67,6 +70,10 @@ public struct Configuration: Codable, Equatable, Sendable {
     public init(action: String, keys: String) {
       self.action = action
       self.keys = keys
+    }
+    /// The Space a Space-targeting action (`<verb>-space-<id>`, e.g. `focus-space-3`) names.
+    public var space: UInt64? {
+      action.range(of: "-space-", options: .backwards).flatMap { UInt64(action[$0.upperBound...]) }
     }
   }
 
@@ -126,6 +133,9 @@ public struct Configuration: Codable, Equatable, Sendable {
       issue("version", "unsupported version \(version); expected \(Self.currentVersion)")
     }
     if spaces.isEmpty { issue("spaces", "at least one Space is required") }
+    if let next = nextSpaceID, let top = spaces.map(\.id).max(), next <= top {
+      issue("nextSpaceID", "must be greater than every Space ID (\(top))")
+    }
     var spaceIndex: [UInt64: Int] = [:]
     for (i, s) in spaces.enumerated() {
       if let first = spaceIndex[s.id] {
@@ -180,6 +190,9 @@ public struct Configuration: Codable, Equatable, Sendable {
           "duplicate action \"\(s.action)\"; also bound by shortcuts[\(first)]")
       } else {
         actions[s.action] = i
+      }
+      if let space = s.space, spaceIndex[space] == nil {
+        issue("shortcuts[\(i)].action", "unknown Space ID \(space); not listed in spaces")
       }
     }
 

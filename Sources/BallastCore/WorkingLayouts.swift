@@ -44,14 +44,7 @@ public struct WorkingLayouts: Equatable, Sendable {
     guard setup == session, let layout = overrides[space], let resolved = resolution.spaces[space],
       layout != resolved.layout
     else { return false }
-    var mapping =
-      configuration.mapping(for: setup)
-      ?? SetupMapping(
-        assignments: resolution.spaces.mapValues {
-          SpaceAssignment(role: $0.role, layout: $0.layout)
-        })
-    mapping.assignments[space] = SpaceAssignment(role: resolved.role, layout: layout)
-    configuration.setMapping(mapping, for: setup)
+    configuration.assign(SpaceAssignment(role: resolved.role, layout: layout), to: space, in: setup)
     overrides[space] = nil
     return true
   }

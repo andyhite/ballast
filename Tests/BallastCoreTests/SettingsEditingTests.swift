@@ -1,0 +1,162 @@
+import Foundation
+import Testing
+
+@testable import BallastCore
+
+private let panel = DisplayDescriptor(
+  id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982))
+private let monitor = DisplayDescriptor(
+  id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1512, y: 0, width: 2560, height: 1440))
+private let laptop = DisplaySetup.common[0]
+private let docked = DisplaySetup.common[1]
+private let clamshell = DisplaySetup.common[2]
+private let dual = DisplaySetup.common[3]
+
+private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
+  Dictionary(
+    uniqueKeysWithValues: config.setups.compactMap { e in
+      config.mapping(for: e.setup).map { (e.setup, $0) }
+    })
+}
+
+@Suite struct SettingsEditingTests {
+  @Test func sameSpaceConfiguredDifferentlyOnAllFourSetupsIncludingOffline() throws {
+    var config = Configuration.defaults
+    let code = config.spaceOrder[1]
+    // Docked is live; the other three are offline and edited from the setup picker.
+    let wanted: [(DisplaySetup, SpaceAssignment)] = [
+      (laptop, SpaceAssignment(role: .builtIn, layout: .monocle)),
+      (docked, SpaceAssignment(role: .external(1), layout: .bsp)),
+      (clamshell, SpaceAssignment(role: .external(1), layout: .grid)),
+      (dual, SpaceAssignment(role: .external(2), layout: .track)),
+    ]
+    let before = Dictionary(
+      uniqueKeysWithValues: wanted.map { ($0.0, config.resolution(for: $0.0)) })
+    for (setup, assignment) in wanted { config.assign(assignment, to: code, in: setup) }
+
+    let read = try Configuration.parse(config.encoded())
+    for (setup, assignment) in wanted {
+      let mapping = try #require(read.mapping(for: setup))
+      #expect(mapping.assignments[code] == assignment, "\(setup.title)")
+      // Seeding a never-saved setup keeps every other Space where it resolved before.
+      for other in read.spaceOrder where other != code {
+        let was = try #require(before[setup]?.spaces[other])
+        #expect(mapping.assignments[other] == SpaceAssignment(role: was.role, layout: was.layout))
+      }
+    }
+    #expect(dual.title(of: .external(1)) == "Left External Display")
+    #expect(dual.title(of: .external(2)) == "Right External Display")
+    #expect(docked.title(of: .external(1)) == "External Display")
+  }
+
+  @Test func editingAnInactiveSetupNeverRearrangesTheLiveOne() {
+    var config = Configuration.defaults
+    var tracker = SetupTracker()
+    let model = SpaceModel(names: config.spaces.map(\.name))
+    tracker.displaysChanged([panel, monitor], model: model, saved: saved(config))
+    let live = tracker.current
+
+    for space in config.spaceOrder {
+      config.assign(SpaceAssignment(role: .external(1), layout: .grid), to: space, in: clamshell)
+      config.assign(SpaceAssignment(role: .builtIn, layout: .bsp), to: space, in: laptop)
+    }
+    let changed = tracker.displaysChanged([panel, monitor], model: model, saved: saved(config))
+    #expect(!changed)
+    #expect(tracker.current == live)
+  }
+
+  @Test func renameAndReorderKeepEveryAssignment() throws {
+    var config = Configuration.defaults
+    let code = config.spaceOrder[1]
+    config.assign(SpaceAssignment(role: .external(1), layout: .bsp), to: code, in: docked)
+    config.assign(SpaceAssignment(role: .builtIn, layout: .grid), to: code, in: laptop)
+    let mappings = saved(config)
+
+    config.renameSpace(code, to: "Code")
+    config.moveSpace(code, to: 3)
+    #expect(config.spaces.last?.name == "Code")
+    #expect(config.spaceOrder.last == code)
+    let read = try Configuration.parse(config.encoded())
+    for (setup, mapping) in mappings { #expect(read.mapping(for: setup) == mapping) }
+  }
+
+  @Test func removingCarriesRulesAndShortcutsAndNeverReusesTheID() throws {
+    var config = Configuration.defaults
+    let s = config.spaceOrder
+    config.assign(SpaceAssignment(role: .external(1), layout: .bsp), to: s[3], in: docked)
+    config.appRules = [
+      .init(bundleID: "com.apple.mail", space: s[3].rawValue, policy: .tile),
+      .init(bundleID: "com.apple.calculator", policy: .float),
+    ]
+    config.shortcuts = [
+      .init(action: "focus-space-\(s[3].rawValue)", keys: "ctrl+4"),
+      .init(action: "send-to-space-\(s[3].rawValue)", keys: "ctrl+shift+4"),
+      .init(action: "focus-space-\(s[0].rawValue)", keys: "ctrl+1"),
+    ]
+    #expect(config.validate().isEmpty)
+
+    let removal = try config.removeSpace(s[3], into: s[0])
+    #expect(removal.rules == ["com.apple.mail"])
+    #expect(removal.shortcuts == ["send-to-space-\(s[3].rawValue)"])
+    #expect(removal.droppedShortcuts == ["focus-space-\(s[3].rawValue)"])
+    #expect(config.appRules[0].space == s[0].rawValue)
+    #expect(
+      config.shortcuts.map(\.action) == [
+        "send-to-space-\(s[0].rawValue)", "focus-space-\(s[0].rawValue)",
+      ])
+    #expect(config.setups.flatMap(\.spaces).allSatisfy { $0.space != s[3].rawValue })
+    #expect(try Configuration.parse(config.encoded()) == config)
+
+    let added = config.addSpace(named: "New")
+    #expect(added != s[3])
+    #expect(!s.contains(added))
+  }
+
+  @Test func removalRefusesTheLastSpaceAndBadDestinations() throws {
+    var config = Configuration.defaults
+    let s = config.spaceOrder
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try config.removeSpace(s[0], into: s[0])
+    }
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try config.removeSpace(s[0], into: SpaceID(rawValue: 99))
+    }
+    for id in s.dropFirst() { try config.removeSpace(id, into: s[0]) }
+    #expect(throws: Configuration.SpaceRemovalError.lastSpace) {
+      try config.removeSpace(s[0], into: s[1])
+    }
+    #expect(config.spaceOrder == [s[0]])
+  }
+
+  @Test func validationRejectsShortcutsForUnknownSpaces() {
+    var config = Configuration.defaults
+    config.shortcuts = [.init(action: "focus-space-42", keys: "ctrl+9")]
+    #expect(config.validate().map(\.path) == ["shortcuts[0].action"])
+  }
+
+  @Test func removingASpaceMovesItsWindowsWithoutOrphans() {
+    var model = SpaceModel(names: ["Mail", "Code", "Music"])
+    let s = model.spaceOrder
+    let a = WindowID(pid: 1, number: 1)
+    let b = WindowID(pid: 1, number: 2)
+    let c = WindowID(pid: 2, number: 1)
+    model.adopt(a, into: s[0])
+    model.adopt(b, into: s[1])
+    model.adopt(c, into: s[1], floating: true)
+    model.focus(c)
+
+    let removed = model.removeSpace(s[1], into: s[0])
+    #expect(removed)
+    #expect(model.spaceOrder == [s[0], s[2]])
+    #expect(model.space(s[0])?.windows == [a, b, c])
+    #expect(model.space(s[0])?.floating == [c])
+    #expect(model.spaceID(containing: b) == s[0])
+    #expect(model.focusedSpace == s[0])
+
+    let toSelf = model.removeSpace(s[0], into: s[0])
+    let lastButOne = model.removeSpace(s[2], into: s[0])
+    let last = model.removeSpace(s[0], into: s[2])
+    #expect(!toSelf && lastButOne && !last)
+    #expect(model.spaces.count == 1)
+  }
+}

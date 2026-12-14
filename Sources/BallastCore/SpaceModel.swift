@@ -1,5 +1,6 @@
 /// Stable identity of a Space. Never reused and independent of the Space's name.
-public struct SpaceID: Hashable, Sendable, CustomStringConvertible {
+public struct SpaceID: Hashable, Sendable, CustomStringConvertible, Identifiable {
+  public var id: Self { self }
   public let rawValue: UInt64
   public var description: String { "space-\(rawValue)" }
 }
@@ -80,6 +81,23 @@ public struct SpaceModel: Equatable, Sendable {
     guard let i = index(of: id) else { return false }
     let space = spaces.remove(at: i)
     spaces.insert(space, at: clamp(position, spaces.count))
+    return true
+  }
+
+  /// Removes a Space, moving its windows to the end of `destination` in order, floats kept.
+  /// The destination's focus target stays its own. Refuses the last Space or a bad destination.
+  @discardableResult
+  public mutating func removeSpace(_ id: SpaceID, into destination: SpaceID) -> Bool {
+    guard spaces.count > 1, id != destination, let i = index(of: id),
+      let d = index(of: destination)
+    else { return false }
+    let gone = spaces[i]
+    spaces[d].windows += gone.windows
+    spaces[d].recency += gone.recency
+    spaces[d].floating.formUnion(gone.floating)
+    for window in gone.windows { location[window] = destination }
+    if focusedSpace == id { focusedSpace = destination }
+    spaces.remove(at: i)
     return true
   }
 

@@ -1,0 +1,128 @@
+/// Edits the Settings window makes. Each keeps every saved setup's assignments keyed by Space
+/// ID, so renaming or reordering never moves a Space, and none leaves a dangling reference.
+extension Configuration {
+  /// Appends a Space with an ID that was never used before.
+  @discardableResult
+  public mutating func addSpace(named name: String) -> SpaceID {
+    let id = max(nextSpaceID ?? 0, (spaces.map(\.id).max() ?? 0) + 1)
+    spaces.append(SpaceEntry(id: id, name: name))
+    nextSpaceID = id + 1
+    return SpaceID(rawValue: id)
+  }
+
+  public mutating func renameSpace(_ id: SpaceID, to name: String) {
+    guard let i = spaces.firstIndex(where: { $0.id == id.rawValue }) else { return }
+    spaces[i].name = name
+  }
+
+  /// Moves a Space to `position` (clamped) in the global Space order.
+  public mutating func moveSpace(_ id: SpaceID, to position: Int) {
+    guard let i = spaces.firstIndex(where: { $0.id == id.rawValue }) else { return }
+    let entry = spaces.remove(at: i)
+    spaces.insert(entry, at: min(max(position, 0), spaces.count))
+  }
+
+  /// Where every Space goes under `setup`: its saved mapping, or the default spread for a setup
+  /// that was never saved. Reads only; works for setups that are not connected.
+  public func resolution(for setup: DisplaySetup) -> SpaceResolution {
+    SpaceMapper.resolve(
+      setup: setup, spaceOrder: spaceOrder, focused: nil, saved: mapping(for: setup))
+  }
+
+  /// Saves `assignment` for `space` in `setup` only. A setup that was never saved first gets
+  /// its resolved placement for every Space, so assigning one Space does not move the rest.
+  public mutating func assign(
+    _ assignment: SpaceAssignment, to space: SpaceID, in setup: DisplaySetup
+  ) {
+    var mapping =
+      mapping(for: setup)
+      ?? SetupMapping(
+        assignments: resolution(for: setup).spaces.mapValues {
+          SpaceAssignment(role: $0.role, layout: $0.layout)
+        })
+    mapping.assignments[space] = assignment
+    setMapping(mapping, for: setup)
+  }
+
+  /// What removing a Space hands to its destination.
+  public struct SpaceRemoval: Equatable, Sendable {
+    /// Bundle IDs of app rules that now target the destination.
+    public var rules: [String] = []
+    /// Shortcut actions retargeted to the destination.
+    public var shortcuts: [String] = []
+    /// Shortcut actions dropped because the destination already has that action bound.
+    public var droppedShortcuts: [String] = []
+  }
+
+  public enum SpaceRemovalError: Error, Equatable {
+    case lastSpace
+    case invalidDestination
+  }
+
+  /// Removes `id`, carrying its app rules and Space shortcuts to `destination`, and drops it
+  /// from every setup. Refuses to remove the last Space or to target itself or an unknown Space.
+  @discardableResult
+  public mutating func removeSpace(_ id: SpaceID, into destination: SpaceID)
+    throws(SpaceRemovalError) -> SpaceRemoval
+  {
+    let ids = Set(spaces.map(\.id))
+    guard ids.count > 1 else { throw .lastSpace }
+    guard id != destination, ids.contains(id.rawValue), ids.contains(destination.rawValue) else {
+      throw .invalidDestination
+    }
+    var removal = SpaceRemoval()
+    nextSpaceID = max(nextSpaceID ?? 0, (ids.max() ?? 0) + 1)
+    spaces.removeAll { $0.id == id.rawValue }
+    for i in setups.indices { setups[i].spaces.removeAll { $0.space == id.rawValue } }
+    for i in appRules.indices where appRules[i].space == id.rawValue {
+      appRules[i].space = destination.rawValue
+      removal.rules.append(appRules[i].bundleID)
+    }
+    var actions = Set(shortcuts.map(\.action))
+    shortcuts = shortcuts.compactMap { shortcut in
+      guard shortcut.space == id.rawValue,
+        let marker = shortcut.action.range(of: "-space-", options: .backwards)
+      else { return shortcut }
+      let action = String(shortcut.action[..<marker.upperBound]) + "\(destination.rawValue)"
+      guard !actions.contains(action) else {
+        removal.droppedShortcuts.append(shortcut.action)
+        return nil
+      }
+      actions.insert(action)
+      removal.shortcuts.append(shortcut.action)
+      return Shortcut(action: action, keys: shortcut.keys)
+    }
+    return removal
+  }
+}
+
+extension DisplaySetup {
+  /// The four setups a laptop moves between, shown in Settings even when not connected.
+  public static let common = [
+    DisplaySetup(hasBuiltIn: true, externalCount: 0),
+    DisplaySetup(hasBuiltIn: true, externalCount: 1),
+    DisplaySetup(hasBuiltIn: false, externalCount: 1),
+    DisplaySetup(hasBuiltIn: true, externalCount: 2),
+  ]
+
+  public var title: String {
+    switch (hasBuiltIn, externalCount) {
+    case (true, 0): "Laptop Only"
+    case (true, 1): "Laptop + External Display"
+    case (true, let n): "Laptop + \(n) External Displays"
+    case (false, 1): "External Display Only"
+    case (false, let n): "\(n) External Displays"
+    }
+  }
+
+  /// A label someone can match to a physical screen.
+  public func title(of role: ScreenRole) -> String {
+    switch role {
+    case .builtIn: "Built-in Display"
+    case .external where externalCount == 1: "External Display"
+    case .external(1): "Left External Display"
+    case .external(let n) where n == externalCount: "Right External Display"
+    case .external(let n): "External Display \(n) from Left"
+    }
+  }
+}

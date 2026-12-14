@@ -53,9 +53,25 @@ struct BallastApp: App {
         }
       }
       Divider()
+      SettingsButton()
+      Divider()
       Button("Quit Ballast") { NSApplication.shared.terminate(nil) }
         .keyboardShortcut("q")
     }
+    Settings { SettingsView(controller: controller) }
+  }
+}
+
+/// Opens the Settings window and brings it forward; a menu bar app is not active by itself.
+private struct SettingsButton: View {
+  @Environment(\.openSettings) private var openSettings
+
+  var body: some View {
+    Button("Settings…") {
+      NSApp.activate()
+      openSettings()
+    }
+    .keyboardShortcut(",")
   }
 }
 
@@ -70,12 +86,67 @@ final class Controller {
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?
+  @ObservationIgnored private var store = ConfigurationStore()
+  /// The last configuration written or loaded; Settings edits always start from it.
+  private(set) var config: Configuration
+  /// Why the last load or Settings save was refused, if it was.
+  private(set) var configError: String?
+  private(set) var liveSetup: DisplaySetup?
+  private(set) var working = WorkingLayouts()
 
   init() {
+    do { try store.load() } catch { configError = "\(error)" }
+    config = store.active
     refreshTrust()
+    refreshDisplays()
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshTrust() }
     }
+    NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refreshDisplays() }
+    }
+  }
+
+  /// Validates and writes one Settings edit. A refused write (an invalid result, or a file that
+  /// no longer parses) leaves both the file and `config` unchanged.
+  func edit(_ change: (inout Configuration) throws -> Void) {
+    var next = config
+    do {
+      try change(&next)
+      try store.save(next)
+      config = store.active
+      configError = nil
+    } catch {
+      configError = "\(error)"
+    }
+  }
+
+  /// The temporary layout `space` shows on the live setup, when it differs from the saved one.
+  func unsavedLayout(of space: SpaceID) -> LayoutName? {
+    guard let liveSetup, let resolved = config.resolution(for: liveSetup).spaces[space],
+      working.hasUnsavedChanges(of: space, resolved: resolved)
+    else { return nil }
+    return working.layout(of: space, resolved: resolved)
+  }
+
+  /// Save to This Setup: writes only `space`'s temporary layout into the live setup.
+  func saveToThisSetup(_ space: SpaceID) {
+    guard let liveSetup else { return }
+    var working = working
+    edit { config in
+      working.save(
+        space, resolution: config.resolution(for: liveSetup), setup: liveSetup, into: &config)
+    }
+    if configError == nil { self.working = working }
+  }
+
+  private func refreshDisplays() {
+    guard case .recognized(let placement) = SetupRecognizer.recognize(ActiveDisplays.snapshot())
+    else { return }
+    liveSetup = placement.setup
+    working.sync(setup: placement.setup)
   }
 
   var status: String {
