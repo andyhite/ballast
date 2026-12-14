@@ -176,6 +176,7 @@ final class Controller {
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?
   @ObservationIgnored private let bars = BarHost()
+  @ObservationIgnored private let ring = FocusRing()
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
@@ -510,7 +511,8 @@ final class Controller {
             if self.state != state { self.state = state }
           }
         },
-        onReport: { report in DispatchQueue.main.async { self.report = report } })
+        onReport: { report in DispatchQueue.main.async { self.report = report } },
+        onOutline: { frame in DispatchQueue.main.async { self.ring.show(frame) } })
     self.observer = observer
     watchWorkspace(observer)
     observer.setWorking(working)

@@ -61,6 +61,11 @@ final class WindowObserver: @unchecked Sendable {
   private let onChange: @Sendable (ObserverState) -> Void
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
+  /// The focus outline's Accessibility frame, or nil to hide it; sent only when it changes.
+  private let onOutline: @Sendable (CGRect?) -> Void
+  private var outline: CGRect?
+  /// The window with keyboard focus at the last outline read, outlined or not.
+  private var outlineWindow: WindowID?
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
@@ -113,10 +118,12 @@ final class WindowObserver: @unchecked Sendable {
 
   init(
     onChange: @escaping @Sendable (ObserverState) -> Void,
-    onReport: @escaping @Sendable (String) -> Void
+    onReport: @escaping @Sendable (String) -> Void,
+    onOutline: @escaping @Sendable (CGRect?) -> Void
   ) {
     self.onChange = onChange
     self.onReport = onReport
+    self.onOutline = onOutline
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
       runLoop = CFRunLoopGetCurrent()
@@ -142,12 +149,16 @@ final class WindowObserver: @unchecked Sendable {
       self.apply(self.tracker.retainApps(Set(self.apps.keys)), reason: "app quit")
     }
   }
+  /// Every activation moves the outline, also to an app Ballast does not observe (none then).
   func appChanged(_ pid: pid_t, _ event: String) {
     perform {
-      guard self.timer != nil, let app = self.apps[pid] else { return }
-      windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
-      self.reconcile(app, alive: Self.aliveWindows())
-      if event == "activated" { self.focus(app) }
+      guard self.timer != nil else { return }
+      if let app = self.apps[pid] {
+        windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
+        self.reconcile(app, alive: Self.aliveWindows())
+        if event == "activated" { self.focus(app) }
+      }
+      self.refreshOutline()
     }
   }
   /// Takes a new configuration. Running, the Spaces follow it by ID at once (a removed Space's
@@ -180,6 +191,7 @@ final class WindowObserver: @unchecked Sendable {
       self.displays = displays
       self.screens = screens
       if self.timer != nil { self.settle() }
+      self.refreshOutline()
     }
   }
   /// The Mac or its displays are going to sleep: nothing is written until they wake.
@@ -189,6 +201,7 @@ final class WindowObserver: @unchecked Sendable {
       guard self.timer != nil else { return }
       self.noteFocusBefore()
       self.asleep = true
+      self.refreshOutline()
     }
   }
   /// Woke with these displays: one placement pass once they settle. Focus is judged against
@@ -199,6 +212,7 @@ final class WindowObserver: @unchecked Sendable {
       self.displays = displays
       self.screens = screens
       if self.timer != nil { self.settle() }
+      self.refreshOutline()
       self.asleep = false
     }
   }
@@ -425,9 +439,14 @@ final class WindowObserver: @unchecked Sendable {
       kAXApplicationHiddenNotification, kAXApplicationShownNotification:
       windowLog.info("\(app.info.name, privacy: .public): \(notification, privacy: .public)")
       reconcile(app, alive: Self.aliveWindows())
+      refreshOutline()
     case kAXFocusedWindowChangedNotification:
       reconcile(app, alive: Self.aliveWindows())
       focus(app)
+      refreshOutline()
+    case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
+      logWindow(app, element, notification)
+      refreshOutline()
     case kAXTitleChangedNotification:
       guard let id = windowID(element, pid: app.info.pid), app.windows[id] != nil else { return }
       let title: String = attribute(element, kAXTitleAttribute) ?? ""
@@ -439,6 +458,7 @@ final class WindowObserver: @unchecked Sendable {
       guard let id = windowID(element, pid: app.info.pid),
         case .success(let frame) = Self.readFrame(element)
       else { return logWindow(app, element, notification) }
+      if id == outlineWindow { refreshOutline() }
       // Own writes and parking are expected, and while displays settle macOS moves windows
       // itself; only hand drags are worth noting. None starts a pass.
       let before = applier.applied(id)
@@ -527,6 +547,26 @@ final class WindowObserver: @unchecked Sendable {
         tilePass(raising: false)
       }
     }
+  }
+
+  /// Reads the focused window's state and actual frame again; tells the main thread only
+  /// when the outline moves or hides.
+  private func refreshOutline() {
+    let focused = timer == nil || settling ? nil : focusedElement()
+    outlineWindow = focused?.0
+    let next = FocusOutline.frame(
+      of: focused.map { id, element in
+        let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
+        let fullscreen: Bool? = attribute(element, "AXFullScreen")
+        return FocusOutline.Focused(
+          managed: model.spaceID(containing: id) != nil,
+          concealed: concealer.concealed[id] != nil || overflowed.contains(id),
+          minimized: minimized == true, fullscreen: fullscreen == true,
+          frame: try? Self.readFrame(element).get())
+      })
+    guard next != outline else { return }
+    outline = next
+    onOutline(next)
   }
 
   private func reconcileAll() {
@@ -851,6 +891,7 @@ final class WindowObserver: @unchecked Sendable {
     ) { [unowned self] _ in
       settleTimer = nil
       placementPass()
+      refreshOutline()
     }
     settleTimer = timer
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
@@ -885,15 +926,19 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// The window that has keyboard focus, in any app.
-  private func focusedWindow() -> WindowID? {
+  private func focusedWindow() -> WindowID? { focusedElement()?.0 }
+
+  private func focusedElement() -> (WindowID, AXUIElement)? {
     guard
       let app: AXUIElement = attribute(
         AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
       let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute)
     else { return nil }
     var pid: pid_t = 0
-    guard AXUIElementGetPid(window, &pid) == .success else { return nil }
-    return windowID(window, pid: pid)
+    guard AXUIElementGetPid(window, &pid) == .success,
+      let id = windowID(window, pid: pid)
+    else { return nil }
+    return (id, window)
   }
 
   /// Reveals every window Ballast hid. One Ballast minimized in an app the user hid stays
@@ -1139,6 +1184,7 @@ final class WindowObserver: @unchecked Sendable {
         shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id))
     }
     onChange(ObserverState(windows: windows, spaces: spaces))
+    refreshOutline()
   }
 
   /// Frames through Accessibility. Position, then size, then position again when the size

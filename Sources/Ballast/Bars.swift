@@ -272,6 +272,7 @@ private struct WindowItems: View {
   let perform: (WindowAction) -> Void
   @State private var centers: [WindowID: CGFloat] = [:]
   @State private var dragging: WindowID?
+  @Environment(\.colorSchemeContrast) private var contrast
   @State private var offset: CGFloat = 0
 
   var body: some View {
@@ -288,7 +289,9 @@ private struct WindowItems: View {
           }
           .fontWeight(window.active ? .semibold : .regular)
           .overlay(alignment: .bottom) {
-            if window.active { Capsule().frame(height: 2).offset(y: 3) }
+            if window.active {
+              Capsule().frame(height: contrast == .increased ? 3 : 2).offset(y: 3)
+            }
           }
         }
         .help("\(window.app): \(labels[i])")
