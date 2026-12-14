@@ -221,9 +221,14 @@ final class WindowObserver: @unchecked Sendable {
       if let space, self.isShown(space) { self.tilePass() }
     }
   }
-  /// Runs one shared window or Space action (menus, bars and keys all come here).
-  func run(_ action: WindowAction) {
-    perform { if self.timer != nil { self.act(action) } }
+  /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
+  /// gets, on the worker thread, whether a resize changed anything (false for other actions
+  /// and when nothing ran), so a held key stops at the constraint.
+  func run(_ action: WindowAction, done: (@Sendable (Bool) -> Void)? = nil) {
+    perform {
+      let changed = self.timer != nil && self.act(action)
+      done?(changed)
+    }
   }
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
@@ -244,14 +249,25 @@ final class WindowObserver: @unchecked Sendable {
 
   // MARK: Worker thread
 
-  /// Plans `action` against the model, then carries it out on the desktop.
-  private func act(_ action: WindowAction) {
+  /// Plans `action` against the model, then carries it out on the desktop. True when a
+  /// resize changed the layout.
+  @discardableResult
+  private func act(_ action: WindowAction) -> Bool {
     switch action {
-    case .tile: return tilePass()
-    case .showAll: return revealAll()
+    case .tile:
+      tilePass()
+      return false
+    case .showAll:
+      revealAll()
+      return false
+    case .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks:
+      return adjustSession(action)
     default: break
     }
-    guard !settling else { return report("Displays are changing: nothing moved") }
+    guard !settling else {
+      report("Displays are changing: nothing moved")
+      return false
+    }
     let targets = plan()?.targets ?? []
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
@@ -271,14 +287,76 @@ final class WindowObserver: @unchecked Sendable {
     case .arrange:
       tilePass()
     case .resize(let id, let axis, let delta):
-      guard let target = targets.first(where: { $0.space == model.focusedSpace }) else { return }
-      var report = FrameReport()
-      var failures: [String] = []
-      tile(target, raising: true, report: &report, failures: &failures) { state, input in
-        state.resize(id, axis: axis, by: delta, in: &input)
-      }
-      publish()
+      return adjustFocused { state, input in state.resize(id, axis: axis, by: delta, in: &input) }
     }
+    return false
+  }
+
+  /// Maximize and the Track operations: they change the focused Space's session state
+  /// (`SpaceLayoutState`), never a layout or the configuration. Track operations act only
+  /// while the Space shows Track.
+  private func adjustSession(_ action: WindowAction) -> Bool {
+    guard let id = model.focusTarget else { return false }
+    if action != .toggleMaximize, layout(of: model.focusedSpace) != .track {
+      report("Track actions need the Track layout")
+      return false
+    }
+    var moved = false
+    var anchor: WindowID?
+    adjustFocused { state, input in
+      switch action {
+      case .toggleMaximize:
+        state.toggleMaximize(id)
+      case .rotateTracks:
+        var sizing = state.trackSizing
+        sizing.orientation = sizing.orientation == .columns ? .rows : .columns
+        state.setTrackSizing(sizing)
+      case .groupTrack, .splitTrack:
+        let change =
+          if case .groupTrack(let direction) = action {
+            TrackLayout.group(state.trackSizing, input, window: id, toward: direction)
+          } else {
+            TrackLayout.split(state.trackSizing, input, window: id)
+          }
+        state.setTrackSizing(change.sizing)
+        // The window crosses its track: this pass arranges the new order, the model keeps it.
+        if let position = change.position {
+          input.windows.removeAll { $0 == id }
+          input.windows.insert(id, at: position)
+          moved = true
+          anchor = position == 0 ? nil : input.windows[position - 1]
+        }
+      default: break
+      }
+      return true
+    }
+    if moved { model.reorder(id, after: anchor) }
+    publish()
+    return false
+  }
+
+  /// Arranges the focused Space once after `adjust` changes its session state or a floating
+  /// frame. Returns what `adjust` returned; false when the Space is not shown or displays
+  /// are changing.
+  @discardableResult
+  private func adjustFocused(_ adjust: (inout SpaceLayoutState, inout LayoutInput) -> Bool)
+    -> Bool
+  {
+    guard !settling,
+      let target = plan()?.targets.first(where: { $0.space == model.focusedSpace })
+    else {
+      report("Displays are changing: nothing moved")
+      return false
+    }
+    var report = FrameReport()
+    var failures: [String] = []
+    var changed = false
+    tile(target, raising: true, report: &report, failures: &failures) { state, input in
+      changed = adjust(&state, &input)
+    }
+    if !failures.isEmpty { self.report(failures.joined(separator: "; ")) }
+    publish()
+    return changed
   }
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
@@ -513,7 +591,10 @@ final class WindowObserver: @unchecked Sendable {
     var state = layoutStates[key] ?? SpaceLayoutState()
     state.select(layout)
     state.windowsChanged(input)
+    // Focusing a different window ends a maximize; the pass after a focus change sees it.
+    state.focusChanged(to: space.lastFocus)
     adjust(&state, &input)
+    if state.maximized != nil { followsFocus = true }
     var arrangement = state.arrange(input, focus: space.lastFocus)
     state.follow(input, focus: space.lastFocus)
     layoutStates[key] = state

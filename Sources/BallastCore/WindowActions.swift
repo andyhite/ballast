@@ -34,6 +34,21 @@ public enum WindowAction: Equatable, Sendable {
   case setLayout(LayoutName, for: SpaceID)
   /// Save to This Setup: keeps a Space's temporary layout in the current setup's mapping.
   case saveLayout(SpaceID)
+  /// `setLayout` and `saveLayout` for whichever Space has focus when the key is pressed.
+  case setFocusedLayout(LayoutName)
+  case saveFocusedLayout
+  /// Shows the focused Space in the next layout, for this setup session.
+  case cycleLayout
+  /// Enters Monocle, or returns to the layout Monocle was entered from.
+  case toggleMonocle
+  /// Enlarges the focused window over the work area, or restores it. Not a layout.
+  case toggleMaximize
+  /// Track layout: moves the focused window into the neighbouring track.
+  case groupTrack(TrackLayout.Direction)
+  /// Track layout: gives the focused window a track of its own.
+  case splitTrack
+  /// Track layout: switches tracks between columns and rows.
+  case rotateTracks
   /// Arranges every shown Space again.
   case tile
   /// Shows every window Ballast hid.
@@ -71,6 +86,9 @@ public struct ActionContext: Equatable, Sendable {
 }
 
 public enum WindowActions {
+  /// Points one Wider, Narrower, Taller or Shorter step resizes by.
+  public static let resizeStep: CGFloat = 50
+
   /// Applies `action` to `model` and returns what the desktop must do. The model changes only
   /// in focus, window order, floating and membership: no Space is ever created or removed
   /// and no saved setup is read or written. Layout actions, `tile` and `showAll` change no
@@ -120,7 +138,8 @@ public enum WindowActions {
     case .sendToDisplay(let heading, let follow):
       guard let target = display(toward: heading, model, context) else { return .none }
       return send(window, to: target, follow: follow, &model)
-    case .setLayout, .saveLayout, .tile, .showAll:
+    case .setLayout, .saveLayout, .setFocusedLayout, .saveFocusedLayout, .cycleLayout,
+      .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks, .tile, .showAll:
       return .none
     }
   }

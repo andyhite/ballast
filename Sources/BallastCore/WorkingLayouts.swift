@@ -6,6 +6,8 @@
 /// memory only, so relaunching drops it, and the only way into a `Configuration` is `save`.
 public struct WorkingLayouts: Equatable, Sendable {
   private var overrides: [SpaceID: LayoutName] = [:]
+  /// The layout each Space showed before Monocle, so toggling Monocle returns there.
+  private var monocleFrom: [SpaceID: LayoutName] = [:]
   private var session: DisplaySetup?
 
   public init() {}
@@ -13,7 +15,10 @@ public struct WorkingLayouts: Equatable, Sendable {
   /// Call with the current setup whenever displays are re-read. A different setup than the
   /// one this session started with discards every temporary layout; the same one keeps them.
   public mutating func sync(setup: DisplaySetup) {
-    if let session, session != setup { overrides = [:] }
+    if let session, session != setup {
+      overrides = [:]
+      monocleFrom = [:]
+    }
     session = setup
   }
 
@@ -23,8 +28,29 @@ public struct WorkingLayouts: Equatable, Sendable {
   }
 
   /// Sets a temporary layout. Choosing the saved layout again leaves nothing unsaved.
+  /// Choosing Monocle remembers the layout it replaced; any other choice forgets it.
   public mutating func set(_ layout: LayoutName, for space: SpaceID, resolved: ResolvedSpace) {
+    let current = self.layout(of: space, resolved: resolved)
+    if layout != .monocle {
+      monocleFrom[space] = nil
+    } else if current != .monocle {
+      monocleFrom[space] = current
+    }
     overrides[space] = layout == resolved.layout ? nil : layout
+  }
+
+  /// Enters Monocle, or leaves it for the layout it was entered from (Stack when the setup
+  /// saved Monocle). Saves nothing.
+  public mutating func toggleMonocle(_ space: SpaceID, resolved: ResolvedSpace) {
+    let monocle = layout(of: space, resolved: resolved) == .monocle
+    set(monocle ? monocleFrom[space] ?? .stack : .monocle, for: space, resolved: resolved)
+  }
+
+  /// Shows the layout after the current one in `LayoutName.all`, wrapping. Saves nothing.
+  public mutating func cycle(_ space: SpaceID, resolved: ResolvedSpace) {
+    let all = LayoutName.all
+    let i = all.firstIndex(of: layout(of: space, resolved: resolved)) ?? -1
+    set(all[(i + 1) % all.count], for: space, resolved: resolved)
   }
 
   /// True when `space` shows a layout that differs from the saved one.

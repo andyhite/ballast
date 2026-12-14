@@ -159,3 +159,79 @@ private struct Fixture {
     #expect(f.config == before)
   }
 }
+
+/// The layout keys: direct choices, cycle and toggle Monocle, as the app runs them.
+@Suite struct LayoutKeyTests {
+  @Test func directMonocleKeepsFocusAndTogglesBackWithoutSaving() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let w = (0..<3).map { WindowID(pid: 9, number: $0) }
+    for id in w { f.model.adopt(id, into: f.code) }
+    f.model.focus(w[1])
+    let saved = f.config
+    var state = SpaceLayoutState()
+    func shown() -> Arrangement {
+      state.select(f.codeLayout)
+      let input = LayoutInput(
+        bounds: CGRect(x: 0, y: 0, width: 1512, height: 982), windows: w)
+      return state.arrange(input, focus: f.model.focusTarget)
+    }
+
+    f.working.set(.bsp, for: f.code, resolved: f.resolvedCode)
+    #expect(shown().tiles.count == 3)
+    f.working.set(.monocle, for: f.code, resolved: f.resolvedCode)  // the direct Monocle key
+    let monocle = shown()
+    #expect(monocle.tiles.map(\.window) == [w[1]], "the focused window, not the first")
+    #expect(monocle.raised == w[1])
+    #expect(f.model.focusTarget == w[1])
+
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    #expect(f.codeLayout == .bsp, "back to the layout Monocle was chosen from")
+    #expect(shown().tiles.count == 3)
+    #expect(f.model.focusTarget == w[1])
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    #expect(f.codeLayout == .monocle)
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    #expect(f.codeLayout == .bsp)
+    #expect(f.config == saved, "layout keys never write the configuration")
+  }
+
+  @Test func toggleLeavesASavedMonocleForStack() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let mail = f.model.spaceOrder[0]
+    let resolved = f.tracker.current!.resolution.spaces[mail]!
+    #expect(resolved.layout == .monocle)
+    f.working.toggleMonocle(mail, resolved: resolved)
+    #expect(f.working.layout(of: mail, resolved: resolved) == .stack)
+    f.working.toggleMonocle(mail, resolved: resolved)
+    #expect(f.working.layout(of: mail, resolved: resolved) == .monocle)
+    #expect(!f.working.hasUnsavedChanges(of: mail, resolved: resolved))
+  }
+
+  @Test func cycleVisitsEveryLayoutOnceAndWraps() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    var seen: [LayoutName] = []
+    for _ in LayoutName.all {
+      f.working.cycle(f.code, resolved: f.resolvedCode)
+      seen.append(f.codeLayout)
+    }
+    #expect(Set(seen) == Set(LayoutName.all))
+    #expect(seen.last == .stack, "the saved layout comes round again")
+    #expect(!f.working.hasUnsavedChanges(of: f.code, resolved: f.resolvedCode))
+  }
+
+  @Test func anUndockForgetsWhereMonocleCameFrom() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    f.working.set(.grid, for: f.code, resolved: f.resolvedCode)
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    f.displays([panel])
+    f.displays([panel, monitor])
+    #expect(f.codeLayout == .stack)
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    #expect(f.codeLayout == .stack)
+  }
+}

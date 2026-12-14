@@ -28,7 +28,7 @@ private let fixture = """
         {"space": 12, "display": "builtin", "layout": "stack"}
       ]}
     ],
-    "shortcuts": [{"action": "layout.grid", "keys": "ctrl+opt+g"}],
+    "shortcuts": [{"action": "layout-grid", "keys": "ctrl+opt+g"}],
     "appRules": [
       {"bundleID": "com.apple.Safari", "space": 11, "policy": "tile"},
       {"bundleID": "com.apple.calculator", "policy": "float"}
@@ -90,8 +90,9 @@ private func tempURL() -> URL {
     #expect(
       paths(
         edited(
-          #""action": "layout.grid", "keys": "ctrl+opt+g"}"#,
-          #""action": "layout.grid", "keys": "a"}, {"action": "layout.grid", "keys": "b"}"#))
+          #""action": "layout-grid", "keys": "ctrl+opt+g"}"#,
+          #""action": "layout-grid", "keys": "ctrl+a"}, {"action": "layout-grid", "keys": "ctrl+b"}"#
+        ))
         == ["shortcuts[1].action"])
     #expect(
       paths(edited(#""com.apple.calculator""#, #""com.apple.Safari""#)) == ["appRules[1].bundleID"])

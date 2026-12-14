@@ -200,6 +200,15 @@ public struct SpaceModel: Equatable, Sendable {
     return true
   }
 
+  /// Moves a window right after `anchor` in its own Space, or first when `anchor` is nil or
+  /// not in that Space.
+  @discardableResult
+  public mutating func reorder(_ window: WindowID, after anchor: WindowID?) -> Bool {
+    guard let i = spaceIndex(containing: window) else { return false }
+    let rest = spaces[i].windows.filter { $0 != window }
+    return reorder(window, to: anchor.flatMap { rest.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+  }
+
   /// Exchanges two windows' places in Space order. Both must share a Space.
   @discardableResult
   public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {

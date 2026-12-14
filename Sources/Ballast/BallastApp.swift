@@ -58,6 +58,9 @@ struct BallastApp: App {
                 controller.perform(.setLayout(layout, for: space.id))
               }
             }
+            Divider()
+            Button("Cycle Layout") { controller.perform(.cycleLayout) }
+            Button("Toggle Monocle") { controller.perform(.toggleMonocle) }
             if controller.unsavedLayout(of: space.id) != nil {
               Divider()
               Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
@@ -75,17 +78,30 @@ struct BallastApp: App {
             Button("Swap \(heading.title)") { controller.perform(.swap(heading)) }
           }
           Divider()
-          Button("Wider") { controller.perform(.resize(.columns, by: Controller.resizeStep)) }
-          Button("Narrower") { controller.perform(.resize(.columns, by: -Controller.resizeStep)) }
-          Button("Taller") { controller.perform(.resize(.rows, by: Controller.resizeStep)) }
-          Button("Shorter") { controller.perform(.resize(.rows, by: -Controller.resizeStep)) }
+          let step = WindowActions.resizeStep
+          Button("Wider") { controller.perform(.resize(.columns, by: step)) }
+          Button("Narrower") { controller.perform(.resize(.columns, by: -step)) }
+          Button("Taller") { controller.perform(.resize(.rows, by: step)) }
+          Button("Shorter") { controller.perform(.resize(.rows, by: -step)) }
           Button("Float or Tile") { controller.perform(.toggleFloat) }
+          Button("Maximize or Restore") { controller.perform(.toggleMaximize) }
           Divider()
           ForEach(Heading.allCases, id: \.self) { heading in
             Button("Send to Display \(heading.title)") {
               controller.perform(.sendToDisplay(heading, follow: false))
             }
           }
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Button("Send and Follow to Display \(heading.title)") {
+              controller.perform(.sendToDisplay(heading, follow: true))
+            }
+          }
+        }
+        Menu("Track") {
+          Button("Group with Previous Track") { controller.perform(.groupTrack(.previous)) }
+          Button("Group with Next Track") { controller.perform(.groupTrack(.next)) }
+          Button("Split Out of Track") { controller.perform(.splitTrack) }
+          Button("Rotate Tracks") { controller.perform(.rotateTracks) }
         }
         Menu("Send Focused Window To") {
           ForEach(controller.state.spaces) { space in
@@ -110,6 +126,7 @@ struct BallastApp: App {
       Button("Open Config File") { controller.openConfigFile() }
       Button("Reload Config") { controller.reload() }
       if let error = controller.configError { Text(error) }
+      if let error = controller.shortcutError { Text(error) }
       Divider()
       Button("Quit Ballast") { controller.quit() }
         .keyboardShortcut("q")
@@ -153,12 +170,24 @@ final class Controller {
   private(set) var heldEdit: HeldEdit?
   private(set) var liveSetup: DisplaySetup?
   private(set) var working = WorkingLayouts()
+  /// Shortcuts macOS or another app refused at the last registration; each kept its old key.
+  private(set) var shortcutError: String?
+  /// The action whose key Settings is recording; Ballast's own keys are off meanwhile.
+  private(set) var recording: String?
+  /// Why the last recorded key was refused, if it was.
+  private(set) var recordingError: String?
+  @ObservationIgnored private let hotKeys = HotKeys()
+  @ObservationIgnored private var recorder: Any?
+  /// The resize key being held, repeating until it is released or a constraint stops it.
+  @ObservationIgnored private var held: String?
 
   init() {
     do { try store.load() } catch { configError = "\(error)" }
     config = store.active
     refreshTrust()
     refreshDisplays()
+    hotKeys.onPress = { [weak self] in self?.pressed($0) }
+    hotKeys.onRelease = { [weak self] in if self?.held == $0 { self?.held = nil } }
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshTrust() }
     }
@@ -256,6 +285,122 @@ final class Controller {
     } else {
       try? RecoveryStore().moveSpaces(destinations)
     }
+    registerShortcuts()
+  }
+
+  // MARK: Shortcuts
+
+  /// Matches the registered keys to the configuration while observing and not recording;
+  /// otherwise registers none. Working keys stay until their replacements register.
+  private func registerShortcuts() {
+    guard gate.state == .running, recording == nil else {
+      hotKeys.removeAll()
+      return
+    }
+    let refused = hotKeys.update(config.shortcuts)
+    shortcutError =
+      refused.isEmpty
+      ? nil
+      : "Not bound, used by macOS or another app: "
+        + refused.sorted { $0.key < $1.key }
+        .map { "\($0.value.symbols) (\(title(of: $0.key)))" }.joined(separator: ", ")
+  }
+
+  func title(of action: String) -> String {
+    ShortcutAction.all(spaces: config.spaces).first { $0.name == action }?.title ?? action
+  }
+
+  private func pressed(_ name: String) {
+    guard let action = ShortcutAction.named(name)?.action else { return }
+    guard case .resize = action else { return perform(action) }
+    held = name
+    repeatResize(action, name: name, after: Self.repeatDelay)
+  }
+
+  /// Delay before a held resize key repeats, and between repeats.
+  private static let repeatDelay: TimeInterval = 0.3
+  private static let repeatInterval: TimeInterval = 0.05
+
+  /// One resize step; while the key is held and the step changed something, the next one
+  /// follows. A step that changes nothing (a minimum or the display edge) ends the repeat.
+  private func repeatResize(_ action: WindowAction, name: String, after delay: TimeInterval) {
+    observer?.run(action) { changed in
+      DispatchQueue.main.async {
+        guard changed, self.held == name else { return }
+        Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
+          MainActor.assumeIsolated {
+            guard self.held == name else { return }
+            self.repeatResize(action, name: name, after: Self.repeatInterval)
+          }
+        }
+      }
+    }
+  }
+
+  /// Starts recording a key for `action` in Settings, or stops with nil. Ballast's own keys
+  /// are off while recording, so pressing one records it instead of running it.
+  func record(_ action: String?) {
+    if let recorder { NSEvent.removeMonitor(recorder) }
+    recorder = nil
+    recording = action
+    recordingError = nil
+    if action != nil {
+      recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        MainActor.assumeIsolated { self?.recorded(event) }
+        return nil
+      }
+    }
+    registerShortcuts()
+  }
+
+  private func recorded(_ event: NSEvent) {
+    guard let action = recording else { return }
+    guard event.keyCode != 0x35 else { return record(nil) }  // Escape cancels.
+    let flags = event.modifierFlags
+    var modifiers: KeyCombo.Modifiers = []
+    if flags.contains(.control) { modifiers.insert(.control) }
+    if flags.contains(.option) { modifiers.insert(.option) }
+    if flags.contains(.shift) { modifiers.insert(.shift) }
+    if flags.contains(.command) { modifiers.insert(.command) }
+    guard let combo = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers) else {
+      return
+    }
+    let refusal = refusal(of: combo, for: action)
+    record(nil)
+    recordingError = refusal
+    if refusal == nil { bind(action, to: combo) }
+  }
+
+  /// Why `combo` cannot replace `action`'s key, checked before the working key is replaced:
+  /// another action has it, it would swallow typing, or macOS or another app holds it.
+  /// Call while Ballast's own keys are off.
+  private func refusal(of combo: KeyCombo, for action: String) -> String? {
+    if let other = config.shortcuts.first(where: {
+      $0.action != action && KeyCombo($0.keys) == combo
+    }) {
+      return "\(combo.symbols) is already used by \(title(of: other.action))."
+    }
+    if !combo.isGlobal { return "\(combo.symbols) needs ⌃, ⌥ or ⌘." }
+    if HotKeys.isTaken(combo) { return "\(combo.symbols) is used by macOS or another app." }
+    return nil
+  }
+
+  /// Sets or clears (`nil`) `action`'s key in the configuration.
+  func bind(_ action: String, to combo: KeyCombo?) {
+    edit { config in
+      let i = config.shortcuts.firstIndex { $0.action == action }
+      switch (i, combo) {
+      case (let i?, let combo?): config.shortcuts[i].keys = combo.description
+      case (let i?, nil): config.shortcuts.remove(at: i)
+      case (nil, let combo?):
+        config.shortcuts.append(.init(action: action, keys: combo.description))
+      case (nil, nil): break
+      }
+    }
+  }
+
+  func restoreDefaultShortcuts() {
+    edit { $0.shortcuts = ShortcutAction.defaults(spaces: $0.spaces) }
   }
 
   /// The temporary layout `space` shows on the live setup, when it differs from the saved one.
@@ -266,25 +411,37 @@ final class Controller {
     return working.layout(of: space, resolved: resolved)
   }
 
-  /// Points one Wider, Narrower, Taller or Shorter step resizes by.
-  static let resizeStep: CGFloat = 50
+  private var focusedSpace: SpaceID? { state.spaces.first(where: \.focused)?.id }
 
-  /// The one entry for window and Space actions, from the menu, the bars and Settings. Layout
-  /// actions change the temporary layouts here; the rest run on the observer.
+  /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
+  /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     switch action {
-    case .setLayout(let layout, let space): setLayout(layout, for: space)
+    case .setLayout(let layout, let space):
+      changeLayout(of: space) { $0.set(layout, for: space, resolved: $1) }
+    case .setFocusedLayout(let layout):
+      if let space = focusedSpace { perform(.setLayout(layout, for: space)) }
+    case .cycleLayout:
+      if let space = focusedSpace { changeLayout(of: space) { $0.cycle(space, resolved: $1) } }
+    case .toggleMonocle:
+      if let space = focusedSpace {
+        changeLayout(of: space) { $0.toggleMonocle(space, resolved: $1) }
+      }
     case .saveLayout(let space): saveToThisSetup(space)
+    case .saveFocusedLayout: if let space = focusedSpace { saveToThisSetup(space) }
     default: observer?.run(action)
     }
   }
 
-  /// Shows `space` in `layout` until changed, a setup change or relaunch; saves nothing.
-  private func setLayout(_ layout: LayoutName, for space: SpaceID) {
+  /// Changes `space`'s temporary layout until changed, a setup change or relaunch; saves
+  /// nothing.
+  private func changeLayout(
+    of space: SpaceID, _ change: (inout WorkingLayouts, ResolvedSpace) -> Void
+  ) {
     guard let liveSetup, let resolved = config.resolution(for: liveSetup).spaces[space] else {
       return
     }
-    working.set(layout, for: space, resolved: resolved)
+    change(&working, resolved)
     observer?.setWorking(working, changed: space)
   }
 
@@ -343,6 +500,7 @@ final class Controller {
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
     refreshBars()
+    registerShortcuts()
   }
 
   /// One bar panel per screen while observing; none otherwise.
@@ -395,11 +553,14 @@ final class Controller {
     refreshBars()
   }
 
+  /// Also drops every global key: pause, quit and lost permission leave none registered.
   private func stopWatching() {
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
     screenToken = nil
+    held = nil
+    hotKeys.removeAll()
   }
 
   private func watchWorkspace(_ observer: WindowObserver) {

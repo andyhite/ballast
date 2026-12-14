@@ -70,12 +70,31 @@ struct SettingsView: View {
             .disabled(newRule.trimmingCharacters(in: .whitespaces).isEmpty)
         }
       }
+      Section("Shortcuts") {
+        Text(
+          "Work from any app. Click a shortcut, then press the new keys; Escape cancels. "
+            + "Every action is also in the menu bar menu."
+        )
+        .foregroundStyle(.secondary)
+        let bound = Dictionary(
+          config.shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
+        ) { first, _ in first }
+        ForEach(ShortcutAction.all(spaces: config.spaces), id: \.name) { action in
+          ShortcutRow(controller: controller, action: action, keys: bound[action.name])
+        }
+        if let error = controller.recordingError ?? controller.shortcutError {
+          Text(error).foregroundStyle(.red)
+        }
+        Button("Restore Default Shortcuts") { controller.restoreDefaultShortcuts() }
+      }
       if let error = controller.configError {
         Section { Text(error).foregroundStyle(.red) }
       }
     }
     .formStyle(.grouped)
     .frame(minWidth: 680, minHeight: 420)
+    // Closing Settings mid-recording turns Ballast's keys back on.
+    .onDisappear { controller.record(nil) }
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
     .alert(
       "The configuration file changed",
@@ -287,17 +306,29 @@ private struct RemoveSpaceSheet: View {
   }
 }
 
-extension LayoutName {
-  var title: String { self == .bsp ? "BSP" : rawValue.capitalized }
-}
+/// One action and its key. Clicking the key records a new one; the clear button unbinds it.
+/// The action stays in the menu bar menu either way.
+private struct ShortcutRow: View {
+  let controller: Controller
+  let action: ShortcutAction
+  let keys: KeyCombo?
 
-extension Heading {
-  var title: String {
-    switch self {
-    case .left: "Left"
-    case .right: "Right"
-    case .up: "Up"
-    case .down: "Down"
+  var body: some View {
+    let recording = controller.recording == action.name
+    HStack {
+      Text(action.title)
+      Spacer()
+      Button(recording ? "Press Keys…" : keys?.symbols ?? "Record Shortcut") {
+        controller.record(recording ? nil : action.name)
+      }
+      .accessibilityLabel(
+        recording
+          ? "Recording shortcut for \(action.title)"
+          : "Shortcut for \(action.title): \(keys?.symbols ?? "none")")
+      Button("Clear", systemImage: "xmark.circle") { controller.bind(action.name, to: nil) }
+        .labelStyle(.iconOnly)
+        .disabled(keys == nil)
+        .accessibilityLabel("Clear shortcut for \(action.title)")
     }
   }
 }

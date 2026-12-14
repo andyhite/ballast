@@ -26,9 +26,12 @@ public struct Configuration: Codable, Equatable, Sendable {
     self.appRules = appRules
   }
 
-  /// First-run configuration. Setups stay unsaved so Spaces distribute across displays.
-  public static let defaults = Configuration(
-    spaces: (1...4).map { SpaceEntry(id: UInt64($0), name: "Space \($0)") })
+  /// First-run configuration: four Spaces and the default shortcuts. Setups stay unsaved so
+  /// Spaces distribute across displays.
+  public static let defaults: Configuration = {
+    let spaces = (1...4).map { SpaceEntry(id: UInt64($0), name: "Space \($0)") }
+    return Configuration(spaces: spaces, shortcuts: ShortcutAction.defaults(spaces: spaces))
+  }()
 
   public struct SpaceEntry: Codable, Equatable, Sendable {
     public var id: UInt64
@@ -188,6 +191,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     }
 
     var actions: [String: Int] = [:]
+    var combos: [KeyCombo: Int] = [:]
     for (i, s) in shortcuts.enumerated() {
       if let first = actions[s.action] {
         issue(
@@ -196,8 +200,25 @@ public struct Configuration: Codable, Equatable, Sendable {
       } else {
         actions[s.action] = i
       }
-      if let space = s.space, spaceIndex[space] == nil {
+      if ShortcutAction.named(s.action) == nil {
+        issue("shortcuts[\(i)].action", "unknown action \"\(s.action)\"")
+      } else if let space = s.space, spaceIndex[space] == nil {
         issue("shortcuts[\(i)].action", "unknown Space ID \(space); not listed in spaces")
+      }
+      guard let combo = KeyCombo(s.keys) else {
+        issue(
+          "shortcuts[\(i)].keys",
+          "unreadable keys \"\(s.keys)\"; expected modifiers and a key, e.g. ctrl+opt+g")
+        continue
+      }
+      if !combo.isGlobal {
+        issue("shortcuts[\(i)].keys", "\"\(s.keys)\" needs ctrl, opt or cmd")
+      } else if let first = combos[combo] {
+        issue(
+          "shortcuts[\(i)].keys",
+          "\(combo) conflicts with shortcuts[\(first)] (\(shortcuts[first].action))")
+      } else {
+        combos[combo] = i
       }
     }
 
