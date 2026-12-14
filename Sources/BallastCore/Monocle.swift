@@ -44,6 +44,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public private(set) var bspSizing = BSPLayout.Sizing()
   /// Track boundaries and sizes, kept the same way.
   public private(set) var trackSizing = TrackLayout.Sizing()
+  /// Scrolling column widths and viewport, kept the same way.
+  public private(set) var scrollSizing = ScrollingLayout.Sizing()
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
   /// The layout Monocle was toggled from; nil unless Monocle is a session choice.
@@ -61,6 +63,14 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public mutating func setBSPSizing(_ sizing: BSPLayout.Sizing) { bspSizing = sizing }
 
   public mutating func setTrackSizing(_ sizing: TrackLayout.Sizing) { trackSizing = sizing }
+
+  public mutating func setScrollSizing(_ sizing: ScrollingLayout.Sizing) { scrollSizing = sizing }
+
+  /// Call after each pass that arranged Scrolling (focus, windows or display changed), so
+  /// the viewport stays where it was shown and the next focus moves it only as far as needed.
+  public mutating func follow(_ input: LayoutInput, focus: WindowID?) {
+    scrollSizing = scrollSizing.scrolled(input, focus: focus)
+  }
 
   /// Call after the Space's windows change, whatever layout shows, so Track boundaries
   /// follow closes and moves made while another layout was in use.
@@ -110,6 +120,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     case .grid: result = GridLayout.arrange(input)
     case .bsp: result = BSPLayout.arrange(input, sizing: bspSizing)
     case .track: result = TrackLayout.arrange(input, sizing: trackSizing)
+    case .scrolling: result = ScrollingLayout.arrange(input, sizing: scrollSizing, focus: focus)
     default: result = StackLayout.arrange(input, primaryRatio: primaryRatio)
     }
     guard let window = maximized, input.windows.contains(window) else { return result }
