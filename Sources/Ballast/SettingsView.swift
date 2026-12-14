@@ -8,6 +8,7 @@ struct SettingsView: View {
   let controller: Controller
   @State private var picked: DisplaySetup?
   @State private var removing: SpaceID?
+  @State private var newRule = ""
 
   private var setup: DisplaySetup {
     picked ?? controller.liveSetup ?? DisplaySetup.common[0]
@@ -54,6 +55,21 @@ struct SettingsView: View {
           controller.edit { $0.addSpace() }
         }
       }
+      Section("App Rules") {
+        Text(
+          "Apply when an app opens a window Ballast has not seen. Moving a window yourself always wins."
+        )
+        .foregroundStyle(.secondary)
+        ForEach(config.appRules, id: \.bundleID) { rule in
+          RuleRow(controller: controller, rule: rule)
+        }
+        HStack {
+          TextField("Bundle identifier, e.g. com.apple.mail", text: $newRule)
+            .onSubmit(addRule)
+          Button("Add Rule", action: addRule)
+            .disabled(newRule.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+      }
       if let error = controller.configError {
         Section { Text(error).foregroundStyle(.red) }
       }
@@ -73,6 +89,13 @@ struct SettingsView: View {
           + "saved. Reload File shows the file and drops the change. Keep My Change applies it "
           + "on top of the file as it is now.")
     }
+  }
+
+  private func addRule() {
+    let bundleID = newRule.trimmingCharacters(in: .whitespaces)
+    guard !bundleID.isEmpty else { return }
+    controller.edit { $0.setRule(.init(bundleID: bundleID, policy: .tile)) }
+    newRule = ""
   }
 }
 
@@ -161,6 +184,48 @@ private struct SpaceRow: View {
   private func move(_ offset: Int) {
     guard let index = controller.config.spaceOrder.firstIndex(of: id) else { return }
     controller.edit { $0.moveSpace(id, to: index + offset) }
+  }
+}
+
+/// One app rule: where its new windows go and whether they tile, float or are left alone.
+private struct RuleRow: View {
+  let controller: Controller
+  let rule: Configuration.AppRule
+
+  var body: some View {
+    let config = controller.config
+    HStack {
+      Text(rule.bundleID)
+        .textSelection(.enabled)
+      Spacer()
+      Picker("Space for \(rule.bundleID)", selection: field(\.space)) {
+        Text("Focused Space").tag(UInt64?.none)
+        ForEach(config.spaces, id: \.id) { Text($0.name).tag(UInt64?.some($0.id)) }
+      }
+      .labelsHidden()
+      .disabled(rule.policy == .ignore)
+      Picker("Policy for \(rule.bundleID)", selection: field(\.policy)) {
+        Text("Tile").tag(Configuration.AppRule.Policy.tile)
+        Text("Float").tag(Configuration.AppRule.Policy.float)
+        Text("Ignore").tag(Configuration.AppRule.Policy.ignore)
+      }
+      .labelsHidden()
+      Button("Remove", systemImage: "minus.circle") {
+        controller.edit { $0.removeRule(bundleID: rule.bundleID) }
+      }
+      .labelStyle(.iconOnly)
+      .accessibilityLabel("Remove rule for \(rule.bundleID)")
+    }
+  }
+
+  private func field<T>(_ path: WritableKeyPath<Configuration.AppRule, T>) -> Binding<T> {
+    Binding(
+      get: { rule[keyPath: path] },
+      set: { value in
+        var next = rule
+        next[keyPath: path] = value
+        controller.edit { $0.setRule(next) }
+      })
   }
 }
 

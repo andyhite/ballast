@@ -453,6 +453,7 @@ final class Controller {
   nonisolated private static func observed(_ app: NSRunningApplication) -> ObservedApp? {
     guard app.activationPolicy == .regular else { return nil }
     return ObservedApp(
-      pid: app.processIdentifier, name: app.localizedName ?? "pid \(app.processIdentifier)")
+      pid: app.processIdentifier, name: app.localizedName ?? "pid \(app.processIdentifier)",
+      bundleID: app.bundleIdentifier)
   }
 }

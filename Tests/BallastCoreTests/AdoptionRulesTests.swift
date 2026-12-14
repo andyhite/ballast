@@ -1,0 +1,140 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private func w(_ pid: Int32, _ number: Int) -> WindowID { WindowID(pid: pid, number: number) }
+
+private let builtIn = DisplayDescriptor(
+  id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982))
+private let right = DisplayDescriptor(
+  id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1512, y: 0, width: 2560, height: 1440))
+private let left = DisplayDescriptor(
+  id: 21, isBuiltIn: false, frame: DisplayFrame(x: -2560, y: 0, width: 2560, height: 1440))
+
+/// Laptop, docked, desk and two externals: every setup, in a cycle that returns to the start.
+private let cycle: [[DisplayDescriptor]] = [
+  [builtIn], [right, builtIn], [right], [right, left], [builtIn],
+]
+
+private func configured() -> Configuration {
+  var config = Configuration.defaults
+  let s = config.spaceOrder
+  config.appRules = [
+    .init(bundleID: "com.apple.mail", space: s[1].rawValue, policy: .tile),
+    .init(bundleID: "com.apple.calculator", space: s[2].rawValue, policy: .float),
+    .init(bundleID: "com.apple.finder", policy: .ignore),
+  ]
+  return config
+}
+
+struct AdoptionRulesTests {
+  @Test func aRuleNamesTheSpaceAndPolicyAndNothingElseChangesTheDefault() {
+    let config = configured()
+    let s = config.spaceOrder
+    #expect(
+      config.adoption(of: "com.apple.mail", resizable: true) == .place(space: s[1], floating: false)
+    )
+    #expect(
+      config.adoption(of: "com.apple.calculator", resizable: true)
+        == .place(space: s[2], floating: true))
+    #expect(config.adoption(of: "com.apple.finder", resizable: true) == .ignore)
+    #expect(config.adoption(of: "org.example.none", resizable: true) == .place(space: nil, floating: false))
+    #expect(config.adoption(of: nil, resizable: true) == .place(space: nil, floating: false))
+  }
+
+  @Test func aWindowThatCannotBeResizedNeverTilesButIgnoreStillWins() {
+    let config = configured()
+    let s = config.spaceOrder
+    #expect(
+      config.adoption(of: "com.apple.mail", resizable: false) == .place(space: s[1], floating: true)
+    )
+    #expect(config.adoption(of: nil, resizable: false) == .place(space: nil, floating: true))
+    #expect(config.adoption(of: "com.apple.finder", resizable: false) == .ignore)
+  }
+
+  @Test func ignoredWindowsNeverEnterAnySpace() {
+    let config = configured()
+    var model = SpaceModel(configuration: config)
+    let before = model
+    let adopted = model.adopt(w(1, 1), as: config.adoption(of: "com.apple.finder", resizable: true))
+    #expect(!adopted)
+    #expect(model == before)
+  }
+
+  @Test func onlyNewWindowsFollowTheRuleAfterAManualMoveAndEverySetupChange() {
+    let config = configured()
+    let s = config.spaceOrder
+    var model = SpaceModel(configuration: config)
+    let mail = config.adoption(of: "com.apple.mail", resizable: true)
+    model.adopt(w(1, 1), as: mail)
+    model.adopt(w(1, 2), as: mail)
+    #expect(model.space(s[1])?.windows == [w(1, 1), w(1, 2)])
+
+    model.move(w(1, 2), to: s[3])
+    var tracker = SetupTracker()
+    for displays in cycle {
+      tracker.displaysChanged(displays, model: model, saved: config.mappings)
+      #expect(model.space(s[1])?.windows == [w(1, 1)])
+      #expect(model.space(s[3])?.windows == [w(1, 2)])
+    }
+
+    model.adopt(w(1, 3), as: mail)
+    #expect(model.space(s[1])?.windows == [w(1, 1), w(1, 3)])
+    #expect(model.space(s[3])?.windows == [w(1, 2)])
+  }
+
+  @Test func floatingWindowsFollowTheirSpaceWithoutTakingATile() {
+    let config = configured()
+    let s = config.spaceOrder
+    var model = SpaceModel(configuration: config)
+    let calculator = config.adoption(of: "com.apple.calculator", resizable: true)
+    model.adopt(w(1, 1), as: config.adoption(of: nil, resizable: true))
+    model.adopt(w(2, 1), as: calculator)
+    model.adopt(w(1, 2), into: s[2])
+    #expect(model.space(s[2])?.floating == [w(2, 1)])
+
+    model.move(w(2, 1), to: s[0])
+    let space = model.space(s[0])!
+    #expect(space.windows == [w(1, 1), w(2, 1)])
+    #expect(space.floating == [w(2, 1)])
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: space.windows,
+      floating: space.floating)
+    #expect(StackLayout.arrange(input).tiles.map(\.window) == [w(1, 1)])
+    #expect(GridLayout.arrange(input).tiles.map(\.window) == [w(1, 1)])
+    #expect(StackLayout.arrange(input).floats.map(\.window) == [w(2, 1)])
+  }
+
+  @Test func renamingASpaceKeepsItsRuleValid() throws {
+    var config = configured()
+    let s = config.spaceOrder
+    config.renameSpace(s[1], to: "Mail")
+    #expect(config.validate().isEmpty)
+    #expect(
+      config.adoption(of: "com.apple.mail", resizable: true) == .place(space: s[1], floating: false)
+    )
+    var model = SpaceModel(configuration: config)
+    model.adopt(w(1, 1), as: config.adoption(of: "com.apple.mail", resizable: true))
+    #expect(model.space(s[1])?.name == "Mail")
+    #expect(model.space(s[1])?.windows == [w(1, 1)])
+    #expect(try Configuration.parse(config.encoded()) == config)
+  }
+
+  @Test func aRuleForAMissingSpaceFallsBackToTheFocusedSpace() {
+    let gone = configured().adoption(of: "com.apple.mail", resizable: true)
+    var model = SpaceModel(configuration: Configuration(spaces: [.init(id: 1, name: "Only")]))
+    let adopted = model.adopt(w(1, 1), as: gone)
+    #expect(adopted)
+    #expect(model.space(model.focusedSpace)?.windows == [w(1, 1)])
+  }
+
+  @Test func rulesAreEditedByBundleIdentifier() throws {
+    var config = Configuration.defaults
+    config.setRule(.init(bundleID: "com.apple.mail", policy: .float))
+    config.setRule(.init(bundleID: "com.apple.mail", space: 3, policy: .tile))
+    #expect(config.appRules == [.init(bundleID: "com.apple.mail", space: 3, policy: .tile)])
+    #expect(config.validate().isEmpty)
+    config.removeRule(bundleID: "com.apple.mail")
+    #expect(config.appRules.isEmpty)
+  }
+}

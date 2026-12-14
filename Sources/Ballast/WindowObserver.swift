@@ -15,6 +15,7 @@ let windowLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windo
 struct ObservedApp: Sendable {
   let pid: pid_t
   let name: String
+  let bundleID: String?
 }
 
 /// One tracked window, for the menu.
@@ -399,17 +400,48 @@ final class WindowObserver: @unchecked Sendable {
 
   private func apply(_ delta: WindowDelta, reason: String) {
     guard !delta.isEmpty else { return }
+    var placed = false
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
       let key = key(id)
-      if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true { model.adopt(id) }
+      if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true {
+        // Rules apply here and nowhere else: only a window seen for the first time. An ignored
+        // app's window reaches this point only to give back a hide an earlier session left.
+        let decision = adoption(of: id)
+        _ = model.adopt(id, as: decision) || model.adopt(id)
+        if case .place(space: .some, _) = decision { placed = true }
+      }
       if let key, let record = recovery.takeRecord(for: key) { takeOver(id, record) }
     }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       model.remove(id)
     }
+    if placed { applyPlacement() }
     publish()
+  }
+
+  /// What a rule decides for a window just seen.
+  private func adoption(of id: WindowID) -> Adoption {
+    config.adoption(of: apps[id.pid]?.info.bundleID, resizable: isResizable(id))
+  }
+
+  /// Windows macOS lets Ballast resize. A refused or unanswered check counts as resizable.
+  private func isResizable(_ id: WindowID) -> Bool {
+    guard let element = apps[id.pid]?.windows[id] else { return true }
+    var settable: DarwinBoolean = true
+    let result = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
+    return result != .success || settable.boolValue
+  }
+
+  /// A window a rule put in a Space another display shows is tiled there; one in a Space no
+  /// display shows is hidden. While displays settle the pending placement pass does it.
+  private func applyPlacement() {
+    guard !settling, plan() != nil,
+      let result = showShownSpaces(failure: "Kept windows where they were")
+    else { return }
+    overflowed.subtract(result.revealed)
+    tilePass(raising: false)
   }
 
   /// Takes over a window an earlier session hid. It stays hidden unless its Space is shown;
@@ -873,13 +905,24 @@ final class WindowObserver: @unchecked Sendable {
     let result = AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
     if result == .cannotComplete || result == .notImplemented { return nil }
     guard result == .success, let elements = value as? [AXUIElement] else { return [] }
+    let ignored = config.ignores(app.info.bundleID)
     return elements.compactMap { element in
       guard let id = windowID(element, pid: app.info.pid) else { return nil }
       let candidate = WindowCandidate(
         id: id, role: attribute(element, kAXRoleAttribute),
         subrole: attribute(element, kAXSubroleAttribute))
-      return WindowClassifier.isManageable(candidate, ownPID: ownPID) ? (id, element) : nil
+      guard WindowClassifier.isManageable(candidate, ownPID: ownPID) else { return nil }
+      // An ignored app's window is never tracked, so Ballast never writes to it. One already
+      // in a Space stays there, and one an earlier session hid is still given back.
+      guard !ignored || model.spaceID(containing: id) != nil || hiddenByEarlierSession(id) else {
+        return nil
+      }
+      return (id, element)
     }
+  }
+
+  private func hiddenByEarlierSession(_ id: WindowID) -> Bool {
+    key(id).map { key in recovery.leftover.hidden.contains { $0.window == key } } ?? false
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
