@@ -18,8 +18,7 @@ public final class OwnerGate {
 
   /// - Parameters:
   ///   - clock: monotonic seconds.
-  ///   - started: when a pid's current process started, `nil` when none; tells a replaced
-  ///     process from the one that stalled.
+  ///   - started: when a pid's current process started, `nil` if absent or unreadable.
   public init(clock: @escaping () -> Double, started: @escaping (Int32) -> Double? = { _ in nil }) {
     self.clock = clock
     self.started = started
@@ -28,11 +27,14 @@ public final class OwnerGate {
   /// False while `pid`'s owner is cooling down.
   public func isAvailable(_ pid: Int32) -> Bool {
     guard let entry = stalled[pid] else { return true }
-    guard started(pid) == entry.started else {
-      stalled[pid] = nil
-      return true
+    if clock() < entry.until {
+      // Only two known starts can prove the stalled process was replaced.
+      guard let original = entry.started, let current = started(pid), current != original else {
+        return false
+      }
     }
-    return entry.until <= clock()
+    stalled[pid] = nil
+    return true
   }
 
   /// Owners cooling down now. Reads only: no owner is asked.

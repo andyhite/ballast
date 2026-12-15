@@ -1050,6 +1050,42 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(trouble() == TroubleState())
   }
 
+  @Test(arguments: [false, true])
+  func forcedRestoreRespectsCooldownAcrossUnknownStart(unknownAtTimeout: Bool) {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (recovery, _) = relaunch(client)
+    let records = recovery.leftover.hidden.filter { $0.window.pid == notes1.pid }
+    let listed = live([notes1, notes2, terminal])
+    var concealer = Concealer()
+    var now = 0.0
+    var start: Double? = unknownAtTimeout ? nil : 1000
+    let gate = OwnerGate(clock: { now }, started: { _ in start })
+    let gated = GatedClient(client, gate: gate)
+    func reveal() -> [WindowID] {
+      recovery.revealAll(
+        live: listed, now: now, concealer: &concealer, unminimizable: { _ in true },
+        screens: [laptop], client: gated)
+    }
+
+    client.unresponsive = [notes1.pid]
+    #expect(reveal() == [notes1, notes2])
+    #expect(client.frames[terminal] == window)
+    now = 1
+    start = unknownAtTimeout ? 1000 : nil
+    #expect(gate.cooling == [notes1.pid])
+    start = 1000
+    #expect(reveal() == [notes1, notes2])
+    #expect(client.stateReads == [notes1, terminal])
+    #expect(gate.cooling == [notes1.pid])
+    #expect(recovery.leftover.hidden == records)
+
+    now = OwnerGate.cooldown
+    client.unresponsive = []
+    #expect(gate.cooling.isEmpty)
+    #expect(reveal().isEmpty)
+    #expect(client.frames[notes1] == window && client.frames[notes2] == window)
+  }
+
   @Test func ownerCoolingDownIsSkippedWithoutCountingFailures() {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, _) = relaunch(client)

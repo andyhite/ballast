@@ -12,6 +12,22 @@ import Testing
     #expect(gate.cooling.isEmpty)
   }
 
+  @Test func replacementOrTerminationEndsCooldownDespiteAnUnreadableStart() {
+    var start: Double? = 1000
+    let gate = OwnerGate(clock: { 0 }, started: { _ in start })
+    _ = gate.ask(1) { Result<Void, FrameError>.failure(.unresponsive) }
+    start = nil
+    #expect(gate.cooling == [1])
+    start = 2000
+    #expect(gate.cooling.isEmpty)
+
+    start = nil
+    _ = gate.ask(1) { Result<Void, FrameError>.failure(.unresponsive) }
+    #expect(gate.cooling == [1])
+    gate.forget(1)
+    #expect(gate.cooling.isEmpty)
+  }
+
   @Test func readingCoolingNeverAsksAnOwner() {
     let gate = OwnerGate(clock: { 0 })
     _ = gate.ask(1) { Result<Void, FrameError>.failure(.unresponsive) }
