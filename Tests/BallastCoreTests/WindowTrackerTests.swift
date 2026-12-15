@@ -154,47 +154,35 @@ private let editorB = WindowID(pid: 20, number: 202)
 @Suite struct AccessGateTests {
   @Test func deniedPermissionNeverObserves() {
     var gate = AccessGate()
-    gate.update(trusted: false)
-    #expect(gate.start() == false)
+    #expect(gate.update(trusted: false) == false)
     #expect(!gate.isObserving)
     #expect(gate.state == .needsPermission)
   }
 
-  @Test func grantedPermissionWaitsForStart() {
+  @Test func trustedLaunchStartsObservationOnlyOnce() {
     var gate = AccessGate()
-    gate.update(trusted: true)
-    #expect(gate.state == .ready)
-    #expect(!gate.isObserving)
-    #expect(gate.start() == true)
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.state == .running)
     #expect(gate.isObserving)
-    #expect(gate.start() == false)
+    #expect(gate.update(trusted: true) == false)
   }
 
-  @Test func revocationSuspendsUntilRestarted() {
+  @Test func grantingPermissionAfterLaunchStartsObservation() {
     var gate = AccessGate()
-    gate.update(trusted: true)
-    gate.start()
-    gate.update(trusted: false)
+    #expect(gate.update(trusted: false) == false)
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.isObserving)
+  }
+
+  @Test func revocationStopsOnceAndRestoringPermissionRestartsAutomatically() {
+    var gate = AccessGate()
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.update(trusted: false) == true)
     #expect(gate.state == .suspended)
     #expect(!gate.isObserving)
-    #expect(gate.start() == false)
-    gate.update(trusted: true)
-    #expect(gate.state == .ready)
-    #expect(!gate.isObserving)
-    #expect(gate.start() == true)
-  }
-
-  @Test func pauseStopsUntilResumeAndRevocationNeedsPermission() {
-    var gate = AccessGate()
-    gate.update(trusted: true)
-    #expect(gate.pause() == false)
-    gate.start()
-    #expect(gate.pause() == true)
-    #expect(gate.state == .paused && !gate.isObserving)
-    #expect(gate.start() == true)
-    gate.pause()
-    gate.update(trusted: false)
-    #expect(gate.state == .needsPermission)
-    #expect(gate.start() == false)
+    #expect(gate.update(trusted: false) == false)
+    #expect(gate.state == .suspended)
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.isObserving)
   }
 }

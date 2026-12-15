@@ -215,7 +215,7 @@ final class WindowObserver: @unchecked Sendable {
   /// Takes a new configuration. Running, the Spaces follow it by ID at once (a removed Space's
   /// windows go to `destinations`, unmatched recovery windows too) and the desktop changes only
   /// where the arrangement does, raising nothing. Stopped, only the saved recovery state
-  /// follows the removals; the next Start reads the rest.
+  /// follows the removals; the rest takes effect when permission returns.
   func setConfiguration(_ config: Configuration, destinations: [SpaceID: SpaceID] = [:]) {
     perform {
       let layoutsChanged = config.layouts != self.config.layouts
@@ -302,7 +302,7 @@ final class WindowObserver: @unchecked Sendable {
   }
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
-  func pause(then done: @escaping @Sendable () -> Void) {
+  func restoreAndStop(then done: @escaping @Sendable () -> Void) {
     perform {
       if self.timer != nil {
         self.revealAll()
@@ -431,7 +431,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
-  /// (a crash, a pause, lost permission) come back from the recovery state before any new
+  /// (a crash or lost permission) come back from the recovery state before any new
   /// window is adopted.
   private func begin(_ launched: [NSRunningApplication]) {
     guard timer == nil else { return }
@@ -458,7 +458,7 @@ final class WindowObserver: @unchecked Sendable {
     windowLog.info("observing \(self.apps.count) apps")
   }
 
-  /// Stops observing. The recovery state is saved first, so the next Start, Resume or launch
+  /// Stops observing. The recovery state is saved first, so the next observation session
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
     guard let timer else { return }

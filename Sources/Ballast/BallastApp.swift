@@ -5,7 +5,8 @@ import SwiftUI
 
 @main
 struct BallastApp: App {
-  @State private var controller: Controller
+  @NSApplicationDelegateAdaptor(BallastDelegate.self) private var delegate
+  private var controller: Controller { delegate.controller }
 
   init() {
     let running = NSRunningApplication.runningApplications(
@@ -20,7 +21,6 @@ struct BallastApp: App {
       NSRunningApplication(processIdentifier: pid)?.activate()
       exit(0)
     }
-    _controller = State(initialValue: Controller())
   }
 
   var body: some Scene {
@@ -29,15 +29,9 @@ struct BallastApp: App {
       switch controller.gate.state {
       case .needsPermission, .suspended:
         Button("Grant Accessibility…") { controller.grant() }
-      case .ready:
-        Button("Start") { controller.start() }
-      case .paused:
-        Button("Resume") { controller.start() }
-        if let report = controller.report { Text(report) }
       case .running:
         Button("Tile Windows") { controller.perform(.tile) }
         Button("Show All Windows") { controller.perform(.showAll) }
-        Button("Pause") { controller.pause() }
         if let report = controller.report { Text(report) }
         Menu("Spaces") {
           let entries = SpaceBar.entries(
@@ -146,10 +140,23 @@ struct BallastApp: App {
       if let error = controller.configError { Text(error) }
       if let error = controller.shortcutError { Text(error) }
       Divider()
-      Button("Quit Ballast") { controller.quit() }
+      Button("Quit Ballast") { NSApp.terminate(nil) }
         .keyboardShortcut("q")
     }
     Settings { SettingsView(controller: controller) }
+  }
+}
+
+@MainActor
+private final class BallastDelegate: NSObject, NSApplicationDelegate {
+  lazy var controller = Controller()
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    controller.observePermissions()
+  }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    controller.prepareForExit()
   }
 }
 
@@ -185,6 +192,9 @@ final class Controller {
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
+  /// Preview the tint on every display while the slider is moving.
+  var barTintPreview: Int?
+  var barTint: Int { barTintPreview ?? config.barTint }
   /// Why the last load, reload or Settings save was refused, if it was.
   private(set) var configError: String?
   /// A Settings change held back because the file changed since Ballast read it. Settings asks
@@ -209,11 +219,14 @@ final class Controller {
     do { try store.load() } catch { configError = "\(error)" }
     config = store.active
     ring.configure(config)
-    refreshTrust()
-    refreshDisplays()
     slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
     hotKeys.onRelease = { [weak self] in if self?.held == $0 { self?.held = nil } }
+  }
+
+  func observePermissions() {
+    refreshDisplays()
+    refreshTrust()
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshTrust() }
     }
@@ -502,10 +515,8 @@ final class Controller {
   var status: String {
     switch gate.state {
     case .needsPermission: "Accessibility permission needed"
-    case .ready: "Ready to observe windows"
     case .running: "Observing \(state.windows.count) windows"
     case .suspended: "Suspended: Accessibility was revoked"
-    case .paused: "Paused: hidden windows were shown"
     }
   }
 
@@ -514,8 +525,7 @@ final class Controller {
     if AXIsProcessTrustedWithOptions(options) { refreshTrust() }
   }
 
-  func start() {
-    guard gate.start() else { return }
+  private func startObserving() {
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer =
       observer
@@ -571,20 +581,15 @@ final class Controller {
       })
   }
 
-  /// Shows every hidden window and stops observing until Resume.
-  func pause() {
-    guard gate.pause() else { return }
-    stopWatching()
-    observer?.pause {}
-    refreshBars()
-  }
-
   /// Shows every hidden window before exiting. Anything that would not come back keeps its
   /// recovery record for the next launch.
-  func quit() {
-    guard gate.isObserving, let observer else { return NSApplication.shared.terminate(nil) }
+  func prepareForExit() -> NSApplication.TerminateReply {
+    guard gate.isObserving, let observer else { return .terminateNow }
     stopWatching()
-    observer.pause { DispatchQueue.main.async { NSApplication.shared.terminate(nil) } }
+    observer.restoreAndStop {
+      DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+    }
+    return .terminateLater
   }
 
   /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa
@@ -602,9 +607,12 @@ final class Controller {
   }
 
   private func refreshTrust() {
-    let wasObserving = gate.isObserving
-    gate.update(trusted: AXIsProcessTrusted())
-    if wasObserving && !gate.isObserving { stopObserving() }
+    guard gate.update(trusted: AXIsProcessTrusted()) else { return }
+    if gate.isObserving {
+      startObserving()
+    } else {
+      stopObserving()
+    }
   }
 
   private func stopObserving() {
@@ -613,7 +621,7 @@ final class Controller {
     refreshBars()
   }
 
-  /// Also drops every global key: pause, quit and lost permission leave none registered.
+  /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
     slides.setCaptureEnabled(false)
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
