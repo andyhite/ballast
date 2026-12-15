@@ -4,7 +4,7 @@ import Foundation
 public enum SessionMatcher {
   /// Only keyed fingerprints cross this boundary. The collector must establish durability;
   /// a generic AX value carries no identity, even when only one window reports it.
-  public struct Identity: Hashable, Sendable {
+  public struct Identity: Hashable, Sendable, CustomStringConvertible, CustomReflectable {
     public enum Window: Sendable {
       case generic
       case durable(Data)
@@ -13,6 +13,9 @@ public enum SessionMatcher {
     public let app: Data
     public let document: Data?
     public let durableWindow: Data?
+
+    public var description: String { "Session identity (private)" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 
     public init(app: Data, document: Data? = nil, window: Window? = nil) {
       self.app = app

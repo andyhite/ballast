@@ -229,6 +229,23 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
+  /// Read on demand, not as part of publishing menu or diagnostic state. A document
+  /// timeout cools the owner down but never invalidates ordinary adoption or recovery.
+  func sessionIdentities(enabled: Bool) async -> [WindowKey: SessionMatcher.Identity]? {
+    await withCheckedContinuation { continuation in
+      perform {
+        let identities = SessionEvidence.collect(
+          enabled: enabled, listed: self.tracker.listed,
+          bundleID: { self.apps[$0]?.info.bundleID }, windowKey: self.key,
+          read: { id, name in
+            guard let element = self.apps[id.pid]?.windows[id] else { return nil }
+            return self.attribute(element, name)
+          })
+        continuation.resume(returning: identities)
+      }
+    }
+  }
+
   /// Include ignored windows and known windows temporarily missing from the AX list.
   func ruleWindows(for bundleID: String) async -> [RuleWindow] {
     await withCheckedContinuation { continuation in
