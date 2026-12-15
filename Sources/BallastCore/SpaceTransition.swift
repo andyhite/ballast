@@ -8,8 +8,9 @@ public protocol SpaceDesktop {
   associatedtype Client: ConcealClient
   var client: Client { get }
   var screens: [ScreenArea] { get }
-  /// What an earlier session left that no live window matched yet; every save carries it.
-  var carried: RecoveryState { get }
+  /// What an earlier session left that no live window matched yet; every save carries it,
+  /// each unmatched window in its saved slot.
+  var carried: Recovery { get }
   /// Names a window across sessions; nil when it cannot be named.
   func key(_ window: WindowID) -> WindowKey?
   /// Windows Ballast may hide: present, nameable, not fullscreen, app not hidden by the user.

@@ -574,10 +574,15 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
   /// (a crash or lost permission) come back from the recovery state before any new
-  /// window is adopted. A recovery state that cannot be read starts nothing.
+  /// window is adopted. A recovery state that cannot be read, or a configuration without a
+  /// Space that still holds windows not verifiably closed, starts nothing.
   private func begin(_ launched: [NSRunningApplication], refused: (String) -> Void) {
     guard timer == nil else { return }
-    switch SessionStart.resume(store, identifies: systemIdentity.isAvailable) {
+    let alive = Self.aliveWindows()
+    switch SessionStart.resume(
+      store, config: config, identifies: systemIdentity.isAvailable, started: Self.processStart,
+      alive: alive)
+    {
     case .hold(let why): return refused(why)
     case .manage(let state): recovery = Recovery(state)
     }
@@ -593,7 +598,6 @@ final class WindowObserver: @unchecked Sendable {
       nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
     ) { [unowned self] _ in reconcileAll() }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
-    let alive = Self.aliveWindows()
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
     recovery.prune(started: Self.processStart, alive: alive)
     placementPass()
@@ -993,20 +997,10 @@ final class WindowObserver: @unchecked Sendable {
     var placed = false
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
-      let key = key(id)
-      // Saved float state wins; the rule's float decision is the fallback for older files.
-      let fallback = decisions[id]?.floating ?? false
-      let recovered = key.map {
-        recovery.place(
-          id, key: $0, floating: fallback, resizable: !fixed.contains(id), in: &model)
-      }
-      if !(recovered ?? false) {
-        // An ignored window can reach here to recover a previous session's hide.
-        if let decision = decisions[id], model.adopt(id, as: decision) {
-          placed = true
-        } else {
-          model.adopt(id)
-        }
+      if recovery.adopt(
+        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id), in: &model)
+      {
+        placed = true
       }
     }
     if !delta.added.isEmpty, retryRecovery() { placed = true }
@@ -1513,7 +1507,7 @@ final class WindowObserver: @unchecked Sendable {
     current: [WindowID: CGRect] = [:]
   ) -> Desktop {
     Desktop(
-      observer: self, client: axClient, screens: screens, carried: recovery.leftover,
+      observer: self, client: axClient, screens: screens, carried: recovery,
       start: epoch.load(ordering: .relaxed), slide: slide, showing: showing, tiles: tiles,
       current: current)
   }
@@ -1524,7 +1518,7 @@ final class WindowObserver: @unchecked Sendable {
     unowned let observer: WindowObserver
     let client: GatedClient<AXFrameClient>
     let screens: [ScreenArea]
-    let carried: RecoveryState
+    let carried: Recovery
     /// The display epoch when the transition began; a change stops it before any move.
     let start: UInt64
     let slide: WindowSlide?
@@ -1855,7 +1849,7 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Every window the window server has, on any macOS Space, minimized or not; `nil` when the
   /// list could not be read. Needs no Screen Recording access: only numbers and owners are read.
-  private static func aliveWindows() -> Set<WindowID>? {
+  static func aliveWindows() -> Set<WindowID>? {
     guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
     else { return nil }
     return Set(

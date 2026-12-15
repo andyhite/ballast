@@ -211,6 +211,161 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(restarted.active == custom)
   }
 
+  /// Space 9 held windows 2 and 1 in that order when Ballast quit; config.json then lost
+  /// Space 9 and every reference to it behind Ballast's back and stayed valid.
+  @Test func coldLaunchHoldsAValidFileMissingAnOccupiedSpaceUntilRepaired() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var custom = Configuration.defaults
+    custom.nextSpaceID = 9
+    let nine = try custom.addSpace(named: "Nine")
+    var state = RecoveryState()
+    state.spaces = [
+      .init(id: 1, windows: [key(5)], tiled: [key(5)]),
+      .init(id: 9, windows: [key(2), key(1)], floating: [key(1)], tiled: [key(2)]),
+    ]
+    state.shown = 9
+    state.hidden = [
+      RecoveryRecord(window: key(1), restore: CGRect(x: 0, y: 0, width: 400, height: 300))
+    ]
+    try recovery.save(state)
+    let savedRecovery = try Data(contentsOf: recovery.url)
+    try Configuration.defaults.encoded().write(to: url)
+    let edited = try Data(contentsOf: url)
+    let running: (Int32) -> Double? = { _ in 1 }
+
+    // Both still open, only one, or a window list that cannot be read: each holds launch, and
+    // observation start (permission granted or given back), before anything is adopted or
+    // written.
+    for alive: Set<WindowID>? in [
+      [window(1), window(2), window(5)], [window(1)], nil,
+    ] {
+      var store = ConfigurationStore(url: url)
+      guard
+        case .hold(let why) = SessionStart.launch(
+          &store, recovery: recovery, started: running, alive: alive)
+      else {
+        Issue.record("launch managed with \(String(describing: alive))")
+        continue
+      }
+      #expect(why.contains("id 9") && why.contains("Reload Config"))
+      guard
+        case .hold = SessionStart.resume(
+          recovery, config: store.active, started: running, alive: alive)
+      else {
+        Issue.record("observation started with \(String(describing: alive))")
+        continue
+      }
+    }
+    #expect(try Data(contentsOf: url) == edited)
+    #expect(try Data(contentsOf: recovery.url) == savedRecovery)
+    // Emergency restore while held shows the hidden window and keeps Space 9's order.
+    var held = state
+    let client = ScriptedClient([window(1): CGRect(x: 5000, y: 5000, width: 400, height: 300)])
+    let cocoa = CGRect(x: 0, y: -800, width: 1000, height: 800)
+    let screen = ScreenArea(id: 1, frame: cocoa, visible: cocoa, primaryHeight: 0)
+    #expect(held.restoreHidden(screens: [screen], started: running, client: client) == [key(1)])
+    #expect(client.frames[window(1)] == state.hidden[0].restore)
+    #expect(held.spaces == state.spaces)
+
+    // Space 9's windows confirmed closed (process gone or pid reused): nothing is orphaned.
+    let closed: [((Int32) -> Double?, Set<WindowID>)] = [
+      (running, [window(5)]), ({ _ in 2 }, [window(1), window(2)]),
+    ]
+    for (started, alive) in closed {
+      var store = ConfigurationStore(url: url)
+      guard
+        case .manage(let left) = SessionStart.launch(
+          &store, recovery: recovery, started: started, alive: alive)
+      else {
+        Issue.record("closed windows held launch")
+        continue
+      }
+      #expect(!left.spaces.contains { $0.id == 9 && !$0.windows.isEmpty })
+      #expect(left.hidden.isEmpty)
+    }
+
+    // Repaired: Space 9 comes back with its order and float.
+    var relaunched = ConfigurationStore(url: url)
+    _ = SessionStart.launch(&relaunched, recovery: recovery, started: running, alive: nil)
+    try custom.encoded().write(to: url)
+    let alive: Set<WindowID> = [window(1), window(2), window(5)]
+    #expect(
+      SessionStart.reload(&relaunched, recovery: recovery, started: running, alive: alive)
+        == .manage(state))
+    #expect(relaunched.active == custom)
+    var model = SpaceModel(configuration: relaunched.active)
+    var restored = Recovery(state)
+    for n in [1, 2, 5] {
+      let back = restored.adopt(
+        window(n), key: key(n), as: .place(space: nil, floating: false), in: &model)
+      #expect(back)
+    }
+    #expect(model.space(nine)?.windows == [window(2), window(1)])
+    #expect(model.space(nine)?.floating == [window(1)])
+    // And the next launch, or a permission regrant, is ordinary.
+    var restarted = ConfigurationStore(url: url)
+    #expect(
+      SessionStart.launch(&restarted, recovery: recovery, started: running, alive: alive)
+        == .manage(state))
+    #expect(
+      SessionStart.resume(recovery, config: custom, started: running, alive: alive)
+        == .manage(state))
+  }
+
+  @Test func missingFileNextToALiveSessionIsNotAFirstRun() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    let running: (Int32) -> Double? = { _ in 1 }
+
+    // A new install: no files at all. The defaults are written and managed.
+    var fresh = ConfigurationStore(url: url)
+    #expect(
+      SessionStart.launch(&fresh, recovery: recovery, started: running, alive: [])
+        == .manage(RecoveryState()))
+    #expect(FileManager.default.fileExists(atPath: url.path) && fresh.active == .defaults)
+    try FileManager.default.removeItem(at: url)
+
+    // config.json gone while the last session still has windows: held, nothing written.
+    var state = RecoveryState()
+    state.spaces = [.init(id: 2, windows: [key(1)])]
+    try recovery.save(state)
+    for alive: Set<WindowID>? in [[window(1)], nil] {
+      var store = ConfigurationStore(url: url)
+      guard
+        case .hold(let why) = SessionStart.launch(
+          &store, recovery: recovery, started: running, alive: alive)
+      else {
+        Issue.record("a missing file next to a session started management")
+        continue
+      }
+      #expect(why.contains("missing") && why.contains("Reload Config"))
+      #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+    // Putting the file back repairs it.
+    var store = ConfigurationStore(url: url)
+    _ = SessionStart.launch(&store, recovery: recovery, started: running, alive: [window(1)])
+    try Configuration.defaults.encoded().write(to: url)
+    #expect(
+      SessionStart.reload(&store, recovery: recovery, started: running, alive: [window(1)])
+        == .manage(state))
+    try FileManager.default.removeItem(at: url)
+
+    // Every saved window verifiably closed: nothing survives, so it is a first run again.
+    var after = ConfigurationStore(url: url)
+    guard
+      case .manage = SessionStart.launch(&after, recovery: recovery, started: running, alive: [])
+    else {
+      Issue.record("a session whose windows all closed held a first run")
+      return
+    }
+    #expect(FileManager.default.fileExists(atPath: url.path))
+  }
+
   /// config.json as a hand edit leaves it: Spaces 3 and 4 gone with their references, Space 1
   /// renamed, nothing else.
   private func externalEdit(dropping ids: [UInt64], in config: Configuration) -> Configuration {

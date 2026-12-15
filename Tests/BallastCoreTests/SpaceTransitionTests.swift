@@ -351,4 +351,66 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectDesktop(
       session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
   }
+
+  // MARK: Late recovered windows
+
+  /// A clean quit showed every window, so Space two's windows have membership but no hide
+  /// record. On relaunch b's owner answers only after the first placement, as
+  /// WindowObserver.apply sees it: the recovered windows go back to two and ask for the
+  /// placement WindowObserver then runs (show-shown, then a tile pass raising nothing).
+  func relaunchWithLateOwner(_ desktop: ScriptedDesktop) throws -> (SpaceSession, SpaceModel) {
+    var quit = SpaceModel(configuration: config)
+    for (id, space) in [(a1, one), (a2, one), (b1, two), (b2, two), (c1, three)] {
+      quit.adopt(id, into: space)
+    }
+    var recovery = Recovery(
+      RecoveryState(model: quit, shown: one, concealer: Concealer(), key: desktop.key))
+    var session = SpaceSession(model: SpaceModel(configuration: config))
+    if let shown = recovery.shown { session.model.focusSpace(shown) }
+    session.setup.displaysChanged(displays, model: session.model, saved: config.mappings)
+    let rule = Adoption.place(space: nil, floating: false)
+    for id in [a1, a2, c1] {
+      #expect(recovery.adopt(id, key: desktop.key(id), as: rule, in: &session.model))
+    }
+    desktop.carried = recovery
+    #expect((try? session.showShown(desktop: desktop).get())?.concealed == [])
+    #expect(desktop.client.moved.isEmpty)
+    for id in [b1, b2] {
+      #expect(recovery.adopt(id, key: desktop.key(id), as: rule, in: &session.model))
+    }
+    desktop.carried = recovery
+    return (session, quit)
+  }
+
+  @Test func aLateWindowOfAHiddenSpaceIsHiddenWithoutActivatingAnything() throws {
+    let desktop = ScriptedDesktop(ScriptedClient(home), screens: screens)
+    var (session, quit) = try relaunchWithLateOwner(desktop)
+    let result = session.showShown(desktop: desktop)
+    #expect((try? result.get())?.concealed == [b1, b2])
+    #expect(session.model.spaces.map(\.windows) == quit.spaces.map(\.windows))
+    try expectDesktop(
+      session, desktop, model: session.model, shows: one, hidden: [b1, b2], activated: [])
+  }
+
+  @Test func aLateWindowThatMayNotBeHiddenIsLeftAloneAndARefusedHideIsReported() throws {
+    // b2 is fullscreen, or its app hidden by the user: it stays where it is, unrecorded.
+    let desktop = ScriptedDesktop(ScriptedClient(home), screens: screens)
+    desktop.unconcealable = [b2]
+    var (session, _) = try relaunchWithLateOwner(desktop)
+    #expect((try? session.showShown(desktop: desktop).get())?.concealed == [b1])
+    try expectDesktop(
+      session, desktop, model: session.model, shows: one, hidden: [b1], activated: [])
+
+    // b1 refuses to move: the placement fails with the reason, nothing stays half hidden.
+    let refusing = ScriptedDesktop(ScriptedClient(home), screens: screens)
+    refusing.client.writes[b1] = 0
+    (session, _) = try relaunchWithLateOwner(refusing)
+    guard case .failure(.failed(let failure)) = session.showShown(desktop: refusing) else {
+      Issue.record("a refused hide was not reported")
+      return
+    }
+    #expect(failure.window == b1)
+    try expectDesktop(
+      session, refusing, model: session.model, shows: one, hidden: [], activated: [])
+  }
 }

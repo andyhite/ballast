@@ -42,7 +42,7 @@ final class ScriptedClient: ConcealClient {
 final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   let client: Client
   var screens: [ScreenArea]
-  var carried = RecoveryState()
+  var carried = Recovery()
   let store: RecoveryStore
   private let directory: URL
   var failSaves = false
@@ -64,7 +64,9 @@ final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  func isConcealable(_ window: WindowID) -> Bool { true }
+  /// Fullscreen windows and windows of apps the user hid: never hidden by Ballast.
+  var unconcealable: Set<WindowID> = []
+  func isConcealable(_ window: WindowID) -> Bool { !unconcealable.contains(window) }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
 

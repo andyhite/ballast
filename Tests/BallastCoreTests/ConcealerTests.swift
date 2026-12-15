@@ -440,6 +440,77 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(recovery.leftover.hidden == loaded.hidden)
   }
 
+  /// Space Two held A, B (floating) and C, all hidden, when Ballast crashed. Restarts where the
+  /// first or the middle window answers late, each saved and interrupted again, plus a new
+  /// window and a user's reorder, never lose where the others belong.
+  @Test func unmatchedWindowsKeepTheirSlotThroughSavesAndRepeatedRestarts() throws {
+    let (a, b, c) = (notes1, notes2, terminal)
+    let newcomer = WindowID(pid: 50, number: 501)
+    let homes = Dictionary(
+      uniqueKeysWithValues: [a, b, c].enumerated().map { i, id in
+        (id, CGRect(x: 100 + CGFloat(i) * 50, y: 100, width: 800, height: 600))
+      })
+    let client = FakeClient(homes)
+    var model = SpaceModel(names: ["One", "Two"])
+    let two = model.spaceOrder[1]
+    for id in [a, b, c] { model.adopt(id, into: two, floating: id == b) }
+    var concealer = Concealer()
+    for id in [a, b, c] { _ = concealer.conceal(id, screens: [laptop], client: client) }
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try store.save(
+      RecoveryState(model: model, shown: model.spaceOrder[0], concealer: concealer) { key($0) })
+    let restores = try store.load().hidden.map(\.restore)
+
+    /// A restart where `arrivals` are listed in that order (the new window by its rule, onto
+    /// Two), then `adjust` runs and the session is saved twice, as publishing does.
+    func restart(_ arrivals: [WindowID], adjust: (inout SpaceModel) -> Void = { _ in })
+      throws -> (SpaceModel, RecoveryState)
+    {
+      var recovery = Recovery(try store.load())
+      var model = SpaceModel(names: ["One", "Two"])
+      for id in arrivals {
+        let rule = Adoption.place(space: two, floating: false)
+        let back = recovery.adopt(id, key: key(id), as: rule, in: &model)
+        #expect(back)
+      }
+      adjust(&model)
+      for _ in 0..<2 {
+        try store.save(
+          RecoveryState(
+            model: model, shown: model.spaceOrder[0], concealer: Concealer(), carried: recovery
+          ) { key($0) })
+      }
+      return (model, try store.load())
+    }
+
+    // First window missing; the others answer out of order, a new window among them.
+    var (live, saved) = try restart([c, newcomer, b])
+    #expect(live.space(two)?.windows == [b, c, newcomer])
+    #expect(saved.spaces[1].windows == [a, b, c, newcomer].map { key($0) })
+    #expect(saved.spaces[1].floating == [key(b)])
+    #expect(Set(saved.spaces[1].tiled) == Set([a, c, newcomer].map { key($0) }))
+    #expect(saved.hidden.map(\.window) == [a, b, c].map { key($0) })
+    #expect(saved.hidden.map(\.restore) == restores)
+
+    // Interrupted again: now the first and the middle are missing, and the user moves the new
+    // window ahead of C.
+    (live, saved) = try restart([newcomer, c]) { $0.reorder(newcomer, to: 0) }
+    #expect(live.space(two)?.windows == [newcomer, c])
+    #expect(saved.spaces[1].windows == [a, b, newcomer, c].map { key($0) })
+    #expect(saved.spaces[1].floating == [key(b)])
+    #expect(saved.hidden.map(\.restore) == restores)
+
+    // Everything answers, in yet another order: the saved order and float come back, once each.
+    (live, saved) = try restart([c, b, newcomer, a])
+    #expect(live.space(two)?.windows == [a, b, newcomer, c])
+    #expect(live.space(two)?.floating == [b])
+    #expect(saved.spaces[1].windows == [a, b, newcomer, c].map { key($0) })
+    #expect(saved.spaces.flatMap(\.windows).count == 4)
+    #expect(saved.hidden.map(\.restore) == restores)
+  }
+
   @Test func aReusedPidOrWindowNumberIsNeverTouched() {
     let client = FakeClient([notes1: window, notes2: window])
     var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
@@ -678,7 +749,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     -> RecoveryState
   {
     RecoveryState(
-      model: model, shown: model.spaceOrder[0], concealer: concealer, carried: recovery.leftover,
+      model: model, shown: model.spaceOrder[0], concealer: concealer, carried: recovery,
       key: { key($0) })
   }
 
@@ -1008,7 +1079,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let model = SpaceModel(names: ["One", "Two"])
     let saved = RecoveryState(
       model: model, shown: model.spaceOrder[0], concealer: Concealer(),
-      pending: [notes1: moved], carried: recovery.leftover, key: { key($0) })
+      pending: [notes1: moved], carried: recovery, key: { key($0) })
     #expect(saved.hidden == recovery.leftover.hidden)
   }
 
@@ -1128,7 +1199,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(recovery.leftover.spaces[1].floating == [key(terminal)])
     let saved = RecoveryState(
       model: model, shown: model.spaceOrder[0], concealer: Concealer(),
-      carried: recovery.leftover, key: { $0 == notes1 ? reused : key($0) })
+      carried: recovery, key: { $0 == notes1 ? reused : key($0) })
     #expect(saved.spaces[1].floating == [key(terminal)])
     #expect(saved.spaces[1].tiled == [reused])
   }
@@ -1181,7 +1252,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
       screens: [laptop], client: client)
     let saved = RecoveryState(
       model: model, shown: model.spaceOrder[0], concealer: concealer,
-      carried: recovery.leftover, key: { key($0) })
+      carried: recovery, key: { key($0) })
     let restoration: UpdateRelaunch.Restoration =
       held.isEmpty ? .shown : .hidden(held.map { "pid \($0.pid) #\($0.number)" })
     return (lifecycle.restored(restoration), saved)

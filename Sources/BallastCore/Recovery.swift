@@ -16,6 +16,14 @@ public struct WindowKey: Codable, Hashable, Sendable {
   }
 
   public var id: WindowID { WindowID(pid: pid, number: number) }
+
+  /// Verifiably gone: its process ended, its pid now belongs to another process (`started`),
+  /// or the window server no longer has it. `alive` is nil when the window server could not
+  /// be read; nothing is verified then, so nothing is gone.
+  public func isClosed(started: (Int32) -> Double?, alive: Set<WindowID>?) -> Bool {
+    guard let alive else { return false }
+    return started(pid) != self.started || !alive.contains(id)
+  }
 }
 
 /// A window Ballast hid or is about to hide, and the frame to give back.
@@ -80,22 +88,31 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   public init() {}
 
   /// A snapshot of the running session. `pending` are windows about to be hidden, with the
-  /// frames to restore; `carried` is what an earlier session left that is not matched yet.
-  /// Windows `key` cannot name are left out. A window appears once: the concealer's record
-  /// first, then the carried one, which keeps the frame from before the first hide.
+  /// frames to restore; `carried` holds what an earlier session left that is not matched yet.
+  /// An unmatched window keeps its saved slot among the live ones (`Recovery.interleave`), so
+  /// repeated saves and restarts before it returns keep the saved order; one that is live
+  /// again is written once, where it is now. Windows `key` cannot name are left out. A
+  /// window appears once in `hidden`: the concealer's record first, then the carried one,
+  /// which keeps the frame from before the first hide.
   public init(
     model: SpaceModel, shown: SpaceID, concealer: Concealer, pending: [WindowID: CGRect] = [:],
-    carried: RecoveryState = RecoveryState(), key: (WindowID) -> WindowKey?
+    carried: Recovery = Recovery(), key: (WindowID) -> WindowKey?
   ) {
-    spaces = model.spaces.map { space in
-      let carried = carried.spaces.first { $0.id == space.id.rawValue }
-      let live = space.windows.compactMap { id in key(id).map { (id, $0) } }
+    let live = model.spaces.map { space in
+      space.windows.compactMap { id in key(id).map { (id, $0) } }
+    }
+    let everywhere = Set(live.joined().map(\.1))
+    let unmatched = { (key: WindowKey) in !everywhere.contains(key) }
+    spaces = zip(model.spaces, live).map { space, live in
+      let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
       return SavedSpace(
         id: space.id.rawValue,
-        windows: live.map(\.1) + (carried?.windows ?? []),
+        windows: carried.interleave(
+          left?.windows.filter(unmatched) ?? [], into: live.map(\.1), in: space.id),
         floating: live.filter { space.floating.contains($0.0) }.map(\.1)
-          + (carried?.floating ?? []),
-        tiled: live.filter { !space.floating.contains($0.0) }.map(\.1) + (carried?.tiled ?? []))
+          + (left?.floating.filter(unmatched) ?? []),
+        tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
+          + (left?.tiled.filter(unmatched) ?? []))
     }
     self.shown = shown.rawValue
     let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
@@ -110,7 +127,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       }
     }
     var seen = Set(hiding.map(\.window))
-    let left = carried.hidden.filter { seen.insert($0.window).inserted }
+    let left = carried.leftover.hidden.filter { seen.insert($0.window).inserted }
     let moving = pending.keys.sorted(by: byNumber).compactMap { id -> RecoveryRecord? in
       guard concealer.concealed[id] == nil, let key = key(id), let frame = pending[id],
         seen.insert(key).inserted
@@ -137,6 +154,17 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   public func missingSpaces(in config: Configuration) -> [UInt64] {
     let listed = Set(config.spaces.map(\.id))
     return spaces.filter { !$0.windows.isEmpty && !listed.contains($0.id) }.map(\.id)
+  }
+
+  /// True when a Space still holds a saved window or a hide is still recorded.
+  public var holdsWindows: Bool {
+    !hidden.isEmpty || spaces.contains { !$0.windows.isEmpty }
+  }
+
+  /// Drops every saved window and hide record `gone` names.
+  public mutating func forget(where gone: (WindowKey) -> Bool) {
+    hidden.removeAll { gone($0.window) }
+    for i in spaces.indices { spaces[i].forget(where: gone) }
   }
 
   /// Emergency restore while Ballast manages nothing: shows every hidden window `client` can
@@ -279,6 +307,51 @@ public struct Recovery: Sendable {
     return true
   }
 
+  /// Takes a newly listed window: back to its saved Space when the state knows it (`place`),
+  /// else where its adoption rule `decision` says. One without a decision (an ignored window
+  /// kept only to recover an earlier hide) joins the focused Space. True when it went back
+  /// or a rule placed it: the shown Spaces must then be shown, hidden and arranged again
+  /// (`SpaceSession.showShown`, then a tile pass that raises nothing), because a window
+  /// that returns late can belong to a hidden Space without any hide record.
+  public mutating func adopt(
+    _ window: WindowID, key: WindowKey?, as decision: Adoption?, resizable: Bool = true,
+    in model: inout SpaceModel
+  ) -> Bool {
+    // Saved float state wins; the rule's float decision is the fallback for older files.
+    if let key,
+      place(
+        window, key: key, floating: decision?.floating ?? false, resizable: resizable, in: &model)
+    {
+      return true
+    }
+    if let decision, model.adopt(window, as: decision) { return true }
+    model.adopt(window)
+    return false
+  }
+
+  /// `live`, a Space's windows as they are now, with its `unmatched` saved windows put back
+  /// where they were saved: right after the live window saved nearest before each, else
+  /// first. The live windows keep their order, so a user's reorder or move stands; windows
+  /// adopted since were never saved and anchor nothing.
+  func interleave(_ unmatched: [WindowKey], into live: [WindowKey], in space: SpaceID)
+    -> [WindowKey]
+  {
+    guard !unmatched.isEmpty else { return live }
+    let ranks = live.map { key in placement[key].flatMap { $0.space == space ? $0.rank : nil } }
+    // slots[0] goes first, slots[i + 1] right after live[i].
+    var slots = Array(repeating: [WindowKey](), count: live.count + 1)
+    for key in unmatched {
+      guard let rank = placement[key]?.rank else {
+        slots[live.count].append(key)
+        continue
+      }
+      let anchor = ranks.indices.filter { ranks[$0].map { $0 < rank } ?? false }
+        .max { ranks[$0]! < ranks[$1]! }
+      slots[anchor.map { $0 + 1 } ?? 0].append(key)
+    }
+    return slots[0] + live.indices.flatMap { [live[$0]] + slots[$0 + 1] }
+  }
+
   /// A removed Space's unmatched windows come back at the end of `destination` instead.
   public mutating func moveSpace(_ id: SpaceID, into destination: SpaceID) {
     let base = (placement.values.filter { $0.space == destination }.map(\.rank).max() ?? -1) + 1
@@ -359,17 +432,12 @@ public struct Recovery: Sendable {
     return kept.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
-  /// Drops leftovers whose window verifiably no longer exists: its process ended, its pid now
-  /// belongs to another process, or the window server no longer has it. `alive` is `nil` when
-  /// the window server could not be read; nothing is verified then, so nothing is dropped.
+  /// Drops leftovers whose window verifiably no longer exists (`WindowKey.isClosed`). `alive`
+  /// is `nil` when the window server could not be read; nothing is dropped then.
   public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
-    guard let alive else { return }
-    func gone(_ key: WindowKey) -> Bool {
-      started(key.pid) != key.started || !alive.contains(key.id)
-    }
-    leftover.hidden.removeAll { gone($0.window) }
-    for i in leftover.spaces.indices { leftover.spaces[i].forget(where: gone) }
-    schedule = schedule.filter { !gone($0.key) }
+    guard alive != nil else { return }
+    leftover.forget { $0.isClosed(started: started, alive: alive) }
+    schedule = schedule.filter { !$0.key.isClosed(started: started, alive: alive) }
   }
 }
 

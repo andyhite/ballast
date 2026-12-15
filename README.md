@@ -158,6 +158,8 @@ For instant changes, enable **System Settings → Accessibility → Display → 
 
 Ballast creates `~/.config/ballast/config.json` on first launch. In **Settings → General**, choose **Open Config File**, edit and save, then choose **Reload Config**. If the file is invalid or removes a Space that still contains windows, Ballast keeps the running configuration and explains the problem in the menu. Remove occupied Spaces in Settings so you can choose where their windows go.
 
+The same check runs when Ballast opens. If the file is invalid, lacks a Space that still contains open windows from the last session, or is missing while such windows remain, Ballast manages no windows until you fix the file and choose **Reload Config**; the menu says what is wrong, and **Restore Hidden Windows** shows any window Ballast had hidden. Windows that have since closed don’t count.
+
 If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top.
 
 `"version"` names the file format, not the Ballast release. This Ballast reads format `1` and older files with no `version` key, which it reads as format 1; it always writes format `1`. Keys added in later releases are optional and take their defaults when absent. A file from a newer Ballast (a higher `version`) is refused and left unchanged: update Ballast to use it.

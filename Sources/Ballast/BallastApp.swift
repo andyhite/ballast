@@ -166,7 +166,10 @@ final class Controller {
       FileManager.default.fileExists(atPath: $0.path)
     }
     isNewInstall = Introduction().shouldShowOnLaunch(existingInstall: existingInstall)
-    if case .hold(let why) = SessionStart.launch(&store, recovery: RecoveryStore()) {
+    if case .hold(let why) = SessionStart.launch(
+      &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
+      alive: WindowObserver.aliveWindows())
+    {
       holdReason = why
     }
     config = store.active
@@ -310,7 +313,10 @@ final class Controller {
   @discardableResult
   func reload() -> Bool {
     if holdReason != nil {
-      switch SessionStart.reload(&store, recovery: RecoveryStore()) {
+      switch SessionStart.reload(
+        &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
+        alive: WindowObserver.aliveWindows())
+      {
       case .hold(let why):
         holdReason = why
         return false

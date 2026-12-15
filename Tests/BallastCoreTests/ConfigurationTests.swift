@@ -325,10 +325,21 @@ private func tempURL() -> URL {
       #expect(try Data(contentsOf: recovery.url) == savedRecovery)
     }
 
-    // A genuinely missing file is a first run: defaults written, last session's state kept.
+    // A missing file next to a session that still has windows is not a first run: held,
+    // nothing written. Once those windows are verifiably closed, it is: defaults written,
+    // the recovery file left as it was.
     try FileManager.default.removeItem(at: url)
     var store = ConfigurationStore(url: url)
-    #expect(SessionStart.launch(&store, recovery: recovery) == .manage(state))
+    guard case .hold = SessionStart.launch(&store, recovery: recovery) else {
+      Issue.record("a missing file next to a session started management")
+      return
+    }
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    var closed = state
+    closed.spaces[0].windows = []
+    #expect(
+      SessionStart.launch(&store, recovery: recovery, started: { _ in 1 }, alive: [])
+        == .manage(closed))
     #expect(try Configuration.parse(Data(contentsOf: url)) == .defaults)
     #expect(try Data(contentsOf: recovery.url) == savedRecovery)
   }
