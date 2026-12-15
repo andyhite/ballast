@@ -139,6 +139,8 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 When Ballast loads a file in an older format, it upgrades it to the current format once. Before it replaces the file, it saves an exact copy of the original in `~/.config/ballast/backups/`, readable only by you, and the menu shows where. If the upgrade fails, the backup can’t be written, or the file changes while it upgrades, Ballast leaves `config.json` as it was and keeps the running configuration. To go back to the original, quit Ballast and copy the backup over `config.json`.
 
+Upgrading Ballast keeps your configuration as you left it: customized and unbound shortcuts, Space IDs, names and order, each display setup’s Space assignments and layouts (including setups for displays not connected now), window rules, and gap, border, bar and layout preferences. Settings added in a new release take their defaults only where your file doesn’t set them. This holds for every release before 1.0 and after; a release that can’t keep it will say so in its release notes.
+
 </details>
 
 ## Troubleshooting
