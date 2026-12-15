@@ -117,16 +117,26 @@ extension SpaceSession {
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
     var hide = pass.windowsToHide(concealer.concealed)
-    if let failure = desktop.deferredHide(where: { id in
-      if hide.contains(id) { return true }
-      // The observer leaves recovery-owned windows out of layout input. An omitted
-      // tile could be the outgoing column, not a user-minimized window.
+    // A filtered tile may still be visible if its minimize state was unreadable.
+    func omittedTile(_ id: WindowID) -> Bool {
       guard pass.state.layout != .floating, !pass.members.contains(id),
         let current = model.space(space)
       else { return false }
       return current.windows.contains(id) && !current.floating.contains(id)
-    }) {
+    }
+    if let failure = desktop.deferredHide(where: { hide.contains($0) || omittedTile($0) }) {
       return refuse(failure, rollback, desktop)
+    }
+    for (id, record) in concealer.concealed
+    where record.method == .unverified && omittedTile(id) && desktop.isOnDesktop(id) {
+      let error: ConcealError
+      switch desktop.client.isMinimized(id) {
+      case .success(true): continue
+      case .success(false): error = .unprepared
+      case .failure(let cause): error = .frame(cause)
+      }
+      let failure = SwitchFailure(window: id, step: .conceal, error: error, stranded: [id])
+      return refuse(.failed(failure), rollback, desktop)
     }
     if let rollback {
       guard let focus = model.focusTarget, pass.placed.contains(where: { $0.window == focus })

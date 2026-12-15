@@ -166,12 +166,39 @@ import Testing
     desktop.client.ignoresMoves = []
     desktop.client.blindAfterMove = []
     desktop.client.frameTimeouts = []
+    let saved = try desktop.store.load()
+    desktop.client.minimizedRejected = [front]
+    #expect(!scene.session.isRevealable(front, desktop: desktop))
+    guard case .failure(.failed(let failure)) = scene.select(.focusNext, absent: front) else {
+      Issue.record("revealed overflow while the omitted front window was still unverified")
+      return
+    }
+    #expect(failure.window == front && failure.stranded == [front])
+    #expect(scene.session.model == old.model && scene.session.overflowed == old.overflowed)
+    #expect(scene.session.placedFrames == old.placedFrames && desktop.activated.isEmpty)
+    #expect(try desktop.store.load() == saved)
+    desktop.client.minimizedRejected = []
     let result = try scene.select(.focusNext).get()
     #expect(result.concealed == [front] && desktop.activated == [scene.target])
     let parked = try #require(desktop.client.frames[front])
     #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
     #expect(scene.session.concealer.concealed[front]?.restore == frame)
     #expect(!desktop.client.moved.contains { $0.pid == 30 })
+  }
+
+  @Test func omittedUserMinimizedWindowDoesNotBlockOverflow() throws {
+    var scene = try Scene(.monocle)
+    let front = scene.front
+    let client = scene.desktop.client
+    client.ignoresMoves = [front]
+    client.blindAfterMove = [front]
+    _ = scene.select(.focusNext)
+    #expect(scene.session.concealer.uncertain == [front])
+    client.frameTimeouts = []
+    client.minimized.insert(front)
+    let result = try scene.select(.focusNext, absent: front).get()
+    #expect(result.revealed == [scene.target])
+    #expect(client.minimized.contains(front))
   }
 
   @Test func refusedOverflowRepairKeepsTheFirstFrameUntilReveal() throws {
