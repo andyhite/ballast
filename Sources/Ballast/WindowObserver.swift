@@ -1330,6 +1330,7 @@ final class WindowObserver: @unchecked Sendable {
         }
       }
     }
+    change.preserveHides(in: &session.concealer)
     app.routes = routes
     for id in change.closed { app.windows[id] = nil }
     app.windows.merge(windows) { _, new in new }

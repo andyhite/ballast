@@ -203,6 +203,22 @@ private struct Harness {
     #expect(h.tracker.listed == [a, b])
   }
 
+  @Test func missingBarReservesOnlyOneProvenLifetime() throws {
+    var h = Harness()
+    h.bars = [a: "bar", b: "bar"]
+    h.step([a])
+    h.step([b])
+    let original = try #require(h.tabs.group(of: b))
+    h.bars = [:]
+    h.step([a, c])
+    let uncertain = try #require(h.tabs.group(of: a))
+    #expect(uncertain.id == original.id && uncertain.active == nil)
+    #expect(uncertain.members == [a, b] && h.tabs.group(of: c) == nil)
+    h.step([a], replaced: [a])
+    #expect(h.tabs.group(of: a) == nil)
+    #expect(h.tabs.group(of: b)?.members == [b])
+  }
+
   @Test func recycledWindowAndBarWithoutSurvivorsGetANewIdentity() throws {
     var h = Harness()
     h.bars = [a: "bar"]

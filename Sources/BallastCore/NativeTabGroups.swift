@@ -6,9 +6,12 @@ public struct NativeTabGroups<Bar: Hashable> {
   public struct Group {
     public let id = UUID()
     public fileprivate(set) var active: WindowID?
+    fileprivate(set) var unconfirmed: WindowID?
     fileprivate var lifetimes: [WindowID: UUID] = [:]
 
     public var members: Set<WindowID> { Set(lifetimes.keys) }
+
+    var standalone: WindowID? { lifetimes.count == 1 ? unconfirmed : nil }
   }
 
   private let pid: Int32
@@ -23,7 +26,10 @@ public struct NativeTabGroups<Bar: Hashable> {
 
   func group(id: UUID) -> Group? { groups.values.first { $0.id == id } }
 
-  func bar(for id: UUID) -> Bar? { groups.first { $0.value.id == id }?.key }
+  func canAct(on host: WindowID, in id: UUID, owns: (WindowID, Bar) -> Bool) -> Bool {
+    guard let (bar, group) = groups.first(where: { $0.value.id == id }) else { return false }
+    return group.standalone == host || (group.active == host && owns(host, bar))
+  }
 
   /// Use the same listing just reconciled by the tracker. A nil listing leaves its last
   /// `listed` set intact, but that set cannot tell us which tab is actionable now.
@@ -32,10 +38,12 @@ public struct NativeTabGroups<Bar: Hashable> {
   ) {
     var hosts: [Bar: WindowID] = [:]
     var ambiguous: Set<Bar> = []
+    var withBar: Set<WindowID> = []
     // Read each host once, even if AX repeats it while the selected tab is changing.
     let present = Set(listed ?? [])
     for window in present where window.pid == pid && window.number > 0 {
       guard tracker.listed.contains(window), let token = bar(window) else { continue }
+      withBar.insert(window)
       if hosts.updateValue(window, forKey: token) != nil {
         ambiguous.insert(token)
       }
@@ -48,8 +56,18 @@ public struct NativeTabGroups<Bar: Hashable> {
     for token in groups.keys {
       groups[token]?.active = nil
       guard let members = groups[token]?.lifetimes else { continue }
+      // A missed bar read is not a detach. Reserve only a lone, previously proven host.
+      var unconfirmed: WindowID?
+      if hosts[token] == nil, let candidate = members.keys.first(where: present.contains),
+        !withBar.contains(candidate), tracker.name(of: candidate)?.lifetime == members[candidate],
+        !members.keys.contains(where: { $0 != candidate && present.contains($0) })
+      {
+        unconfirmed = candidate
+      }
+      groups[token]?.unconfirmed = unconfirmed
       for (window, lifetime) in members {
-        let listedElsewhere = present.contains(window) && hosts[token] != window
+        let listedElsewhere =
+          present.contains(window) && hosts[token] != window && unconfirmed != window
         if listedElsewhere || tracker.name(of: window)?.lifetime != lifetime {
           groups[token]?.lifetimes[window] = nil
         }

@@ -15,6 +15,14 @@ public struct NativeTabRouting<Bar: Hashable> {
     public fileprivate(set) var delta = WindowDelta()
     public fileprivate(set) var retargeted: [WindowID] = []
     public fileprivate(set) var closed: [WindowID] = []
+    fileprivate var joined: [WindowID: WindowID] = [:]
+
+    /// A late bar read may retire an independent tile while its host is still parked.
+    public func preserveHides(in concealer: inout Concealer) {
+      for (old, owner) in joined where concealer.concealed[owner] == nil {
+        if let record = concealer.concealed[old] { concealer.insert(owner, record) }
+      }
+    }
   }
 
   private let pid: Int32
@@ -44,8 +52,8 @@ public struct NativeTabRouting<Bar: Hashable> {
   /// owner before acting, without guessing a replacement from the focus notification.
   public func target(of tile: WindowID, owns: (WindowID, Bar) -> Bool) -> WindowID? {
     guard let route = tiles[tile], let host = route.name.target else { return nil }
-    if let group = route.group {
-      guard let bar = groups.bar(for: group), owns(host, bar) else { return nil }
+    if let group = route.group, !groups.canAct(on: host, in: group, owns: owns) {
+      return nil
     }
     return host
   }
@@ -87,25 +95,34 @@ public struct NativeTabRouting<Bar: Hashable> {
       let previous = tile.name.target
       let oldOwner = tile.last
       let wasGrouped = tile.group != nil
-      if let active = group?.active {
-        tile.name.target = active
+      if let group {
+        tile.name.target = group.active ?? group.standalone
+        if let candidate = group.unconfirmed {
+          tile.last = candidate
+        } else if group.active == nil,
+          tracker.name(of: tile.last) == nil || replaced.contains(tile.last),
+          let survivor = group.members.min(by: { $0.number < $1.number })
+        {
+          // Retain recovery during a listing gap, without guessing the selected tab.
+          tile.last = survivor
+        }
       } else if listed != nil, tracker.listed.contains(tile.last) {
-        // The selected window can outlive its bar, e.g. when another tab closes.
         tile.group = groups.group(of: tile.last)?.id
+        // A late bar read can identify a window previously tracked independently.
+        if let group = tile.group, let owner = tiles.first(where: { $0.value.group == group }) {
+          if !replaced.contains(tile.last) { change.joined[id] = owner.key }
+          tiles[id] = nil
+          change.delta.removed.append(id)
+          change.delta.listingChanged = true
+          continue
+        }
         tile.name.target = tile.last
         if replaced.contains(tile.last) {
           tile.name = WindowName(window: id)
           tile.name.target = tile.last
         }
-      } else if group != nil || tracker.name(of: tile.last) != nil {
+      } else if tracker.name(of: tile.last) != nil {
         if wasGrouped || listed != nil { tile.name.target = nil }
-        // The last host closed before AX listed the survivor. Keep recovery on a
-        // known live member without promoting it to an action target.
-        if tracker.name(of: tile.last) == nil,
-          let survivor = group?.members.min(by: { $0.number < $1.number })
-        {
-          tile.last = survivor
-        }
       } else {
         tiles[id] = nil
         change.delta.removed.append(id)
@@ -127,15 +144,17 @@ public struct NativeTabRouting<Bar: Hashable> {
     }
 
     for host in listed ?? [] where selected[host] == nil {
+      let group = groups.group(of: host)
+      if group?.unconfirmed == host { continue }
       var id = host
       // A former host's number may be reused while its group still owns the tile ID.
-      if tiles[id] != nil {
+      if tiles[id] != nil || change.delta.removed.contains(id) {
         id = WindowID(pid: pid, number: nextLocalNumber)
         nextLocalNumber -= 1
       }
       var name = WindowName(window: id)
       name.target = host
-      tiles[id] = Tile(name: name, group: groups.group(of: host)?.id, last: host)
+      tiles[id] = Tile(name: name, group: group?.id, last: host)
       selected[host] = id
       change.delta.added.append(id)
       change.delta.listingChanged = true

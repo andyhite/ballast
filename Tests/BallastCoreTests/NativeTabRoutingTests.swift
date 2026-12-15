@@ -190,6 +190,91 @@ private final class TabDesktop: SpaceDesktop {
     #expect(desk.physical.moved == [a, b, b])
   }
 
+  @Test func missedBarOnSwitchBackReservesOneTileUntilSelectionIsProven() throws {
+    let desk = TabDesktop()
+    var model = SpaceModel(names: ["Work"])
+    model.apply(desk.select(a))
+    model.focus(a)
+    let original = model
+    #expect(desk.select(b).isEmpty)
+    desk.owner = nil
+    let missing = desk.routes.reconcile(listed: [a], alive: [a, b]) { _ in nil }
+    #expect(missing.delta.isEmpty && missing.retargeted == [a])
+    #expect(desk.key(a) == key(a) && desk.target(a) == nil)
+    #expect(desk.routes.tile(for: a) == nil && desk.routes.tile(for: b) == nil)
+    for host in [a, b, a] {
+      let delta = desk.select(host, alive: [a, b])
+      #expect(delta.isEmpty)
+      model.apply(delta)
+      #expect(model == original && desk.routes.tile(for: host) == a)
+      let space = try #require(model.space(model.focusedSpace))
+      #expect(space.windows.compactMap(desk.target) == [host])
+      let rows = space.windows.map {
+        WindowSummary(
+          id: $0, app: "Editor", title: desk.routes.title(of: $0), name: desk.routes.name(of: $0),
+          space: space.id, active: space.lastFocus == $0, floating: false)
+      }
+      #expect(AppBar.labels(rows).count == 1)
+      #expect(rows.first?.title == "Document \(host.number)")
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func closingSelectedTabKeepsTheHiddenSurvivorOnWork(gap: Bool) throws {
+    let desk = TabDesktop()
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    let work = session.model.focusedSpace
+    desk.select(a)
+    session.model.adopt(a, floating: true)
+    session.model.focus(a)
+    #expect(desk.select(b).isEmpty)
+    _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    session.model.focusSpace(session.model.spaceOrder[1])
+    let hidden = session.model
+    desk.owner = nil
+    if gap {
+      let empty = desk.routes.reconcile(listed: [], alive: [a]) { _ in nil }
+      #expect(empty.delta.isEmpty && desk.target(a) == nil && desk.key(a) == key(b))
+    }
+    for _ in 0...WindowTracker.closureMisses {
+      let change = desk.routes.reconcile(listed: [a], alive: [a]) { _ in nil }
+      #expect(change.delta.isEmpty)
+      for id in change.delta.added { session.model.adopt(id) }
+      for id in change.delta.removed { session.remove(id) }
+      #expect(session.model == hidden && session.model.spaceID(containing: a) == work)
+      #expect(session.save(to: desk))
+      #expect(desk.saved.hidden.map(\.window) == [key(a)])
+      #expect(desk.saved.hidden.first?.restore == home)
+      #expect(desk.saved.spaces.first?.windows == [key(a)])
+    }
+    #expect(desk.routes.tile(for: a) == a && desk.target(a) == a)
+    try session.concealer.repark(a, screens: desk.screens, client: desk.client).get()
+    try session.concealer.reveal(a, screens: desk.screens, client: desk.client).get()
+    desk.activate(a)
+    #expect(desk.physical.frames[a] == home && desk.raised == [a])
+  }
+
+  @Test func lateBarProofKeepsOneOwnerAndTheParkedHostsRestoreFrame() throws {
+    let desk = TabDesktop()
+    desk.select(a)
+    let independent = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in nil }
+    #expect(independent.delta.added == [b])
+    var concealer = Concealer()
+    _ = try concealer.conceal(b, screens: desk.screens, client: desk.client).get()
+    desk.owner = b
+    let proven = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in "bar" }
+    #expect(proven.delta.removed == [b] && proven.delta.added.isEmpty)
+    proven.preserveHides(in: &concealer)
+    concealer.forget(b)
+    #expect(concealer.concealed[a]?.restore == home)
+    try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
+    #expect(desk.physical.frames[b] == home)
+    for host in [a, b] {
+      #expect(desk.select(host).isEmpty)
+      #expect(desk.routes.tile(for: host) == a && [a, b].compactMap(desk.target) == [host])
+    }
+  }
+
   @Test func closingTheFirstHostAndLosingTheBarDoNotRetireTheTile() throws {
     let desk = TabDesktop()
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
