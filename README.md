@@ -56,14 +56,19 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 
 ## Editing your setup
 
-- **Settings…** (⌘,) edits Spaces, app rules and shortcuts. Each change is checked and saved to the config file immediately.
+- **Settings…** (⌘,) has five tabs: **Spaces**, **Windows**, **Layouts**, **App Rules** and **Shortcuts**. Ballast checks and saves changes to the config file.
+- **Spaces** lets you choose a display and a saved layout for each Space, even for a setup that isn’t connected. Drag a handle on the left to reorder Spaces, or right-click it to move a Space up or down. Names and order apply to every setup.
+- **Windows** sets the gaps between tiles (`innerGap`) and around the layout (`outerGap`) independently. Both default to 8 points and accept 0–64. Choose an active border color (`borderColor`, `#RRGGBB`) or use the system accent. Thickness (`borderWidth`) is 1–8 points, plus 2 with Increase Contrast.
+- **Layouts** sets defaults across display setups: Stack’s primary width, Floating’s screen bounds, Monocle’s edge gap, BSP’s first split, Grid’s preferred column count, Track’s orientation and Scrolling’s default column width. Grid favors keeping windows visible over matching the preferred count. Manually resized Scrolling columns keep their widths.
 - **Open Config File** opens the JSON file in your default editor. After you edit it, choose **Reload Config**. Ballast refuses a file that does not parse, fails validation, or removes a Space that still holds windows. The menu then shows why, and the running configuration stays as it was. To remove a Space that holds windows, use Settings, which asks where they go.
 - If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
 - A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
 
+Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. Release to commit the move.
+
 ## Shortcuts
 
-All default keys use ⌃⌥ (Control-Option). You can change or clear any key in Settings → Shortcuts. **Restore Defaults** puts them back. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
+All default keys use ⌃⌥ (Control-Option). In Settings → Shortcuts, choose a category to change or clear a key. **Restore Default Shortcuts** resets all categories. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
 
 | Keys | Action |
 | --- | --- |
