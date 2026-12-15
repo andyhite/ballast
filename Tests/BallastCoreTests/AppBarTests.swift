@@ -47,6 +47,46 @@ private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
     #expect(AppBar.dropPosition(of: 1, at: 31, centers: centers) == 1)
   }
 
+  // The inactive last icon, dragged far left: where a reorder would put it first.
+  private let centers: [CGFloat] = [10, 30, 50]
+
+  @Test func aDropOverItsOwnSpaceDoesNothing() {
+    let (_, _, one, _) = space(3)
+    #expect(AppBar.sendTarget(over: one, from: one) == nil)
+    #expect(AppBar.drop(of: 2, from: one, over: one, at: -500, centers: centers) == .none)
+  }
+
+  @Test func aDropOverAnotherSpaceSendsOnlyThatWindowWithoutFollowing() {
+    var (model, ids, one, two) = space(3)
+    #expect(AppBar.sendTarget(over: two, from: one) == two)
+    let drop = AppBar.drop(of: 2, from: one, over: two, at: -500, centers: centers)
+    #expect(drop == .send(two))
+    let step = WindowActions.plan(.sendWindow(ids[2], to: two), model: &model, context: .init())
+    #expect(step == .send(ids[2], from: one, at: 2, to: two, follow: false))
+    #expect(model.focusedSpace == one)
+    #expect(model.focusTarget == ids[0])
+    #expect(model.space(one)?.windows == [ids[0], ids[1]])
+    #expect(model.space(two)?.windows == [ids[2]])
+  }
+
+  @Test func aDropOffTheSpaceBarReorders() {
+    var (model, ids, one, _) = space(3)
+    let drop = AppBar.drop(of: 2, from: one, over: nil, at: -500, centers: centers)
+    #expect(drop == .reorder(0))
+    let step = WindowActions.plan(.reorder(ids[2], to: 0), model: &model, context: .init())
+    #expect(step == .arrange)
+    #expect(model.space(one)?.windows == [ids[2], ids[0], ids[1]])
+    #expect(AppBar.drop(of: 2, from: one, over: nil, at: nil, centers: centers) == .none)
+  }
+
+  @Test func theOwnSpaceIsKnownByIdentityNotName() {
+    let model = SpaceModel(names: ["Work", "Work"])
+    let (mine, other) = (model.spaceOrder[0], model.spaceOrder[1])
+    #expect(AppBar.drop(of: 0, from: mine, over: mine, at: 0, centers: [0]) == .none)
+    #expect(AppBar.drop(of: 0, from: mine, over: other, at: 0, centers: [0]) == .send(other))
+    #expect(AppBar.sendTarget(over: other, from: mine) == other)
+  }
+
   @Test func selectingAnObscuredMonocleWindowRaisesIt() {
     var (model, ids, one, _) = space(3)
     #expect(arrange(.monocle, model, one).overflow.contains(ids[2]))

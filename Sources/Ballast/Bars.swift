@@ -442,18 +442,19 @@ private struct AppBar: View {
               state = (window.id, value.translation.width)
             }
             .updating(target) { value, state, _ in
-              state = destination(value.location)
+              state = BallastCore.AppBar.sendTarget(
+                over: destination(value.location), from: window.space)
             }
             .onEnded { value in
-              if let space = destination(value.location) {
-                perform(.sendWindow(window.id, to: space))
-                return
+              let drop = BallastCore.AppBar.drop(
+                of: i, from: window.space, over: destination(value.location),
+                at: centers[window.id].map { $0 + value.translation.width },
+                centers: windows.map { centers[$0.id] ?? 0 })
+              switch drop {
+              case .send(let space): perform(.sendWindow(window.id, to: space))
+              case .reorder(let position): perform(.reorder(window.id, to: position))
+              case .none: break
               }
-              guard let center = centers[window.id] else { return }
-              let x = center + value.translation.width
-              let position = BallastCore.AppBar.dropPosition(
-                of: i, at: x, centers: windows.map { centers[$0.id] ?? 0 })
-              perform(.reorder(window.id, to: position))
             })
       }
     }

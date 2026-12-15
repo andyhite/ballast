@@ -1,7 +1,35 @@
+import CoreGraphics
 import Foundation
 
 /// What the App Bar shows and where a drag lands. Order is always the Space's.
 public enum AppBar {
+  /// What releasing a dragged App Bar item does.
+  public enum Drop: Equatable, Sendable {
+    /// Send the window to this other Space without following.
+    case send(SpaceID)
+    /// Move the window to this Space-order position.
+    case reorder(Int)
+    /// Nothing: released over the window's own Space, or its position is unknown.
+    case none
+  }
+
+  /// The Space a drag over `over` would send to: never the window's own Space, so the bar
+  /// neither highlights nor dims for a send that cannot happen.
+  public static func sendTarget(over: SpaceID?, from source: SpaceID) -> SpaceID? {
+    over == source ? nil : over
+  }
+
+  /// The drop of the item at `index`, from Space `source`, released over Space Bar item
+  /// `over` (if any) with its centre at `x` (nil when its position is unknown). Over a Space
+  /// Bar item no reorder happens, even over the window's own Space.
+  public static func drop(
+    of index: Int, from source: SpaceID, over: SpaceID?, at x: CGFloat?, centers: [CGFloat]
+  ) -> Drop {
+    if over != nil { return sendTarget(over: over, from: source).map(Drop.send) ?? Drop.none }
+    guard let x else { return .none }
+    return .reorder(dropPosition(of: index, at: x, centers: centers))
+  }
+
   /// One label per window, in order: its title, else its app's name. A label already used
   /// earlier gets " (2)", " (3)"…, so two windows of one app never read the same.
   public static func labels(_ windows: [(app: String, title: String)]) -> [String] {
