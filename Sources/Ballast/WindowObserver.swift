@@ -40,6 +40,8 @@ final class WindowObserver: @unchecked Sendable {
   private static let reconcileInterval: CFTimeInterval = 2
   /// Quiet time after the last display, sleep or wake event before a placement pass.
   private static let settleDelay: CFTimeInterval = 1
+  /// Gathers a minimize or restore and its repeats into one reflow.
+  private static let reflowDelay: CFTimeInterval = 0.05
   private static let appNotifications = [
     kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification,
     kAXApplicationHiddenNotification, kAXApplicationShownNotification,
@@ -106,6 +108,9 @@ final class WindowObserver: @unchecked Sendable {
   private var working = WorkingLayouts()
   /// Where the last pass placed each shown Space's windows, for choosing neighbours.
   private var placedFrames: [SpaceID: [WindowFrame]] = [:]
+  /// Spaces to arrange again after a minimize or restore the listing did not show.
+  private var reflows = MinimizeReflow()
+  private var reflowTimer: CFRunLoopTimer?
   /// Sizing and viewport per Space and display, so two displays never share a strip or tree.
   private var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
   /// Shown-Space windows the layout had no room for, hidden until they fit again.
@@ -501,6 +506,7 @@ final class WindowObserver: @unchecked Sendable {
     focusBefore = nil
     tracker = WindowTracker()
     applier = FrameApplier()
+    reflows = MinimizeReflow()
     concealer = Concealer()
     if let space = recovery.shown { model.focusSpace(space) }
     timer = CFRunLoopTimerCreateWithHandler(
@@ -526,6 +532,8 @@ final class WindowObserver: @unchecked Sendable {
     self.timer = nil
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     settleTimer = nil
+    if let reflowTimer { CFRunLoopTimerInvalidate(reflowTimer) }
+    reflowTimer = nil
     clearDrag()
     for pid in Array(apps.keys) { forget(pid) }
     awaitingOwner.removeAll()
@@ -589,7 +597,10 @@ final class WindowObserver: @unchecked Sendable {
       focus(app)
       refreshOutline()
     case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
-      if let id = windowID(element, pid: app.info.pid) { applier.cancelMotion(id) }
+      if let id = windowID(element, pid: app.info.pid) {
+        applier.cancelMotion(id)
+        noteMinimize(id)
+      }
       logWindow(app, element, notification)
       refreshOutline()
     case kAXTitleChangedNotification:
@@ -990,10 +1001,11 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  /// Tiles every shown Space with its layout on its own display. Writes nothing while the
-  /// displays settle or have no screens, and stops when they change again mid-pass. `raising`
-  /// brings each Space's front window forward on its display; a pass never activates an app.
-  private func tilePass(raising: Bool = true) {
+  /// Tiles every shown Space with its layout on its own display, or only those in `only`.
+  /// Writes nothing while the displays settle or have no screens, and stops when they change
+  /// again mid-pass. `raising` brings each Space's front window forward on its display; a
+  /// pass never activates an app.
+  private func tilePass(raising: Bool = true, only spaces: Set<SpaceID>? = nil) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
       return report("Displays are changing: nothing moved")
@@ -1002,9 +1014,10 @@ final class WindowObserver: @unchecked Sendable {
     var report = FrameReport()
     var failures: [String] = []
     var raised: [WindowID] = []
-    followsFocus = false
+    // A partial pass leaves the untouched Spaces' focus following as it was.
+    if spaces == nil { followsFocus = false }
     overflowed = overflowed.filter { concealer.concealed[$0] != nil }
-    for target in plan.targets {
+    for target in plan.targets where spaces?.contains(target.space) ?? true {
       guard !stale(since: start) else {
         failures.append("displays changed, stopped")
         break
@@ -1056,6 +1069,7 @@ final class WindowObserver: @unchecked Sendable {
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty else {
       placedFrames[space.id] = nil
+      reflows.arranged(space.id, [])
       return nil
     }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
@@ -1089,6 +1103,7 @@ final class WindowObserver: @unchecked Sendable {
     }
     let placed = arrangement.tiles + arrangement.floats
     placedFrames[space.id] = placed
+    reflows.arranged(space.id, members)
     let hide = arrangement.overflow.filter { concealer.concealed[$0] == nil }
     let reveal = placed.map(\.window).filter(overflowed.contains)
     let slide =
@@ -1287,6 +1302,38 @@ final class WindowObserver: @unchecked Sendable {
 
   private func noteFocusBefore() {
     if !settling { focusBefore = focusedWindow() }
+  }
+
+  /// Some apps keep a minimized window in their Accessibility list, so no listing change
+  /// starts a pass. One whose state differs from its Space's arrangement schedules one
+  /// reflow; Ballast's own hides are left out.
+  private func noteMinimize(_ id: WindowID) {
+    guard timer != nil, concealer.concealed[id] == nil, let space = model.spaceID(containing: id),
+      reflows.note(
+        id, in: space, eligible: isTileable(id), shown: isShown(space), settling: settling)
+    else { return }
+    let pass = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + Self.reflowDelay, 0, 0, 0
+    ) { [unowned self] _ in
+      reflowTimer = nil
+      reflow()
+    }
+    reflowTimer = pass
+    CFRunLoopAddTimer(runLoop, pass, .defaultMode)
+  }
+
+  /// Hides a window restored on a hidden Space again, then arranges the shown Spaces whose
+  /// windows were minimized or restored. Raises nothing, activates nothing and leaves other
+  /// displays alone. While displays settle the placement pass that follows does this.
+  private func reflow() {
+    let spaces = reflows.take(settling: settling)
+    guard timer != nil, !spaces.isEmpty else { return }
+    if spaces.contains(where: { !isShown($0) }) {
+      guard let result = showShownSpaces(failure: "Kept windows where they were") else { return }
+      overflowed.subtract(result.revealed)
+    }
+    let shown = spaces.filter(isShown)
+    if !shown.isEmpty { tilePass(raising: false, only: shown) }
   }
 
   private func byNumber(_ a: WindowID, _ b: WindowID) -> Bool {

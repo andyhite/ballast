@@ -151,6 +151,117 @@ private let editorB = WindowID(pid: 20, number: 202)
   }
 }
 
+/// An app that keeps minimized windows in its Accessibility list: [A, B] throughout.
+@Suite struct MinimizeReflowTests {
+  private let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+  /// What the observer's pass does: arrange the Space's windows that can take part, then
+  /// note the arrangement.
+  private func pass(
+    _ model: SpaceModel, _ space: SpaceID, minimized: Set<WindowID>, _ reflow: inout MinimizeReflow,
+    state: SpaceLayoutState = SpaceLayoutState()
+  ) -> Arrangement {
+    let members = model.space(space)!.windows.filter { !minimized.contains($0) }
+    reflow.arranged(space, members)
+    return state.arrange(
+      LayoutInput(bounds: bounds, windows: members), focus: model.space(space)!.lastFocus,
+      recency: model.space(space)!.recency)
+  }
+
+  // #expect cannot call a mutating method on its argument.
+  private func note(
+    _ reflow: inout MinimizeReflow, _ window: WindowID, in space: SpaceID, eligible: Bool,
+    shown: Bool, settling: Bool
+  ) -> Bool {
+    reflow.note(window, in: space, eligible: eligible, shown: shown, settling: settling)
+  }
+
+  private func take(_ reflow: inout MinimizeReflow, settling: Bool) -> Set<SpaceID> {
+    reflow.take(settling: settling)
+  }
+
+  @Test func minimizeAndRestoreReflowWithoutAListingChange() {
+    var tracker = WindowTracker()
+    var model = SpaceModel(names: ["One"])
+    let space = model.focusedSpace
+    model.apply(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA, editorB]))
+    var reflow = MinimizeReflow()
+    let before = pass(model, space, minimized: [], &reflow)
+    #expect(before.tiles.map(\.window) == [editorA, editorB])
+
+    // Minimize B: the listing stays [A, B], so only the window's state asks for a pass.
+    #expect(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA]).isEmpty)
+    #expect(note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
+    // The duplicate notification joins the scheduled reflow.
+    #expect(!note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
+    #expect(take(&reflow, settling: false) == [space])
+    let gap = pass(model, space, minimized: [editorB], &reflow)
+    #expect(gap.tiles == [WindowFrame(editorA, bounds)])
+    // A late repeat after the pass changes nothing.
+    #expect(!note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
+
+    // Restore B: A and B resume their ordered frames, with no close or reopen.
+    #expect(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA]).isEmpty)
+    #expect(note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
+    #expect(!note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
+    #expect(take(&reflow, settling: false) == [space])
+    #expect(pass(model, space, minimized: [], &reflow) == before)
+    #expect(model.space(space)?.windows == [editorA, editorB])
+    #expect(tracker.windows == [editorA, editorB])
+  }
+
+  @Test func aWindowRestoredOnAHiddenSpaceIsHiddenAgain() {
+    let model = SpaceModel(names: ["One", "Two"])
+    let hidden = model.spaceOrder[1]
+    var reflow = MinimizeReflow()
+    // Minimizing a window of a hidden Space changes nothing on screen.
+    #expect(!note(&reflow, editorB, in: hidden, eligible: false, shown: false, settling: false))
+    #expect(reflow.pending.isEmpty)
+    // Back on screen: one reflow, which hides it again (the observer's showShownSpaces).
+    #expect(note(&reflow, editorB, in: hidden, eligible: true, shown: false, settling: false))
+    #expect(take(&reflow, settling: false) == [hidden])
+  }
+
+  @Test func whileDisplaysSettleThePlacementPassArrangesInstead() {
+    let space = SpaceModel(names: ["One"]).focusedSpace
+    var reflow = MinimizeReflow()
+    // B was minimized at the last arrangement.
+    reflow.arranged(space, [editorA])
+    // A restore during settling asks for nothing: the pass after settling arranges it all.
+    #expect(!note(&reflow, editorB, in: space, eligible: true, shown: true, settling: true))
+    #expect(reflow.pending.isEmpty)
+    // Settling that starts after scheduling drops the reflow, leaving the placement pass.
+    #expect(note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
+    #expect(take(&reflow, settling: true).isEmpty)
+    #expect(reflow.pending.isEmpty)
+    // The next change schedules again.
+    #expect(note(&reflow, editorA, in: space, eligible: false, shown: true, settling: false))
+  }
+
+  @Test(arguments: [LayoutName.monocle, .scrolling])
+  func theFocusedTileLeavingAndReturningKeepsTheLayout(layout: LayoutName) {
+    var model = SpaceModel(names: ["One"])
+    let space = model.focusedSpace
+    model.adopt(editorA)
+    model.adopt(editorB)
+    model.focus(editorA)
+    model.focus(editorB)
+    let state = SpaceLayoutState(layout: layout)
+    var reflow = MinimizeReflow()
+    let before = pass(model, space, minimized: [], &reflow, state: state)
+    #expect(before.tiles.map(\.window).contains(editorB))
+    // The focused B goes away: A, focused before it, shows in its place.
+    #expect(note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
+    _ = reflow.take(settling: false)
+    let away = pass(model, space, minimized: [editorB], &reflow, state: state)
+    #expect(away.tiles.map(\.window) == [editorA] && away.overflow.isEmpty)
+    // B comes back still focused, as it was.
+    #expect(note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
+    _ = reflow.take(settling: false)
+    #expect(pass(model, space, minimized: [], &reflow, state: state) == before)
+  }
+}
+
 @Suite struct AccessGateTests {
   @Test func deniedPermissionNeverObserves() {
     var gate = AccessGate()

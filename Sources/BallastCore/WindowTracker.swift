@@ -122,6 +122,44 @@ public struct WindowTracker: Equatable, Sendable {
   }
 }
 
+/// Spaces to arrange again because a window was minimized or restored. Some apps keep a
+/// minimized window in their Accessibility list, so the tracker sees no change and only the
+/// window's own state tells. Repeated notifications and several windows share one reflow.
+public struct MinimizeReflow: Equatable, Sendable {
+  /// The windows each shown Space's last arrangement included.
+  private var arranged: [SpaceID: Set<WindowID>] = [:]
+  /// Spaces waiting for the one scheduled reflow.
+  public private(set) var pending: Set<SpaceID> = []
+
+  public init() {}
+
+  /// Call after every arrangement of `space` with the windows it included.
+  public mutating func arranged(_ space: SpaceID, _ windows: [WindowID]) {
+    arranged[space] = windows.isEmpty ? nil : Set(windows)
+  }
+
+  /// Notes a minimize or restore of `window`. `eligible`: it can take part in the layout now
+  /// (not minimized, fullscreen or in a hidden app). A shown Space needs a reflow when that
+  /// differs from its last arrangement; a hidden Space when the window is back on screen, to
+  /// hide it again. Nothing is asked while displays settle: the placement pass that follows
+  /// arranges every shown Space and hides the rest. True when a reflow must be scheduled.
+  public mutating func note(
+    _ window: WindowID, in space: SpaceID, eligible: Bool, shown: Bool, settling: Bool
+  ) -> Bool {
+    guard !settling else { return false }
+    let changed = shown ? (arranged[space]?.contains(window) ?? false) != eligible : eligible
+    guard changed else { return false }
+    defer { pending.insert(space) }
+    return pending.isEmpty
+  }
+
+  /// The Spaces the scheduled reflow arranges; none when displays began settling since.
+  public mutating func take(settling: Bool) -> Set<SpaceID> {
+    defer { pending = [] }
+    return settling ? [] : pending
+  }
+}
+
 extension SpaceModel {
   /// Applies a tracker delta: new windows join the focused Space, closed ones leave theirs.
   public mutating func apply(_ delta: WindowDelta) {
