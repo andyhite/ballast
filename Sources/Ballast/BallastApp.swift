@@ -382,9 +382,12 @@ final class Controller {
   /// moved them in the recovery state.
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
     slides.setCaptureEnabled(next.windowSnapshots && gate.state == .running)
+    let updateBars =
+      config.barAutoHide != next.barAutoHide || config.barAnimation != next.barAnimation
     config = next
     ring.configure(next)
     observer?.setConfiguration(next, destinations: destinations)
+    if updateBars { refreshBars() }
     registerShortcuts()
   }
 
@@ -627,9 +630,7 @@ final class Controller {
   /// One bar panel per screen while observing; none otherwise.
   private func refreshBars() {
     let screens = gate.state == .running && holdReason == nil ? Self.screens() : []
-    bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0) {
-      BarView(controller: self, screen: $0)
-    }
+    bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0, controller: self)
     pushSpaceBar()
   }
 
@@ -645,9 +646,11 @@ final class Controller {
   }
 
   /// Convert button frames to Accessibility coordinates using the bar strip's origin.
-  private func pushSpaceBar() {
+  func pushSpaceBar() {
     var origins: [UInt32: CGPoint] = [:]
-    for screen in Self.screens() { origins[screen.id] = screen.bar?.origin }
+    for screen in Self.screens() where bars.isShown(on: screen.id) {
+      origins[screen.id] = screen.bar?.origin
+    }
     observer?.setSpaceBar(
       spaceBarItems.flatMap { screen, items in
         origins[screen].map { origin in

@@ -2,31 +2,86 @@ import AppKit
 import BallastCore
 import SwiftUI
 
-/// One bar panel per screen that has a bar strip. A screen whose strip did not move keeps its
-/// panel untouched; a screen that went away takes its panel with it.
+/// One nonactivating panel per display. Only auto-hide needs global pointer events.
 @MainActor
 final class BarHost {
   private var panels: [UInt32: BarPanel] = [:]
+  private var localMonitor: Any?
+  private var globalMonitor: Any?
+  private var menuDepth = 0
 
-  func update<Content: View>(
-    _ screens: [ScreenArea], primaryHeight: CGFloat, content: (UInt32) -> Content
-  ) {
+  func isShown(on screen: UInt32) -> Bool {
+    panels[screen]?.presentation.phase == .shown
+  }
+
+  func update(_ screens: [ScreenArea], primaryHeight: CGFloat, controller: Controller) {
     var frames: [UInt32: CGRect] = [:]
     for screen in screens {
       if let bar = screen.bar { frames[screen.id] = ScreenArea.flip(bar, primaryHeight) }
     }
     for (id, panel) in panels where frames[id] == nil {
+      panel.cancelPending()
       panel.close()
       panels[id] = nil
     }
+    let config = controller.config
     for (id, frame) in frames {
       if let panel = panels[id] {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        panel.configure(config)
       } else {
-        let panel = BarPanel(frame: frame, content: content(id))
+        let presentation = BarPresentation(config: config)
+        let panel = BarPanel(
+          frame: frame, presentation: presentation,
+          content: BarView(controller: controller, screen: id, presentation: presentation))
+        panel.visibilityChanged = { [weak controller] in controller?.pushSpaceBar() }
         panels[id] = panel
+        panel.configure(config)
         panel.orderFrontRegardless()
       }
+    }
+    let monitor = config.barAutoHide && !panels.isEmpty
+    if monitor != (localMonitor != nil) { monitorPointer(monitor) }
+    if monitor { trackPointer() }
+  }
+
+  private func monitorPointer(_ enabled: Bool) {
+    let center = NotificationCenter.default
+    guard enabled else {
+      if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+      if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+      localMonitor = nil
+      globalMonitor = nil
+      center.removeObserver(self)
+      menuDepth = 0
+      return
+    }
+    let events: NSEvent.EventTypeMask = [
+      .mouseMoved, .leftMouseDragged, .leftMouseUp, .rightMouseUp, .leftMouseDown,
+    ]
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+      self?.trackPointer(event)
+      return event
+    }
+    globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
+      self?.trackPointer(event)
+    }
+    for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
+      center.addObserver(self, selector: #selector(menuChanged), name: name, object: nil)
+    }
+  }
+
+  @objc private func menuChanged(_ note: Notification) {
+    menuDepth = max(0, menuDepth + (note.name == NSMenu.didBeginTrackingNotification ? 1 : -1))
+    trackPointer()
+  }
+
+  private func trackPointer(_ event: NSEvent? = nil) {
+    let point = NSEvent.mouseLocation
+    for panel in panels.values {
+      if event?.type == .leftMouseDown { panel.pressed = event?.window === panel }
+      if NSEvent.pressedMouseButtons & 1 == 0 { panel.pressed = false }
+      panel.track(point, menuOpen: menuDepth > 0)
     }
   }
 }
@@ -35,7 +90,17 @@ final class BarHost {
 /// where it was. It joins every macOS Space but not as a fullscreen auxiliary, so it stays
 /// out of native fullscreen Spaces. Ballast never observes its own windows.
 private final class BarPanel: NSPanel {
-  init<Content: View>(frame: CGRect, content: Content) {
+  let presentation: BarPresentation
+  var visibilityChanged: () -> Void = {}
+  var pressed = false
+  private var pending: BarHover = .stay
+  private var delay: Task<Void, Never>?
+  private var autoHide = false
+  private var previewing = false
+  private var menuOpen = false
+
+  init<Content: View>(frame: CGRect, presentation: BarPresentation, content: Content) {
+    self.presentation = presentation
     super.init(
       contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
       defer: false)
@@ -54,6 +119,78 @@ private final class BarPanel: NSPanel {
     // The panel's frame comes only from its screen's strip, never from the content.
     host.sizingOptions = []
     contentView = host
+    presentation.updateHitTesting = { [weak self] in self?.updateHitTesting(NSEvent.mouseLocation) }
+  }
+
+  func configure(_ config: Configuration) {
+    let preview = autoHide && config.barAutoHide && presentation.style != config.barAnimation
+    presentation.style = config.barAnimation
+    if autoHide != config.barAutoHide {
+      cancelPending()
+      autoHide = config.barAutoHide
+      pressed = false
+      presentation.phase = autoHide ? .hidden : .shown
+      ignoresMouseEvents = autoHide
+    }
+    if preview {
+      cancelPending()
+      previewing = true
+      presentation.phase = .hidden
+      delay = Task { [weak self] in
+        // Let SwiftUI install the new hidden transform before animating it.
+        try? await Task.sleep(for: .milliseconds(80))
+        guard !Task.isCancelled else { return }
+        self?.show(true)
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { return }
+        guard let self else { return }
+        previewing = false
+        track(NSEvent.mouseLocation, menuOpen: menuOpen)
+      }
+    }
+  }
+
+  func cancelPending() {
+    delay?.cancel()
+    delay = nil
+    previewing = false
+    pending = .stay
+  }
+
+  func track(_ point: CGPoint, menuOpen: Bool) {
+    self.menuOpen = menuOpen
+    updateHitTesting(point)
+    guard !previewing else { return }
+    let dismissing = presentation.phase == .dismissing
+    let action = BarHover.action(
+      at: point, strip: frame, visible: presentation.phase == .shown,
+      dismissing: dismissing, engaged: pressed || menuOpen)
+    guard action != pending else { return }
+    cancelPending()
+    guard action != .stay else { return }
+    if action == .reveal && dismissing { return show(true) }
+    pending = action
+    delay = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(action == .reveal ? 80 : 350))
+      guard !Task.isCancelled else { return }
+      self?.pending = .stay
+      self?.show(action == .reveal)
+    }
+  }
+
+  private func show(_ visible: Bool) {
+    presentation.transition(show: visible)
+    updateHitTesting(NSEvent.mouseLocation)
+    visibilityChanged()
+  }
+
+  // A transparent part of the strip must not eat clicks on the window underneath.
+  private func updateHitTesting(_ point: CGPoint) {
+    guard autoHide else { return }
+    let local = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
+    let hit = presentation.spaces.contains(local) || presentation.apps.contains(local)
+    let ignore = !pressed && (presentation.phase != .shown || !hit)
+    if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
   }
 
   override var canBecomeKey: Bool { false }
@@ -164,6 +301,7 @@ private struct BarButtonStyle: ButtonStyle {
 struct BarView: View {
   let controller: Controller
   let screen: UInt32
+  let presentation: BarPresentation
   @GestureState private var target: SpaceID?
 
   var body: some View {
@@ -185,6 +323,7 @@ struct BarView: View {
         if !entries.isEmpty {
           SpaceBarRow(entries: entries, screen: screen, controller: controller, target: target)
             .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
+            .modifier(BarMotion(presentation: presentation, region: \.spaces))
         }
       }
       Color.clear.overlay(alignment: centered ? .leading : .trailing) {
@@ -195,6 +334,7 @@ struct BarView: View {
             perform: controller.perform
           )
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
+          .modifier(BarMotion(presentation: presentation, region: \.apps))
         }
       }
     }

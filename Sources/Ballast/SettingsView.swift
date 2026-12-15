@@ -118,6 +118,28 @@ private struct SpaceSettings: View {
           Text("Edges").tag(Configuration.BarPlacement.edges)
         }
         .pickerStyle(.segmented)
+        Toggle(
+          isOn: Binding(
+            get: { controller.config.barAutoHide },
+            set: { new in controller.edit { $0.barAutoHide = new } })
+        ) {
+          Text("Automatically hide and show bars")
+          Text("Move the pointer just below the menu bar to show the bars over your windows.")
+        }
+        if controller.config.barAutoHide {
+          Picker(
+            "Animation",
+            selection: Binding(
+              get: { controller.config.barAnimation },
+              set: { new in controller.edit { $0.barAnimation = new } })
+          ) {
+            Text("Slide").tag(Configuration.BarAnimation.slide)
+            Text("Pop").tag(Configuration.BarAnimation.pop)
+            Text("Fade").tag(Configuration.BarAnimation.fade)
+          }
+          .pickerStyle(.segmented)
+          .help("How the bars appear and disappear.")
+        }
         let range = Configuration.barTintRange
         let percent = "\(controller.barTint)%"
         LabeledContent("Bar tint") {
@@ -152,6 +174,8 @@ private struct SpaceSettings: View {
           }
         }
         BarTintColorControl(controller: controller)
+      } header: {
+        Text("Space & App Bars")
       } footer: {
         Text(
           "Automatic tints black in Dark Mode and white in Light Mode. Accent follows System Settings. Bar tint sets the strength for every color."

@@ -45,6 +45,15 @@ private func tile(on screen: ScreenArea) -> CGRect? {
     #expect(try #require(tile(on: hidden)).minY >= bar.maxY)
   }
 
+  @Test func autoHideReservesNothingBelowTheMenuBarButKeepsTheCameraClearance() {
+    #expect(Self.laptop.reserved(autoHide: true) == EdgeInsets())
+    #expect(Self.laptop.reserved(autoHide: false) == Self.laptop.reserved)
+    let hidden = screen(
+      frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+      visible: CGRect(x: 0, y: 70, width: 1512, height: 912), primaryHeight: 982, cutoutTop: 32)
+    #expect(hidden.reserved(autoHide: true) == EdgeInsets(top: 32))
+  }
+
   @Test func followsTheDockOnTheLeft() throws {
     let docked = screen(
       frame: CGRect(x: 0, y: 0, width: 1512, height: 982),

@@ -263,6 +263,7 @@ final class WindowObserver: @unchecked Sendable {
       let geometryChanged =
         layoutsChanged || config.innerGap != self.config.innerGap
         || config.outerGap != self.config.outerGap
+        || config.barAutoHide != self.config.barAutoHide
       if layoutsChanged {
         for key in self.layoutStates.keys {
           self.layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
@@ -760,7 +761,8 @@ final class WindowObserver: @unchecked Sendable {
       case .display(let id):
         if freeMove, let screen = screens.first(where: { $0.frame.contains(pointer) }) {
           let (area, _) = LayoutGeometry.workArea(
-            bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+            bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
+            gap: CGFloat(config.innerGap),
             outerGap: layout(of: id) == .monocle && !config.layouts.monocleUseGaps
               ? 0 : CGFloat(config.outerGap))
           let landing = LayoutGeometry.reachable(
@@ -1107,7 +1109,8 @@ final class WindowObserver: @unchecked Sendable {
     _ screen: ScreenArea, windows: [WindowID], floating: Set<WindowID>, frames: [WindowID: CGRect]
   ) -> LayoutInput {
     var input = LayoutInput(
-      bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+      bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
+      gap: CGFloat(config.innerGap),
       outerGap: CGFloat(config.outerGap), windows: windows, floating: floating,
       minimums: applier.learnedMinimums, frames: frames, preferences: config.layouts)
     (input.displayLeft, input.displayRight) = screen.neighbours(in: screens)
@@ -1528,7 +1531,9 @@ final class WindowObserver: @unchecked Sendable {
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
       DispatchQueue.main.sync { [slides, destination = desktop.showing] in
-        slides.show(slide.screen, proxies: proxies, images: images, destination: destination)
+        slides.show(
+          slide.screen, reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
+          proxies: proxies, images: images, destination: destination)
       }
     }
     guard !stale(since: desktop.start) else {
@@ -1835,7 +1840,8 @@ final class WindowObserver: @unchecked Sendable {
     if isShown(space.id) {
       guard let placed = placedFrames[space.id] else { return [] }
       let work = LayoutGeometry.workArea(
-        bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+        bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
+        gap: CGFloat(config.innerGap),
         outerGap: CGFloat(config.outerGap))
       var arrangement = Arrangement(workArea: work.area)
       arrangement.tiles = placed

@@ -101,6 +101,7 @@ private func tempURL() -> URL {
     #expect(old.layouts == LayoutPreferences())
     #expect(old.windowSnapshots == false)
     #expect(old.barPlacement == .centered)
+    #expect(old.barAutoHide == false && old.barAnimation == .slide)
     #expect(old.barTint == 25)
     #expect(old.barTintColor == nil)
     #expect(Configuration.barTintRange == 0...60)
@@ -113,6 +114,8 @@ private func tempURL() -> URL {
     config.borderWidth = 8
     config.windowSnapshots = true
     config.barPlacement = .edges
+    config.barAutoHide = true
+    config.barAnimation = .fade
     config.barTint = 60
     config.barTintColor = "#1a2B3c"
     #expect(try Configuration.parse(config.encoded()) == config)
@@ -338,7 +341,7 @@ private func tempURL() -> URL {
       "version", "spaces", "id", "name", "setups", "builtIn", "externals", "space", "display",
       "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy", "innerGap",
       "outerGap", "borderColor", "borderWidth", "windowSnapshots", "barPlacement", "barTint",
-      "layouts",
+      "barAutoHide", "barAnimation", "layouts",
       "stackWidth",
       "floatingKeepInside",
       "monocleUseGaps", "bspFirstSplit", "gridColumns", "trackRows", "scrollingWidth",

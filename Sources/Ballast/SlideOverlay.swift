@@ -51,14 +51,15 @@ final class SlideOverlay {
   }
 
   func show(
-    _ screen: ScreenArea, proxies: [WindowSlide.Proxy], images: WindowSnapshots?,
+    _ screen: ScreenArea, reservedTop: CGFloat, proxies: [WindowSlide.Proxy],
+    images: WindowSnapshots?,
     destination: SpaceID?
   ) {
     cancel()
     guard !proxies.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
       let height = NSScreen.screens.first?.frame.height
     else { return }
-    let top = screen.bar?.maxY ?? screen.visible.minY
+    let top = screen.visible.minY + reservedTop
     let area = CGRect(
       x: screen.visible.minX, y: top, width: screen.visible.width,
       height: screen.visible.maxY - top)

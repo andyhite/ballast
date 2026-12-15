@@ -37,6 +37,13 @@ public struct ScreenArea: Equatable, Sendable {
     bar.map { EdgeInsets(top: $0.maxY - visible.minY) } ?? EdgeInsets()
   }
 
+  /// `reserved`, or with auto-hide only the clearance above the strip (camera housing, hidden
+  /// menu bar), which stays unusable either way.
+  public func reserved(autoHide: Bool) -> EdgeInsets {
+    guard autoHide else { return reserved }
+    return bar.map { EdgeInsets(top: $0.minY - visible.minY) } ?? EdgeInsets()
+  }
+
   private static func strip(frame: CGRect, visible: CGRect, cutoutTop: CGFloat) -> CGRect? {
     let top = max(visible.minY, frame.minY + cutoutTop).rounded(.up)
     let strip = CGRect(x: visible.minX, y: top, width: visible.width, height: barHeight)
