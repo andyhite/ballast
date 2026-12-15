@@ -275,10 +275,38 @@ public struct HotKeyRegistry<Handle> {
     return refused
   }
 
+  /// How each action `update` refused stands now, for the menu, Settings and VoiceOver.
+  public func conflicts(_ refused: [String: KeyCombo]) -> [ShortcutConflict] {
+    let bound = bindings
+    return refused.sorted { $0.key < $1.key }.map {
+      ShortcutConflict(action: $0.key, requested: $0.value, effective: bound[$0.key])
+    }
+  }
+
   /// Unregisters everything on quit or loss of permission.
   public mutating func removeAll(unregister: (Handle) -> Void) {
     for entry in entries.values { unregister(entry.handle) }
     entries = [:]
+  }
+}
+
+/// An action whose configured key macOS or another app holds. The configuration keeps the
+/// requested key; `effective` is the previous key still registered for it, if any.
+public struct ShortcutConflict: Equatable, Sendable {
+  public let action: String
+  public let requested: KeyCombo
+  public let effective: KeyCombo?
+
+  public init(action: String, requested: KeyCombo, effective: KeyCombo?) {
+    self.action = action
+    self.requested = requested
+    self.effective = effective
+  }
+
+  /// `⌃⌥X is used by macOS or another app; ⌃⌥B still works.`
+  public var detail: String {
+    "\(requested.symbols) is used by macOS or another app; "
+      + (effective.map { "\($0.symbols) still works." } ?? "no key runs it.")
   }
 }
 

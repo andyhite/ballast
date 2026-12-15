@@ -164,7 +164,9 @@ struct BallastApp: App {
       Button("Open Config File") { controller.openConfigFile() }
       Button("Reload Config") { controller.reload() }
       if let error = controller.configError { Text(error) }
-      if let error = controller.shortcutError { Text(error) }
+      ForEach(controller.shortcutConflicts, id: \.action) { conflict in
+        Text("\(controller.title(of: conflict.action)): \(conflict.detail)")
+      }
       Divider()
       Button("Quit Ballast") { NSApp.terminate(nil) }
         .keyboardShortcut("q")
@@ -237,8 +239,9 @@ final class Controller {
   private(set) var stranded: StrandedSpaces?
   private(set) var liveSetup: DisplaySetup?
   private(set) var working = WorkingLayouts()
-  /// Shortcuts macOS or another app refused at the last registration; each kept its old key.
-  private(set) var shortcutError: String?
+  /// Shortcuts macOS or another app refused at the last registration, each with the old key it
+  /// still has. Empty while Ballast's keys are off (recording, no permission, held, quitting).
+  private(set) var shortcutConflicts: [ShortcutConflict] = []
   /// The action whose key Settings is recording; Ballast's own keys are off meanwhile.
   private(set) var recording: String?
   /// The tutorial is the key window: Ballast's own keys are off so its keys drive the sample.
@@ -400,7 +403,12 @@ final class Controller {
       store.accept(file)
       configError = nil
       stranded = nil
-      if file.configuration != config { apply(file.configuration, destinations: [:]) }
+      // An unchanged file retries keys another app held at the last registration.
+      if file.configuration != config {
+        apply(file.configuration, destinations: [:])
+      } else {
+        registerShortcuts()
+      }
       return true
     } catch {
       configError = "Not reloaded: \(error)"
@@ -465,20 +473,23 @@ final class Controller {
   /// register.
   private func registerShortcuts() {
     guard gate.state == .running, holdReason == nil, recording == nil, !tutorialKeys else {
-      held.stop()
-      hotKeys.removeAll()
-      return
+      return releaseShortcuts()
     }
     let before = hotKeys.bindings
-    let refused = hotKeys.update(config.shortcuts)
+    shortcutConflicts = hotKeys.update(config.shortcuts)
     // A key that was unbound or moved never sends its release.
     for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
-    shortcutError =
-      refused.isEmpty
-      ? nil
-      : "Not bound, used by macOS or another app: "
-        + refused.sorted { $0.key < $1.key }
-        .map { "\($0.value.symbols) (\(title(of: $0.key)))" }.joined(separator: ", ")
+  }
+
+  /// Turns Ballast's keys off. Nothing is registered, so nothing is reported as refused.
+  private func releaseShortcuts() {
+    held.stop()
+    hotKeys.removeAll()
+    shortcutConflicts = []
+  }
+
+  func shortcutConflict(for action: String) -> ShortcutConflict? {
+    shortcutConflicts.first { $0.action == action }
   }
 
   func title(of action: String) -> String {
@@ -779,8 +790,7 @@ final class Controller {
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
     screenToken = nil
-    held.stop()
-    hotKeys.removeAll()
+    releaseShortcuts()
   }
 
   private func watchWorkspace(_ observer: WindowObserver) {

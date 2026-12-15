@@ -52,13 +52,15 @@ final class HotKeys {
   var bindings: [String: KeyCombo] { registry.bindings }
 
   /// Registers `shortcuts`, keeping working keys whose combo did not change. Returns the
-  /// shortcuts macOS refused because something else holds the combo; each keeps its old key.
+  /// shortcuts macOS refused because something else holds the combo, with the old key each
+  /// still has.
   @discardableResult
-  func update(_ shortcuts: [Configuration.Shortcut]) -> [String: KeyCombo] {
+  func update(_ shortcuts: [Configuration.Shortcut]) -> [ShortcutConflict] {
     let wanted = Dictionary(
       shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
     ) { first, _ in first }
-    return registry.update(wanted, register: Self.register, unregister: Self.unregister)
+    let refused = registry.update(wanted, register: Self.register, unregister: Self.unregister)
+    return registry.conflicts(refused)
   }
 
   func removeAll() { registry.removeAll(unregister: Self.unregister) }

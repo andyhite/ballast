@@ -116,6 +116,14 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     }
     func live() -> Set<KeyCombo> { Set(os.live.values) }
 
+    // The first registration of a held key leaves the action with no key at all.
+    os.taken = [combo("ctrl+opt+x")]
+    let first = registry.conflicts(update(["a": combo("ctrl+opt+x")]))
+    #expect(first == [.init(action: "a", requested: combo("ctrl+opt+x"), effective: nil)])
+    #expect(first[0].detail == "⌃⌥X is used by macOS or another app; no key runs it.")
+    #expect(registry.bindings.isEmpty)
+    os.taken = []
+
     #expect(update(["a": combo("ctrl+opt+a"), "b": combo("ctrl+opt+b")]).isEmpty)
     #expect(live() == [combo("ctrl+opt+a"), combo("ctrl+opt+b")])
 
@@ -131,11 +139,28 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(refused == ["a": combo("ctrl+opt+x")])
     #expect(registry.bindings == ["a": combo("ctrl+opt+b"), "b": combo("ctrl+opt+a")])
     #expect(live() == [combo("ctrl+opt+a"), combo("ctrl+opt+b")])
+    // Presented as the key asked for and the key that fires, which is the registered one.
+    let kept = registry.conflicts(refused)
+    #expect(
+      kept == [
+        .init(action: "a", requested: combo("ctrl+opt+x"), effective: combo("ctrl+opt+b"))
+      ])
+    #expect(kept[0].effective == registry.bindings["a"])
+    #expect(kept[0].detail == "⌃⌥X is used by macOS or another app; ⌃⌥B still works.")
 
     // Unless another action took that key: then the refused action is unbound.
-    #expect(update(["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+b")]).count == 1)
+    let lost = update(["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+b")])
+    #expect(lost.count == 1)
     #expect(registry.bindings == ["b": combo("ctrl+opt+b")])
     #expect(live() == [combo("ctrl+opt+b")])
+    #expect(registry.conflicts(lost)[0].effective == nil)
+    #expect(registry.conflicts(lost)[0].detail.hasSuffix("no key runs it."))
+
+    // Once the other app lets go, retrying the same keys binds it and nothing is reported.
+    os.taken = []
+    let retried = update(["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+b")])
+    #expect(registry.conflicts(retried).isEmpty)
+    #expect(registry.bindings == ["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+b")])
 
     // Removed bindings are unregistered; losing permission and quitting leave nothing.
     #expect(update(["c": combo("ctrl+opt+c")]).isEmpty)

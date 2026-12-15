@@ -464,13 +464,23 @@ private struct ShortcutSettings: View {
       .padding([.top, .horizontal], 20)
       Form {
         ForEach(actions, id: \.name) { action in
-          ShortcutRow(controller: controller, action: action, keys: bound[action.name])
+          ShortcutRow(
+            controller: controller, action: action, keys: bound[action.name],
+            conflict: controller.shortcutConflict(for: action.name))
         }
       }
       .id(group)
-      if let error = controller.recordingError ?? controller.shortcutError {
+      if let error = controller.recordingError {
         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
           .padding(.horizontal)
+      }
+      ForEach(controller.shortcutConflicts, id: \.action) { conflict in
+        Label(
+          "\(controller.title(of: conflict.action)): \(conflict.detail)",
+          systemImage: "exclamationmark.triangle"
+        )
+        .foregroundStyle(.red)
+        .padding(.horizontal)
       }
       HStack {
         Text("Click a shortcut and press new keys. Esc cancels.")
@@ -486,28 +496,40 @@ private struct ShortcutSettings: View {
 }
 
 /// One action and its key. Clicking the key records a new one; the clear button unbinds it.
-/// The action stays in the menu bar menu either way.
+/// The action stays in the menu bar menu either way. `keys` is the configured key; a
+/// `conflict` says which key works instead while macOS or another app holds it.
 private struct ShortcutRow: View {
   let controller: Controller
   let action: ShortcutAction
   let keys: KeyCombo?
+  let conflict: ShortcutConflict?
 
   var body: some View {
     let recording = controller.recording == action.name
     HStack {
-      Text(action.title)
+      VStack(alignment: .leading) {
+        Text(action.title)
+        if let conflict {
+          Text(conflict.detail).font(.caption).foregroundStyle(.red)
+        }
+      }
       Spacer()
       Button {
         controller.record(recording ? nil : action.name)
       } label: {
-        Text(recording ? "Press Keys…" : keys?.symbols ?? "Record Shortcut")
-          .frame(minWidth: 120)
-          .foregroundStyle(recording ? Color.accentColor : .primary)
+        Label {
+          Text(recording ? "Press Keys…" : keys?.symbols ?? "Record Shortcut")
+        } icon: {
+          if conflict != nil { Image(systemName: "exclamationmark.triangle") }
+        }
+        .frame(minWidth: 120)
+        .foregroundStyle(recording ? Color.accentColor : .primary)
       }
       .accessibilityLabel(
         recording
           ? "Recording shortcut for \(action.title)"
-          : "Shortcut for \(action.title): \(keys?.symbols ?? "none")")
+          : conflict.map { "Shortcut for \(action.title): \($0.detail)" }
+            ?? "Shortcut for \(action.title): \(keys?.symbols ?? "none")")
       Button("Clear", systemImage: "xmark.circle") { controller.bind(action.name, to: nil) }
         .labelStyle(.iconOnly)
         .disabled(keys == nil)
