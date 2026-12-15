@@ -304,7 +304,10 @@ public struct Concealer: Sendable {
       }
     }
     for window in report.concealed.reversed() {
-      if case .failure = reveal(window, screens: screens, client: client) {
+      // A Scrolling strip was deliberately less than half visible before the switch.
+      let frame = concealed[window]?.restore
+      let target = frame.flatMap { Self.isParked($0, on: screens) ? nil : $0 }
+      if case .failure = reveal(window, at: target, screens: screens, client: client) {
         failure.stranded.append(window)
       }
     }

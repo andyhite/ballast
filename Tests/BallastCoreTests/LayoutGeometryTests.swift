@@ -344,15 +344,18 @@ func expectUsable(
         preferences: preferences)
       var state = SpaceLayoutState(layout: .floating)
       state.toggleMaximize(w[0], frame: original)
-      state.restoreFrames(in: &input)
+      state.restoreFrames(in: &input, members: w)
       let big = state.arrange(input, focus: w[0])
       #expect(parts(big.floats[0].frame) == parts(big.workArea))
 
       // The display shrinks while maximized; the enlarged frame is what the next pass reads.
       input.frames[w[0]] = big.workArea
-      (input.bounds, input.reserved) = (bounds, reserved)
+      input.windows = [w[1]]
       state.focusChanged(to: w[1])
-      state.restoreFrames(in: &input)
+      state.restoreFrames(in: &input, members: w)
+      input.windows = w
+      (input.bounds, input.reserved) = (bounds, reserved)
+      state.restoreFrames(in: &input, members: w)
       let restored = state.arrange(input, focus: w[1])
       #expect(parts(restored.floats[0].frame) == parts(expected))
       expectUsable(restored, input)

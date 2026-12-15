@@ -313,6 +313,40 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(parts(pass(&state, &i, focus: w[0]).float(w[0])) == parts(original))
   }
 
+  @Test func temporaryAbsenceKeepsTheFloatUntilItCanBeRestored() {
+    let w = windows(2)
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    for layout in [LayoutName.stack, .floating] {
+      for losesFocus in [false, true] {
+        var state = SpaceLayoutState(layout: layout)
+        var i = LayoutInput(
+          bounds: laptop, reserved: bars, gap: 8, windows: w,
+          floating: layout == .floating ? [] : [w[0]], frames: [w[0]: original])
+        state.toggleMaximize(w[0], frame: original)
+        let big = pass(&state, &i, focus: w[0])
+        i.windows = [w[1]]
+        i.frames[w[0]] = nil
+        for _ in 0..<2 {
+          state.focusChanged(to: losesFocus ? w[1] : w[0])
+          state.restoreFrames(in: &i, members: w)
+          #expect(i.frames[w[0]] == nil)
+          #expect(state.arrange(i, focus: w[1]).float(w[0]) == nil)
+        }
+        i.windows = w
+        i.frames[w[0]] = big.workArea
+        if !losesFocus {
+          #expect(pass(&state, &i, focus: w[0]).float(w[0]) == big.workArea)
+          state.toggleMaximize(w[0])
+        }
+        let back = pass(&state, &i, focus: losesFocus ? w[1] : w[0])
+        #expect(parts(back.float(w[0])) == parts(original))
+        let moved = original.offsetBy(dx: 10, dy: 25)
+        i.frames[w[0]] = moved
+        #expect(parts(pass(&state, &i, focus: w[0]).float(w[0])) == parts(moved))
+      }
+    }
+  }
+
   @Test func savedFramesClearWhenTheyNoLongerApply() {
     let w = windows(3)
     let original = CGRect(x: 137, y: 211, width: 600, height: 400)
@@ -357,7 +391,8 @@ private func pass(_ state: inout SpaceLayoutState, _ input: inout LayoutInput, f
   -> Arrangement
 {
   state.focusChanged(to: focus)
-  state.restoreFrames(in: &input)
+  let members = input.windows
+  state.restoreFrames(in: &input, members: members)
   let result = state.arrange(input, focus: focus)
   for placed in result.tiles + result.floats { input.frames[placed.window] = placed.frame }
   return result

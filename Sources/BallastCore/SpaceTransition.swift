@@ -69,6 +69,12 @@ public struct SpaceSession: Sendable {
   public var concealer = Concealer()
   /// Shown-Space windows the layout had no room for, hidden until they fit again.
   public var overflowed: Set<WindowID> = []
+  /// Sizing and viewport belong to a Space on one display. Only a successful pass replaces
+  /// the frames used for navigation, miniatures and minimize notifications.
+  public var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
+  public var placedFrames: [SpaceID: [WindowFrame]] = [:]
+  public var reflows = MinimizeReflow()
+  public internal(set) var followsFocus: Set<SpaceID> = []
 
   public init(model: SpaceModel) { self.model = model }
 
@@ -185,7 +191,9 @@ public struct SpaceSession: Sendable {
     guard setup.show(target) else { return refuse(.noDisplay, rollback, desktop) }
     model.focusSpace(target)
     let result = showShown(rollback: rollback, desktop: desktop)
-    if case .success = result, raise, let id = model.space(target)?.lastFocus {
+    if case .success = result, raise, let id = model.space(target)?.lastFocus,
+      concealer.concealed[id] == nil
+    {
       desktop.activate(id)
     }
     return result
@@ -224,18 +232,22 @@ public struct SpaceSession: Sendable {
     if let failure = result.failure {
       return (refuse(.failed(failure), rollback, desktop), nil)
     }
+    forgetLayout(window, in: source)
+    overflowed.remove(window)
     save(to: desktop)
     if follow {
       return (.success(result), show(target, raise: true, desktop: following ?? desktop))
     }
-    if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus {
+    if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus,
+      concealer.concealed[back] == nil
+    {
       model.focus(back)
       desktop.activate(back)
     }
     return (.success(result), nil)
   }
 
-  private mutating func refuse(
+  mutating func refuse(
     _ refusal: TransitionRefusal, _ rollback: ActionRollback?, _ desktop: some SpaceDesktop
   ) -> TransitionResult {
     rollback?.restore(&model, &setup)

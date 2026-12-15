@@ -1,0 +1,236 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+@Suite struct LayoutFocusTests {
+  /// The same two-display desktop as SpaceTransitionTests. Start at the last column so the
+  /// previous column is a real overhanging strip and Next wraps to a fully parked window.
+  private struct Scene {
+    var session: SpaceSession
+    let desktop: ScriptedDesktop
+    let layout: LayoutName
+    let key: LayoutKey
+    let windows: [WindowID]
+    var front: WindowID { windows.last! }
+    var target: WindowID { windows[0] }
+    var screen: ScreenArea { desktop.screens[0] }
+
+    init(_ layout: LayoutName) throws {
+      let fixture = SpaceTransitionTests()
+      var (session, desktop) = try fixture.start()
+      let space = fixture.one
+      if layout == .scrolling {
+        for n in 3...4 {
+          let id = WindowID(pid: 10, number: n)
+          session.model.adopt(id, into: space)
+          desktop.client.frames[id] = CGRect(x: 90, y: 70, width: 600, height: 400)
+        }
+      }
+      windows = try #require(session.model.space(space)?.windows)
+      session.model.focus(windows.last!)
+      self.session = session
+      self.desktop = desktop
+      self.layout = layout
+      key = LayoutKey(space: space, screen: desktop.screens[0].id)
+      _ = try place().get()
+    }
+
+    var preview: [WindowFrame] {
+      var arrangement = Arrangement(workArea: screen.visible)
+      arrangement.tiles = session.placedFrames[key.space] ?? []
+      arrangement.raised = session.model.space(key.space)?.lastFocus
+      return SpaceSummary.preview(arrangement, focus: arrangement.raised)
+    }
+
+    mutating func place(
+      _ rollback: ActionRollback? = nil, activate: Bool = false, absent: WindowID? = nil,
+      adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
+    ) -> TransitionResult {
+      let space = session.model.space(key.space)!
+      var current = desktop.client.frames
+      for (id, record) in session.concealer.concealed { current[id] = record.restore }
+      if let absent { current[absent] = nil }
+      var input = LayoutInput(
+        bounds: screen.visible, windows: space.windows.filter { $0 != absent },
+        floating: space.floating, frames: current)
+      input.preferences.scrollingWidth = 90
+      input.displayRight = true
+      let pass = LayoutPass(
+        space: space, screen: key.screen, layout: layout,
+        state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, adjust: adjust)
+      let client = desktop.client
+      return session.place(pass, rollback: rollback, activate: activate, desktop: desktop) { _ in
+        var report = FrameReport()
+        var applier = FrameApplier()
+        applier.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
+      }
+    }
+
+    mutating func select(_ action: WindowAction, absent: WindowID? = nil) -> TransitionResult {
+      let context = ActionContext(
+        displays: session.isShown(key.space) ? [key.space: screen.frame] : [:])
+      let setup = session.setup
+      let (step, rollback) = WindowActions.begin(
+        action, model: &session.model, setup: setup, context: context)
+      #expect(step == .focus(target) || step == .show(key.space))
+      return place(rollback, activate: true, absent: absent)
+    }
+  }
+
+  @Test(arguments: [LayoutName.monocle, .scrolling])
+  func failedSelectionKeepsTheCommittedDesktopUntilRetry(_ layout: LayoutName) throws {
+    var scene = try Scene(layout)
+    let old = scene.session
+    let desktop = scene.desktop
+    let frames = desktop.client.frames
+    let file = try desktop.store.load()
+    let preview = scene.preview
+    let target = scene.target
+    let front = scene.front
+    #expect(old.overflowed.contains(target))
+    #expect(preview.last?.window == front)
+    if layout == .scrolling {
+      let strip = scene.windows[2]
+      #expect(!old.overflowed.contains(strip))
+      #expect(frames[strip]!.minX < 0)
+      #expect(preview.first?.window == strip)
+    }
+
+    for fault in ["save", "prepare", "hide", "reveal", "absent"] {
+      desktop.failSaves = fault == "save"
+      desktop.displaysChange = fault == "prepare"
+      desktop.client.writes = [:]
+      if fault == "hide" { desktop.client.writes[front] = 0 }
+      if fault == "reveal" { desktop.client.writes[target] = 0 }
+      let result = scene.select(
+        fault == "hide" ? .focusNext : .focusWindow(target),
+        absent: fault == "absent" ? target : nil)
+      switch result {
+      case .failure(.failed(let failure)):
+        #expect(failure.window == (fault == "hide" ? front : target))
+        #expect(failure.step == (fault == "hide" ? .conceal : .reveal))
+        #expect(failure.stranded.isEmpty)
+      case .failure(.notPrepared): #expect(["save", "prepare", "absent"].contains(fault))
+      default: Issue.record("unexpected result for \(fault): \(result)")
+      }
+      #expect(scene.session.model == old.model)
+      #expect(scene.session.setup == old.setup)
+      #expect(scene.session.layoutStates == old.layoutStates)
+      #expect(scene.session.placedFrames == old.placedFrames)
+      #expect(scene.session.reflows == old.reflows)
+      #expect(scene.session.overflowed == old.overflowed)
+      #expect(scene.preview == preview)
+      #expect(desktop.activated.isEmpty)
+      #expect(desktop.client.frames == frames)
+      #expect(try desktop.store.load() == file)
+    }
+    let committed = try scene.select(.focusNext).get()
+    #expect(committed.revealed.contains(target))
+    #expect(scene.session.model.focusTarget == target)
+    #expect(scene.preview.last?.window == target)
+    #expect(desktop.activated == [target])
+    #expect(scene.session.overflowed.contains(front))
+    #expect(!scene.session.overflowed.contains(target))
+    if layout == .scrolling {
+      #expect(scene.session.layoutStates[scene.key]?.scrollSizing.anchor == target)
+    }
+    for tile in scene.session.placedFrames[scene.key.space] ?? [] {
+      #expect(desktop.client.frames[tile.window] == tile.frame)
+    }
+    let saved = try desktop.store.load()
+    #expect(saved.hidden.contains { $0.window.id == front && $0.restore == frames[front] })
+    #expect(!saved.hidden.contains { $0.window.id == target })
+    #expect(!desktop.client.moved.contains { $0.pid == 30 })
+  }
+
+  @Test func failedRollbackKeepsThePhysicalRecoveryRecord() throws {
+    var scene = try Scene(.monocle)
+    let old = scene.session.model
+    let front = scene.front
+    let frame = scene.desktop.client.frames[front]
+    scene.desktop.client.writes = [front: 1, scene.target: 0]
+    guard case .failure(.failed(let failure)) = scene.select(.focusNext) else {
+      Issue.record("expected a failed reveal")
+      return
+    }
+    #expect(failure.stranded == [front])
+    #expect(scene.session.model == old)
+    #expect(scene.session.stranded(appHidden: { _ in false }) == [front])
+    #expect(scene.desktop.activated.isEmpty)
+    let saved = try scene.desktop.store.load()
+    #expect(saved.hidden.contains { $0.window.id == front && $0.restore == frame })
+  }
+
+  @Test func observedFocusRollsBackWithoutRequestingActivation() throws {
+    var scene = try Scene(.monocle)
+    let old = scene.session.model
+    let target = scene.target
+    let desk = scene.desktop
+    for fail in [true, false] {
+      let rollback = ActionRollback(model: scene.session.model, setup: scene.session.setup)
+      #expect(scene.session.focus(target, desktop: desk) == .focused)
+      desk.client.writes[target] = fail ? 0 : nil
+      let result = scene.place(rollback)
+      if fail {
+        #expect(throws: TransitionRefusal.self) { try result.get() }
+        #expect(scene.session.model == old)
+      } else {
+        #expect(try result.get().revealed == [target])
+        #expect(scene.preview.last?.window == target)
+      }
+      #expect(desk.activated.isEmpty)
+    }
+  }
+
+  @Test func hiddenSpaceSelectionSwitchesDirectlyToItsOverflow() throws {
+    var scene = try Scene(.monocle)
+    let desk = scene.desktop
+    let target = scene.target
+    let other = scene.session.model.spaceOrder[1]
+    _ = try scene.session.show(other, raise: false, desktop: desk).get()
+    let old = scene.session.model
+    let visible = scene.session.setup.visible
+    desk.client.writes[target] = 0
+    #expect(throws: TransitionRefusal.self) { try scene.select(.focusWindow(target)).get() }
+    #expect(scene.session.model == old)
+    #expect(scene.session.setup.visible == visible)
+    #expect(desk.activated.isEmpty)
+    #expect(try desk.store.load().shown == other.rawValue)
+    desk.client.writes[target] = nil
+    #expect(try scene.select(.focusWindow(target)).get().revealed == [target])
+    #expect(desk.activated == [target])
+    #expect(scene.session.overflowed == [scene.front])
+    #expect(scene.preview.map(\.window) == [target])
+  }
+
+  @Test func focusLossWhileTheFloatIsAbsentRestoresItsLogicalFrameOnReturn() throws {
+    var scene = try Scene(.stack)
+    let id = scene.front
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    scene.session.model.setFloating(id, true)
+    scene.desktop.client.frames[id] = original
+    _ = try scene.place { state, input in state.toggleMaximize(id, frame: input.frames[id]) }.get()
+    #expect(scene.desktop.client.frames[id] == scene.screen.visible)
+    _ = try scene.place(absent: id).get()
+    _ = try scene.select(.focusNext, absent: id).get()
+    #expect(scene.session.layoutStates[scene.key]?.maximized == nil)
+    #expect(scene.desktop.client.frames[id] == scene.screen.visible)
+    _ = try scene.place().get()
+    #expect(parts(scene.desktop.client.frames[id]) == parts(original))
+  }
+
+  @Test func confirmedCloseForgetsMaximizeBeforeNumberReuseWithoutAPass() throws {
+    var scene = try Scene(.floating)
+    let id = scene.front
+    _ = try scene.place { state, input in state.toggleMaximize(id, frame: input.frames[id]) }.get()
+    #expect(scene.desktop.client.frames[id] == scene.screen.visible)
+    scene.session.remove(id)
+    scene.session.model.adopt(id)
+    scene.session.model.focus(id)
+    let replacement = CGRect(x: 203, y: 91, width: 460, height: 310)
+    scene.desktop.client.frames[id] = replacement
+    _ = try scene.place().get()
+    #expect(scene.session.layoutStates[scene.key]?.maximized == nil)
+    #expect(parts(scene.desktop.client.frames[id]) == parts(replacement))
+  }
+}

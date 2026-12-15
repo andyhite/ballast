@@ -145,17 +145,27 @@ public struct SpaceLayoutState: Equatable, Sendable {
     if maximized == window { unmaximized[window] = frame }
   }
 
-  /// Call before arranging each pass: a floating window whose maximize has ended gets the
-  /// frame it had before, which `arrange` keeps reachable on the current work area. Saved
-  /// frames of windows that left the pass (closed, new identity) or no longer float go.
-  public mutating func restoreFrames(in input: inout LayoutInput) {
-    for (window, frame) in unmaximized where window != maximized {
-      if input.windows.contains(window), input.floating.contains(window) || layout == .floating {
-        input.frames[window] = frame
+  public func hasRestoreFrame(_ window: WindowID) -> Bool { unmaximized[window] != nil }
+
+  /// A confirmed close can precede reuse of the same window number without a layout pass.
+  mutating func forget(_ window: WindowID) {
+    if maximized == window { maximized = nil }
+    unmaximized[window] = nil
+  }
+
+  /// Membership outlasts eligibility: a minimized or unlisted float still owns its frame.
+  /// Once eligible again, `arrange` keeps the restored frame reachable on today's work area.
+  public mutating func restoreFrames(in input: inout LayoutInput, members: [WindowID]) {
+    if let window = maximized, !members.contains(window) { maximized = nil }
+    for (window, frame) in unmaximized {
+      guard members.contains(window), input.floating.contains(window) || layout == .floating else {
+        unmaximized[window] = nil
+        continue
       }
+      guard window != maximized, input.windows.contains(window) else { continue }
+      input.frames[window] = frame
       unmaximized[window] = nil
     }
-    if let window = maximized, !input.windows.contains(window) { unmaximized[window] = nil }
   }
 
   /// Grows `window` by `delta` points along `axis` (`.columns` is width; negative shrinks),
