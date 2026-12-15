@@ -221,7 +221,18 @@ public struct SpaceSession: Sendable {
     var originals: [WindowID: CGRect] = [:]
     var minimized: Set<WindowID> = []
     var before: [WindowFrame] = []
-    for id in outgoing where concealer.concealed[id] == nil {
+    var keepingHidden: Set<WindowID> = []
+    for id in outgoing {
+      if concealer.concealed[id] != nil {
+        // A retry can repair an old hide or hide a window from the outgoing Space.
+        let previous = committed ?? ActionRollback(model: model, setup: setup)
+        if let space = previous.model.spaceID(containing: id),
+          overflowed.contains(id) || !previous.visible.values.contains(space)
+        {
+          keepingHidden.insert(id)
+        }
+        continue
+      }
       guard case .success(let isMinimized) = client.isMinimized(id) else { return nil }
       if isMinimized {
         minimized.insert(id)
@@ -244,7 +255,8 @@ public struct SpaceSession: Sendable {
     else { return nil }
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
-      restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized)
+      restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized,
+      keepingHidden: keepingHidden)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }

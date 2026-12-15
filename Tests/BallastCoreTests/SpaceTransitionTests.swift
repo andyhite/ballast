@@ -36,7 +36,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 @Suite struct SpaceTransitionTests {
   // Spaces one and two share the laptop, three has the monitor. One shows with a1 focused,
   // two's windows are hidden, and three was focused before one.
-  let config: Configuration = {
+  var config: Configuration = {
     var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
     let s = config.spaceOrder
     let roles: [ScreenRole] = [.builtIn, .builtIn, .external(1)]
@@ -985,6 +985,68 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectDesktop(
       session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
     try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test mutating func aRefusedMonitorSwitchKeepsTheLaptopsReverifiedWindowHidden() throws {
+    let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
+    let four = try config.addSpace()
+    var mapping = try #require(config.mapping(for: docked))
+    mapping.assignments[four] = SpaceAssignment(role: .external(1), layout: .stack)
+    config.setMapping(mapping, for: docked)
+    var (session, desktop) = try start()
+    let original = session.model
+    let client = desktop.client
+    // b1 reveals, b2 refuses, then b1 parks but times out on both rollback reads.
+    client.writes[b2] = 0
+    client.onWrite = { [unowned client] id in
+      if id == b1, client.frames[id] == home[id] { client.blindAfterMove = [id] }
+    }
+    let first = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let refusal)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(refusal.window == b2 && refusal.stranded == [b1])
+    #expect(session.concealer.uncertain == [b1])
+    let parked = try #require(client.frames[b1])
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+
+    heal(desktop)
+    client.writes = [c1: 0]
+    let moves = client.moved.count
+    let second = session.show(four, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == c1 && failure.stranded.isEmpty)
+    #expect(client.moved.count == moves)
+    #expect(session.concealer.concealed[b1]?.method == .parked(parked))
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+    let saved = try desktop.store.load().hidden.filter { $0.window == desktop.key(b1) }
+    #expect(saved.count == 1 && saved.first?.restore == home[b1])
+    try expectRevealAfterReload(b1, desktop)
+  }
+
+  @Test func aRefusedRetryRestoresAReverifiedWindowOfTheShownSpace() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.blindAfterMove = [a1]
+    let first = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let refusal)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(refusal.stranded == [a1])
+    expectUncertainA1(session, desktop)
+    heal(desktop)
+    desktop.client.writes[a2] = 0
+    let second = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == a2 && failure.stranded.isEmpty)
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
   }
 
   /// (c) The window keeps failing: every retry refuses and reports it, nothing else moves, and
