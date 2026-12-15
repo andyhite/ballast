@@ -144,9 +144,12 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     // Running: an unmatched window of the removed Space comes back in its destination.
     var recovery = Recovery(state)
     var model = SpaceModel(configuration: .defaults)
-    let removed = model.removeSpace(space(3), into: space(1))
-    #expect(removed)
-    recovery.moveSpace(space(3), into: space(1))
+    var next = Configuration.defaults
+    try next.removeSpace(space(3), into: space(1))
+    recovery.reconcile(
+      &model, with: next, destinations: [space(3): space(1)], key: { key($0.number) })
+    #expect(model.space(space(3)) == nil)
+    #expect(recovery.shown == space(1))
     #expect(recovery.place(window(1), key: key(1), in: &model))
     #expect(recovery.place(window(3), key: key(3), in: &model))
     #expect(model.space(space(1))?.windows == [window(1), window(3)])
@@ -667,16 +670,97 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     for n in [1, 3, 5] { #expect(recovery.place(window(n), key: key(n), in: &model)) }
     let floated = model.setFloating(window(3), true)
     #expect(floated)
-    // As WindowObserver.setConfiguration does it: reconcile, then unmatched windows in order.
-    let order = model.spaceOrder
-    let removed = model.reconcile(with: next, destinations: held.destinations)
-    #expect(removed == [space(3): space(1), space(4): space(1)])
-    for id in order { if let into = removed[id] { recovery.moveSpace(id, into: into) } }
+    recovery.reconcile(&model, with: next, destinations: held.destinations, key: { key($0.number) })
     #expect(model.spaceOrder == [space(1), space(2)])
     #expect(model.space(space(1))?.windows == [window(1), window(3), window(5)])
     #expect(model.space(space(1))?.floating == [window(3)])
     #expect(recovery.place(window(4), key: key(4), in: &model))
     #expect(model.space(space(1))?.windows == [window(1), window(3), window(4), window(5)])
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func removalAppendsTheWholeSpaceAfterAReorder(late: Bool, newTail: Bool) throws {
+    let dir = tempURL().deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    let destination = space(1), source = space(2)
+    let moves = [source: destination]
+    var next = Configuration.defaults
+    try next.removeSpaces(moves)
+    let restore = CGRect(x: 40, y: 50, width: 400, height: 300)
+    var saved = RecoveryState()
+    saved.spaces = [
+      .init(id: 1, windows: [key(1), key(2)], tiled: [key(1), key(2)]),
+      .init(id: 2, windows: [key(3), key(4), key(5)], floating: [key(3)], tiled: [key(4), key(5)]),
+    ]
+    saved.hidden = [RecoveryRecord(window: key(3), restore: restore)]
+    var recovery = Recovery(saved)
+    var model = SpaceModel(configuration: .defaults)
+    func arrive(_ n: Int) {
+      let decision = recovery.listingDecision(for: key(n), in: model) {
+        Issue.record("Reapplied a placement rule to saved window \(n)")
+        return .ignore
+      }
+      #expect(recovery.adopt(window(n), key: key(n), as: decision, in: &model))
+    }
+    func checkpoint() throws -> RecoveryState {
+      try store.save(
+        RecoveryState(
+          model: model, shown: destination, concealer: Concealer(), carried: recovery,
+          key: { key($0.number) }))
+      return try store.load()
+    }
+
+    for n in 1...5 where !late || n != 3 { arrive(n) }
+    model.reorder(window(2), to: 0)
+    if newTail { model.adopt(window(6), into: destination) }
+    let expected = newTail ? [2, 1, 6, 3, 4, 5] : [2, 1, 3, 4, 5]
+    var stopped = try checkpoint()
+    stopped.moveSpaces(moves)
+    #expect(stopped.spaces[0].windows == expected.map(key))
+
+    recovery.reconcile(&model, with: next, destinations: moves, key: { key($0.number) })
+    let intermediate = try checkpoint()
+    #expect(intermediate == stopped)
+    #expect(intermediate.spaces.flatMap(\.windows) == expected.map(key))
+    #expect(intermediate.spaces[0].floating == [key(3)])
+    #expect(intermediate.hidden == saved.hidden)
+    #expect(recovery.leftover.spaces.flatMap(\.windows) == (late ? [key(3)] : []))
+    if late { arrive(3) }
+    #expect(model.space(destination)?.windows == expected.map(window))
+    #expect(model.space(destination)?.floating == [window(3)])
+    #expect(try checkpoint() == stopped)
+
+    recovery = Recovery(intermediate)
+    model = SpaceModel(configuration: next)
+    for n in (1...expected.count).reversed() { arrive(n) }
+    #expect(model.space(destination)?.windows == expected.map(window))
+    #expect(model.space(destination)?.floating == [window(3)])
+    #expect(try checkpoint() == stopped)
+  }
+
+  @Test func unmatchedTransfersFollowCurrentSpaceOrderAndMovedWindows() throws {
+    var saved = RecoveryState()
+    saved.spaces = [
+      .init(id: 1, windows: [key(1), key(2)]), .init(id: 2, windows: [key(3)]),
+      .init(id: 3, windows: [key(4)]), .init(id: 4, windows: [key(5)]),
+    ]
+    var recovery = Recovery(saved)
+    var config = Configuration.defaults
+    config.moveSpace(space(3), to: 1)
+    var model = SpaceModel(configuration: config)
+    for n in [1, 5] { #expect(recovery.place(window(n), key: key(n), in: &model)) }
+    model.move(window(5), to: space(1))
+    let moves = [space(2): space(1), space(3): space(1)]
+    try config.removeSpaces(moves)
+    recovery.reconcile(&model, with: config, destinations: moves, key: { key($0.number) })
+    let expected = [1, 2, 5, 4, 3]
+    let intermediate = RecoveryState(
+      model: model, shown: space(1), concealer: Concealer(), carried: recovery,
+      key: { key($0.number) })
+    #expect(intermediate.spaces.flatMap(\.windows) == expected.map(key))
+    for n in [3, 2, 4] { #expect(recovery.place(window(n), key: key(n), in: &model)) }
+    #expect(model.space(space(1))?.windows == expected.map(window))
   }
 
   @Test func recoveryWriteFailureLeavesBothFilesAlone() throws {

@@ -1175,8 +1175,8 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(concealer.concealed[clamper]?.method == .minimized)
   }
 
-  @Test func floatStateIsCarriedThroughSavesSpaceRemovalAndALaterRetryTick() {
-    var crashed = SpaceModel(names: ["One", "Two", "Three"])
+  @Test func floatStateIsCarriedThroughSavesSpaceRemovalAndALaterRetryTick() throws {
+    var crashed = SpaceModel(configuration: .defaults)
     let (one, two, three) = (crashed.spaceOrder[0], crashed.spaceOrder[1], crashed.spaceOrder[2])
     for id in [notes1, notes2, terminal] { crashed.adopt(id, into: three) }
     crashed.setFloating(notes1, true)
@@ -1192,8 +1192,10 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
 
     // Space Three is removed before anything is listed; a save in between keeps the flags.
     var first = Recovery(state)
-    first.moveSpace(three, into: two)
-    var model = SpaceModel(names: ["One", "Two", "Three"])
+    var model = SpaceModel(configuration: .defaults)
+    var next = Configuration.defaults
+    try next.removeSpace(three, into: two)
+    first.reconcile(&model, with: next, destinations: [three: two], key: { key($0) })
     var recovery = Recovery(snapshot(model, Concealer(), first))
     #expect(recovery.leftover.spaces[1].floating == [key(notes1), key(terminal)])
     #expect(recovery.leftover.spaces[1].tiled == [key(notes2)])

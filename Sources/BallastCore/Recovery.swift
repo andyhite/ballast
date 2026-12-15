@@ -98,21 +98,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     model: SpaceModel, shown: SpaceID, concealer: Concealer, pending: [WindowID: CGRect] = [:],
     carried: Recovery = Recovery(), key: (WindowID) -> WindowKey?
   ) {
-    let live = model.spaces.map { space in
-      space.windows.compactMap { id in key(id).map { (id, $0) } }
-    }
-    let everywhere = Set(live.joined().map(\.1))
-    let unmatched = { (key: WindowKey) in !everywhere.contains(key) }
-    spaces = zip(model.spaces, live).map { space, live in
-      let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
-      return SavedSpace(
-        id: space.id.rawValue,
-        windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live.map(\.1)),
-        floating: live.filter { space.floating.contains($0.0) }.map(\.1)
-          + (left?.floating.filter(unmatched) ?? []),
-        tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
-          + (left?.tiled.filter(unmatched) ?? []))
-    }
+    self.init(spaces: model.spaces, carried: carried, key: key)
     self.shown = shown.rawValue
     let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
     let hiding = concealer.concealed.keys.sorted(by: byNumber).compactMap {
@@ -134,6 +120,24 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       return RecoveryRecord(window: key, restore: frame)
     }
     hidden = hiding + moving + left
+  }
+
+  fileprivate init(spaces current: [Space], carried: Recovery, key: (WindowID) -> WindowKey?) {
+    let live = current.map { space in
+      space.windows.compactMap { id in key(id).map { (id, $0) } }
+    }
+    let everywhere = Set(live.joined().map(\.1))
+    let unmatched = { (key: WindowKey) in !everywhere.contains(key) }
+    spaces = zip(current, live).map { space, live in
+      let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
+      return SavedSpace(
+        id: space.id.rawValue,
+        windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live.map(\.1)),
+        floating: live.filter { space.floating.contains($0.0) }.map(\.1)
+          + (left?.floating.filter(unmatched) ?? []),
+        tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
+          + (left?.tiled.filter(unmatched) ?? []))
+    }
   }
 
   /// A plain reload checks the file; Keep My Change checks the result of the edit. On
@@ -259,7 +263,7 @@ public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)]
   /// Saved float state per window; absent when the state did not record one.
   private var floats: [WindowKey: Bool]
-  /// Each placed window's saved key; its rank follows `placement`, so moves keep it in order.
+  /// Live identities that anchor late arrivals, including new windows at a Space transfer.
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
   private var schedule: [WindowKey: (failures: Int, due: Double)] = [:]
@@ -382,8 +386,7 @@ public struct Recovery: Sendable {
 
   /// `live`, a Space's windows as they are now, with its `unmatched` saved windows put back
   /// where they were saved: right after the live window saved nearest before each, else
-  /// first. The live windows keep their order, so a user's reorder or move stands; windows
-  /// adopted since were never saved and anchor nothing.
+  /// first. The live windows keep their order, so a user's reorder or move stands.
   func interleave(_ unmatched: [WindowKey], into live: [WindowKey]) -> [WindowKey] {
     guard !unmatched.isEmpty else { return live }
     // slots[0] goes first, slots[i + 1] right after live[i].
@@ -395,13 +398,31 @@ public struct Recovery: Sendable {
     return slots[0] + live.indices.flatMap { [live[$0]] + slots[$0 + 1] }
   }
 
-  /// A removed Space's unmatched windows come back at the end of `destination` instead.
-  public mutating func moveSpace(_ id: SpaceID, into destination: SpaceID) {
-    let base = (placement.values.filter { $0.space == destination }.map(\.rank).max() ?? -1) + 1
-    for (key, spot) in placement where spot.space == id {
-      placement[key] = (destination, base + spot.rank)
+  /// Append whole Spaces as a save just before removal would, including windows still missing
+  /// on either side. Only the merged Spaces need new anchors for later saves and arrivals.
+  public mutating func reconcile(
+    _ model: inout SpaceModel, with configuration: Configuration, destinations: [SpaceID: SpaceID],
+    key: (WindowID) -> WindowKey?
+  ) {
+    let before = model.spaces
+    let removed = model.reconcile(with: configuration, destinations: destinations)
+    guard !removed.isEmpty else { return }
+
+    var merged = RecoveryState(spaces: before, carried: self, key: key)
+    merged.moveSpaces(removed)
+    leftover.moveSpaces(removed)
+    for i in leftover.spaces.indices where !leftover.spaces[i].windows.isEmpty {
+      let destination = SpaceID(rawValue: leftover.spaces[i].id)
+      guard removed.values.contains(destination),
+        let space = merged.spaces.first(where: { $0.id == destination.rawValue })
+      else { continue }
+      let unmatched = Set(leftover.spaces[i].windows)
+      leftover.spaces[i].windows = space.windows.filter(unmatched.contains)
+      for (rank, key) in space.windows.enumerated() {
+        placement[key] = (destination, rank)
+        if !unmatched.contains(key) { placed[key.id] = key }
+      }
     }
-    leftover.moveSpace(id.rawValue, into: destination.rawValue)
   }
 
   /// Seconds before the next takeover try after `failures` failed ones: 4, doubling to 64.

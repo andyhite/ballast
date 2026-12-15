@@ -281,11 +281,8 @@ final class WindowObserver: @unchecked Sendable {
       }
       self.config = config
       guard self.timer != nil else { return }
-      let order = self.model.spaceOrder
-      let removed = self.model.reconcile(with: config, destinations: destinations)
-      for id in order {
-        if let into = removed[id] { self.recovery.moveSpace(id, into: into) }
-      }
+      self.recovery.reconcile(
+        &self.model, with: config, destinations: destinations, key: self.key)
       self.applyConfiguration(geometryChanged: geometryChanged)
     }
   }
