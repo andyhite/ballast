@@ -159,6 +159,7 @@ struct BallastApp: App {
       }
       Divider()
       Button("Welcome Guide…") { controller.showWelcome() }
+      Button("Interactive Tutorial…") { controller.showTutorial() }
       SettingsButton()
       Button("Open Config File") { controller.openConfigFile() }
       Button("Reload Config") { controller.reload() }
@@ -240,6 +241,8 @@ final class Controller {
   private(set) var shortcutError: String?
   /// The action whose key Settings is recording; Ballast's own keys are off meanwhile.
   private(set) var recording: String?
+  /// The tutorial is the key window: Ballast's own keys are off so its keys drive the sample.
+  @ObservationIgnored private var tutorialKeys = false
   /// Why the last recorded key was refused, if it was.
   private(set) var recordingError: String?
   @ObservationIgnored private let hotKeys = HotKeys()
@@ -256,6 +259,7 @@ final class Controller {
 
   /// Made on first use, since its Accessibility page reads this controller.
   @ObservationIgnored private var welcome: WelcomeWindow?
+  @ObservationIgnored private var tutorial: TutorialWindow?
   /// Decided in `init`, before the configuration loads, because loading writes the defaults.
   @ObservationIgnored private let isNewInstall: Bool
 
@@ -283,6 +287,18 @@ final class Controller {
   func showWelcome() {
     if welcome == nil { welcome = WelcomeWindow(introduction: Introduction(), controller: self) }
     welcome?.show()
+  }
+
+  func showTutorial() {
+    if tutorial == nil { tutorial = TutorialWindow(controller: self) }
+    tutorial?.show()
+  }
+
+  /// Turns Ballast's own keys off while the tutorial is the key window, and back on after.
+  func setTutorialKeys(_ on: Bool) {
+    guard tutorialKeys != on else { return }
+    tutorialKeys = on
+    registerShortcuts()
   }
 
   func observePermissions() {
@@ -444,10 +460,11 @@ final class Controller {
 
   // MARK: Shortcuts
 
-  /// Matches the registered keys to the configuration while observing and not recording;
-  /// otherwise registers none. Working keys stay until their replacements register.
+  /// Matches the registered keys to the configuration while observing and neither recording
+  /// nor in the tutorial; otherwise registers none. Working keys stay until their replacements
+  /// register.
   private func registerShortcuts() {
-    guard gate.state == .running, holdReason == nil, recording == nil else {
+    guard gate.state == .running, holdReason == nil, recording == nil, !tutorialKeys else {
       held.stop()
       hotKeys.removeAll()
       return
@@ -493,15 +510,7 @@ final class Controller {
   private func recorded(_ event: NSEvent) {
     guard let action = recording else { return }
     guard event.keyCode != 0x35 else { return record(nil) }  // Escape cancels.
-    let flags = event.modifierFlags
-    var modifiers: KeyCombo.Modifiers = []
-    if flags.contains(.control) { modifiers.insert(.control) }
-    if flags.contains(.option) { modifiers.insert(.option) }
-    if flags.contains(.shift) { modifiers.insert(.shift) }
-    if flags.contains(.command) { modifiers.insert(.command) }
-    guard let combo = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers) else {
-      return
-    }
+    guard let combo = KeyCombo(event: event) else { return }
     let refusal = refusal(of: combo, for: action)
     record(nil)
     recordingError = refusal

@@ -1,0 +1,222 @@
+import CoreGraphics
+
+/// The interactive tutorial: a sample desktop the user practises on. Actions run through the
+/// same Space model, action planner and layout engines as real windows, but only on sample
+/// windows held in this value. Nothing here reaches a real window, the window observer or a
+/// configuration, so finishing, skipping or replaying never changes saved Spaces.
+public struct Tutorial: Equatable, Sendable {
+  public enum Lesson: CaseIterable, Sendable {
+    case switchSpace, changeLayout, focusWindow, moveWindow
+
+    /// The shortcut action the lesson teaches, by its name in the configuration.
+    public var shortcutName: String {
+      switch self {
+      case .switchSpace: "focus-space-next"
+      case .changeLayout: "cycle-layout"
+      case .focusWindow: "focus-next"
+      // Focus Next lands on the later window, which always has one before it.
+      case .moveWindow: "swap-left"
+      }
+    }
+
+    public var action: WindowAction { ShortcutAction.named(shortcutName)!.action }
+
+    public var title: String {
+      switch self {
+      case .switchSpace: "Switch Spaces"
+      case .changeLayout: "Change the layout"
+      case .focusWindow: "Focus another window"
+      case .moveWindow: "Move a window"
+      }
+    }
+
+    public var instruction: String {
+      switch self {
+      case .switchSpace:
+        "Each Space keeps its own windows. Show the next Space; the other one's windows step aside."
+      case .changeLayout:
+        "Every Space has a layout. Change this Space's layout and watch the windows rearrange."
+      case .focusWindow:
+        "Move focus to another window. The highlighted tile is the one your keys act on."
+      case .moveWindow:
+        "Swap the focused window with its neighbour. The layout keeps the new order."
+      }
+    }
+
+    /// The way to do it without a key: in the preview, and in Ballast's menu bar menu.
+    public var alternative: String {
+      switch self {
+      case .switchSpace: "Click a Space above the preview, or choose Spaces ▸ Next Space."
+      case .changeLayout: "Choose a layout above the preview, or Layout ▸ Cycle Layout."
+      case .focusWindow: "Click a window in the preview, or choose Focused Window ▸ Focus Next."
+      case .moveWindow:
+        "Click Move Earlier or Move Later below the preview, or choose Focused Window ▸ Swap Left."
+      }
+    }
+  }
+
+  /// The preview's screen, in points.
+  public static let screen = CGRect(x: 0, y: 0, width: 440, height: 220)
+
+  public private(set) var model: SpaceModel
+  public private(set) var layouts: [SpaceID: SpaceLayoutState]
+  /// Frames floating windows keep, as on a real display.
+  private var frames: [WindowID: CGRect] = [:]
+  private let titles: [WindowID: String]
+  /// Index into `Lesson.allCases`; past the end once every lesson is done or skipped.
+  public private(set) var step = 0
+  public private(set) var skipped: Set<Lesson> = []
+
+  public init() {
+    var model = SpaceModel(names: ["Code", "Chat"])
+    let names = [["Editor", "Terminal", "Browser"], ["Messages", "Mail"]]
+    var titles: [WindowID: String] = [:]
+    var frames: [WindowID: CGRect] = [:]
+    for (space, windows) in zip(model.spaceOrder, names) {
+      for (i, name) in windows.enumerated() {
+        let id = WindowID(pid: -1, number: titles.count)
+        titles[id] = name
+        frames[id] = CGRect(x: 20 + i * 40, y: 20 + i * 30, width: 220, height: 130)
+        model.adopt(id, into: space)
+      }
+    }
+    if let first = model.space(model.focusedSpace)?.windows.first { model.focus(first) }
+    self.model = model
+    self.titles = titles
+    self.frames = frames
+    // Chat starts in BSP so cycling lands on another tiling layout, where windows still swap.
+    layouts = Dictionary(
+      uniqueKeysWithValues: zip(model.spaceOrder, [LayoutName.stack, .bsp]).map {
+        ($0, SpaceLayoutState(layout: $1))
+      })
+  }
+
+  public var lesson: Lesson? {
+    Lesson.allCases.indices.contains(step) ? Lesson.allCases[step] : nil
+  }
+
+  public var isComplete: Bool { lesson == nil }
+
+  public func title(of window: WindowID) -> String { titles[window] ?? "" }
+
+  public var layout: LayoutName { layouts[model.focusedSpace]?.layout ?? .stack }
+
+  /// Where the focused sample Space's windows are, on `screen`.
+  public var arrangement: Arrangement {
+    let space = model.space(model.focusedSpace)
+    return (layouts[model.focusedSpace] ?? SpaceLayoutState())
+      .arrange(input, focus: model.focusTarget, recency: space?.recency ?? [])
+  }
+
+  private var input: LayoutInput {
+    let space = model.space(model.focusedSpace)
+    return LayoutInput(
+      bounds: Self.screen, gap: 8, windows: space?.windows ?? [],
+      floating: space?.floating ?? [], frames: frames)
+  }
+
+  /// Every sample Space shows on the one sample display.
+  private var context: ActionContext {
+    let order = model.spaceOrder
+    return ActionContext(
+      frames: arrangement.tiles + arrangement.floats,
+      displays: [model.focusedSpace: Self.screen],
+      resolution: SpaceResolution(
+        spaces: Dictionary(
+          uniqueKeysWithValues: order.map {
+            (
+              $0,
+              ResolvedSpace(
+                role: .builtIn, layout: layouts[$0]?.layout ?? .stack,
+                isFallback: false)
+            )
+          }),
+        visible: [.builtIn: model.focusedSpace], order: order),
+      floatingLayout: layout == .floating)
+  }
+
+  /// Runs `action` on the sample desktop and moves to the next lesson once the current one's
+  /// goal is met. Returns whether the sample changed. Saving, tiling real windows and actions
+  /// naming a configured Space do nothing here.
+  @discardableResult
+  public mutating func perform(_ action: WindowAction) -> Bool {
+    let before = self
+    let space = model.focusedSpace
+    switch action {
+    case .setFocusedLayout(let name): layouts[space]?.select(name)
+    case .cycleLayout:
+      let all = LayoutName.all
+      let next = all[((all.firstIndex(of: layout) ?? -1) + 1) % all.count]
+      layouts[space]?.select(next)
+    case .toggleMonocle: layouts[space]?.toggleMonocle()
+    case .toggleMaximize:
+      if let window = model.focusTarget {
+        layouts[space]?.toggleMaximize(window, frame: frames[window])
+      }
+    case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout, .tile,
+      .showAll, .groupTrack, .splitTrack, .rotateTracks:
+      return false
+    default:
+      let context = context
+      switch WindowActions.plan(action, model: &model, context: context) {
+      case .show(let id): model.focusSpace(id)
+      case .resize(let window, let axis, let delta, let edge):
+        var input = input
+        layouts[space]?.resize(window, axis: axis, by: delta, edge: edge, in: &input)
+        frames = input.frames
+      case .focus(let window): layouts[space]?.focusChanged(to: window)
+      case .none, .arrange, .send: break
+      }
+    }
+    guard self != before else { return false }
+    if let lesson, achieved(lesson, since: before) { step += 1 }
+    return true
+  }
+
+  private func achieved(_ lesson: Lesson, since before: Tutorial) -> Bool {
+    switch lesson {
+    case .switchSpace: model.focusedSpace != before.model.focusedSpace
+    case .changeLayout: layout != before.layout
+    case .focusWindow:
+      model.focusedSpace == before.model.focusedSpace
+        && model.focusTarget != before.model.focusTarget
+    case .moveWindow:
+      model.space(model.focusedSpace)?.windows != before.model.space(model.focusedSpace)?.windows
+    }
+  }
+
+  /// Moves on without doing the current lesson; the sample stays as it is.
+  public mutating func skipLesson() {
+    guard let lesson else { return }
+    skipped.insert(lesson)
+    step += 1
+  }
+
+  /// Starts again from the first lesson on a fresh sample desktop.
+  public mutating func replay() { self = Tutorial() }
+
+  /// The key the user's configuration binds to `lesson`'s action; nil when unbound.
+  public static func shortcut(for lesson: Lesson, in shortcuts: [Configuration.Shortcut])
+    -> KeyCombo?
+  {
+    shortcuts.first { $0.action == lesson.shortcutName }.flatMap { KeyCombo($0.keys) }
+  }
+
+  /// The sample action a key press runs, from the user's own shortcuts. A key that shows a
+  /// configured Space shows the sample Space at the same position; other actions naming a
+  /// configured Space have no sample counterpart and run nothing.
+  public static func action(for combo: KeyCombo, in configuration: Configuration)
+    -> WindowAction?
+  {
+    guard
+      let name = configuration.shortcuts.first(where: { KeyCombo($0.keys) == combo })?.action,
+      let action = ShortcutAction.named(name)?.action
+    else { return nil }
+    switch action {
+    case .showSpace(let id):
+      return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
+    case .send, .sendWindow, .setLayout, .saveLayout: return nil
+    default: return action
+    }
+  }
+}

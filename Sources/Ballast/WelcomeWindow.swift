@@ -81,7 +81,8 @@ private struct WelcomeView: View {
       Page(
         symbol: "macwindow.on.rectangle", title: "Show All Windows brings everything back",
         text: "If a window seems missing, choose Show All Windows in the menu bar. Reopen this "
-          + "guide any time with Welcome Guide in the same menu."),
+          + "guide any time with Welcome Guide in the same menu, or practise on sample windows "
+          + "with Interactive Tutorial."),
     ]
   }
 
@@ -107,6 +108,12 @@ private struct WelcomeView: View {
           .font(.callout)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
+      }
+      if last {
+        Button("Try the Interactive Tutorial") {
+          finish()
+          controller.showTutorial()
+        }
       }
       Spacer(minLength: 0)
       HStack {

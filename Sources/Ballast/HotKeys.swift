@@ -1,5 +1,19 @@
+import AppKit
 import BallastCore
 import Carbon.HIToolbox
+
+extension KeyCombo {
+  /// The combo a key press makes, for the Settings recorder and the tutorial.
+  init?(event: NSEvent) {
+    let flags = event.modifierFlags
+    var modifiers: Modifiers = []
+    if flags.contains(.control) { modifiers.insert(.control) }
+    if flags.contains(.option) { modifiers.insert(.option) }
+    if flags.contains(.shift) { modifiers.insert(.shift) }
+    if flags.contains(.command) { modifiers.insert(.command) }
+    self.init(keyCode: UInt32(event.keyCode), modifiers: modifiers)
+  }
+}
 
 /// Global keys through Carbon's `RegisterEventHotKey`: system-wide, delivered whichever app is
 /// in front, with no Accessibility or Input Monitoring access. Main thread only.
