@@ -408,8 +408,10 @@ final class WindowObserver: @unchecked Sendable {
       send(id, from: from, to: to, follow: follow, rollback: rollback)
     case .arrange:
       tilePass()
-    case .resize(let id, let axis, let delta):
-      return adjustFocused { state, input in state.resize(id, axis: axis, by: delta, in: &input) }
+    case .resize(let id, let axis, let delta, let edge):
+      return adjustFocused { state, input in
+        state.resize(id, axis: axis, by: delta, edge: edge, in: &input)
+      }
     }
     return false
   }

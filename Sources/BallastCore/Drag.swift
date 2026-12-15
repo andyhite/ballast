@@ -62,12 +62,14 @@ public struct WindowDrag: Equatable, Sendable {
     displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
   ) -> DragOutcome {
     if FrameApplier.same(start, end) { return .none }
-    let (resizesWidth, resizesHeight) = resizedAxes()
-    if resizesWidth || resizesHeight {
+    let (width, height) = resizedEdges()
+    if width != nil || height != nil {
       if floating { return .keep }
       var actions: [WindowAction] = []
-      if resizesWidth { actions.append(.resize(.columns, by: end.width - start.width)) }
-      if resizesHeight { actions.append(.resize(.rows, by: end.height - start.height)) }
+      if let width { actions.append(.resize(.columns, by: end.width - start.width, edge: width)) }
+      if let height {
+        actions.append(.resize(.rows, by: end.height - start.height, edge: height))
+      }
       return .run(actions)
     }
     let back: DragOutcome = floating ? .keep : .restore
@@ -102,19 +104,19 @@ public struct WindowDrag: Equatable, Sendable {
     displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
   ) -> DropTarget? {
     if FrameApplier.same(start, end) { return nil }
-    let (resizesWidth, resizesHeight) = resizedAxes()
-    if resizesWidth || resizesHeight { return nil }
+    let (width, height) = resizedEdges()
+    if width != nil || height != nil { return nil }
     return hit(
       space: space, frames: frames, floats: floats, floating: floating, displays: displays,
       spaceBar: spaceBar)
   }
 
-  private func resizedAxes() -> (width: Bool, height: Bool) {
+  private func resizedEdges() -> (width: ResizeEdge?, height: ResizeEdge?) {
     (
-      Self.dragsEdge(
+      Self.draggedEdge(
         startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
         pointer: pointer.x),
-      Self.dragsEdge(
+      Self.draggedEdge(
         startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
         pointer: pointer.y)
     )
@@ -161,14 +163,15 @@ public struct WindowDrag: Equatable, Sendable {
   /// How far outside a window's frame the pointer may be while resizing it by an edge.
   public static let edgeSlop: CGFloat = 12
 
-  /// One axis changed size by moving a single edge, with the pointer on that edge.
-  private static func dragsEdge(
+  /// The single edge that moved along one axis, with the pointer on it.
+  private static func draggedEdge(
     startMin: CGFloat, startMax: CGFloat, endMin: CGFloat, endMax: CGFloat, pointer: CGFloat
-  ) -> Bool {
+  ) -> ResizeEdge? {
     let tolerance = FrameApplier.tolerance
     let minMoved = abs(endMin - startMin) > tolerance
     let maxMoved = abs(endMax - startMax) > tolerance
-    if minMoved == maxMoved { return false }
-    return abs(pointer - (minMoved ? endMin : endMax)) <= edgeSlop
+    if minMoved == maxMoved { return nil }
+    guard abs(pointer - (minMoved ? endMin : endMax)) <= edgeSlop else { return nil }
+    return minMoved ? .leading : .trailing
   }
 }

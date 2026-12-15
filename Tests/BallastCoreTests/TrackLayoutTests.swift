@@ -54,8 +54,10 @@ private struct Fixture {
     apply(TrackLayout.split(sizing, input, window: w[i]), w[i])
   }
 
-  mutating func resize(_ i: Int, _ axis: TrackLayout.Axis, by delta: CGFloat) {
-    sizing = TrackLayout.resize(sizing, input, window: w[i], axis: axis, by: delta)
+  mutating func resize(
+    _ i: Int, _ axis: TrackLayout.Axis, by delta: CGFloat, edge: ResizeEdge? = nil
+  ) {
+    sizing = TrackLayout.resize(sizing, input, window: w[i], axis: axis, by: delta, edge: edge)
   }
 
   @discardableResult
@@ -143,15 +145,42 @@ private struct Fixture {
       let sizing = r.sizing
       for i in 0..<5 {
         for axis: TrackLayout.Axis in [.columns, .rows] {
-          r.sizing = sizing
-          r.resize(i, axis, by: 0)
-          #expect(r.arrange() == first)
-          r.resize(i, axis, by: 37)
-          r.resize(i, axis, by: -37)
-          #expect(r.arrange() == first, "grow then shrink must come back exactly")
+          for edge: ResizeEdge? in [nil, .leading, .trailing] {
+            r.sizing = sizing
+            r.resize(i, axis, by: 0, edge: edge)
+            #expect(r.arrange() == first)
+            r.resize(i, axis, by: 37, edge: edge)
+            r.resize(i, axis, by: -37, edge: edge)
+            #expect(r.arrange() == first, "grow then shrink must come back exactly")
+          }
         }
       }
     }
+  }
+
+  @Test func edgeResizeMovesOnlyThatBoundaryWithinMinimums() {
+    var f = Fixture(3)
+    f.minimums = [f.w[0]: CGSize(width: 400, height: 100)]
+    f.resize(1, .columns, by: 1000, edge: .leading)
+    #expect(f.arrange().tiles.map(\.frame.width) == [400, 560, 480])
+    f.resize(1, .columns, by: -1000, edge: .leading)
+    #expect(f.arrange().tiles.map(\.frame.width) == [920, 40, 480])
+    let tracks = f.sizing
+    f.resize(0, .columns, by: 50, edge: .leading)
+    f.resize(2, .columns, by: 50, edge: .trailing)
+    #expect(f.sizing == tracks, "an outer edge has no boundary to move")
+
+    // Inside one track the slot's own edge moves, not its neighbour's.
+    var g = Fixture(3)
+    g.preferences.trackGroupSize = 3
+    g.resize(1, .rows, by: 100, edge: .leading)
+    #expect(g.arrange().tiles.map(\.frame.height) == [200, 400, 300])
+    g.resize(1, .rows, by: -1000, edge: .trailing)
+    #expect(g.arrange().tiles.map(\.frame.height) == [200, 40, 660])
+    let slots = g.sizing
+    g.resize(0, .rows, by: 50, edge: .leading)
+    g.resize(2, .rows, by: 50, edge: .trailing)
+    #expect(g.sizing == slots)
   }
 
   @Test func rowsOrientationStacksTracks() {

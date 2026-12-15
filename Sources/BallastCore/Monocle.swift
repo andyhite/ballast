@@ -163,10 +163,12 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Floating, changes its own frame in `input`, kept between its minimum and the work area.
   /// A tiled one moves the current layout's dividers: Stack's primary split (width only),
   /// BSP, Track and Scrolling (width only). Monocle and Grid keep no sizing to change.
+  /// `edge` is the side a drag moved, which BSP and Track move instead of choosing.
   /// Returns whether anything changed.
   @discardableResult
   public mutating func resize(
-    _ window: WindowID, axis: GridLayout.Axis, by delta: CGFloat, in input: inout LayoutInput
+    _ window: WindowID, axis: GridLayout.Axis, by delta: CGFloat, edge: ResizeEdge? = nil,
+    in input: inout LayoutInput
   ) -> Bool {
     guard delta.isFinite, input.windows.contains(window) else { return false }
     if input.floating.contains(window) || layout == .floating {
@@ -185,9 +187,12 @@ public struct SpaceLayoutState: Equatable, Sendable {
     let old = self
     switch layout {
     case .stack where axis == .columns: resizeStack(window, by: delta, input)
-    case .bsp: bspSizing = BSPLayout.resize(bspSizing, input, window: window, axis: axis, by: delta)
+    case .bsp:
+      bspSizing = BSPLayout.resize(
+        bspSizing, input, window: window, axis: axis, by: delta, edge: edge)
     case .track:
-      trackSizing = TrackLayout.resize(trackSizing, input, window: window, axis: axis, by: delta)
+      trackSizing = TrackLayout.resize(
+        trackSizing, input, window: window, axis: axis, by: delta, edge: edge)
     case .scrolling where axis == .columns:
       scrollSizing = ScrollingLayout.resize(scrollSizing, input, window: window, by: delta)
     default: break

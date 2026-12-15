@@ -34,34 +34,46 @@ public enum BSPLayout {
 
   /// Grows `window` along `axis` by `delta` points (negative shrinks) by moving the divider
   /// that bounds it there: its own when that divider runs across `axis`, else the nearest
-  /// one before it that does. Both sides keep their minimums. Returns the sizing to arrange
-  /// with; unchanged when no divider applies.
+  /// one before it that does. A drag's `edge` names the divider instead (leading: the one
+  /// before, trailing: its own), and then the next divider across `axis` keeps its place so
+  /// the opposite edge stays put. Both sides keep their minimums. Returns the sizing to
+  /// arrange with; unchanged when no divider applies.
   public static func resize(
-    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
+    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat,
+    edge: ResizeEdge? = nil
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     let tree = Tree(input, area: area, gap: gap, sizing: sizing)
     guard delta.isFinite, let j = input.tiled.firstIndex(of: window), j < tree.panes.count
     else { return sizing }
-    let divider: Int
-    let move: CGFloat
-    if j < tree.nodes.count, tree.nodes[j].axis == axis {
-      (divider, move) = (j, delta)
-    } else if let i = (0..<j).last(where: { tree.nodes[$0].axis == axis }) {
-      (divider, move) = (i, -delta)
-    } else {
-      return sizing
-    }
+    let own = j < tree.nodes.count && tree.nodes[j].axis == axis ? j : nil
+    let leading = edge.map { $0 == .leading } ?? (own == nil)
+    guard let divider = leading ? (0..<j).last(where: { tree.nodes[$0].axis == axis }) : own
+    else { return sizing }
+    let move = leading ? -delta : delta
     let node = tree.nodes[divider]
     let total = node.length - gap
+    let next =
+      edge == nil
+      ? nil : (divider + 1..<tree.nodes.count).first { tree.nodes[$0].axis == axis }
     let lower = min(node.firstMinimum, node.first)
-    let upper = max(total - node.restMinimum, node.first)
+    var upper = max(total - node.restMinimum, node.first)
+    if let next {
+      // Moving toward the held divider shrinks the pane before it, down to its minimum.
+      let held = tree.nodes[next]
+      upper = min(upper, node.first + max(held.first - held.firstMinimum, 0))
+    }
     let first = min(max(node.first + move.rounded(), lower), upper)
     guard first != node.first, total > 0 else { return sizing }
     var result = sizing
-    while result.ratios.count <= divider { result.ratios.append(nil) }
+    while result.ratios.count <= (next ?? divider) { result.ratios.append(nil) }
     result.ratios[divider] = first / total
+    if let next {
+      let held = tree.nodes[next]
+      let shift = first - node.first
+      result.ratios[next] = (held.first - shift) / (held.length - shift - gap)
+    }
     return result
   }
 

@@ -162,6 +162,37 @@ private func expectBSP(
     #expect(tallResult.frame(revealing: w[2])!.maxX == tallResult.workArea.maxX)
   }
 
+  @Test func edgeResizeHoldsTheOppositeDividerAndClamps() {
+    let w = windows(4)
+    let input = LayoutInput(bounds: laptop, windows: w)
+    // 0 | (1 / (2 | 3)): window 2 sits between dividers 0 (x 576) and 2 (x 1008).
+    let sizing = BSPLayout.Sizing(ratios: [0.4])
+    func frame(_ s: BSPLayout.Sizing, _ i: Int) -> CGRect {
+      BSPLayout.arrange(input, sizing: s).frame(revealing: w[i])!
+    }
+    func resize(_ i: Int, _ axis: BSPLayout.Axis, by delta: CGFloat, _ edge: ResizeEdge?)
+      -> BSPLayout.Sizing
+    {
+      BSPLayout.resize(sizing, input, window: w[i], axis: axis, by: delta, edge: edge)
+    }
+    let grown = resize(2, .columns, by: 100, .leading)
+    expectBSP(BSPLayout.arrange(input, sizing: grown), input)
+    #expect(frame(grown, 2) == CGRect(x: 476, y: 450, width: 532, height: 450))
+    #expect(frame(grown, 3) == frame(sizing, 3), "the opposite divider holds")
+    // The keys still move window 2's own divider.
+    #expect(frame(resize(2, .columns, by: 100, nil), 2).maxX == 1108)
+    // Shrinking stops at window 2's minimum, growing at window 0's; divider 2 holds.
+    let shrunk = resize(2, .columns, by: -1000, .leading)
+    #expect(frame(shrunk, 2) == CGRect(x: 968, y: 450, width: 40, height: 450))
+    let wide = resize(2, .columns, by: 1000, .leading)
+    #expect(frame(wide, 0).width == 40 && frame(wide, 2).maxX == 1008)
+    #expect(frame(shrunk, 3) == frame(sizing, 3) && frame(wide, 3) == frame(sizing, 3))
+    // Outer edges have no divider.
+    #expect(resize(0, .columns, by: 50, .leading) == sizing)
+    #expect(resize(3, .columns, by: 50, .trailing) == sizing)
+    #expect(resize(0, .rows, by: 50, .trailing) == sizing)
+  }
+
   @Test func repeatedLayoutAndResizeAreStable() {
     for bounds in [laptop, portrait] {
       let input = LayoutInput(bounds: bounds, gap: 8, windows: windows(6))
@@ -171,11 +202,16 @@ private func expectBSP(
       #expect(BSPLayout.arrange(input, sizing: sizing) == first)
       for window in input.windows {
         for axis: BSPLayout.Axis in [.columns, .rows] {
-          let still = BSPLayout.resize(sizing, input, window: window, axis: axis, by: 0)
-          #expect(BSPLayout.arrange(input, sizing: still) == first)
-          let grown = BSPLayout.resize(sizing, input, window: window, axis: axis, by: 37)
-          let back = BSPLayout.resize(grown, input, window: window, axis: axis, by: -37)
-          #expect(BSPLayout.arrange(input, sizing: back) == first)
+          for edge: ResizeEdge? in [nil, .leading, .trailing] {
+            let still = BSPLayout.resize(
+              sizing, input, window: window, axis: axis, by: 0, edge: edge)
+            #expect(BSPLayout.arrange(input, sizing: still) == first)
+            let grown = BSPLayout.resize(
+              sizing, input, window: window, axis: axis, by: 37, edge: edge)
+            let back = BSPLayout.resize(
+              grown, input, window: window, axis: axis, by: -37, edge: edge)
+            #expect(BSPLayout.arrange(input, sizing: back) == first)
+          }
         }
       }
     }

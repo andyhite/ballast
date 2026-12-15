@@ -5,6 +5,12 @@ public enum Heading: Sendable, CaseIterable {
   case left, right, up, down
 }
 
+/// The side of a window a drag resized along one axis: leading is left or top, trailing is
+/// right or bottom.
+public enum ResizeEdge: Sendable {
+  case leading, trailing
+}
+
 /// Every window and Space operation, whichever menu, bar or key starts it. Each acts on
 /// identities (window and Space IDs); coordinates only choose a neighbour.
 public enum WindowAction: Equatable, Sendable {
@@ -21,7 +27,8 @@ public enum WindowAction: Equatable, Sendable {
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
   case swap(Heading)
   /// Grows the focused window by points along an axis (`.columns` is width); negative shrinks.
-  case resize(GridLayout.Axis, by: CGFloat)
+  /// `edge` is the side a drag moved; nil lets the layout choose, as the resize keys do.
+  case resize(GridLayout.Axis, by: CGFloat, edge: ResizeEdge? = nil)
   /// Floats the focused window, or tiles it again.
   case toggleFloat
   case showSpace(SpaceID)
@@ -78,7 +85,7 @@ public enum ActionStep: Equatable, Sendable {
   /// Order or floating changed: arrange the focused Space again.
   case arrange
   /// Resize the window in its layout (see `SpaceLayoutState.resize`).
-  case resize(WindowID, GridLayout.Axis, by: CGFloat)
+  case resize(WindowID, GridLayout.Axis, by: CGFloat, edge: ResizeEdge? = nil)
 }
 
 /// What the desktop looks like for choosing neighbours.
@@ -177,9 +184,9 @@ public enum WindowActions {
         model.swap(window, target)
       else { return .none }
       return .arrange
-    case .resize(let axis, let delta):
+    case .resize(let axis, let delta, let edge):
       guard let window, delta.isFinite, delta != 0 else { return .none }
-      return .resize(window, axis, by: delta)
+      return .resize(window, axis, by: delta, edge: edge)
     case .toggleFloat:
       guard let window, let space = model.space(focused) else { return .none }
       model.setFloating(window, !space.floating.contains(window))

@@ -201,7 +201,7 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       model.focus(window)
       let action = ShortcutAction.named(name)!.action
       guard
-        case .resize(let id, let axis, let delta) = WindowActions.plan(
+        case .resize(let id, let axis, let delta, nil) = WindowActions.plan(
           action, model: &model, context: ActionContext())
       else { return false }
       #expect(id == window)

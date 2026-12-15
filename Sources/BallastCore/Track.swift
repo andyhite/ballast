@@ -163,10 +163,12 @@ public enum TrackLayout {
 
   /// Grows `window` by `delta` points (negative shrinks). Along the orientation this moves
   /// the boundary after its track, or before it for the last track; across it, the divider
-  /// after the window inside its track, or before it for the track's last window. Both sides
-  /// keep their minimums. Unchanged when the window is alone on that axis or overflowed.
+  /// after the window inside its track, or before it for the track's last window. A drag's
+  /// `edge` names the boundary instead, and an outer edge changes nothing. Both sides keep
+  /// their minimums. Unchanged when the window is alone on that axis or overflowed.
   public static func resize(
-    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
+    _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat,
+    edge: ResizeEdge? = nil
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
@@ -177,34 +179,37 @@ public enum TrackLayout {
     if axis == result.orientation {
       let lanes = plan.lanes
       guard
-        let widths = moved(
-          lanes.map(\.main.length), lanes.map(\.minimum), t, delta,
+        let change = moved(
+          lanes.map(\.main.length), lanes.map(\.minimum), t, delta, edge: edge,
           weights: result.tracks[..<lanes.count].map(\.width))
       else { return result }
-      for (i, width) in widths.enumerated() { result.tracks[i].width = width }
+      for (i, width) in change.lengths.enumerated() { result.tracks[i].width = width }
       result.tracks[t].manual = true
-      result.tracks[t + 1 < lanes.count ? t + 1 : t - 1].manual = true
+      result.tracks[change.other].manual = true
     } else {
       let lane = plan.lanes[t]
       guard
-        let shares = moved(
+        let change = moved(
           lane.cross.map(\.length), lane.crossMinimums, lane.items.firstIndex(of: window)!, delta,
-          weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
+          edge: edge, weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
       else { return result }
-      result.tracks[t].shares.replaceSubrange(0..<shares.count, with: shares)
+      result.tracks[t].shares.replaceSubrange(0..<change.lengths.count, with: change.lengths)
       result.tracks[t].manual = true
     }
     return result
   }
 
-  /// Moves the boundary after item `i` (before it for the last item) so `i` grows by
-  /// `delta`, clamped to both sides' minimums, and returns the new lengths as weights on
-  /// the scale of `weights`. Nil for a single item.
+  /// Moves the boundary on `edge` of item `i` (with no edge, the one after it, or before it
+  /// for the last item) so `i` grows by `delta`, clamped to both sides' minimums. Returns
+  /// the new lengths as weights on the scale of `weights` and the other item that changed.
+  /// Nil when that boundary is an outer edge or nothing moves.
   private static func moved(
-    _ lengths: [CGFloat], _ minimums: [CGFloat], _ i: Int, _ delta: CGFloat, weights: [CGFloat]
-  ) -> [CGFloat]? {
-    guard lengths.count > 1 else { return nil }
-    let (a, b, d) = i + 1 < lengths.count ? (i, i + 1, delta) : (i - 1, i, -delta)
+    _ lengths: [CGFloat], _ minimums: [CGFloat], _ i: Int, _ delta: CGFloat,
+    edge: ResizeEdge?, weights: [CGFloat]
+  ) -> (lengths: [CGFloat], other: Int)? {
+    let following = edge.map { $0 == .trailing } ?? (i + 1 < lengths.count)
+    let (a, b, d) = following ? (i, i + 1, delta) : (i - 1, i, -delta)
+    guard a >= 0, b < lengths.count else { return nil }
     var lengths = lengths
     let lower = min(0, minimums[a] - lengths[a])
     let upper = max(0, lengths[b] - minimums[b])
@@ -213,7 +218,7 @@ public enum TrackLayout {
     lengths[a] += move
     lengths[b] -= move
     let scale = weights.reduce(0, +) / max(lengths.reduce(0, +), 1)
-    return lengths.map { $0 * scale }
+    return (lengths.map { $0 * scale }, following ? b : a)
   }
 
   /// Moves `window` beside `anchor` in Space order, records the new tiled order in `sizing`
