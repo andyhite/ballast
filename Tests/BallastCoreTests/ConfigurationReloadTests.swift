@@ -683,7 +683,8 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     let dir = tempURL().deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
-    let destination = space(1), source = space(2)
+    let destination = space(1)
+    let source = space(2)
     let moves = [source: destination]
     var next = Configuration.defaults
     try next.removeSpaces(moves)
@@ -691,7 +692,8 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     var saved = RecoveryState()
     saved.spaces = [
       .init(id: 1, windows: [key(1), key(2)], tiled: [key(1), key(2)]),
-      .init(id: 2, windows: [key(3), key(4), key(5)], floating: [key(3)], tiled: [key(4), key(5)]),
+      .init(
+        id: 2, windows: [key(3), key(4), key(5)], floating: [key(3)], tiled: [key(4), key(5)]),
     ]
     saved.hidden = [RecoveryRecord(window: key(3), restore: restore)]
     var recovery = Recovery(saved)
