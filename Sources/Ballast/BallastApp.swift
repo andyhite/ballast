@@ -104,6 +104,13 @@ enum TilingMode: Equatable {
     }
   }
 
+  /// The first publication replaces this snapshot. Never reuse pre-pause lists or labels.
+  var stateOnResume: ObserverState {
+    var state = ObserverState()
+    if case .paused(let kept) = self { state.trouble.restoresToCheck = kept.count }
+    return state
+  }
+
   func toggled(access: AccessGate, update: UpdateRelaunch) -> Self? {
     guard access.isObserving, self != .restoring else { return nil }
     switch update.phase {
@@ -705,14 +712,13 @@ final class Controller {
     guard holdReason == nil, let observer,
       let next = tiling.toggled(access: gate, update: update)
     else { return }
+    if next == .active { state = tiling.stateOnResume }
     tiling = next
     if next == .restoring {
       stopWatching()
       restoreForPause(observer)
       refreshBars()
     } else {
-      // Resume is asynchronous. Don't show the pre-pause snapshot before the first publication.
-      state = ObserverState()
       report = nil
       slides.setCaptureEnabled(config.windowSnapshots)
       watchWorkspace(observer)

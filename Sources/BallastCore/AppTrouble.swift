@@ -6,6 +6,8 @@ public struct TroubleState: Equatable, Sendable {
   public var unresponsive: [Int32: String]
   /// Windows that may still be hidden, each once, with their app name.
   public var unresolved: [WindowID: String]
+  /// Failed pause restores awaiting the first observer snapshot after Resume Tiling.
+  public var restoresToCheck = 0
 
   public init(unresponsive: [Int32: String] = [:], unresolved: [WindowID: String] = [:]) {
     self.unresponsive = unresponsive
@@ -46,6 +48,9 @@ public enum AppTrouble {
   public static func notices(access: ManagerState, trouble: TroubleState) -> [String] {
     guard access == .running else { return [] }
     var notices: [String] = []
+    if trouble.restoresToCheck > 0 {
+      notices.append("Checking windows that Ballast couldn’t restore.")
+    }
     if !trouble.unresponsive.isEmpty {
       notices.append(
         "Not responding: \(names(trouble.unresponsive.values)). "

@@ -29,12 +29,14 @@ private final class PauseClient: ConcealClient {
 }
 
 @Suite struct TilingModeTests {
-  @Test func diagnosticsFollowPauseRetriesAndResume() throws {
+  @Test(arguments: [false, true])
+  func diagnosticsFollowPauseRetriesAndResume(resumeAfterFailure: Bool) throws {
     let client = PauseClient()
     let home = client.rect
     let frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
     let screens = [ScreenArea(id: 1, frame: frame, visible: frame, primaryHeight: 800)]
-    let window = WindowID(pid: 987_654, number: 17)
+    let key = WindowKey(pid: 987_654, started: 5, number: 17)
+    let window = key.id
     let space = SpaceModel(names: ["Private Space"]).spaceOrder[0]
     var state = ObserverState(
       windows: [
@@ -48,8 +50,15 @@ private final class PauseClient: ConcealClient {
     _ = access.update(trusted: true)
     var recovery = Recovery()
     var concealer = Concealer()
-    let parked = try concealer.conceal(window, screens: screens, client: client).get()
-    try #require(parked)
+    if resumeAfterFailure {
+      client.rect = home.offsetBy(dx: 1400, dy: 0)
+      var saved = RecoveryState()
+      saved.hidden = [RecoveryRecord(window: key, restore: home, parked: client.rect)]
+      recovery = Recovery(saved)
+    } else {
+      let parked = try concealer.conceal(window, screens: screens, client: client).get()
+      try #require(parked)
+    }
     let label = "Editor #17 — /Users/private/Taxes pid 987654"
     func restore() -> TilingMode {
       let kept = recovery.revealForPause(
@@ -73,9 +82,10 @@ private final class PauseClient: ConcealClient {
 
     #expect(report(.active).hasSuffix("Problems:\n  none\n"))
     client.responsive = false
+    var paused = TilingMode.restoring
     for _ in 0..<2 {
       #expect(report(.restoring).hasSuffix("Problems:\n  Window restoration in progress\n"))
-      let paused = restore()
+      paused = restore()
       #expect(paused == .paused([label]))
       let text = report(paused)
       #expect(text.contains("Accessibility: granted"))
@@ -87,6 +97,35 @@ private final class PauseClient: ConcealClient {
     state.trouble = TroubleState(unresponsive: [window.pid: label], unresolved: [window: label])
     let many = TilingMode.paused(Array(repeating: label, count: 120))
     #expect(report(many).hasSuffix("Problems:\n  Windows not restored: more than 99\n"))
+    if resumeAfterFailure {
+      let resumed = try #require(paused.toggled(access: access, update: UpdateRelaunch()))
+      state = paused.stateOnResume
+      let interim = report(resumed)
+      #expect(interim.hasSuffix("Problems:\n  Windows awaiting a restore check: 1\n"))
+      #expect(!interim.contains("Windows: 1") && !interim.contains("Space 1:"))
+      #expect(!AppTrouble.notices(access: access.state, trouble: state.trouble).isEmpty)
+      _ = access.update(trusted: false)
+      let off = DiagnosticIssue.accessibilityOff.rawValue
+      #expect(report(resumed).hasSuffix("Problems:\n  \(off)\n"))
+      #expect(AppTrouble.notices(access: access.state, trouble: state.trouble).isEmpty)
+      _ = access.update(trusted: true)
+
+      for responsive in [false, true] {
+        client.responsive = responsive
+        _ = recovery.retry(
+          live: { _ in true }, now: 1, force: true, concealer: &concealer, screens: screens,
+          client: client)
+        state = ObserverState(
+          trouble: TroubleState(
+            cooling: [], concealer: concealer, pending: recovery.pending(live: { _ in true }),
+            name: { _ in label }))
+        let problem = responsive ? "none" : "Windows that may still be hidden: 1"
+        #expect(report(resumed).hasSuffix("Problems:\n  \(problem)\n"))
+        let notices = AppTrouble.notices(access: access.state, trouble: state.trouble)
+        #expect(notices.isEmpty == responsive)
+      }
+      return
+    }
     client.responsive = true
     let recovered = restore()
     #expect(recovered == .paused([]))
@@ -96,8 +135,15 @@ private final class PauseClient: ConcealClient {
     #expect(report(recovered).contains(DiagnosticIssue.accessibilityOff.rawValue))
     _ = access.update(trusted: true)
     let resumed = try #require(recovered.toggled(access: access, update: UpdateRelaunch()))
-    state.windows = [WindowSummary(id: window, app: "Editor", space: space)]
-    state.trouble = TroubleState()
+    state = recovered.stateOnResume
+    #expect(report(resumed).hasSuffix("Problems:\n  none\n"))
+    #expect(AppTrouble.notices(access: access.state, trouble: state.trouble).isEmpty)
+    state = ObserverState(
+      windows: [WindowSummary(id: window, app: "Editor", space: space)],
+      spaces: [
+        SpaceSummary(
+          id: space, name: "Private Space", screen: 1, shown: true, focused: true, layout: .grid)
+      ])
     #expect(report(resumed).hasSuffix("Problems:\n  none\n"))
     state.trouble = TroubleState(unresponsive: [window.pid: label])
     let text = report(resumed)

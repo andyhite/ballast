@@ -96,6 +96,9 @@ public enum DiagnosticReport {
       }
     case .active(let spaces, let windows, let trouble):
       out += liveLines(spaces: running ? spaces : [], windows: windows)
+      if running, trouble.restoresToCheck > 0 {
+        problems.append("  Windows awaiting a restore check: \(count(trouble.restoresToCheck))")
+      }
       if running, !trouble.unresponsive.isEmpty {
         problems.append("  Apps not responding: \(count(trouble.unresponsive.count))")
       }
