@@ -76,6 +76,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var discovery = WindowDiscovery<AXUIElement>()
     var routes: NativeTabRouting<AXUIElement>
     var pendingTargets: Set<WindowID> = []
+    var excluded: Set<WindowID> = []
+    var complete = false
 
     init(info: ObservedApp, started: Double, element: AXUIElement, observer: AXObserver) {
       self.info = info
@@ -163,6 +165,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
   private var saved: RecoveryState?
+  let sessionStore = SessionStore()
+  private lazy var restart = SessionDiscovery(store: sessionStore)
+  private var batchingDiscovery = false
+  private var needsPlacement = false
   /// One pointer, one source. The live preview never mutates the layout or Space order.
   private var drag: WindowDrag?
   private var dragDisplays: [(SpaceID, CGRect)] = []
@@ -247,21 +253,56 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  /// Read on demand, not as part of publishing menu or diagnostic state. A document
-  /// timeout cools the owner down but never invalidates ordinary adoption or recovery.
-  func sessionIdentities(enabled: Bool) async -> [WindowKey: SessionMatcher.Identity]? {
-    await withCheckedContinuation { continuation in
-      perform {
-        let identities = SessionEvidence.collect(
-          enabled: enabled, listed: Set(self.apps.values.lazy.flatMap { $0.routes.listed }),
-          bundleID: { self.apps[$0]?.info.bundleID }, windowKey: self.key,
-          read: { id, name in
-            guard let element = self.apps[id.pid]?.windows[id] else { return nil }
-            return self.attribute(element, name)
-          })
-        continuation.resume(returning: identities)
+  /// Count ignored windows as competitors, never as candidates. A second process of the
+  /// same app needs a fresh listing in the same sweep, not yesterday's cached answer.
+  private func sessionEvidence(fullSweep: Bool) -> SessionDiscovery.Batch? {
+    var incomplete = Set(awaitingOwner.compactMap(\.bundleIdentifier))
+    var bundles: Set<String> = []
+    var excluded: Set<WindowID> = []
+    var listed: Set<WindowID> = []
+    for app in apps.values {
+      guard let bundle = app.info.bundleID else { continue }
+      if !app.complete || (!fullSweep && !bundles.insert(bundle).inserted) {
+        incomplete.insert(bundle)
+      }
+      excluded.formUnion(app.excluded)
+      listed.formUnion(app.routes.listed)
+    }
+    guard
+      let hosts = SessionEvidence.collect(
+        enabled: sessionStore.generation != nil, listed: listed,
+        bundleID: { self.apps[$0]?.info.bundleID }, windowKey: key,
+        read: { id, name in
+          guard let element = self.apps[id.pid]?.windows[id] else { return nil }
+          return self.attribute(element, name)
+        })
+    else { return nil }
+    // AX evidence belongs to the selected host; placement belongs to its logical tile.
+    var identities: [WindowKey: SessionMatcher.Identity] = [:]
+    for (host, identity) in hosts {
+      guard let tile = apps[host.pid]?.routes.tile(for: host.id) else { return nil }
+      identities[WindowKey(pid: tile.pid, started: host.started, number: tile.number)] = identity
+    }
+    var complete = Set(identities.values.map(\.app))
+    for (key, identity) in identities {
+      guard let app = apps[key.pid], let bundle = app.info.bundleID else { continue }
+      if !excluded.contains(key.id),
+        config.appRules.contains(where: {
+          $0.bundleID == bundle && $0.policy == .ignore
+        })
+      {
+        let identifier: String? = actionElement(key.id).flatMap {
+          attribute($0, kAXIdentifierAttribute)
+        }
+        if config.ignores(bundle, title: app.routes.title(of: key.id), identifier: identifier) {
+          excluded.insert(key.id)
+        }
+      }
+      if incomplete.contains(bundle) || !gate.isAvailable(key.pid) {
+        complete.remove(identity.app)
       }
     }
+    return .init(identities: identities, completeApps: complete, ignored: excluded)
   }
 
   /// Include ignored windows and known windows temporarily missing from the AX list.
@@ -297,6 +338,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       guard self.timer != nil, self.apps[name.window.pid]?.routes.rename(name, to: input) == true
       else { return }
+      self.restart.edited(name.window)
       self.publish()
     }
   }
@@ -354,6 +396,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
       self.config = config
+      self.restart.changed()
       guard self.timer != nil || self.paused else { return }
       self.recovery.reconcile(
         &self.model, with: config, destinations: destinations, key: self.key)
@@ -635,6 +678,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// resize changed the layout.
   @discardableResult
   private func act(_ action: WindowAction) -> Bool {
+    let before = model
+    defer { restart.edited(from: before, to: model) }
     switch action {
     case .restoreWindowLayouts:
       cancelSlide()
@@ -704,6 +749,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .arrange:
       tilePass()
     case .resize(let id, let axis, let delta, let edge):
+      restart.edited(id)
       return adjustFocused { state, input in
         state.resize(id, axis: axis, by: delta, edge: edge, in: &input)
       }
@@ -716,6 +762,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// while the Space shows Track.
   private func adjustSession(_ action: WindowAction) -> Bool {
     guard let id = model.focusTarget else { return false }
+    restart.edited(id)
     if action != .toggleMaximize, layout(of: model.focusedSpace) != .track {
       report("Track actions need the Track layout")
       return false
@@ -801,12 +848,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
     focusBefore = nil
+    restart.reset()
     applier = FrameApplier()
     if let space = recovery.shown { model.focusSpace(space) }
     startTimer()
+    batchingDiscovery = sessionStore.generation != nil
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
+    batchingDiscovery = false
+    needsPlacement = false
     pruneRecovery(alive)
-    placementPass()
+    placementPass(fullSweep: true)
     save()
     windowLog.info("observing \(self.apps.count) apps")
   }
@@ -887,7 +938,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let failed else { return publish() }
     session.endComparison(.interrupted, desktop: desktop())
     _ = retryRecovery()
-    applyPlacement()
+    applyPlacement(fullSweep: true)
     if !failed.isEmpty {
       report { "Resumed tiling. Could not hide: " + failed.map($0).joined(separator: ", ") }
     }
@@ -1056,6 +1107,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard case .success(let value) = read else { return }
       let title = value ?? ""
       guard let host = actionTarget(id), app.routes.updateTitle(title, of: host) else { return }
+      restart.changed()
       publish()
     case kAXMovedNotification, kAXResizedNotification:
       guard let id = currentTile(element, in: app) else { return }
@@ -1079,6 +1131,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       // itself; only hand drags are worth noting. None starts a pass.
       let before = applier.applied(id)
       if !settling, concealer.concealed[id] == nil, applier.note(id, frame: frame) == .user {
+        if fullscreen != true, Self.buttonDown { restart.edited(id) }
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
         if fullscreen != true { noteDrag(id, at: frame, from: before) }
       }
@@ -1247,6 +1300,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       break
     case .exchange(let target):
       model.focus(id)
+      restart.edited(target)
       model.swap(id, target)
     case .run(let actions):
       model.focus(id)
@@ -1294,6 +1348,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func reconcileAll() {
     observeDesktop()
     let alive = Self.aliveWindows()
+    batchingDiscovery = sessionStore.generation != nil
     for app in apps.values {
       if app.info.running?.isTerminated == true {
         terminated(app.info.pid)
@@ -1302,6 +1357,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     for app in awaitingOwner { observe(app, alive: alive) }
+    batchingDiscovery = false
     // A takeover that failed is retried here, also when the listing did not change.
     pruneRecovery(alive)
     var returned = false
@@ -1309,7 +1365,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       returned = session.endComparison(.interrupted, desktop: desktop())
     }
     checkComparisonFocus()
-    if retryRecovery() || returned { applyPlacement() }
+    let required = retryRecovery() || returned || needsPlacement
+    if required || sessionStore.generation != nil {
+      applyPlacement(required: required, fullSweep: true)
+    }
+    needsPlacement = false
     // Listed state changes (tab switches, other Spaces) without a delta; refresh the menu too.
     publish()
   }
@@ -1328,6 +1388,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
   private func reconcile(_ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil) {
     var discovery = app.discovery
+    let wasComplete = app.complete
     var routes = app.routes
     var windows: [WindowID: AXUIElement] = [:]
     var decisions: [WindowID: Adoption] = [:]
@@ -1335,6 +1396,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var titleChanged = false
     var direct = created
     let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
+      app.complete = true
       if direct == nil, app.info.running?.isActive == true {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
       }
@@ -1398,6 +1460,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         app.discovery.remember(direct)
         windowLog.info("Window discovery deferred: incomplete AX listing")
       }
+      app.complete = false
+      if wasComplete { restart.changed() }
       let gap = app.routes.reconcile(listed: nil, alive: nil) { _ in nil }
       if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
       return
@@ -1412,14 +1476,42 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     change.preserveHides(in: &session.concealer)
     app.discovery = discovery
+    if sessionStore.generation != nil {
+      for id in change.retargeted {
+        if change.delta.replaced.contains(id)
+          || app.routes.recoveryTarget(of: id) != routes.recoveryTarget(of: id)
+        {
+          restart.edited(id)
+        }
+      }
+    }
     app.routes = routes
     for id in change.closed { app.windows[id] = nil }
     app.windows.merge(windows) { _, new in new }
     var delta = change.delta
+    app.excluded.subtract(delta.removed)
+    app.excluded.formUnion(delta.added.filter { decisions[$0] == nil })
     delta.added.removeAll { decisions[$0] == nil }
     app.pendingTargets.subtract(delta.removed)
     app.pendingTargets.formUnion(change.retargeted.filter { model.spaceID(containing: $0) != nil })
-    apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
+    let answered = app.complete
+    if sessionStore.generation != nil {
+      app.complete =
+        answered && app.excluded.allSatisfy { routes.name(of: $0)?.target != nil }
+        && model.spaces.allSatisfy { space in
+          space.windows.allSatisfy {
+            $0.pid != app.info.pid || routes.name(of: $0)?.target != nil
+              || delta.removed.contains($0)
+          }
+        }
+      if app.complete != wasComplete || titleChanged || !change.retargeted.isEmpty {
+        restart.changed()
+      }
+    }
+    let closed =
+      !delta.removed.isEmpty && sessionStore.generation != nil && answered
+      && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
+    apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed, closed: closed)
     guard !paused else { return }
     if !change.retargeted.isEmpty || !app.pendingTargets.isEmpty {
       targetsChanged(change.retargeted, in: app)
@@ -1472,13 +1564,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func apply(
     _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:],
-    fixed: Set<WindowID> = []
+    fixed: Set<WindowID> = [], closed: Bool = false
   ) {
     guard !delta.isEmpty else { return }
     for id in delta.replaced {
       if drag?.window == id { clearDrag() }
       applier.forget(id)
     }
+    restart.discover(
+      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: key, closed: closed)
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
     }
@@ -1504,7 +1598,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     // Batch all resume deltas before resolving displays and making one placement pass.
     guard !paused else { return }
     if !delta.added.isEmpty { checkComparisonFocus() }
-    if placed {
+    if batchingDiscovery {
+      needsPlacement = needsPlacement || placed || delta.listingChanged
+      return
+    }
+    if placed || (delta.listingChanged && sessionStore.generation != nil) {
       applyPlacement()
     } else if delta.listingChanged, !settling, setup.current != nil {
       return tilePass(raising: false)
@@ -1525,10 +1623,30 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Arrange new windows on the focused Space or their rule's destination. Startup and
   /// display changes have their own placement pass once the displays are ready.
-  private func applyPlacement() {
-    guard !settling, plan() != nil, showShownSpaces(failure: "Kept windows where they were")
-    else { return }
+  private func applyPlacement(required: Bool = true, fullSweep: Bool = false) {
+    guard !settling, plan() != nil else { return }
+    if !restoreSession(fullSweep: fullSweep) {
+      guard required, showShownSpaces(failure: "Kept windows where they were") else { return }
+    }
     tilePass(raising: false)
+  }
+
+  /// Ordinary membership is still provisional. No activation, or extra visibility pass
+  /// after a successful match. A refusal leaves the ordinary placement in effect.
+  private func restoreSession(fullSweep: Bool) -> Bool {
+    guard drag == nil, case .idle = session.comparison.phase else { return false }
+    var desk = desktop()
+    desk.generation = sessionStore.generation
+    let result = restart.reconcile(session: &session, desktop: desk) {
+      self.sessionEvidence(fullSweep: fullSweep)
+    }
+    switch result {
+    case .success: return true
+    case .failure(let refusal):
+      report { "Kept windows where they were: \(Self.describe(refusal, label: $0))" }
+    case nil: break
+    }
+    return false
   }
 
   /// Takes over the hides an earlier session left for windows that are back, when due. One
@@ -1778,7 +1896,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// re-hides windows the old screens left showing, hides the Spaces no display shows, tiles
   /// each shown Space on its own display and gives focus back unless the user moved on. A
   /// repeat of the same displays raises nothing. Without screens nothing is written.
-  private func placementPass() {
+  private func placementPass(fullSweep: Bool = false) {
     guard timer != nil, !settling else { return }
     let changed = setup.displaysChanged(displays, model: model, saved: config.mappings)
     let before = focusBefore
@@ -1797,11 +1915,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         windowLog.info("could not hide \(self.label(id), privacy: .public) again")
       }
     }
-    save()
-    guard !stale(since: start), showShownSpaces(failure: "Kept windows where they were")
-    else { return }
-    tilePass()
-    guard changed, !stale(since: start) else { return }
+    guard !stale(since: start) else { return }
+    let restored = restoreSession(fullSweep: fullSweep)
+    if !restored {
+      save()
+      guard !stale(since: start), showShownSpaces(failure: "Kept windows where they were")
+      else { return }
+    }
+    tilePass(raising: !restored)
+    guard !restored, changed, !stale(since: start) else { return }
     let now = focusedWindow()
     let onScreen = Set(
       plan.targets.flatMap { model.space($0.space)?.windows ?? [] }
@@ -2098,6 +2220,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     /// The display epoch when the transition began; a change stops it before any move.
     var start: UInt64
     var selection: OverviewSelection?
+    var generation: UUID?
     let slide: WindowSlide?
     let showing: SpaceID?
     let tiles: [WindowFrame]
@@ -2134,6 +2257,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
 
     func isCurrent() -> Bool {
+      if let generation, observer.sessionStore.generation != generation { return false }
       guard let selection else { return !observer.stale(since: start) }
       return observer.isCurrent(selection) && !observer.stale(since: start)
     }
@@ -2194,7 +2318,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Writes the recovery state when it changed.
   @discardableResult
-  private func save() -> Bool { session.save(to: desktop()) }
+  private func save() -> Bool {
+    let written = session.save(to: desktop())
+    if written, timer != nil || paused { restart.checkpoint(model) }
+    return written
+  }
 
   /// False when the state could not be written.
   private func persist(_ state: RecoveryState) -> Bool {
@@ -2492,13 +2620,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         app.element, kAXWindowsAttribute as CFString, &value)
       if result == .cannotComplete { return .failure(.unresponsive) }
       if result == .notImplemented { return .success(nil) }
-      return .success(result == .success ? (value as? [AXUIElement]) ?? [] : [])
+      guard result == .success, let elements = value as? [AXUIElement] else {
+        app.complete = false
+        return .success([])
+      }
+      return .success(elements)
     }
     guard case .success(let elements?) = list else { return nil }
     return discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID,
       identify: { element in
         let id = self.windowID(element, pid: app.info.pid)
+        if id == nil { app.complete = false }
         if id == nil, element == direct {
           windowLog.info("Window discovery deferred: no window number")
         }
@@ -2508,6 +2641,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let candidate = WindowCandidate(
           id: id, role: self.attribute(element, kAXRoleAttribute),
           subrole: self.attribute(element, kAXSubroleAttribute))
+        if candidate.role == nil || candidate.subrole == nil { app.complete = false }
         if element == direct {
           switch WindowClassifier.classify(candidate, ownPID: self.ownPID) {
           case .standard: break

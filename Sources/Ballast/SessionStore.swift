@@ -61,6 +61,7 @@ final class SessionStore: Sendable {
   }
 
   var generation: UUID? { state.withLock { $0.eraseFailed ? nil : $0.generation } }
+  var now: Date { clock() }
 
   @discardableResult
   func setEnabled(_ enabled: Bool) -> Bool {
@@ -118,33 +119,38 @@ final class SessionStore: Sendable {
   /// `verified` is in live Space order. Omission, including an entire app quitting,
   /// never implies an individual close. A successful save supersedes older queued work.
   func save(_ verified: [SessionHint], closed: Set<UUID> = [], generation: UUID) -> Bool {
+    checkpoint(verified, closed: closed, generation: generation) != nil
+  }
+
+  /// Return the new token under the lock: a concurrent clear must not be mistaken for our save.
+  func checkpoint(_ verified: [SessionHint], closed: Set<UUID>, generation: UUID) -> UUID? {
     state.withLock { state in
       guard state.generation == generation, !state.eraseFailed, valid(verified) else {
-        return false
+        return nil
       }
       let now = clock()
       // A failed first write can leave expired evidence only in the caller's retry queue.
       let incomingFresh = verified.allSatisfy { state.isFresh($0, at: now) }
       if !incomingFresh { state.generation = UUID() }
-      guard let (key, saved) = snapshot(at: now, state: &state) else { return false }
+      guard let (key, saved) = snapshot(at: now, state: &state) else { return nil }
       let pending = state.fresh(saved, at: now)
       guard incomingFresh else {
         state.checkedThrough = .distantPast
         persistPruning(pending, using: key, state: &state)
-        return false
+        return nil
       }
       let next = SessionHint.merging(verified, pending: pending, closed: closed)
       guard next.count <= SessionEvidence.windowLimit else {
         persistPruning(pending, using: key, state: &state)
-        return false
+        return nil
       }
       if next != saved {
-        guard (try? write(next, key)) != nil else { return false }
+        guard (try? write(next, key)) != nil else { return nil }
       }
       state.pendingPrune.removeAll()
       state.checkedThrough = .distantPast
       state.generation = UUID()
-      return true
+      return state.generation
     }
   }
 

@@ -1,0 +1,189 @@
+import Foundation
+
+/// Worker-owned associations between this run's windows and the ordered, private session.
+/// Missing listings never release a claim. Only a confirmed close retires the document.
+package struct SessionRestoration {
+  private var hints: [SessionHint]
+  private var live: [WindowID: SessionHint] = [:]
+  private var returned: Set<WindowID> = []
+  package private(set) var retired: Set<UUID> = []
+
+  package init(hints: [SessionHint]) { self.hints = hints }
+
+  package mutating func remove(_ window: WindowID, closed: Bool) {
+    returned.remove(window)
+    guard let hint = live.removeValue(forKey: window), closed else { return }
+    retired.insert(hint.id)
+  }
+
+  package func needsEvidence(for arrivals: [SessionMatcher.Arrival], now: Date) -> Bool {
+    let bound = Set(live.values.map(\.id))
+    return arrivals.contains { arrival in
+      guard case .ordinary(let rule) = arrival.placement, rule != .ignore,
+        live[arrival.key.id] == nil
+      else { return false }
+      return hints.contains { hint in
+        !bound.contains(hint.id) && !retired.contains(hint.id) && hint.record.isFresh(at: now)
+          && arrival.key.started > hint.lastSeen.timeIntervalSince1970
+          && hint.record.identity.app == arrival.identity.app
+      }
+    }
+  }
+
+  /// Keep the ordinary adoption until visibility commits. A refused hide must not consume
+  /// the match, or leave the window assigned to a Space that isn't showing it.
+  package mutating func restore(
+    _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
+    session: inout SpaceSession, desktop: some SpaceDesktop
+  ) -> TransitionResult? {
+    var next = self
+    let rollback = ActionRollback(model: session.model, setup: session.setup)
+    guard next.reconcile(arrivals, completeApps: completeApps, now: now, model: &session.model)
+    else {
+      self = next
+      return nil
+    }
+    let overflow = session.overflowed
+    let moved = arrivals.compactMap { arrival -> WindowID? in
+      let id = arrival.key.id
+      return session.model.spaceID(containing: id) != rollback.model.spaceID(containing: id)
+        ? id : nil
+    }
+    session.overflowed.subtract(moved)
+    let result = session.showShown(rollback: rollback, desktop: desktop)
+    guard case .success = result else {
+      session.overflowed = overflow
+      return result
+    }
+    for id in moved {
+      if let old = rollback.model.spaceID(containing: id) { session.forgetLayout(id, in: old) }
+    }
+    self = next
+    return result
+  }
+
+  private mutating func reconcile(
+    _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
+    model: inout SpaceModel
+  ) -> Bool {
+    let spaces = Set(model.spaceOrder)
+    let bound = Set(live.values.map(\.id))
+    let pending = hints.filter { !bound.contains($0.id) && !retired.contains($0.id) }
+    for hint in pending where !spaces.contains(hint.space) || !hint.record.isFresh(at: now) {
+      retired.insert(hint.id)
+    }
+    // Look up anchors as well as placements. Exact survivors and edited windows may
+    // identify their old slot for a peer, but never take placement from that slot.
+    let candidates = arrivals.map { arrival in
+      switch arrival.placement {
+      case .ordinary: return arrival
+      case .recovered, .edited:
+        return SessionMatcher.Arrival(
+          key: arrival.key, identity: arrival.identity,
+          placement: .ordinary(.place(space: nil, floating: false)))
+      }
+    }
+    let plan = SessionMatcher.plan(
+      records: pending.map(\.record), arrivals: candidates, completeApps: completeApps,
+      spaces: spaces, now: now)
+    let byKey = Dictionary(uniqueKeysWithValues: arrivals.map { ($0.key, $0) })
+    // A survivor can answer after a restarted peer. Exact recovery doesn't know that
+    // peer's rank. Insert only unedited returns around the newly established anchors.
+    let newAnchors = Set(
+      plan.claims.values.compactMap { key -> SpaceID? in
+        guard byKey[key]?.placement == .recovered, live[key.id] == nil else { return nil }
+        return model.spaceID(containing: key.id)
+      })
+    let ordinary = Set(
+      arrivals.compactMap { arrival -> WindowID? in
+        guard case .ordinary(let rule) = arrival.placement, rule != .ignore else { return nil }
+        return arrival.key.id
+      })
+    var anchors = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
+    var previous: [SpaceID: WindowID] = [:]
+    var restored = false
+    for hint in hints where !retired.contains(hint.id) {
+      if let key = plan.claims[hint.id], let arrival = byKey[key], live[key.id] == nil,
+        model.spaceID(containing: key.id) != nil,
+        case .restore(_, let placement) = plan.decisions[key]
+      {
+        if case .ordinary = arrival.placement, key.started > hint.lastSeen.timeIntervalSince1970,
+          key.started <= now.timeIntervalSince1970
+        {
+          _ = model.transfer(key.id, to: hint.space, at: nil, recency: nil)
+          model.reorder(key.id, after: previous[hint.space])
+          model.setFloating(key.id, placement.floating)
+          returned.insert(key.id)
+          restored = true
+        }
+        live[key.id] = hint
+        anchors[hint.id] = key.id
+      } else if newAnchors.contains(hint.space), let id = anchors[hint.id],
+        returned.contains(id), ordinary.contains(id), model.spaceID(containing: id) == hint.space
+      {
+        model.reorder(id, after: previous[hint.space])
+        restored = true
+      }
+      if let id = anchors[hint.id], model.spaceID(containing: id) == hint.space {
+        previous[hint.space] = id
+      }
+    }
+
+    let unresolved = Set(
+      arrivals.compactMap { arrival in
+        let identity = arrival.identity
+        return identity.document == nil && identity.durableWindow == nil ? identity.app : nil
+      })
+    for arrival in arrivals {
+      let id = arrival.key.id
+      let identity = arrival.identity
+      guard arrival.placement != .ordinary(.ignore),
+        let space = model.spaceID(containing: id).flatMap(model.space),
+        completeApps.contains(identity.app),
+        identity.document != nil || identity.durableWindow != nil
+      else { continue }
+      var old = live[id]
+      if old?.record.identity != identity {
+        // An unresolved competitor can still answer. A confirmed conflict must never
+        // become a unique match just because one of the duplicates disappears later.
+        let conflicts = pending.filter { hint in
+          let saved = hint.record.identity
+          return anchors[hint.id] == nil && saved.app == identity.app
+            && ((saved.document != nil && saved.document == identity.document)
+              || (saved.durableWindow != nil && saved.durableWindow == identity.durableWindow))
+        }
+        if !conflicts.isEmpty && unresolved.contains(identity.app) { continue }
+        retired.formUnion(conflicts.map(\.id))
+        returned.remove(id)
+        if let old { retired.insert(old.id) }
+        old = nil
+      }
+      live[id] = SessionHint(
+        id: old?.id ?? UUID(), identity: identity, space: space.id,
+        floating: space.floating.contains(id), lastSeen: now,
+        nickname: old?.nickname, group: old?.group, width: old?.width, height: old?.height)
+    }
+    return restored
+  }
+
+  /// A checkpoint can reflect a move or reorder, but only discovery advances lastSeen.
+  package mutating func checkpoint(_ model: SpaceModel) -> [SessionHint] {
+    var verified: [SessionHint] = []
+    for space in model.spaces {
+      for id in space.windows {
+        guard let old = live[id] else { continue }
+        let floating = space.floating.contains(id)
+        let hint = SessionHint(
+          id: old.id, identity: old.record.identity, space: space.id, floating: floating,
+          lastSeen: old.lastSeen, nickname: old.nickname, group: floating ? nil : old.group,
+          width: old.width, height: old.height)
+        live[id] = hint
+        verified.append(hint)
+      }
+    }
+    hints = SessionHint.merging(verified, pending: hints, closed: retired)
+    return verified
+  }
+
+  package mutating func saved() { retired.removeAll() }
+}

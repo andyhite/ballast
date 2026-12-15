@@ -1,0 +1,127 @@
+import BallastCore
+import Foundation
+
+/// Lives on the observer worker. Only the store's generation crosses threads.
+final class SessionDiscovery {
+  let store: SessionStore
+  private var generation: UUID?
+  private var restoration = SessionRestoration(hints: [])
+  private var placements: [WindowID: SessionMatcher.Placement] = [:]
+  private var fixed: Set<WindowID> = []
+  private var saved: [SessionHint] = []
+  private var refresh = Date.distantPast
+
+  init(store: SessionStore) { self.store = store }
+
+  func reset() {
+    generation = nil
+    restoration = SessionRestoration(hints: [])
+    placements.removeAll()
+    fixed.removeAll()
+    saved.removeAll()
+    refresh = .distantPast
+  }
+
+  func changed() { refresh = .distantPast }
+
+  /// Capture priority before Recovery consumes any exact membership or emergency record.
+  func discover(
+    _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
+    recovery: Recovery, key: (WindowID) -> WindowKey?, closed: Bool
+  ) {
+    guard store.generation != nil else { return }
+    if !delta.isEmpty { changed() }
+    for id in delta.removed {
+      placements[id] = nil
+      self.fixed.remove(id)
+      restoration.remove(id, closed: closed)
+    }
+    for id in delta.added {
+      guard let key = key(id), let decision = decisions[id] else { continue }
+      let exact =
+        recovery.leftover.spaces.contains { $0.windows.contains(key) }
+        || recovery.leftover.hidden.contains { $0.window == key }
+      placements[id] = exact ? .recovered : .ordinary(decision)
+      if fixed.contains(id) { self.fixed.insert(id) }
+    }
+  }
+
+  func edited(_ id: WindowID) {
+    guard placements[id] != nil else { return }
+    placements[id] = .edited
+    changed()
+  }
+
+  /// Only compare committed user actions, not list additions, tiling or focus history.
+  func edited(from before: SpaceModel, to after: SpaceModel) {
+    guard !placements.isEmpty else { return }
+    for space in before.spaces {
+      let current = after.space(space.id)
+      guard current?.windows != space.windows || current?.floating != space.floating else {
+        continue
+      }
+      // Sending one window shifts every later index without editing those peers.
+      let reordered = current?.windows.count == space.windows.count
+      for (index, id) in space.windows.enumerated() where placements[id] != nil {
+        if after.spaceID(containing: id) != space.id
+          || (reordered && current?.windows[index] != id)
+          || current?.floating.contains(id) != space.floating.contains(id)
+        {
+          edited(id)
+        }
+      }
+    }
+  }
+
+  struct Batch {
+    let identities: [WindowKey: SessionMatcher.Identity]
+    let completeApps: Set<Data>
+    var ignored: Set<WindowID> = []
+  }
+
+  func reconcile(
+    session: inout SpaceSession, desktop: some SpaceDesktop, collect: () -> Batch?
+  ) -> TransitionResult? {
+    guard let token = store.generation else {
+      if generation != nil { reset() }
+      return nil
+    }
+    if token != generation {
+      if generation != nil { reset() }
+      let hints = store.load(token)
+      guard token == store.generation else { return nil }
+      restoration = SessionRestoration(hints: hints)
+      generation = token
+    }
+    guard store.now >= refresh, let batch = collect(), store.generation == token else { return nil }
+    let now = store.now
+    let arrivals = batch.identities.map { key, identity in
+      SessionMatcher.Arrival(
+        key: key, identity: identity,
+        placement: batch.ignored.contains(key.id)
+          ? .ordinary(.ignore) : placements[key.id] ?? .edited,
+        resizable: !fixed.contains(key.id))
+    }
+    guard store.generation == token else { return nil }
+    let result = restoration.restore(
+      arrivals, completeApps: batch.completeApps, now: now, session: &session, desktop: desktop)
+    // Discovery events invalidate this immediately. Refresh long-lived evidence even if
+    // the app never creates another window; a save alone cannot renew its seven days.
+    refresh =
+      restoration.needsEvidence(for: arrivals, now: now)
+      ? .distantPast : now.addingTimeInterval(3600)
+    return result
+  }
+
+  func checkpoint(_ model: SpaceModel) {
+    guard let generation else { return }
+    guard store.generation == generation else { return reset() }
+    let verified = restoration.checkpoint(model)
+    guard verified != saved || !restoration.retired.isEmpty,
+      let token = store.checkpoint(verified, closed: restoration.retired, generation: generation)
+    else { return }
+    self.generation = token
+    saved = verified
+    restoration.saved()
+  }
+}

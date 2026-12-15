@@ -1,0 +1,283 @@
+import BallastCore
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import Ballast
+
+private let a = WindowID(pid: 101, number: 1)
+private let b = WindowID(pid: 101, number: 2)
+private let c = WindowID(pid: 101, number: 3)
+private let app = Data(repeating: 7, count: 32)
+private let spaces = Configuration.defaults.spaceOrder
+private let home = spaces[2]
+private let ordinary = spaces[0]
+private let seen = Date(timeIntervalSince1970: 0)
+
+private func identity(_ id: WindowID) -> SessionMatcher.Identity {
+  .init(app: app, document: Data(repeating: UInt8(id.number), count: 32))
+}
+
+private func hint(_ id: WindowID, at date: Date = seen, space: SpaceID = home) -> SessionHint {
+  SessionHint(
+    id: UUID(), identity: identity(id), space: space, floating: id == b, lastSeen: date)
+}
+
+private final class Run {
+  let desk = Desktop()
+  let discovery: SessionDiscovery
+  var session = SpaceSession(model: SpaceModel(configuration: .defaults))
+  var recovery: Recovery
+  var config = Configuration.defaults
+  var collections = 0
+
+  init(store: SessionStore, saved: RecoveryState = RecoveryState()) {
+    discovery = SessionDiscovery(store: store)
+    recovery = Recovery(saved)
+    config.appRules = [.init(bundleID: "test.editor", space: ordinary.rawValue, policy: .float)]
+    let displays = desk.screens.map {
+      DisplayDescriptor(
+        id: $0.id, isBuiltIn: $0.id == 1,
+        frame: DisplayFrame(x: $0.id == 1 ? 0 : 1000, y: 0, width: 1000, height: 800))
+    }
+    let assignments = Dictionary(
+      uniqueKeysWithValues: spaces.map {
+        ($0, SpaceAssignment(role: $0 == spaces[1] ? .external(1) : .builtIn, layout: .stack))
+      })
+    session.setup.displaysChanged(
+      displays, model: session.model,
+      saved: [.init(hasBuiltIn: true, externalCount: 1): SetupMapping(assignments: assignments)])
+  }
+
+  func list(_ ids: [WindowID], fixed: Set<WindowID> = [], alive: Set<WindowID>? = nil) {
+    let delta = desk.tracker.reconcile(pid: a.pid, listed: ids, alive: alive)
+    var decisions: [WindowID: Adoption] = [:]
+    for id in delta.added {
+      desk.frames[id] = CGRect(x: 30, y: 20, width: 400, height: 500)
+      decisions[id] = recovery.listingDecision(for: desk.key(id)!, in: session.model) {
+        config.adoption(of: "test.editor", resizable: !fixed.contains(id), title: "Same title")
+      }
+    }
+    discovery.discover(
+      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: desk.key, closed: true)
+    session.apply(delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: desk.key)
+  }
+
+  func pass(
+    complete: Bool = true, ignored: Set<WindowID> = [], during: () -> Void = {},
+    evidence: (WindowID) -> SessionMatcher.Identity = identity
+  ) throws {
+    let result = discovery.reconcile(session: &session, desktop: desk) {
+      collections += 1
+      let identities = Dictionary(
+        uniqueKeysWithValues: desk.tracker.listed.union(ignored).map {
+          (desk.key($0)!, evidence($0))
+        })
+      during()
+      return .init(identities: identities, completeApps: complete ? [app] : [], ignored: ignored)
+    }
+    _ = try result?.get()
+    discovery.checkpoint(session.model)
+    #expect(desk.activated.isEmpty)
+  }
+
+  var order: [WindowID] { session.model.space(home)!.windows }
+}
+
+@Suite final class SessionDiscoveryTests {
+  private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  deinit { try? FileManager.default.removeItem(at: directory) }
+
+  private func launch(_ hints: [SessionHint]? = nil, time: Double = 10) throws -> SessionStore {
+    let store = SessionStore(
+      enabled: true, file: SessionFile(url: directory.appending(path: "Session/latest")),
+      loadKey: { SymmetricKey(data: Data(repeating: 9, count: 32)) },
+      clock: { Date(timeIntervalSince1970: time) })
+    if let hints {
+      let generation = try #require(store.generation)
+      try #require(store.save(hints, generation: generation))
+    }
+    return store
+  }
+
+  @Test func reverseArrivalOverridesRulesWithoutChangingFocus() throws {
+    let store = try launch([hint(a), hint(b), hint(c)])
+    let run = Run(store: store)
+    for listing in [[c], [c, b], [c, b, a]] {
+      run.list(listing)
+      try run.pass()
+      #expect(run.order == Array(listing.reversed()))
+      #expect(Set(run.session.concealer.concealed.keys) == Set(listing))
+      #expect(run.session.model.focusedSpace == ordinary)
+    }
+    #expect(run.session.model.space(home)?.floating == [b])
+    try run.pass()
+    #expect(run.collections == 3)
+    let before = run.session.model
+    run.session.model.reorder(c, to: 0)
+    run.session.model.move(b, to: ordinary)
+    run.session.model.setFloating(a, true)
+    run.discovery.edited(from: before, to: run.session.model)
+    run.discovery.checkpoint(run.session.model)
+    run.discovery.changed()
+    try run.pass()
+    #expect(run.order == [c, a])
+    #expect(run.session.model.space(home)?.floating == [a])
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.filter { $0.space == home }.map(\.record.identity) == [identity(c), identity(a)])
+    #expect(saved.first { $0.record.identity == identity(b) }?.space == ordinary)
+  }
+
+  @Test(arguments: [a, b], [true, false])
+  func missingRankSurvivesASecondInterruption(missing: WindowID, missingFirst: Bool) throws {
+    let hints = [hint(a), hint(b), hint(c)]
+    let store = try launch(hints)
+    let run = Run(store: store)
+    let present = [c, b, a].filter { $0 != missing }
+    run.list(present)
+    try run.pass()
+    let intermediate = store.load(try #require(store.generation))
+    #expect(intermediate.map(\.id) == hints.map(\.id))
+    #expect(intermediate.first { $0.record.identity == identity(missing) }?.lastSeen == seen)
+    let restart = Run(store: try launch(), saved: try #require(run.desk.saved))
+    restart.list(missingFirst ? [missing] : present)
+    try restart.pass()
+    restart.list([c, b, a])
+    try restart.pass()
+    #expect(restart.order == [a, b, c])
+    #expect(restart.session.model.space(home)?.floating == [b])
+    #expect(Set(restart.session.concealer.concealed.keys) == [a, b, c])
+  }
+
+  @Test func incompleteListingAndAmbiguousDocumentsDoNotRetarget() throws {
+    let run = Run(store: try launch([hint(a), hint(c)]))
+    run.list([a, b, c])
+    try run.pass(complete: false)
+    #expect(run.order.isEmpty)
+    try run.pass(evidence: { id in identity(id == b ? a : id) })
+    #expect(run.order == [c])
+    #expect(run.session.model.space(ordinary)?.windows == [a, b])
+    run.list([a], alive: [a, b, c])
+    try run.pass(complete: false)
+    #expect(run.order == [c])
+    run.list([a, c], alive: [a, c])
+    run.list([a, c], alive: [a, c])
+    try run.pass()
+    #expect(run.order == [c])
+    #expect(run.session.model.space(ordinary)?.windows == [a])
+    #expect(Set(run.session.concealer.concealed.keys) == [c])
+  }
+
+  @Test func ignoreFixedExpiryDeletedSpaceAndSameProcess() throws {
+    let removed = Configuration(spaces: [.init(id: 100, name: "Gone")]).spaceOrder[0]
+    let run = Run(store: try launch([hint(a), hint(b, space: removed), hint(c)]))
+    run.list([b, c], fixed: [c])
+    try run.pass(ignored: [a])
+    #expect(run.session.model.spaceID(containing: a) == nil)
+    #expect(run.session.model.space(ordinary)?.windows == [b])
+    #expect(run.order == [c])
+    #expect(run.session.model.space(home)?.floating == [c])
+    #expect(run.desk.moves.allSatisfy { $0 == c })
+    try #require(run.discovery.store.clear())
+    _ = try launch([hint(a), hint(b, at: seen.addingTimeInterval(1))], time: 1)
+    let past = Run(store: try launch(time: 604_800))
+    past.list([a, b])
+    try past.pass()
+    try past.pass()
+    #expect(past.order.isEmpty)
+    #expect(past.session.model.space(ordinary)?.windows == [a, b])
+    #expect(past.desk.moves.isEmpty)
+  }
+
+  @Test func exactAndEmergencyRecoveryWinBeforeOptionalPlacement() throws {
+    var recovery = RecoveryState()
+    let desk = Desktop()
+    let first = try #require(desk.key(a))
+    let hidden = try #require(desk.key(b))
+    recovery.spaces = [.init(id: ordinary.rawValue, windows: [first], tiled: [first])]
+    recovery.hidden = [.init(window: hidden, restore: .init(x: 5, y: 10, width: 500, height: 300))]
+    let run = Run(store: try launch([hint(a), hint(b)]), saved: recovery)
+    run.list([b, a])
+    try run.pass()
+    #expect(run.order.isEmpty)
+    #expect(run.session.model.space(ordinary)?.windows == [a, b])
+    #expect(run.session.model.space(ordinary)?.floating == [b])
+    #expect(run.recovery.leftover.hidden == recovery.hidden)
+    #expect(run.desk.moves.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func userEditBeforeEvidenceSupersedesTheHint(propertyOnly: Bool) throws {
+    let store = try launch([hint(a)])
+    let run = Run(store: store)
+    run.list([a, b])
+    try run.pass(evidence: { _ in .init(app: app) })
+    if propertyOnly {
+      run.discovery.edited(a)
+    } else {
+      let before = run.session.model
+      run.session.model.reorder(a, to: 1)
+      run.discovery.edited(from: before, to: run.session.model)
+    }
+    try run.pass()
+    #expect(run.order.isEmpty)
+    #expect(run.session.model.space(ordinary)?.windows == (propertyOnly ? [a, b] : [b, a]))
+    #expect(run.desk.moves.isEmpty)
+    #expect(store.load(try #require(store.generation)).allSatisfy { $0.space == ordinary })
+  }
+
+  @Test func lateDocumentHonorsMoveAndKeepsUnrelatedPeerEligible() throws {
+    let store = try launch([hint(a), hint(b)])
+    let run = Run(store: store)
+    run.list([b, a])
+    try run.pass(evidence: { _ in .init(app: app) })
+    let before = run.session.model
+    run.session.model.move(b, to: spaces[1])
+    run.discovery.edited(from: before, to: run.session.model)
+    try run.pass()
+    #expect(run.order == [a])
+    #expect(run.session.model.space(spaces[1])?.windows == [b])
+    #expect(Set(run.session.concealer.concealed.keys) == [a])
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.first { $0.record.identity == identity(b) }?.space == spaces[1])
+  }
+
+  @Test(arguments: [true, false])
+  func onlyConfirmedCloseRetiresAnObservedWindow(quit: Bool) throws {
+    let store = try launch()
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    if quit {
+      let delta = run.desk.tracker.retainApps([])
+      run.discovery.discover(
+        delta, decisions: [:], fixed: [], recovery: run.recovery, key: run.desk.key, closed: false)
+      run.session.remove(a)
+    } else {
+      run.list([], alive: [])
+      try run.pass(complete: false)
+      #expect(store.load(try #require(store.generation)).map(\.record.identity) == [identity(a)])
+      run.list([], alive: [])
+    }
+    try run.pass()
+    let records = store.load(try #require(store.generation))
+    #expect(records.map(\.record.identity) == (quit ? [identity(a)] : []))
+    #expect(run.session.model.spaceID(containing: a) == nil)
+    #expect(run.desk.moves.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func optOutDuringCollectionCannotMoveOrResave(clear: Bool) throws {
+    let store = try launch([hint(a)])
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass(during: { #expect(clear ? store.clear() : store.setEnabled(false)) })
+    #expect(run.order.isEmpty)
+    #expect(run.desk.moves.isEmpty)
+    let other = try launch()
+    #expect(other.load(try #require(other.generation)).isEmpty)
+    try run.pass()
+    #expect(run.collections == (clear ? 2 : 1))
+    #expect(run.session.model.space(ordinary)?.windows == [a])
+  }
+}
