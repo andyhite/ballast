@@ -142,6 +142,7 @@ final class Controller {
   /// Made on first use, since its Accessibility page reads this controller.
   @ObservationIgnored private var welcome: WelcomeWindow?
   @ObservationIgnored private var tutorial: TutorialWindow?
+  @ObservationIgnored private var diagnostics: DiagnosticWindow?
   /// Decided in `init`, before the configuration loads, because loading writes the defaults.
   @ObservationIgnored private let isNewInstall: Bool
 
@@ -174,6 +175,11 @@ final class Controller {
   func showTutorial() {
     if tutorial == nil { tutorial = TutorialWindow(controller: self) }
     tutorial?.show()
+  }
+
+  func showDiagnostics() {
+    if diagnostics == nil { diagnostics = DiagnosticWindow(controller: self) }
+    diagnostics?.show()
   }
 
   /// Turns Ballast's own keys off while the tutorial is the key window, and back on after.
