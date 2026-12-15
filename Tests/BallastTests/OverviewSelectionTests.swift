@@ -148,11 +148,10 @@ private final class Desktop: SpaceDesktop, ConcealClient {
 
   private func choose(_ target: WindowID, in scene: Scene) throws {
     _ = NSApplication.shared
-    let host = OverviewHost(frontmost: {
-      .init(pid: local.pid, restore: { Issue.record("Restored on commit") })
-    }) {
-      $0.contentView?.layoutSubtreeIfNeeded()
-    }
+    let host = OverviewHost(
+      frontmost: {
+        .init(pid: local.pid, restore: { Issue.record("Restored on commit") })
+      }, present: { $0.contentView?.layoutSubtreeIfNeeded() })
     let previews = WindowPreviews(enabled: { false }, currentName: scene.desk.tracker.name)
     let before = scene.session.model
     host.toggle(state: scene.state, screens: scene.desk.screens, previews: previews) {

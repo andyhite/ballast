@@ -48,13 +48,15 @@ import Testing
 
   private func offscreen() -> OverviewHost {
     _ = NSApplication.shared
-    return OverviewHost(frontmost: { nil }) { panel in
-      #expect(!panel.isVisible)
-      #expect(panel.styleMask.contains(.nonactivatingPanel))
-      #expect(panel.canBecomeKey && !panel.canBecomeMain)
-      #expect(panel.animationBehavior == .none)
-      panel.contentView?.layoutSubtreeIfNeeded()
-    }
+    return OverviewHost(
+      frontmost: { nil },
+      present: { panel in
+        #expect(!panel.isVisible)
+        #expect(panel.styleMask.contains(.nonactivatingPanel))
+        #expect(panel.canBecomeKey && !panel.canBecomeMain)
+        #expect(panel.animationBehavior == .none)
+        panel.contentView?.layoutSubtreeIfNeeded()
+      })
   }
 
   private var previews: WindowPreviews {
@@ -114,9 +116,10 @@ import Testing
     _ = NSApplication.shared
     var front: pid_t? = first.pid
     var restored: [pid_t] = []
-    let host = OverviewHost(frontmost: {
-      front.map { pid in .init(pid: pid) { restored.append(pid) } }
-    }) { $0.contentView?.layoutSubtreeIfNeeded() }
+    let host = OverviewHost(
+      frontmost: {
+        front.map { pid in .init(pid: pid) { restored.append(pid) } }
+      }, present: { $0.contentView?.layoutSubtreeIfNeeded() })
     func toggle() {
       host.toggle(state: state, screens: screens, previews: previews) { _ in
         Issue.record("Cancellation committed a window")
