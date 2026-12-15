@@ -87,6 +87,8 @@ public enum SessionMatcher {
     public let decisions: [WindowKey: Decision]
     /// Carry forward even when the claimed window drops out of the next listing.
     public let claims: [UUID: WindowKey]
+    /// Two known competitors rule out a saved placement even if other windows are unresolved.
+    let duplicates: Set<UUID>
   }
 
   /// Include all instances of an app in one pass. Only mark it complete if none of its
@@ -95,19 +97,21 @@ public enum SessionMatcher {
     records: [Record], arrivals: [Arrival], completeApps: Set<Data>, spaces: Set<SpaceID>,
     now: Date, claims: [UUID: WindowKey] = [:]
   ) -> Plan {
+    // Count competitors before resolving anything. Removing a match must never break a tie.
+    var live = Index<WindowKey>()
+    for arrival in arrivals { live.add(arrival.key, arrival.identity) }
+    var duplicates: Set<UUID> = []
     var saved = Index<UUID>()
     var hints: [Identity: Record] = [:]
     for record in records {
       guard !record.superseded, claims[record.id] == nil, spaces.contains(record.space),
         record.isFresh(at: now)
       else { continue }
+      if live.duplicated(record.identity) { duplicates.insert(record.id) }
       saved.add(record.id, record.identity)
       hints[record.identity] = record
     }
 
-    // Count competitors before resolving anything. Removing a match must never break a tie.
-    var live = Index<WindowKey>()
-    for arrival in arrivals { live.add(arrival.key, arrival.identity) }
     let taken = Set(claims.values)
     var next = claims
     var decisions: [WindowKey: Decision] = [:]
@@ -131,7 +135,7 @@ public enum SessionMatcher {
       decisions[key] = .restore(record: record.id, placement: placement)
       next[record.id] = key
     }
-    return Plan(decisions: decisions, claims: next)
+    return Plan(decisions: decisions, claims: next, duplicates: duplicates)
   }
 
   /// Equality requires all strong fields to agree. Count them separately as well: two
@@ -159,15 +163,14 @@ public enum SessionMatcher {
     }
 
     func unique(_ identity: Identity) -> Bool {
+      !identity.app.isEmpty && !unresolved.contains(identity.app) && !duplicated(identity)
+    }
+
+    func duplicated(_ identity: Identity) -> Bool {
       let app = identity.app
-      guard !app.isEmpty, !unresolved.contains(app) else { return false }
-      if let document = identity.document, documents[app]?[document] != 1 {
-        return false
-      }
-      if let window = identity.durableWindow, windows[app]?[window] != 1 {
-        return false
-      }
-      return true
+      if let document = identity.document, (documents[app]?[document] ?? 0) > 1 { return true }
+      if let window = identity.durableWindow, (windows[app]?[window] ?? 0) > 1 { return true }
+      return false
     }
   }
 }

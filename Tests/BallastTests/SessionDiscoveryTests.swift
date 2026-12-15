@@ -168,6 +168,65 @@ private final class Run {
     #expect(Set(run.session.concealer.concealed.keys) == [c])
   }
 
+  @Test(arguments: [true, false], [true, false])
+  func closingADuplicateCannotReviveItsHint(unresolved: Bool, complete: Bool) throws {
+    let saved = hint(a)
+    let store = try launch([saved])
+    let run = Run(store: store)
+    run.list([a, b, c])
+    try run.pass(
+      complete: complete,
+      evidence: { id in
+        if id == c { return unresolved ? .init(app: app) : identity(c) }
+        return identity(a)
+      })
+    #expect(run.session.model.space(ordinary)?.windows == [a, b, c])
+    #expect(run.order.isEmpty)
+    #expect(run.session.concealer.concealed.isEmpty)
+    let checkpoint = store.load(try #require(store.generation))
+    #expect(!checkpoint.contains { $0.id == saved.id })
+
+    // The tracker requires two confirmed absences before discarding B.
+    run.list([a, c], alive: [a, c])
+    run.list([a, c], alive: [a, c])
+    try run.pass()
+    #expect(run.session.model.space(ordinary)?.windows == [a, c])
+    #expect(run.order.isEmpty)
+    #expect(run.session.concealer.concealed.isEmpty)
+    #expect(run.desk.moves.isEmpty)
+  }
+
+  @Test func failedHideDoesNotUndoDuplicateEvidence() throws {
+    let run = Run(store: try launch([hint(a), hint(c)]))
+    run.list([a, b, c])
+    run.desk.refused = c
+    #expect(throws: TransitionRefusal.self) {
+      try run.pass(evidence: { identity($0 == b ? a : $0) })
+    }
+    #expect(run.session.model.space(ordinary)?.windows == [a, b, c])
+    #expect(run.desk.activated.isEmpty)
+    run.discovery.checkpoint(run.session.model)
+    run.desk.refused = nil
+    run.list([a, c], alive: [a, c])
+    run.list([a, c], alive: [a, c])
+    try run.pass()
+    #expect(run.session.model.space(ordinary)?.windows == [a])
+    #expect(run.order == [c])
+    #expect(Set(run.session.concealer.concealed.keys) == [c])
+  }
+
+  @Test func unresolvedPeerAloneDoesNotRetireAUniqueMatch() throws {
+    let run = Run(store: try launch([hint(a)]))
+    run.list([a, c])
+    try run.pass(evidence: { $0 == c ? .init(app: app) : identity(a) })
+    #expect(run.session.model.space(ordinary)?.windows == [a, c])
+    #expect(run.desk.moves.isEmpty)
+    try run.pass()
+    #expect(run.order == [a])
+    #expect(run.session.model.space(ordinary)?.windows == [c])
+    #expect(Set(run.session.concealer.concealed.keys) == [a])
+  }
+
   @Test func ignoreFixedExpiryDeletedSpaceAndSameProcess() throws {
     let removed = Configuration(spaces: [.init(id: 100, name: "Gone")]).spaceOrder[0]
     let run = Run(store: try launch([hint(a), hint(b, space: removed), hint(c)]))
@@ -224,6 +283,32 @@ private final class Run {
     #expect(run.session.model.space(ordinary)?.windows == (propertyOnly ? [a, b] : [b, a]))
     #expect(run.desk.moves.isEmpty)
     #expect(store.load(try #require(store.generation)).allSatisfy { $0.space == ordinary })
+  }
+
+  @Test func delayedResizeVetoesRestorationButOwnAndFullscreenFramesDoNot() throws {
+    let run = Run(store: try launch([hint(a), hint(b), hint(c)]))
+    run.list([a, b, c])
+    try run.pass(evidence: { _ in .init(app: app) })
+    var applier = FrameApplier()
+    var report = FrameReport()
+    let target = CGRect(x: 10, y: 20, width: 500, height: 500)
+    applier.apply(
+      [a, b, c].map { WindowFrame($0, target) }, current: run.desk.frames, now: 0,
+      client: run.desk, report: &report)
+    let resized = target.insetBy(dx: 0, dy: 20)
+    run.desk.frames[a] = resized
+    run.desk.frames[c] = run.desk.screens[0].frame
+    for id in [a, b, c] {
+      _ = WindowObserver.noteFrame(
+        id, frame: try #require(run.desk.frames[id]), fullscreen: id == c, applier: &applier,
+        restart: run.discovery)
+    }
+    run.desk.frames[c] = target
+    try run.pass()
+    #expect(run.session.model.space(ordinary)?.windows == [a])
+    #expect(run.desk.frames[a] == resized)
+    #expect(run.order == [b, c])
+    #expect(Set(run.session.concealer.concealed.keys) == [b, c])
   }
 
   @Test func lateDocumentHonorsMoveAndKeepsUnrelatedPeerEligible() throws {

@@ -1127,11 +1127,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard case .success(let frame) = gatedFrame(element) else {
         return logWindow(app, element, notification)
       }
-      // Own writes and parking are expected, and while displays settle macOS moves windows
-      // itself; only hand drags are worth noting. None starts a pass.
+      // Ignore parking and the moves macOS makes while displays settle.
       let before = applier.applied(id)
-      if !settling, concealer.concealed[id] == nil, applier.note(id, frame: frame) == .user {
-        if fullscreen != true, Self.buttonDown { restart.edited(id) }
+      if !settling, concealer.concealed[id] == nil,
+        Self.noteFrame(
+          id, frame: frame, fullscreen: fullscreen == true, applier: &applier, restart: restart)
+          == .user
+      {
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
         if fullscreen != true { noteDrag(id, at: frame, from: before) }
       }
@@ -1143,6 +1145,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     default:
       logWindow(app, element, notification)
     }
+  }
+
+  /// AX can deliver the final move or resize after mouse-up. Only drag tracking needs a button.
+  static func noteFrame(
+    _ id: WindowID, frame: CGRect, fullscreen: Bool, applier: inout FrameApplier,
+    restart: SessionDiscovery
+  ) -> FrameChange {
+    let change = applier.note(id, frame: frame)
+    if change == .user, !fullscreen { restart.edited(id) }
+    return change
   }
 
   /// Starts following a hand drag of `id`: a change only a held left button under the

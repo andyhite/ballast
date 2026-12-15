@@ -36,9 +36,34 @@ package struct SessionRestoration {
     _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
     session: inout SpaceSession, desktop: some SpaceDesktop
   ) -> TransitionResult? {
+    let spaces = Set(session.model.spaceOrder)
+    let bound = Set(live.values.map(\.id))
+    let pending = hints.filter { !bound.contains($0.id) && !retired.contains($0.id) }
+    for hint in pending where !spaces.contains(hint.space) || !hint.record.isFresh(at: now) {
+      retired.insert(hint.id)
+    }
+    // Look up anchors as well as placements. Exact survivors and edited windows may
+    // identify their old slot for a peer, but never take placement from that slot.
+    let candidates = arrivals.map { arrival in
+      switch arrival.placement {
+      case .ordinary: return arrival
+      case .recovered, .edited:
+        return SessionMatcher.Arrival(
+          key: arrival.key, identity: arrival.identity,
+          placement: .ordinary(.place(space: nil, floating: false)))
+      }
+    }
+    let plan = SessionMatcher.plan(
+      records: pending.map(\.record), arrivals: candidates, completeApps: completeApps,
+      spaces: spaces, now: now)
+    // A failed visibility change can roll back placement, not an observed duplicate.
+    retired.formUnion(plan.duplicates)
     var next = self
     let rollback = ActionRollback(model: session.model, setup: session.setup)
-    guard next.reconcile(arrivals, completeApps: completeApps, now: now, model: &session.model)
+    guard
+      next.reconcile(
+        arrivals, plan: plan, pending: pending, completeApps: completeApps, now: now,
+        model: &session.model)
     else {
       self = next
       return nil
@@ -63,29 +88,9 @@ package struct SessionRestoration {
   }
 
   private mutating func reconcile(
-    _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
-    model: inout SpaceModel
+    _ arrivals: [SessionMatcher.Arrival], plan: SessionMatcher.Plan, pending: [SessionHint],
+    completeApps: Set<Data>, now: Date, model: inout SpaceModel
   ) -> Bool {
-    let spaces = Set(model.spaceOrder)
-    let bound = Set(live.values.map(\.id))
-    let pending = hints.filter { !bound.contains($0.id) && !retired.contains($0.id) }
-    for hint in pending where !spaces.contains(hint.space) || !hint.record.isFresh(at: now) {
-      retired.insert(hint.id)
-    }
-    // Look up anchors as well as placements. Exact survivors and edited windows may
-    // identify their old slot for a peer, but never take placement from that slot.
-    let candidates = arrivals.map { arrival in
-      switch arrival.placement {
-      case .ordinary: return arrival
-      case .recovered, .edited:
-        return SessionMatcher.Arrival(
-          key: arrival.key, identity: arrival.identity,
-          placement: .ordinary(.place(space: nil, floating: false)))
-      }
-    }
-    let plan = SessionMatcher.plan(
-      records: pending.map(\.record), arrivals: candidates, completeApps: completeApps,
-      spaces: spaces, now: now)
     let byKey = Dictionary(uniqueKeysWithValues: arrivals.map { ($0.key, $0) })
     // A survivor can answer after a restarted peer. Exact recovery doesn't know that
     // peer's rank. Insert only unedited returns around the newly established anchors.
@@ -144,11 +149,10 @@ package struct SessionRestoration {
       else { continue }
       var old = live[id]
       if old?.record.identity != identity {
-        // An unresolved competitor can still answer. A confirmed conflict must never
-        // become a unique match just because one of the duplicates disappears later.
+        // An unidentified competitor can still answer for a non-duplicate hint.
         let conflicts = pending.filter { hint in
           let saved = hint.record.identity
-          return anchors[hint.id] == nil && saved.app == identity.app
+          return !retired.contains(hint.id) && anchors[hint.id] == nil && saved.app == identity.app
             && ((saved.document != nil && saved.document == identity.document)
               || (saved.durableWindow != nil && saved.durableWindow == identity.durableWindow))
         }
