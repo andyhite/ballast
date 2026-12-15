@@ -76,6 +76,20 @@ private final class Owner {
     #expect(o.deltas == [10])
   }
 
+  @Test func dragTracksANewlyDiscoveredMinimumWithoutJumpingBack() throws {
+    let o = try Owner()
+    o.view.beginDrag(atScreenX: 500)
+    o.view.drag(toScreenX: 200)
+    #expect(o.deltas == [-300])
+    let limited = try Owner(minimums: [a: CGSize(width: 450, height: 50)])
+    limited.split.resize(by: -300)
+    o.divider.update(split: limited.split, primaryHeight: 600)
+    o.view.drag(toScreenX: 210)
+    #expect(o.deltas == [-300])
+    o.view.drag(toScreenX: 460)
+    #expect(o.deltas == [-300, 10])
+  }
+
   @Test func pinnedDividerSendsNothingAndRefusesAccessibilityAdjustment() throws {
     let o = try Owner(minimums: [:])
     var input = LayoutInput(

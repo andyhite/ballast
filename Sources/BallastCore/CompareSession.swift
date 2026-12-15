@@ -121,10 +121,25 @@ public struct CompareSession: Equatable, Sendable {
     let right = try Home(window, in: spaces, input: input, hidden: hidden)
     var fixed = fixed
     if picker.leftIsFixed { fixed.insert(left.window) }
-    let split = try CompareSplit(input: input, left: left.window, right: window, fixed: fixed)
+    var split = try CompareSplit(input: input, left: left.window, right: window, fixed: fixed)
+    if !picker.leftIsFixed { try split.requireWidth(picker.minimumLeftWidth, onLeft: true) }
     var result = self
     result.phase = .active(left, right, split)
     return result
+  }
+
+  mutating func fit(_ width: CGFloat, for window: WindowID) throws(CompareRefusal) -> CompareSplit {
+    switch phase {
+    case .picking(let left, var split):
+      try split.requireWidth(width, onLeft: true)
+      phase = .picking(left, split)
+      return split
+    case .active(let left, let right, var split):
+      try split.requireWidth(width, onLeft: window == left.window)
+      phase = .active(left, right, split)
+      return split
+    case .idle, .returning: throw .wrongPhase
+    }
   }
 
   public mutating func resize(by delta: CGFloat) {

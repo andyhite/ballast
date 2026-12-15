@@ -51,8 +51,10 @@ final class CompareDivider: NSPanel {
 final class DividerView: NSView {
   var split: CompareSplit {
     didSet {
-      // A publication can acknowledge only part of an in-flight drag.
-      if grabOffset == nil { requestedX = split.dividerX }
+      // Preserve in-flight motion, but discard overshoot past a newly learned minimum.
+      if grabOffset == nil || !split.dividerXRange.contains(requestedX) {
+        requestedX = split.dividerX
+      }
       setAccessibilityValue(Int(split.dividerX.rounded()))
     }
   }

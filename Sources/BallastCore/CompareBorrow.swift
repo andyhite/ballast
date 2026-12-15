@@ -10,13 +10,18 @@ public protocol CompareDesktop: SpaceDesktop {
 }
 
 extension FrameClient {
-  /// A clamp is not a successful split or a verified return, even on the right display.
-  func moveExactly(_ id: WindowID, from frame: CGRect, to target: CGRect)
+  fileprivate func moveAndRead(_ id: WindowID, from frame: CGRect, to target: CGRect)
     -> Result<CGRect, ConcealError>
   {
     if frame == target { return .success(frame) }
     return setFrame(target, current: frame, of: id).flatMap { self.frame(of: id) }
       .mapError(ConcealError.frame)
+  }
+
+  func moveExactly(_ id: WindowID, from frame: CGRect, to target: CGRect)
+    -> Result<CGRect, ConcealError>
+  {
+    moveAndRead(id, from: frame, to: target)
       .flatMap { FrameApplier.same($0, target) ? .success($0) : .failure(.notRestored($0)) }
   }
 }
@@ -99,8 +104,7 @@ extension SpaceSession {
       focused: focused, in: self, input: input, fixed: fixed, pickerMinimum: pickerMinimum)
     guard case .picking(let home, let split) = next.phase else { throw .wrongPhase }
     try borrow(home, into: next, desktop: desktop)
-    try placePane(focused, at: split.left, desktop: desktop)
-    return split
+    return try placeComparison(split, desktop: desktop)
   }
 
   @discardableResult
@@ -113,10 +117,9 @@ extension SpaceSession {
     let input = try comparisonInput(
       [original.window, window], desktop: desktop, config: config, minimums: minimums)
     let next = try comparison.selecting(window, in: self, input: input, fixed: fixed)
-    guard case .active(_, let partner, let split) = next.phase else { throw .wrongPhase }
+    guard case .active(_, let partner, let proposed) = next.phase else { throw .wrongPhase }
     try borrow(partner, into: next, desktop: desktop)
-    try placePane(original.window, at: split.left, desktop: desktop)
-    try placePane(window, at: split.right, desktop: desktop)
+    let split = try placeComparison(proposed, desktop: desktop)
     if !endComparisonIfFocusMoved(desktop: desktop), let panes = comparison.panes {
       desktop.activate(window, from: panes)
     }
@@ -153,22 +156,49 @@ extension SpaceSession {
     throws(CompareRefusal) -> CompareSplit
   {
     comparison.resize(by: delta)
-    guard case .active(let left, let right, let split) = comparison.phase else {
-      throw .wrongPhase
+    guard case .active(_, _, let split) = comparison.phase else { throw .wrongPhase }
+    return try placeComparison(split, desktop: desktop)
+  }
+
+  private mutating func placeComparison(_ proposed: CompareSplit, desktop: some CompareDesktop)
+    throws(CompareRefusal) -> CompareSplit
+  {
+    guard let panes = comparison.panes else { throw .wrongPhase }
+    do throws(CompareRefusal) {
+      var split = proposed
+      let left = try placePane(panes.original, at: split.left, desktop: desktop)
+      if left != split.left {
+        split = try comparison.fit(left.width, for: panes.original)
+        guard left == split.left else { throw .unavailable(panes.original) }
+      }
+      guard let partner = panes.partner else { return split }
+      let right = try placePane(partner, at: split.right, desktop: desktop)
+      if right != split.right {
+        // A wider right pane also moves its origin. Shrink the left before moving it over.
+        split = try comparison.fit(right.width, for: partner)
+        guard try placePane(panes.original, at: split.left, desktop: desktop) == split.left else {
+          throw .tooNarrow
+        }
+        guard try placePane(partner, at: split.right, desktop: desktop) == split.right else {
+          throw .unavailable(partner)
+        }
+      }
+      return split
+    } catch {
+      if error != .wrongPhase { endComparison(.interrupted, desktop: desktop) }
+      throw error
     }
-    try placePane(left.window, at: split.left, desktop: desktop)
-    try placePane(right.window, at: split.right, desktop: desktop)
-    return split
   }
 
   private mutating func placePane(_ id: WindowID, at target: CGRect, desktop: some CompareDesktop)
-    throws(CompareRefusal)
+    throws(CompareRefusal) -> CGRect
   {
     guard desktop.isCurrent() else {
       interruptComparison(desktop: desktop)
       throw .wrongPhase
     }
     let client = desktop.client
+    let actual: CGRect
     if concealer.concealed[id] != nil {
       let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
       // Once shown, a later minimize belongs to the user, even if the split write failed.
@@ -176,23 +206,24 @@ extension SpaceSession {
         concealer.concealed[id] == nil || client.isMinimized(id) == .success(false)
       {
         borrowed[index].minimized = false
-        guard save(to: desktop) else {
-          endComparison(.interrupted, desktop: desktop)
-          throw .unavailable(id)
-        }
+        guard save(to: desktop) else { throw .unavailable(id) }
       }
-      if case .success = revealed, case .success(let frame) = client.frame(of: id),
-        FrameApplier.same(frame, target)
-      {
-        return
+      guard case .success = revealed, case .success(let frame) = client.frame(of: id) else {
+        throw .unavailable(id)
       }
+      actual = frame
     } else if case .success(let frame) = client.frame(of: id),
-      case .success = client.moveExactly(id, from: frame, to: target)
+      case .success(let moved) = client.moveAndRead(id, from: frame, to: target)
     {
-      return
+      actual = moved
+    } else {
+      throw .unavailable(id)
     }
-    endComparison(.interrupted, desktop: desktop)
-    throw .unavailable(id)
+    // Even a one-point position error can cross a zero-gap divider.
+    guard actual.origin == target.origin, actual.height == target.height,
+      actual.width >= target.width
+    else { throw .unavailable(id) }
+    return actual
   }
 
   /// Invalidate callbacks and remove the plate now; wait for settled screens before writing.

@@ -28,13 +28,14 @@ public struct CompareSplit: Equatable, Sendable {
   }
 
   var leftIsFixed: Bool { leftFixed != nil }
+  var minimumLeftWidth: CGFloat { range.lowerBound }
 
   private let area: CGRect
   private let gap: CGFloat
   /// Exact size of a fixed window, nil for a pane that fills.
   private let leftFixed, rightFixed: CGSize?
   /// Allowed left pane widths, and the current one.
-  private let range: ClosedRange<CGFloat>
+  private var range: ClosedRange<CGFloat>
   private var leftWidth: CGFloat
 
   public init(
@@ -93,6 +94,15 @@ public struct CompareSplit: Equatable, Sendable {
     rightFixed = r.fixed
     self.range = range
     leftWidth = min(max((room / 2).rounded(.down), range.lowerBound), range.upperBound)
+  }
+
+  /// A client can disclose a minimum only when asked to shrink. Keep it for this split.
+  mutating func requireWidth(_ width: CGFloat, onLeft: Bool) throws(CompareRefusal) {
+    let lower = onLeft ? max(width, range.lowerBound) : range.lowerBound
+    let upper = onLeft ? range.upperBound : min(area.width - gap - width, range.upperBound)
+    guard lower <= upper else { throw .tooNarrow }
+    range = lower...upper
+    leftWidth = min(max(leftWidth, lower), upper)
   }
 
   /// Moves the divider by `delta`, stopping at the panes' minimums.

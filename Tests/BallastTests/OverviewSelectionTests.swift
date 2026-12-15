@@ -27,6 +27,7 @@ private final class Desktop: CompareDesktop, ConcealClient {
   var frontmost = local.pid
   var focused: WindowID? = local
   var refused: WindowID?
+  var minimumWidths: [WindowID: CGFloat] = [:]
   var beforeActivation: (() -> Void)?
   var refusesFocus = false
   var selection: OverviewSelection?
@@ -74,6 +75,9 @@ private final class Desktop: CompareDesktop, ConcealClient {
   {
     guard refused != window else { return .failure(.rejected) }
     frames[window] = target
+    if let minimum = minimumWidths[window] {
+      frames[window]?.size.width = max(target.width, minimum)
+    }
     moves.append(window)
     return .success(())
   }
@@ -340,6 +344,30 @@ private final class Desktop: CompareDesktop, ConcealClient {
     }
     #expect(scene.desk.frames == frames && scene.desk.moves.isEmpty)
     #expect(scene.session.comparison.id == nil)
+  }
+
+  @Test func pickerUsesTheOriginalsObservedMinimumForEachChoice() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    desk.minimumWidths[local] = 600
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    let name = try #require(desk.tracker.name(of: remote))
+    let available = 1000 - CGFloat(Configuration.defaultGap * 3) - 600
+    let minimums = [
+      remote: CGSize(width: available + 1, height: 100),
+      other: CGSize(width: available, height: 100),
+    ]
+    let frames = desk.frames
+    let refusals = scene.session.comparisonRefusals(
+      for: scene.state.windows, desktop: desk, config: .defaults, minimums: minimums,
+      isFixed: { _ in false })
+    #expect(refusals == [remote: .tooNarrow])
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try scene.compare(.choose(id, name), minimums: minimums)
+    }
+    #expect(desk.frames == frames && desk.reserved == nil && desk.activated.isEmpty)
+    try scene.compare(.escape(id))
   }
 
   @Test func compareRechecksLifetimeAndFitBeforeBorrowing() throws {

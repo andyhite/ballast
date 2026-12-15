@@ -2,16 +2,16 @@ import BallastCore
 import CoreGraphics
 import Testing
 
-/// Windows refuse to be narrower than `minWidth`: the write succeeds, the readback is wider.
+/// The write succeeds, but the app enforces a minimum on readback.
 private struct ClampClient: ConcealClient {
   let base: ScriptedClient
-  let minWidth: CGFloat
+  let minWidth: [WindowID: CGFloat]
   func frame(of window: WindowID) -> Result<CGRect, FrameError> { base.frame(of: window) }
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
-    var clamped = target
-    clamped.size.width = max(target.width, minWidth)
-    return base.setFrame(clamped, current: current, of: window)
+    var landed = target
+    landed.size.width = max(target.width, minWidth[window] ?? 0)
+    return base.setFrame(landed, current: current, of: window)
   }
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { base.isMinimized(window) }
   func unminimize(_ window: WindowID) -> Result<Void, FrameError> { base.unminimize(window) }
@@ -325,19 +325,88 @@ private struct ClampClient: ConcealClient {
     #expect(retried && spaces.concealer.concealed[hidden]?.method != .minimized)
   }
 
+  private func clamping(_ scripted: ScriptedDesktop, _ minimums: [WindowID: CGFloat])
+    -> TestDesktop<ClampClient>
+  {
+    TestDesktop(
+      ClampClient(base: scripted.client, minWidth: minimums), screens: scripted.screens)
+  }
+
   @Test(arguments: [-300, 300])
-  func aClampedReadbackIsRefusedAndRolledBack(delta: CGFloat) throws {
+  func aFeasibleDragStopsAtTheMinimumAndThenStopsWriting(delta: CGFloat) throws {
     var (spaces, scripted) = try fixture.start()
-    let frames = scripted.client.frames
-    let desktop = TestDesktop(
-      ClampClient(base: scripted.client, minWidth: 450), screens: scripted.screens)
+    let desktop = clamping(scripted, [first: 450, remote: 450])
     try spaces.startComparison(focused: first, desktop: desktop)
     try spaces.selectComparison(remote, desktop: desktop)
-    #expect(throws: CompareRefusal.unavailable(delta < 0 ? first : remote)) {
-      try spaces.resizeComparison(by: delta, desktop: desktop)
+    let bounded = try spaces.resizeComparison(by: delta, desktop: desktop)
+    #expect(bounded.left.width == (delta < 0 ? 450 : 526))
+    #expect(bounded.right.width == (delta < 0 ? 526 : 450))
+    #expect(scripted.client.frames[first] == bounded.left)
+    #expect(scripted.client.frames[remote] == bounded.right)
+    let writes = scripted.client.moved.count
+    let again = try spaces.resizeComparison(by: delta, desktop: desktop)
+    #expect(again == bounded && scripted.client.moved.count == writes)
+    #expect(spaces.comparison.reservedSource != nil)
+  }
+
+  @Test(arguments: [0, Configuration.defaultGap], [true, false])
+  func firstUseFitsEitherPaneWithoutOverlap(gap: Int, widerLeft: Bool) throws {
+    var config = Configuration.defaults
+    config.innerGap = gap
+    config.outerGap = gap
+    let room = 1000 - CGFloat(gap * 3)
+    let wide = gap == 0 ? room / 2 + 1 : 600
+    for partner in [sibling, remote, hidden] {
+      var (spaces, scripted) = try fixture.start()
+      let homes = scripted.client.frames
+      let desktop = clamping(scripted, [widerLeft ? first : partner: wide])
+      let picker = try spaces.startComparison(focused: first, desktop: desktop, config: config)
+      #expect(scripted.client.frames[first] == picker.left)
+      #expect(picker.left.width == (widerLeft ? wide : room / 2))
+      #expect(picker.right.minX - picker.left.maxX == CGFloat(gap))
+      let split = try spaces.selectComparison(partner, desktop: desktop, config: config)
+      #expect(split.left.width == (widerLeft ? wide : room - wide))
+      #expect(split.right.width == room - split.left.width)
+      #expect(split.right.minX - split.left.maxX == CGFloat(gap))
+      #expect(scripted.client.frames[first] == split.left)
+      #expect(scripted.client.frames[partner] == split.right)
+      let writes = scripted.client.moved.count
+      let bounded = try spaces.resizeComparison(by: widerLeft ? -10 : 10, desktop: desktop)
+      #expect(bounded == split && scripted.client.moved.count == writes)
+      let ended = spaces.endComparison(.dismiss, desktop: desktop)
+      #expect(ended && scripted.client.frames == homes)
     }
-    #expect(spaces.comparison.phase == .idle && desktop.reserved.last == .some(nil))
-    #expect(scripted.client.frames == frames)
+  }
+
+  @Test func impossibleReadbacksRestoreTheOriginalFrames() throws {
+    var (spaces, scripted) = try fixture.start()
+    let homes = scripted.client.frames
+    let desktop = clamping(scripted, [first: 600, remote: 500])
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try spaces.startComparison(
+        focused: first, desktop: desktop, pickerMinimum: CGSize(width: 400, height: 180))
+    }
+    #expect(spaces.comparison.phase == .idle && scripted.client.frames == homes)
+    try spaces.startComparison(focused: first, desktop: desktop)
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try spaces.selectComparison(remote, desktop: desktop)
+    }
+    #expect(spaces.comparison.phase == .idle && scripted.client.frames == homes)
+    #expect(desktop.reserved.last == .some(nil) && desktop.activated.isEmpty)
+  }
+
+  @Test func onePointPositionErrorCannotCrossTheDivider() throws {
+    var (spaces, desktop) = try fixture.start()
+    var config = Configuration.defaults
+    config.innerGap = 0
+    let homes = desktop.client.frames
+    let picker = try spaces.startComparison(focused: first, desktop: desktop, config: config)
+    desktop.client.redirectNext[remote] = picker.right.offsetBy(dx: -1, dy: 0)
+    #expect(throws: CompareRefusal.unavailable(remote)) {
+      try spaces.selectComparison(remote, desktop: desktop, config: config)
+    }
+    #expect(spaces.comparison.phase == .idle && desktop.client.frames == homes)
+    #expect(desktop.reserved.last == .some(nil))
   }
 
   @Test func aRefusedReturnKeepsOnlyTheFailedSideAndRetries() throws {
