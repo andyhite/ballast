@@ -42,7 +42,8 @@ struct UpdateFeedTests {
   @Test func signedFeedForAnotherAppIsRejected() async throws {
     let fixture = try Fixture()
     let feed = try fixture.signedFeed(
-      items: [fixture.item(build: fixture.current + 1)], bundleIdentifier: "com.example.other")
+      items: [fixture.item(build: fixture.current + 1)],
+      bundleIdentifier: try #require(Fixture.shippedInfo()["CFBundleIdentifier"] as? String))
     #expect(try await fixture.check(feed).isFeedRejection)
   }
 
@@ -152,7 +153,6 @@ enum Outcome: Equatable {
 final class Fixture {
   static let packageRoot = URL(filePath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
-  static let bundleIdentifier = "io.github.andyhite.ballast"
 
   let root: URL
   let key: Curve25519.Signing.PrivateKey
@@ -162,7 +162,7 @@ final class Fixture {
   let current: Int
   /// The item the last `check` found.
   var found: SUAppcastItem?
-  private let defaultsDomain: String
+  private let bundleIdentifier = "io.github.andyhite.ballast.tests.\(UUID().uuidString)"
 
   static func shippedInfo() throws -> [String: Any] {
     let data = try Data(contentsOf: packageRoot.appending(path: "Resources/Info.plist"))
@@ -182,7 +182,6 @@ final class Fixture {
   ) throws {
     root = FileManager.default.temporaryDirectory.appending(
       path: "ballast-update-\(UUID().uuidString)")
-    defaultsDomain = "io.github.andyhite.ballast.tests.\(UUID().uuidString)"
     let contents = root.appending(path: "Ballast.app/Contents")
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
     var info = try Self.shippedInfo()
@@ -194,8 +193,8 @@ final class Fixture {
     info["SUPublicEDKey"] =
       omitsPublicKey
       ? nil : publicKey ?? fixtureKey.publicKey.rawRepresentation.base64EncodedString()
-    // Keeps Sparkle's bookkeeping out of the real Ballast preferences.
-    info["SUDefaultsDomain"] = defaultsDomain
+    // Sparkle probes running installers by bundle ID, not by preferences domain.
+    info["CFBundleIdentifier"] = bundleIdentifier
     try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
       .write(to: contents.appending(path: "Info.plist"))
     host = try #require(Bundle(url: root.appending(path: "Ballast.app")))
@@ -203,7 +202,7 @@ final class Fixture {
 
   deinit {
     try? FileManager.default.removeItem(at: root)
-    UserDefaults.standard.removePersistentDomain(forName: defaultsDomain)
+    UserDefaults.standard.removePersistentDomain(forName: bundleIdentifier)
   }
 
   func updater(delegate: (any SPUUpdaterDelegate)?) -> SPUUpdater {
@@ -228,14 +227,14 @@ final class Fixture {
       """
   }
 
-  func feed(items: [String], bundleIdentifier: String = Fixture.bundleIdentifier) throws -> URL {
+  func feed(items: [String], bundleIdentifier: String? = nil) throws -> URL {
     let url = root.appending(path: "appcast-\(UUID().uuidString).xml")
     try """
     <?xml version="1.0" encoding="utf-8"?>
     <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
       <channel>
         <title>Ballast</title>
-        <sparkle:bundleIdentifier>\(bundleIdentifier)</sparkle:bundleIdentifier>
+        <sparkle:bundleIdentifier>\(bundleIdentifier ?? self.bundleIdentifier)</sparkle:bundleIdentifier>
     \(items.joined(separator: "\n"))
       </channel>
     </rss>
@@ -246,7 +245,7 @@ final class Fixture {
 
   /// Signs the feed in place with Sparkle's own `sign_update`, the tool releases use.
   func signedFeed(
-    items: [String], bundleIdentifier: String = Fixture.bundleIdentifier,
+    items: [String], bundleIdentifier: String? = nil,
     key signingKey: Curve25519.Signing.PrivateKey? = nil
   ) throws -> URL {
     let url = try feed(items: items, bundleIdentifier: bundleIdentifier)
@@ -280,6 +279,7 @@ final class Fixture {
     let contents = release.appending(path: "Ballast.app/Contents")
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
     var info = try Self.shippedInfo()
+    info["CFBundleIdentifier"] = bundleIdentifier
     info["CFBundleShortVersionString"] = version
     info["CFBundleVersion"] = "\(build)"
     try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
