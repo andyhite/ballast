@@ -186,8 +186,8 @@ private final class BarPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
-/// Bar controls act on the first click, without activating Ballast.
-private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+/// Panel controls act on the first click, without activating Ballast.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 

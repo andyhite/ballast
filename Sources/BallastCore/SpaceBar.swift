@@ -174,11 +174,12 @@ public enum SpaceBar {
   }
 
   /// Include the app and original title even when the window has a nickname.
-  static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
+  package static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
     let bases = windows.map(\.label)
+    let counts = bases.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
     var seen: [String: Int] = [:]
     return zip(windows, bases).map { window, base in
-      guard bases.filter({ $0 == base }).count > 1 else {
+      guard counts[base] != 1 else {
         return BarWindow(window: window, label: base)
       }
       seen[base, default: 0] += 1

@@ -57,6 +57,7 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 
 | Action | Default shortcut |
 | :--- | :--- |
+| Find a window across all Spaces and displays in Overview | ⌃⌥ O |
 | Focus a window in a direction | ⌃⌥ Arrow |
 | Switch between the last two focused windows, even across Spaces | ⌃⌥ Tab |
 | Swap with a neighboring window | ⌃⌥⇧ Arrow |
@@ -66,6 +67,8 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 | Send a window to a Space | ⌃⌥⇧ 1–9 |
 | Send a window and follow it | ⌃⌥⌘ 1–9 |
 | Cycle through favorite layouts | ⌃⌥ Space |
+
+Choose **Overview** from the Ballast menu or press **Control + Option + O**. Type an app, window title, nickname or Space name. Use **↑** and **↓** to highlight a window, then press **Return** or click a result to go to it on its own display. Browsing leaves your Spaces and window order alone. Press **Escape** or the Overview shortcut again to cancel.
 
 Ballast starts with four Spaces. Number keys map to the first nine configured Spaces. Previous and next stop at either end of the focused display’s list.
 
@@ -144,7 +147,7 @@ Ballast checks window rules in order, ignoring case. The first match wins; other
 <details>
 <summary>Motion and optional Screen Recording access</summary>
 
-Ballast shows app icons during Space switches and scrolling. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition or while the window picker is open. The picker never asks for permission. If a snapshot isn’t available, Ballast uses the icon.
+Ballast shows app icons during Space switches, scrolling and Overview. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition or while Overview is open. Overview never asks for permission. If snapshots are off, denied or unavailable, you can still search and choose windows by icon and label with the keyboard or pointer.
 
 For instant changes, enable **System Settings → Accessibility → Display → Reduce motion**.
 

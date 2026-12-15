@@ -63,6 +63,17 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       "a direct layout key is a temporary choice, never a save")
   }
 
+  @Test func overviewCanBeReboundWithoutRunningInTheTutorial() throws {
+    var config = Configuration.defaults
+    let i = try #require(config.shortcuts.firstIndex { $0.action == "overview" })
+    #expect(KeyCombo(config.shortcuts[i].keys) == combo("ctrl+opt+o"))
+    config.shortcuts[i].keys = "cmd+shift+o"
+    let loaded = try Configuration.parse(config.encoded())
+    #expect(loaded.shortcuts[i] == config.shortcuts[i])
+    #expect(ShortcutAction.named(loaded.shortcuts[i].action)?.action == .toggleOverview)
+    #expect(Tutorial.action(for: combo("cmd+shift+o"), in: loaded) == nil)
+  }
+
   @Test func moveSpaceToDisplayIsBindableButUnboundByDefault() {
     let config = Configuration.defaults
     let bound = Set(config.shortcuts.map(\.action))

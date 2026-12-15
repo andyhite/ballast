@@ -98,6 +98,7 @@ final class Controller {
   @ObservationIgnored private let bars = BarHost()
   @ObservationIgnored private let ring = FocusRing()
   @ObservationIgnored private let slides = SlideOverlay()
+  @ObservationIgnored private let overview = OverviewHost()
   @ObservationIgnored lazy var windowPreviews = WindowPreviews(
     enabled: { [weak self] in self?.slides.captureEnabled == true },
     currentName: { [weak self] id in self?.state.windows.first { $0.id == id }?.name })
@@ -239,6 +240,7 @@ final class Controller {
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
+        self?.overview.panel?.dismiss()
         self?.refreshDisplays()
         self?.refreshBars()
       }
@@ -440,6 +442,7 @@ final class Controller {
 
   private func pressed(_ name: String) {
     guard let action = ShortcutAction.named(name)?.action else { return }
+    guard overview.panel == nil || action == .toggleOverview else { return }
     guard case .resize = action else { return perform(action) }
     held.press(name)
   }
@@ -551,6 +554,12 @@ final class Controller {
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     switch action {
+    case .toggleOverview:
+      guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
+      held.stop()
+      overview.toggle(state: state, screens: Self.screens(), previews: windowPreviews) {
+        [weak self] id in self?.perform(.focusWindow(id))
+      }
     case .restoreWindowLayouts:
       working = WorkingLayouts()
       if let liveSetup { working.sync(setup: liveSetup) }
@@ -661,6 +670,7 @@ final class Controller {
           if self.state != state {
             self.state = state
             self.windowPreviews.refresh()
+            self.overview.panel?.picker.update(state)
           }
           self.slidingTo = nil
         }
@@ -822,6 +832,7 @@ final class Controller {
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
     slides.setCaptureEnabled(false)
+    overview.panel?.dismiss()
     windowPreviews.dismiss()
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []

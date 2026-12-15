@@ -145,6 +145,7 @@ private struct Everyday: View {
 
   var body: some View {
     let spaces = controller.state.spaces
+    Command("Overview", "rectangle.grid.2x2") { controller.perform(.toggleOverview) }
     SpacesMenu(controller: controller)
     if let space = spaces.first(where: \.focused) {
       LayoutMenu(controller: controller, space: space)
