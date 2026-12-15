@@ -2,15 +2,18 @@ import AppKit
 import BallastCore
 import SwiftUI
 
-extension Configuration {
-  var customBorderColor: NSColor? {
-    guard let borderColor, let value = UInt32(borderColor.dropFirst(), radix: 16) else {
-      return nil
-    }
-    return NSColor(
+extension NSColor {
+  /// A `#RRGGBB` string as an sRGB colour; nil when it isn't one.
+  convenience init?(hex: String) {
+    guard let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+    self.init(
       srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255,
       blue: CGFloat(value & 255) / 255, alpha: 1)
   }
+}
+
+extension Configuration {
+  var customBorderColor: NSColor? { borderColor.flatMap { NSColor(hex: $0) } }
 }
 
 struct WindowSettings: View {
@@ -163,7 +166,7 @@ struct WindowSettings: View {
     .accessibilityValue("\(value) points")
   }
 
-  private static func hex(_ color: Color) -> String? {
+  static func hex(_ color: Color) -> String? {
     guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
     func byte(_ x: CGFloat) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
     return String(

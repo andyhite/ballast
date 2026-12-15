@@ -151,8 +151,11 @@ private struct SpaceSettings: View {
               .monospacedDigit().frame(width: 40, alignment: .trailing)
           }
         }
+        BarTintColorControl(controller: controller)
       } footer: {
-        Text("Both bars use a black tint in Dark Mode and a white tint in Light Mode.")
+        Text(
+          "Automatic tints black in Dark Mode and white in Light Mode. Accent follows System Settings. Bar tint sets the strength for every color."
+        )
       }
       Section {
         HStack(spacing: 12) {
@@ -181,6 +184,79 @@ private struct SpaceSettings: View {
     }
     .onDisappear { controller.barTintPreview = nil }
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
+  }
+}
+
+/// Picks the bars' tint color. A custom color previews live and is written once it settles.
+private struct BarTintColorControl: View {
+  let controller: Controller
+  /// The last custom color, so switching back to Custom restores it.
+  @State private var remembered = "#3478F6"
+
+  private enum Mode { case automatic, accent, custom }
+
+  private var mode: Mode {
+    switch controller.config.barTintColor {
+    case nil: .automatic
+    case Configuration.accentTint: .accent
+    default: .custom
+    }
+  }
+
+  var body: some View {
+    LabeledContent("Tint color") {
+      HStack {
+        Picker("Tint color", selection: Binding(get: { mode }, set: select)) {
+          Text("Automatic").tag(Mode.automatic)
+          Text("Accent").tag(Mode.accent)
+          Text("Custom").tag(Mode.custom)
+        }
+        .labelsHidden().fixedSize()
+        if mode == .custom {
+          ColorPicker(
+            "Custom tint color",
+            selection: Binding(
+              get: {
+                Color(
+                  nsColor: controller.barTintColor.flatMap { NSColor(hex: $0) }
+                    ?? NSColor(hex: remembered) ?? .controlAccentColor)
+              },
+              set: { controller.barTintColorPreview = WindowSettings.hex($0) }),
+            supportsOpacity: false
+          )
+          .labelsHidden()
+        }
+      }
+    }
+    .task(id: controller.barTintColorPreview) {
+      guard controller.barTintColorPreview != nil else { return }
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      commit()
+    }
+    .onChange(of: controller.config.barTintColor, initial: true) {
+      if let color = controller.config.barTintColor, color != Configuration.accentTint {
+        remembered = color
+      }
+    }
+    .onDisappear(perform: commit)
+  }
+
+  private func select(_ new: Mode) {
+    controller.barTintColorPreview = nil
+    controller.edit {
+      switch new {
+      case .automatic: $0.barTintColor = nil
+      case .accent: $0.barTintColor = Configuration.accentTint
+      case .custom: $0.barTintColor = remembered
+      }
+    }
+  }
+
+  private func commit() {
+    guard let hex = controller.barTintColorPreview else { return }
+    controller.barTintColorPreview = nil
+    if hex != controller.config.barTintColor { controller.edit { $0.barTintColor = hex } }
   }
 }
 

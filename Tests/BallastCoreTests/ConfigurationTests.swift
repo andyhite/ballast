@@ -102,6 +102,7 @@ private func tempURL() -> URL {
     #expect(old.windowSnapshots == false)
     #expect(old.barPlacement == .centered)
     #expect(old.barTint == 25)
+    #expect(old.barTintColor == nil)
     #expect(Configuration.barTintRange == 0...60)
     #expect(paths(edited(#""version": 1,"#, #""version": 1, "barTint": 61,"#)) == ["barTint"])
     #expect(paths(edited(#""version": 1,"#, #""version": 1, "barTint": -1,"#)) == ["barTint"])
@@ -113,6 +114,11 @@ private func tempURL() -> URL {
     config.windowSnapshots = true
     config.barPlacement = .edges
     config.barTint = 60
+    config.barTintColor = "#1a2B3c"
+    #expect(try Configuration.parse(config.encoded()) == config)
+    config.barTintColor = Configuration.accentTint
+    #expect(try Configuration.parse(config.encoded()) == config)
+    config.barTintColor = nil
     config.layouts.stackWidth = 80
     config.layouts.stackPrimaryRight = true
     config.layouts.floatingKeepInside = true
@@ -155,6 +161,12 @@ private func tempURL() -> URL {
     #expect(bad(##""borderColor": "#12345""##) == ["borderColor"])
     #expect(bad(##""borderColor": "#12345G""##) == ["borderColor"])
     #expect(bad(#""borderColor": 5"#) == ["borderColor"])
+    #expect(bad(#""barTintColor": "red""#) == ["barTintColor"])
+    #expect(bad(##""barTintColor": "#12345""##) == ["barTintColor"])
+    #expect(bad(##""barTintColor": "#12345G""##) == ["barTintColor"])
+    #expect(bad(#""barTintColor": 5"#) == ["barTintColor"])
+    #expect(bad(#""barTintColor": "accent""#).isEmpty)
+    #expect(bad(##""barTintColor": "#3478f6""##).isEmpty)
     #expect(bad(#""borderWidth": 0"#) == ["borderWidth"])
     #expect(bad(#""borderWidth": 9"#) == ["borderWidth"])
     #expect(bad(#""borderWidth": "2""#) == ["borderWidth"])

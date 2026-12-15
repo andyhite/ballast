@@ -106,7 +106,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 - **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. Drop an icon on a Space to move the window there.
 - **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it.
 
-In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
+In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%) and its **Tint color**: Automatic (black in Dark Mode, white in Light Mode), Accent, or a custom color (`barTintColor` in `config.json`: `"accent"` or `"#RRGGBB"`). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
 
 </details>
 

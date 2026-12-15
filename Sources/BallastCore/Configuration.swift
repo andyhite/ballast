@@ -34,6 +34,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var barPlacement = BarPlacement.centered
   /// Smoked glass tint of both bars in percent, `barTintRange`.
   public var barTint: Int = defaultBarTint
+  /// Bar tint colour: nil follows the appearance (black in Dark Mode, white in Light Mode),
+  /// `accentTint` follows the system accent, otherwise `#RRGGBB`. `barTint` is its strength.
+  public var barTintColor: String?
   public var layouts = LayoutPreferences()
 
   public static let gapRange = 0...64
@@ -42,6 +45,7 @@ public struct Configuration: Codable, Equatable, Sendable {
   public static let defaultBorderWidth = 2
   public static let barTintRange = 0...60
   public static let defaultBarTint = 25
+  public static let accentTint = "accent"
 
   public init(
     spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
@@ -72,6 +76,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     windowSnapshots = try c.decodeIfPresent(Bool.self, forKey: .windowSnapshots) ?? false
     barPlacement = try c.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .centered
     barTint = try c.decodeIfPresent(Int.self, forKey: .barTint) ?? Self.defaultBarTint
+    barTintColor = try c.decodeIfPresent(String.self, forKey: .barTintColor)
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
   }
 
@@ -370,6 +375,9 @@ public struct Configuration: Codable, Equatable, Sendable {
     if !Self.barTintRange.contains(barTint) {
       let r = Self.barTintRange
       issue("barTint", "enter a value from \(r.lowerBound) to \(r.upperBound)")
+    }
+    if let color = barTintColor, color != Self.accentTint, !Self.isHexColor(color) {
+      issue("barTintColor", "enter accent or a color as #RRGGBB, e.g. #3478F6")
     }
     for (name, value, range) in [
       ("stackWidth", layouts.stackWidth, LayoutPreferences.stackWidthRange),

@@ -103,6 +103,9 @@ final class Controller {
   /// Preview the tint on every display while the slider is moving.
   var barTintPreview: Int?
   var barTint: Int { barTintPreview ?? config.barTint }
+  /// Preview a custom tint colour on every display while the colour panel is open.
+  var barTintColorPreview: String?
+  var barTintColor: String? { barTintColorPreview ?? config.barTintColor }
   /// Why the last reload or Settings save was refused, if it was.
   private(set) var configError: String?
   /// Where an upgraded older config.json was backed up, and how to restore it.

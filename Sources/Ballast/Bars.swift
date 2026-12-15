@@ -84,6 +84,7 @@ private struct IslandMaterial: NSViewRepresentable {
 
 private struct Island: ViewModifier {
   let strength: Int
+  let color: String?
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -91,7 +92,15 @@ private struct Island: ViewModifier {
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14)
     let island = content.frame(height: 28).padding(3)
-    let tint = (scheme == .dark ? Color.black : Color.white).opacity(Double(strength) / 100)
+    let base: Color =
+      if color == Configuration.accentTint {
+        .accentColor
+      } else if let color, let custom = NSColor(hex: color) {
+        Color(nsColor: custom)
+      } else {
+        scheme == .dark ? .black : .white
+      }
+    let tint = base.opacity(Double(strength) / 100)
     if #available(macOS 26, *) {
       island.glassEffect(.regular.tint(strength == 0 ? nil : tint), in: shape)
     } else {
@@ -175,7 +184,7 @@ struct BarView: View {
       Color.clear.overlay(alignment: centered ? .trailing : .leading) {
         if !entries.isEmpty {
           SpaceBarRow(entries: entries, screen: screen, controller: controller, target: target)
-            .modifier(Island(strength: controller.barTint))
+            .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
         }
       }
       Color.clear.overlay(alignment: centered ? .leading : .trailing) {
@@ -185,7 +194,7 @@ struct BarView: View {
             destination: { controller.spaceBarTarget(on: screen, at: $0) },
             perform: controller.perform
           )
-          .modifier(Island(strength: controller.barTint))
+          .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
         }
       }
     }
