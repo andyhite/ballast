@@ -134,6 +134,69 @@ import Testing
   }
 
   @Test(arguments: [false, true], [false, true])
+  func failedFirstWriteCannotBeReplayedAfterExpiry(keepPeer: Bool, saving: Bool) throws {
+    let store = launch()
+    let a = hint("a")
+    let peers = keepPeer ? [hint("b", seen: 100)] : []
+    elapsed.withLock { $0 = 100 }
+    let parent = file.url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    if keepPeer { #expect(store.save(peers, generation: try #require(store.generation))) }
+    let retry = try #require(store.generation)
+    try #require(chmod(parent.path, 0o500) == 0)
+    defer { chmod(parent.path, 0o700) }
+    #expect(!store.save([a], generation: retry))
+    try #require(chmod(parent.path, 0o700) == 0)
+    #expect(store.generation == retry)
+    #expect(store.load(retry) == peers)
+
+    elapsed.withLock { $0 = week }
+    if saving {
+      #expect(!store.save([a], generation: retry))
+      #expect(store.generation != retry)
+    } else {
+      #expect(store.load(retry) == peers)
+    }
+    elapsed.withLock { $0 = week - 1 }
+    #expect(!store.save([a], generation: retry))
+    let restarted = launch()
+    let loaded = restarted.load(try #require(restarted.generation))
+    #expect(loaded == peers)
+    expectOrdinaryAdoption(of: a, among: loaded)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func unavailableSessionCannotBypassExpiry(missingKey: Bool, saving: Bool) throws {
+    let store = SessionStore(
+      enabled: true, file: file,
+      loadKey: { [self] in missingKey && elapsed.withLock({ $0 == week }) ? nil : key },
+      clock: { [self] in start.addingTimeInterval(elapsed.withLock { $0 }) })
+    let a = hint("a")
+    let b = hint("b", seen: 100)
+    let c = hint("c")
+    elapsed.withLock { $0 = 100 }
+    #expect(store.save([b, c], generation: try #require(store.generation)))
+    let retry = try #require(store.generation)
+    elapsed.withLock { $0 = week }
+    if !missingKey { try #require(chmod(file.url.path, 0) == 0) }
+    if saving {
+      #expect(!store.save([a], generation: retry))
+      #expect(store.generation != retry)
+    } else {
+      #expect(store.load(retry).isEmpty)
+    }
+    if !missingKey { try #require(chmod(file.url.path, 0o600) == 0) }
+    elapsed.withLock { $0 = week - 1 }
+    #expect(!store.save([a], generation: retry))
+    #expect(store.load(try #require(store.generation)) == [b])
+    let restarted = launch()
+    let loaded = restarted.load(try #require(restarted.generation))
+    #expect(loaded == [b])
+    expectOrdinaryAdoption(of: a, among: loaded)
+    expectOrdinaryAdoption(of: c, among: loaded)
+  }
+
+  @Test(arguments: [false, true], [false, true])
   func failedPruningSurvivesRollback(keepPeer: Bool, saveFirst: Bool) throws {
     let store = launch()
     let expired = hint("a")

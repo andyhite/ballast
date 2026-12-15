@@ -12,16 +12,25 @@ final class SessionStore: Sendable {
     var eraseFailed = false
     // Until disk catches up, a clock change must not make discarded hints eligible again.
     var pendingPrune = Set<UUID>()
+    // A read can cross the deadline for a queued save even if there is no file yet.
+    var checkedThrough = Date.distantPast
+
+    func isFresh(_ hint: SessionHint, at now: Date) -> Bool {
+      hint.lastSeen <= now && hint.record.isFresh(at: max(now, checkedThrough))
+    }
 
     mutating func fresh(_ saved: [SessionHint], at now: Date) -> [SessionHint] {
       let previous = pendingPrune.count
       let remaining = saved.filter { hint in
         if pendingPrune.contains(hint.id) { return false }
-        if hint.record.isFresh(at: now) { return true }
+        if isFresh(hint, at: now) { return true }
         pendingPrune.insert(hint.id)
         return false
       }
-      if pendingPrune.count != previous { generation = UUID() }
+      if pendingPrune.count != previous {
+        checkedThrough = .distantPast
+        generation = UUID()
+      }
       return remaining
     }
   }
@@ -75,6 +84,7 @@ final class SessionStore: Sendable {
 
   private func erase(_ state: inout State) -> Bool {
     state.pendingPrune.removeAll()
+    state.checkedThrough = .distantPast
     state.eraseFailed = (try? file.erase()) == nil
     return !state.eraseFailed
   }
@@ -82,13 +92,21 @@ final class SessionStore: Sendable {
   /// Optional data can never block ordinary adoption. Do not expose decoder or I/O errors.
   func load(_ generation: UUID) -> [SessionHint] {
     state.withLock { state in
-      guard state.generation == generation, !state.eraseFailed,
-        let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
-      else { return [] }
-      let fresh = state.fresh(saved, at: clock())
+      guard state.generation == generation, !state.eraseFailed else { return [] }
+      let now = clock()
+      guard let (key, saved) = snapshot(at: now, state: &state) else { return [] }
+      let fresh = state.fresh(saved, at: now)
       persistPruning(fresh, using: key, state: &state)
       return fresh
     }
+  }
+
+  private func snapshot(at now: Date, state: inout State) -> (SymmetricKey, [SessionHint])? {
+    state.checkedThrough = max(state.checkedThrough, now)
+    guard let key = loadKey(), key.bitCount == 256, let saved = try? read(key) else {
+      return nil
+    }
+    return (key, saved)
   }
 
   private func persistPruning(_ fresh: [SessionHint], using key: SymmetricKey, state: inout State) {
@@ -101,12 +119,17 @@ final class SessionStore: Sendable {
   /// never implies an individual close. A successful save supersedes older queued work.
   func save(_ verified: [SessionHint], closed: Set<UUID> = [], generation: UUID) -> Bool {
     state.withLock { state in
-      guard state.generation == generation, !state.eraseFailed, valid(verified),
-        let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
-      else { return false }
+      guard state.generation == generation, !state.eraseFailed, valid(verified) else {
+        return false
+      }
       let now = clock()
+      // A failed first write can leave expired evidence only in the caller's retry queue.
+      let incomingFresh = verified.allSatisfy { state.isFresh($0, at: now) }
+      if !incomingFresh { state.generation = UUID() }
+      guard let (key, saved) = snapshot(at: now, state: &state) else { return false }
       let pending = state.fresh(saved, at: now)
-      guard verified.allSatisfy({ $0.record.isFresh(at: now) }) else {
+      guard incomingFresh else {
+        state.checkedThrough = .distantPast
         persistPruning(pending, using: key, state: &state)
         return false
       }
@@ -119,6 +142,7 @@ final class SessionStore: Sendable {
         guard (try? write(next, key)) != nil else { return false }
       }
       state.pendingPrune.removeAll()
+      state.checkedThrough = .distantPast
       state.generation = UUID()
       return true
     }
