@@ -987,12 +987,46 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(a1, desktop)
   }
 
-  @Test mutating func aRefusedMonitorSwitchKeepsTheLaptopsReverifiedWindowHidden() throws {
+  mutating func addMonitorSpace() throws -> SpaceID {
     let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
     let four = try config.addSpace()
     var mapping = try #require(config.mapping(for: docked))
     mapping.assignments[four] = SpaceAssignment(role: .external(1), layout: .stack)
     config.setMapping(mapping, for: docked)
+    return four
+  }
+
+  @Test mutating func aRefusedMonitorSwitchKeepsTheLaptopsReverifiedWindowShown() throws {
+    let four = try addMonitorSpace()
+    var (session, desktop) = try start()
+    let d1 = w(40, 1)
+    session.model.adopt(d1, into: four)
+    let client = desktop.client
+    client.frames[d1] = home[c1]
+    _ = try session.showShown(desktop: desktop).get()
+    let original = session.model
+    let visible = session.setup.visible
+    let frames = client.frames
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    client.writes[d1] = 0
+    let moves = client.moved.count
+    let second = session.show(four, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == d1 && failure.step == .reveal && failure.stranded.isEmpty)
+    #expect(session.model == original && session.setup.visible == visible)
+    #expect(desktop.activated.isEmpty && client.frames == frames)
+    #expect(Array(client.moved.dropFirst(moves)) == [c1, c1])
+    #expect(session.concealer.concealed[a1] == nil)
+    let saved = try desktop.store.load()
+    #expect(saved.shown == one.rawValue && saved.hidden.count == 3)
+    #expect(Set(saved.hidden.map(\.window.id)) == [b1, b2, d1])
+  }
+
+  @Test mutating func aRefusedMonitorSwitchKeepsTheLaptopsReverifiedWindowHidden() throws {
+    let four = try addMonitorSpace()
     var (session, desktop) = try start()
     let original = session.model
     let client = desktop.client
@@ -1076,6 +1110,45 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectDesktop(
       session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
     try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test func aRefusedDisplayMoveReturnsARepairedWindowToItsOriginalTile() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    desktop.client.writes[a2] = 0
+    let result = session.moveSpace(toDisplayOf: three, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      throw RefusalMissing(result: "\(result)")
+    }
+    #expect(failure.window == a2 && failure.stranded.isEmpty)
+    #expect(desktop.client.moved.contains(a1))
+    #expect(desktop.client.frames[a1] == home[a1] && desktop.client.frames[c1] == home[c1])
+    #expect(session.model == original && session.setup.visible[.builtIn] == one)
+    #expect(session.concealer.concealed[a1] == nil)
+    #expect(try !desktop.store.load().hidden.contains { $0.window.id == a1 })
+  }
+
+  @Test func aRefusedDisplayMoveReparksPreviouslyOverflowedWindows() throws {
+    var (session, desktop) = try start()
+    let pass = LayoutPass(
+      space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
+      state: SpaceLayoutState(),
+      input: LayoutInput(bounds: screens[0].visible, windows: [a1, a2], frames: home))
+    _ = try session.place(pass, desktop: desktop) { _ in }.get()
+    let moves = desktop.client.moved.count
+    desktop.client.writes[a1] = 0
+    let result = session.moveSpace(toDisplayOf: three, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      throw RefusalMissing(result: "\(result)")
+    }
+    #expect(failure.window == a1 && failure.stranded.isEmpty)
+    #expect(desktop.client.moved.dropFirst(moves).contains(a2))
+    #expect(session.overflowed == [a2] && session.setup.visible[.builtIn] == one)
+    let parked = try #require(desktop.client.frames[a2])
+    #expect(Concealer.exposure(parked, on: screens) == 0)
+    try expectRevealAfterReload(a2, desktop)
   }
 
   @Test func movingASpaceRetriesTheDisplacedSpacesUncertainHide() throws {

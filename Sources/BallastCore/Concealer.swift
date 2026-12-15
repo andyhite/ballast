@@ -247,12 +247,12 @@ public struct Concealer: Sendable {
   /// A move interrupted by a switch keeps its intended restore frame. `targets` are
   /// actual destination tiles, never intermediate animation frames. `unprepared` windows have
   /// no saved restore frame: one that is no longer minimized fails the switch unmoved.
-  /// `keepingHidden` are retries that must stay hidden even if the switch rolls back.
+  /// `repairs` restore visibility required by the old Space mapping and overflow, too.
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
-    unprepared: Set<WindowID> = [], keepingHidden: Set<WindowID> = []
+    unprepared: Set<WindowID> = [], repairs: Set<WindowID> = []
   ) -> SwitchReport {
     var report = SwitchReport()
     var prior: [WindowID: Concealment] = [:]
@@ -266,7 +266,7 @@ public struct Concealer: Sendable {
       case .failure(let error):
         rollback(
           &report, SwitchFailure(window: window, step: .conceal, error: error), screens, client,
-          prior: prior, keepingHidden: keepingHidden)
+          prior: prior, repairs: repairs)
         return report
       }
     }
@@ -277,12 +277,12 @@ public struct Concealer: Sendable {
       {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
         // A targeted reveal may have moved before readback failed or found the wrong display.
-        if targets[window] != nil,
+        if targets[window] != nil, !repairs.contains(window),
           case .failure = repark(window, screens: screens, client: client)
         {
           failure.stranded.append(window)
         }
-        rollback(&report, failure, screens, client, prior: prior, keepingHidden: keepingHidden)
+        rollback(&report, failure, screens, client, prior: prior, repairs: repairs)
         return report
       }
       report.revealed.append(window)
@@ -294,7 +294,7 @@ public struct Concealer: Sendable {
       if case .failure(let error) = result {
         let failure = SwitchFailure(window: old.window, step: .reveal, error: error)
         rollback(
-          &report, failure, screens, client, prior: prior, keepingHidden: keepingHidden,
+          &report, failure, screens, client, prior: prior, repairs: repairs,
           relocating: relocating[...index])
         return report
       }
@@ -354,14 +354,14 @@ public struct Concealer: Sendable {
   mutating func rollback(
     _ report: inout SwitchReport, _ failure: SwitchFailure, _ screens: [ScreenArea],
     _ client: some ConcealClient, prior: [WindowID: Concealment],
-    keepingHidden: Set<WindowID> = [], relocating: ArraySlice<WindowFrame> = []
+    repairs: Set<WindowID> = [], relocating: ArraySlice<WindowFrame> = []
   ) -> SwitchFailure {
     var failure = failure
     if failure.step == .conceal, concealed[failure.window]?.method == .unverified {
       failure.stranded.append(failure.window)
     }
     failure.stranded += undo(
-      report, screens, client, prior: prior, keepingHidden: keepingHidden, relocating: relocating)
+      report, screens, client, prior: prior, repairs: repairs, relocating: relocating)
     report = SwitchReport()
     report.failure = failure
     return failure
@@ -370,7 +370,7 @@ public struct Concealer: Sendable {
   /// Also used when the desktop accepted every move but the final recovery write failed.
   mutating func undo(
     _ report: SwitchReport, _ screens: [ScreenArea], _ client: some ConcealClient,
-    prior: [WindowID: Concealment], keepingHidden: Set<WindowID> = [],
+    prior: [WindowID: Concealment], repairs: Set<WindowID> = [],
     relocating: ArraySlice<WindowFrame>
   ) -> [WindowID] {
     var stranded: [WindowID] = []
@@ -385,6 +385,15 @@ public struct Concealer: Sendable {
       }
     }
     for window in report.revealed.reversed() {
+      if repairs.contains(window) {
+        // A new tile may have moved a previously shown window to another display.
+        guard let record = prior[window] else { continue }
+        concealed[window] = Concealment(method: .unverified, restore: record.restore)
+        if case .failure = restoreShown(window, screens, client) {
+          stranded.append(window)
+        }
+        continue
+      }
       if case .failure = conceal(
         window, restore: prior[window]?.restore, prepared: true, screens: screens,
         client: client)
@@ -392,15 +401,21 @@ public struct Concealer: Sendable {
         stranded.append(window)
       }
     }
-    for window in report.concealed.reversed() where !keepingHidden.contains(window) {
-      // A Scrolling strip was deliberately less than half visible before the switch.
-      let frame = concealed[window]?.restore
-      let target = frame.flatMap { Self.isParked($0, on: screens) ? nil : $0 }
-      if case .failure = reveal(window, at: target, screens: screens, client: client) {
+    for window in report.concealed.reversed() where !repairs.contains(window) {
+      if case .failure = restoreShown(window, screens, client) {
         stranded.append(window)
       }
     }
     return stranded
+  }
+
+  private mutating func restoreShown(
+    _ window: WindowID, _ screens: [ScreenArea], _ client: some ConcealClient
+  ) -> Result<Void, ConcealError> {
+    // A Scrolling strip was deliberately less than half visible before the switch.
+    let frame = concealed[window]?.restore
+    let target = frame.flatMap { Self.isParked($0, on: screens) ? nil : $0 }
+    return reveal(window, at: target, screens: screens, client: client)
   }
 
   /// Moves a window whose hide failed back to `frame`. Only a readback proving it there, or on

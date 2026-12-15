@@ -221,16 +221,16 @@ public struct SpaceSession: Sendable {
     var originals: [WindowID: CGRect] = [:]
     var minimized: Set<WindowID> = []
     var before: [WindowFrame] = []
-    var keepingHidden: Set<WindowID> = []
+    // A retry that restores committed visibility isn't a change to undo on refusal.
+    let previous = committed ?? ActionRollback(model: model, setup: setup)
+    func wasShown(_ id: WindowID) -> Bool {
+      guard let space = previous.model.spaceID(containing: id) else { return false }
+      return previous.visible.values.contains(space) && !overflowed.contains(id)
+    }
+    var repairs: Set<WindowID> = []
     for id in outgoing {
       if concealer.concealed[id] != nil {
-        // A retry can repair an old hide or hide a window from the outgoing Space.
-        let previous = committed ?? ActionRollback(model: model, setup: setup)
-        if let space = previous.model.spaceID(containing: id),
-          overflowed.contains(id) || !previous.visible.values.contains(space)
-        {
-          keepingHidden.insert(id)
-        }
+        if !wasShown(id) { repairs.insert(id) }
         continue
       }
       guard case .success(let isMinimized) = client.isMinimized(id) else { return nil }
@@ -246,8 +246,10 @@ public struct SpaceSession: Sendable {
     for old in relocating { originals[old.window] = old.frame }
     guard originals.isEmpty || save(pending: originals, committed: committed, to: desktop)
     else { return nil }
-    let after = incoming.compactMap { id in
-      concealer.concealed[id].map { WindowFrame(id, $0.restore) }
+    let after = incoming.compactMap { id -> WindowFrame? in
+      guard let record = concealer.concealed[id] else { return nil }
+      if wasShown(id) { repairs.insert(id) }
+      return WindowFrame(id, record.restore)
     }
     // A user minimize skipped above has no pending record, even if it ends mid-switch.
     let hiding = before.count == outgoing.count ? outgoing : before.map(\.window)
@@ -256,7 +258,7 @@ public struct SpaceSession: Sendable {
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
       restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized,
-      keepingHidden: keepingHidden)
+      repairs: repairs)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }
