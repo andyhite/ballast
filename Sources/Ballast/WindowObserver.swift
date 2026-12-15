@@ -422,7 +422,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           self.isShown(placement.window.space), placement.matches(self.model),
           self.layout(of: to) == placement.space.layout,
           self.setup.current?.display(of: to) == placement.space.screen,
-          self.tracker.name(of: placement.window.id) == placement.window.name
+          self.name(of: placement.window.id) == placement.window.name
         else { return continuation.resume(returning: nil) }
         let miniature = self.session.miniature(
           dragging: placement.window.id, to: to, desktop: self.desktop(), config: self.config,
