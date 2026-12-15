@@ -511,6 +511,45 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(saved.hidden.map(\.restore) == restores)
   }
 
+  @Test(arguments: [false, true])
+  func lateFloatKeepsItsSlotAfterANewWindowMovesFirst(interrupted: Bool) throws {
+    let (a, b, c) = (notes1, notes2, terminal)
+    let x = WindowID(pid: 50, number: 501)
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var model = SpaceModel(names: ["One", "Two"])
+    let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
+    var state = RecoveryState()
+    state.spaces = [
+      .init(id: one.rawValue, windows: [key(a), key(b), key(c)], floating: [key(b)])
+    ]
+    state.hidden = [.init(window: key(b), restore: window)]
+    var recovery = Recovery(state)
+    for id in [c, a, x] {
+      let rule = Adoption.place(space: id == x ? one : two, floating: false)
+      #expect(recovery.adopt(id, key: key(id), as: rule, in: &model))
+    }
+    model.reorder(x, to: 0)
+    try store.save(snapshot(model, Concealer(), recovery))
+    let expected = [x, a, b, c]
+    #expect(try store.load().spaces[0].windows == expected.map { key($0) })
+    if interrupted {
+      recovery = Recovery(try store.load())
+      model = SpaceModel(names: ["One", "Two"])
+      for id in [c, x, a] { #expect(recovery.place(id, key: key(id), in: &model)) }
+    }
+    #expect(recovery.adopt(b, key: key(b), as: .place(space: two, floating: false), in: &model))
+    #expect(model.space(one)?.windows == expected)
+    #expect(model.space(one)?.floating == [b])
+    model.move(a, to: two)
+    try store.save(snapshot(model, Concealer(), recovery))
+    let saved = try store.load()
+    #expect(saved.spaces[0].windows == [key(x), key(b), key(c)])
+    #expect(saved.spaces[1].windows == [key(a)])
+    #expect(saved.hidden == state.hidden)
+  }
+
   @Test func aReusedPidOrWindowNumberIsNeverTouched() {
     let client = FakeClient([notes1: window, notes2: window])
     var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
@@ -536,6 +575,27 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let before = unread.leftover
     unread.prune(started: { _ in 1000 }, alive: nil)
     #expect(unread.leftover == before)
+    unread.prune(started: { _ in 2000 }, alive: nil)
+    #expect(!unread.leftover.holdsWindows)
+  }
+
+  @Test func unavailableStartKeepsMembershipFloatAndRestoreTogether() {
+    var model = SpaceModel(names: ["One"])
+    var state = RecoveryState()
+    let id = key(notes1)
+    state.spaces = [.init(id: model.focusedSpace.rawValue, windows: [id], floating: [id])]
+    state.hidden = [.init(window: id, restore: window)]
+    var recovery = Recovery(state)
+    var first = true
+    recovery.prune(
+      started: { _ in
+        defer { first = false }
+        return first ? nil : 2000
+      }, alive: [notes1])
+    #expect(recovery.leftover == state)
+    #expect(recovery.place(notes1, key: id, in: &model))
+    #expect(model.spaces[0].floating == [notes1])
+    #expect(snapshot(model, Concealer(), recovery).hidden == state.hidden)
   }
 
   @Test func stillParkedWindowStaysHiddenThenComesBackExactly() {
@@ -1035,9 +1095,8 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
       live: { reused.contains($0) }, now: 0, concealer: &concealer, screens: [laptop],
       client: client)
     #expect(taken.isEmpty && client.stateReads.isEmpty)
-    // Pruned: notes' process was replaced and terminal's process ended.
-    recovery.prune(
-      started: { $0 == notes1.pid ? 2000 : nil }, alive: [notes1, notes2, terminal])
+    // Notes' PID was reused. Terminal's start is unknown, but its window is confirmed gone.
+    recovery.prune(started: { $0 == notes1.pid ? 2000 : nil }, alive: [notes1, notes2])
     #expect(recovery.leftover.hidden.isEmpty)
     let kept = recovery.revealAll(
       live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },

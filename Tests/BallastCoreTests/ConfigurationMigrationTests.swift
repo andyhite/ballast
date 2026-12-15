@@ -80,6 +80,47 @@ private struct Folder {
     #expect(f.backupNames() == [migration.backup.lastPathComponent])
   }
 
+  @Test func occupiedSpaceBlocksLegacyUpgradeBeforeAcceptance() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let key = WindowKey(pid: 1, started: 1, number: 2)
+    var state = RecoveryState()
+    state.spaces = [.init(id: 9, windows: [key], floating: [key])]
+    state.hidden = [.init(window: key, restore: .zero)]
+    try f.recovery.save(state)
+    try legacy.write(to: f.config)
+    var store = ConfigurationStore(url: f.config)
+    let listed: Set<WindowID> = [key.id]
+    for start in [
+      SessionStart.launch(&store, recovery: f.recovery, alive: listed),
+      SessionStart.reload(&store, recovery: f.recovery, alive: listed),
+      SessionStart.resume(f.recovery, config: .defaults, alive: listed),
+      SessionStart.launch(&store, recovery: f.recovery, started: { _ in 1 }, alive: listed),
+    ] {
+      guard case .hold(let why) = start else {
+        Issue.record("managed an incompatible session")
+        continue
+      }
+      #expect(why.contains("id 9") && why.contains("Reload Config"))
+    }
+    #expect(store.active == .defaults)
+    #expect(try Data(contentsOf: f.config) == legacy)
+    #expect(f.backupNames().isEmpty)
+    #expect(try f.recovery.load() == state)
+
+    // A different start proves reuse even when WindowServer cannot answer.
+    guard
+      case .manage(let pruned) = SessionStart.launch(
+        &store, recovery: f.recovery, started: { _ in 2 }, alive: nil)
+    else {
+      Issue.record("a reused PID blocked migration")
+      return
+    }
+    #expect(!pruned.holdsWindows && pruned.spaces[0].floating.isEmpty)
+    #expect(store.active == (try Configuration.parse(legacy)))
+    #expect(f.backupNames().count == 1)
+  }
+
   @Test func backupFailureLeavesTheOriginalAndTheRunningConfiguration() throws {
     let f = try Folder()
     defer { f.remove() }

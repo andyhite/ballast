@@ -68,15 +68,15 @@ final class WindowObserver: @unchecked Sendable {
     let element: AXUIElement
     let observer: AXObserver
     /// When the process started; names its windows across Ballast sessions.
-    let started: Double?
+    let started: Double
     var windows: [WindowID: AXUIElement] = [:]
     var ignored: Set<WindowID> = []
 
-    init(info: ObservedApp, element: AXUIElement, observer: AXObserver) {
+    init(info: ObservedApp, started: Double, element: AXUIElement, observer: AXObserver) {
       self.info = info
       self.element = element
       self.observer = observer
-      started = WindowObserver.processStart(info.pid)
+      self.started = started
     }
   }
 
@@ -393,7 +393,8 @@ final class WindowObserver: @unchecked Sendable {
       var apps: [pid_t: App] = [:]
       for pid in Set(state.hidden.map(\.window.pid)) where pid != self.ownPID {
         var created: AXObserver?
-        guard AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
+        guard let started = Self.processStart(pid),
+          AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
         else { continue }
         let running = NSRunningApplication(processIdentifier: pid)
         let element = AXUIElementCreateApplication(pid)
@@ -402,7 +403,7 @@ final class WindowObserver: @unchecked Sendable {
           info: ObservedApp(
             running: running, pid: pid, name: running?.localizedName ?? "pid \(pid)",
             bundleID: running?.bundleIdentifier),
-          element: element, observer: observer)
+          started: started, element: element, observer: observer)
         app.windows = Dictionary(self.standardWindows(app) ?? [], uniquingKeysWith: { a, _ in a })
         apps[pid] = app
       }
@@ -636,9 +637,10 @@ final class WindowObserver: @unchecked Sendable {
       let pid = WindowTracker.ownerPID(
         reported: running.processIdentifier, windows: alive,
         matches: { NSRunningApplication(processIdentifier: $0) == running }),
-      gate.isAvailable(pid)
+      gate.isAvailable(pid),
+      let started = Self.processStart(pid)
     else {
-      // Retry discovery and notification registration after launch or a cooldown.
+      // Retry before adoption: without a start time a survivor could take a new rule's Space.
       awaitingOwner.insert(running)
       return
     }
@@ -652,7 +654,7 @@ final class WindowObserver: @unchecked Sendable {
     else { return }
     let element = AXUIElementCreateApplication(info.pid)
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-    let app = App(info: info, element: element, observer: observer)
+    let app = App(info: info, started: started, element: element, observer: observer)
     apps[info.pid] = app
     for name in Self.appNotifications {
       send(element) { AXObserverAddNotification(observer, element, name as CFString, refcon) }
@@ -1602,10 +1604,10 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func key(_ id: WindowID) -> WindowKey? {
-    apps[id.pid]?.started.map { WindowKey(pid: id.pid, started: $0, number: id.number) }
+    apps[id.pid].map { WindowKey(pid: id.pid, started: $0.started, number: id.number) }
   }
 
-  /// When `pid`'s process started, or `nil` when there is no such process.
+  /// A missing process and a failed sysctl both return nil.
   static func processStart(_ pid: pid_t) -> Double? {
     var info = kinfo_proc()
     var size = MemoryLayout<kinfo_proc>.stride

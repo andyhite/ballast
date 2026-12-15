@@ -315,12 +315,13 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
         == .manage(state))
   }
 
-  @Test func missingFileNextToALiveSessionIsNotAFirstRun() throws {
+  @Test(arguments: [1.0, nil])
+  func missingFileNextToALiveSessionIsNotAFirstRun(start: Double?) throws {
     let url = tempURL()
     let dir = url.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: dir) }
     let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
-    let running: (Int32) -> Double? = { _ in 1 }
+    let running: (Int32) -> Double? = { _ in start }
 
     // A new install: no files at all. The defaults are written and managed.
     var fresh = ConfigurationStore(url: url)

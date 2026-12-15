@@ -17,12 +17,12 @@ public struct WindowKey: Codable, Hashable, Sendable {
 
   public var id: WindowID { WindowID(pid: pid, number: number) }
 
-  /// Verifiably gone: its process ended, its pid now belongs to another process (`started`),
-  /// or the window server no longer has it. `alive` is nil when the window server could not
-  /// be read; nothing is verified then, so nothing is gone.
+  /// A complete window list can prove absence; a known process start can prove PID reuse.
+  /// A failed lookup is evidence of neither.
   public func isClosed(started: (Int32) -> Double?, alive: Set<WindowID>?) -> Bool {
-    guard let alive else { return false }
-    return started(pid) != self.started || !alive.contains(id)
+    if alive?.contains(id) == false { return true }
+    guard let current = started(pid) else { return false }
+    return current != self.started
   }
 }
 
@@ -107,8 +107,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
       return SavedSpace(
         id: space.id.rawValue,
-        windows: carried.interleave(
-          left?.windows.filter(unmatched) ?? [], into: live.map(\.1), in: space.id),
+        windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live.map(\.1)),
         floating: live.filter { space.floating.contains($0.0) }.map(\.1)
           + (left?.floating.filter(unmatched) ?? []),
         tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
@@ -161,8 +160,17 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     !hidden.isEmpty || spaces.contains { !$0.windows.isEmpty }
   }
 
-  /// Drops every saved window and hide record `gone` names.
-  public mutating func forget(where gone: (WindowKey) -> Bool) {
+  /// Use one observation per owner across membership, float flags and restore records,
+  /// even if a transient failure makes the process start unavailable.
+  mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
+    var starts: [Int32: Double?] = [:]
+    func lookup(_ pid: Int32) -> Double? {
+      if let cached = starts[pid] { return cached }
+      let value = started(pid)
+      starts.updateValue(value, forKey: pid)
+      return value
+    }
+    func gone(_ key: WindowKey) -> Bool { key.isClosed(started: lookup, alive: alive) }
     hidden.removeAll { gone($0.window) }
     for i in spaces.indices { spaces[i].forget(where: gone) }
   }
@@ -285,23 +293,20 @@ public struct Recovery: Sendable {
     leftover.hidden.filter { live($0.window) }.map(\.window.id)
   }
 
-  /// Puts a newly seen window back in its saved Space, ahead of windows adopted since and
-  /// behind the saved windows that preceded it, floating or tiled as saved. A window that
-  /// cannot be resized always floats. With no saved float state (an older file) it takes
-  /// `fallback`, its adoption rule's float decision; the rule's Space is never applied.
+  /// Puts a newly seen window back in the same slot an intermediate save would give it,
+  /// floating or tiled as saved. A window that cannot be resized always floats. With no
+  /// saved float state (an older file) it takes `fallback`, its adoption rule's float
+  /// decision; the rule's Space is never applied.
   /// Only this window moves. False for a window the state does not know.
   public mutating func place(
     _ window: WindowID, key: WindowKey, floating fallback: Bool = false, resizable: Bool = true,
     in model: inout SpaceModel
   ) -> Bool {
     let floating = !resizable || (floats[key] ?? fallback)
-    guard let (space, rank) = placement[key], model.space(space) != nil,
-      model.adopt(window, into: space, floating: floating)
+    guard let space = placement[key]?.space, model.adopt(window, into: space, floating: floating)
     else { return false }
-    let ahead = model.space(space)!.windows.filter {
-      placed[$0].flatMap { placement[$0] }.map { $0.rank < rank } ?? false
-    }
-    model.reorder(window, to: ahead.count)
+    let index = slot(for: key, among: model.space(space)!.windows) { placed[$0] }
+    model.reorder(window, to: index)
     placed[window] = key
     for i in leftover.spaces.indices { leftover.spaces[i].forget { $0 == key } }
     return true
@@ -329,25 +334,36 @@ public struct Recovery: Sendable {
     return false
   }
 
+  /// Anchor to the nearest saved predecessor still in this Space. Use its current index,
+  /// not its rank: the user may have moved another window ahead of it.
+  private func slot<Window>(
+    for key: WindowKey, among live: [Window], identity: (Window) -> WindowKey?
+  ) -> Int {
+    guard let target = placement[key] else { return live.count }
+    var best = -1
+    var index = 0
+    for (i, window) in live.enumerated() {
+      guard let other = identity(window), let spot = placement[other],
+        spot.space == target.space, spot.rank < target.rank, spot.rank > best
+      else { continue }
+      best = spot.rank
+      index = i + 1
+      if best == target.rank - 1 { break }
+    }
+    return index
+  }
+
   /// `live`, a Space's windows as they are now, with its `unmatched` saved windows put back
   /// where they were saved: right after the live window saved nearest before each, else
   /// first. The live windows keep their order, so a user's reorder or move stands; windows
   /// adopted since were never saved and anchor nothing.
-  func interleave(_ unmatched: [WindowKey], into live: [WindowKey], in space: SpaceID)
-    -> [WindowKey]
-  {
+  func interleave(_ unmatched: [WindowKey], into live: [WindowKey]) -> [WindowKey] {
     guard !unmatched.isEmpty else { return live }
-    let ranks = live.map { key in placement[key].flatMap { $0.space == space ? $0.rank : nil } }
     // slots[0] goes first, slots[i + 1] right after live[i].
     var slots = Array(repeating: [WindowKey](), count: live.count + 1)
     for key in unmatched {
-      guard let rank = placement[key]?.rank else {
-        slots[live.count].append(key)
-        continue
-      }
-      let anchor = ranks.indices.filter { ranks[$0].map { $0 < rank } ?? false }
-        .max { ranks[$0]! < ranks[$1]! }
-      slots[anchor.map { $0 + 1 } ?? 0].append(key)
+      let index = slot(for: key, among: live) { $0 }
+      slots[index].append(key)
     }
     return slots[0] + live.indices.flatMap { [live[$0]] + slots[$0 + 1] }
   }
@@ -432,12 +448,14 @@ public struct Recovery: Sendable {
     return kept.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
-  /// Drops leftovers whose window verifiably no longer exists (`WindowKey.isClosed`). `alive`
-  /// is `nil` when the window server could not be read; nothing is dropped then.
+  /// Drop only verifiably closed leftovers and their pending retries.
   public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
-    guard alive != nil else { return }
-    leftover.forget { $0.isClosed(started: started, alive: alive) }
-    schedule = schedule.filter { !$0.key.isClosed(started: started, alive: alive) }
+    let previous = leftover.hidden.count
+    leftover.prune(started: started, alive: alive)
+    if !schedule.isEmpty, previous != leftover.hidden.count {
+      let pending = Set(leftover.hidden.map(\.window))
+      schedule = schedule.filter { pending.contains($0.key) }
+    }
   }
 }
 

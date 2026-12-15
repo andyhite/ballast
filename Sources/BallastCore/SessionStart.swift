@@ -6,8 +6,8 @@ import Foundation
 ///
 /// Every start (launch, Reload Config while held, and each time observation starts, as after
 /// permission returns) decides the same way: a saved window still counts unless it is
-/// verifiably gone (`WindowKey.isClosed` against `started` and `alive`); an unreadable
-/// window list proves nothing, so nothing is excluded then.
+/// verifiably gone (`WindowKey.isClosed` against `started` and `alive`). Either source
+/// can prove closure even when the other is unavailable.
 public enum SessionStart: Equatable, Sendable {
   /// Manage, starting from what the last session left, less windows verifiably gone.
   case manage(RecoveryState)
@@ -23,16 +23,17 @@ public enum SessionStart: Equatable, Sendable {
     _ config: inout ConfigurationStore, recovery: RecoveryStore,
     started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
   ) -> SessionStart {
-    if !FileManager.default.fileExists(atPath: config.url.path) {
-      let start = resume(recovery, started: started, alive: alive)
-      guard case .manage(let state) = start else { return start }
-      if state.holdsWindows {
-        return .hold(
-          "Not managing windows: \(config.url.path) is missing, but the last session still "
-            + "has windows in its Spaces. Put the file back, then choose Reload Config. To "
-            + "start over with the default Spaces instead, choose Restore Hidden Windows, quit "
-            + "Ballast, move \(recovery.url.path) aside and open Ballast again.")
-      }
+    if FileManager.default.fileExists(atPath: config.url.path) {
+      return reload(&config, recovery: recovery, started: started, alive: alive)
+    }
+    let start = resume(recovery, started: started, alive: alive)
+    guard case .manage(let state) = start else { return start }
+    if state.holdsWindows {
+      return .hold(
+        "Not managing windows: \(config.url.path) is missing, but the last session still "
+          + "has windows in its Spaces. Put the file back, then choose Reload Config. To "
+          + "start over with the default Spaces instead, choose Restore Hidden Windows, quit "
+          + "Ballast, move \(recovery.url.path) aside and open Ballast again.")
     }
     do {
       try config.load()
@@ -41,7 +42,7 @@ public enum SessionStart: Equatable, Sendable {
         "Not managing windows: \(config.url.path) could not be loaded. "
           + "Fix it, then choose Reload Config.\n\(error)")
     }
-    return resume(recovery, config: config.active, file: config.url, started: started, alive: alive)
+    return start
   }
 
   /// Reload Config while held. Manages only once the file is valid, the recovery state reads
@@ -90,7 +91,7 @@ public enum SessionStart: Equatable, Sendable {
         "Not managing windows: \(error). "
           + "Repair the file or move it aside, then choose Reload Config.")
     }
-    state.forget { $0.isClosed(started: started, alive: alive) }
+    state.prune(started: started, alive: alive)
     if let missing = config.map(state.missingSpaces(in:)), !missing.isEmpty {
       let ids = missing.map(String.init).joined(separator: ", ")
       let one = missing.count == 1
