@@ -100,8 +100,6 @@ private final class BarPanel: NSPanel {
   private var pending: BarHover = .stay
   private var delay: Task<Void, Never>?
   private var autoHide = false
-  private var previewing = false
-  private var menuOpen = false
 
   init<Content: View>(frame: CGRect, presentation: BarPresentation, content: Content) {
     self.presentation = presentation
@@ -127,8 +125,6 @@ private final class BarPanel: NSPanel {
   }
 
   func configure(_ config: Configuration) {
-    let preview = autoHide && config.barAutoHide && presentation.style != config.barAnimation
-    presentation.style = config.barAnimation
     if autoHide != config.barAutoHide {
       cancelPending()
       autoHide = config.barAutoHide
@@ -137,35 +133,16 @@ private final class BarPanel: NSPanel {
       presentation.phase = autoHide ? .hidden : .shown
       ignoresMouseEvents = autoHide
     }
-    if preview {
-      cancelPending()
-      previewing = true
-      presentation.phase = .hidden
-      delay = Task { [weak self] in
-        // Let SwiftUI install the new hidden transform before animating it.
-        try? await Task.sleep(for: .milliseconds(80))
-        guard !Task.isCancelled else { return }
-        self?.show(true)
-        try? await Task.sleep(for: .seconds(1))
-        guard !Task.isCancelled else { return }
-        guard let self else { return }
-        previewing = false
-        track(NSEvent.mouseLocation, menuOpen: menuOpen)
-      }
-    }
   }
 
   func cancelPending() {
     delay?.cancel()
     delay = nil
-    previewing = false
     pending = .stay
   }
 
   func track(_ point: CGPoint, menuOpen: Bool) {
-    self.menuOpen = menuOpen
     updateHitTesting(point)
-    guard !previewing else { return }
     let dismissing = presentation.phase == .dismissing
     let action = BarHover.action(
       at: point, panel: frame, spaces: presentation.spaces, apps: presentation.apps,
@@ -177,7 +154,7 @@ private final class BarPanel: NSPanel {
     if action == .reveal && dismissing { return show(true) }
     pending = action
     delay = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(action == .reveal ? 80 : 350))
+      try? await Task.sleep(for: .milliseconds(action == .reveal ? 40 : 350))
       guard !Task.isCancelled else { return }
       self?.pending = .stay
       self?.show(action == .reveal)
@@ -330,7 +307,7 @@ struct BarView: View {
     let shown = entries.first(where: \.space.shown)?.id
     let windows = controller.state.windows.filter { $0.space == shown }
     let centered = controller.config.barPlacement == .centered
-    return HStack(spacing: 12) {
+    return HStack(spacing: BarHover.islandSpacing) {
       Color.clear.overlay(alignment: centered ? .trailing : .leading) {
         if !entries.isEmpty {
           SpaceBarRow(entries: entries, screen: screen, controller: controller, target: target)

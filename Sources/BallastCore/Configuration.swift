@@ -34,8 +34,6 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var barPlacement = BarPlacement.centered
   /// Hide both bars until the pointer reaches their screen edge.
   public var barAutoHide = false
-  /// How auto-hidden bars appear and disappear.
-  public var barAnimation = BarAnimation.slide
   /// Smoked glass tint of both bars in percent, `barTintRange`.
   public var barTint: Int = defaultBarTint
   /// Bar tint colour: nil follows the appearance (black in Dark Mode, white in Light Mode),
@@ -83,7 +81,6 @@ public struct Configuration: Codable, Equatable, Sendable {
     windowSnapshots = try c.decodeIfPresent(Bool.self, forKey: .windowSnapshots) ?? false
     barPlacement = try c.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .centered
     barAutoHide = try c.decodeIfPresent(Bool.self, forKey: .barAutoHide) ?? false
-    barAnimation = try c.decodeIfPresent(BarAnimation.self, forKey: .barAnimation) ?? .slide
     barTint = try c.decodeIfPresent(Int.self, forKey: .barTint) ?? Self.defaultBarTint
     barTintColor = try c.decodeIfPresent(String.self, forKey: .barTintColor)
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
@@ -98,7 +95,6 @@ public struct Configuration: Codable, Equatable, Sendable {
   }()
 
   public enum BarPlacement: String, Codable, CaseIterable, Sendable { case centered, edges }
-  public enum BarAnimation: String, Codable, CaseIterable, Sendable { case slide, pop, fade }
 
   public struct SpaceEntry: Codable, Equatable, Sendable {
     public var id: UInt64

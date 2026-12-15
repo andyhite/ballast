@@ -396,8 +396,7 @@ final class Controller {
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
     slides.setCaptureEnabled(next.windowSnapshots && gate.state == .running)
     windowPreviews.refresh()
-    let updateBars =
-      config.barAutoHide != next.barAutoHide || config.barAnimation != next.barAnimation
+    let updateBars = config.barAutoHide != next.barAutoHide
     config = next
     ring.configure(next)
     observer?.setConfiguration(next, destinations: destinations)

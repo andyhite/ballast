@@ -124,21 +124,7 @@ private struct SpaceSettings: View {
             set: { new in controller.edit { $0.barAutoHide = new } })
         ) {
           Text("Automatically hide and show bars")
-          Text("Move the pointer over the center of the menu bar to show the bars.")
-        }
-        if controller.config.barAutoHide {
-          Picker(
-            "Animation",
-            selection: Binding(
-              get: { controller.config.barAnimation },
-              set: { new in controller.edit { $0.barAnimation = new } })
-          ) {
-            Text("Slide").tag(Configuration.BarAnimation.slide)
-            Text("Pop").tag(Configuration.BarAnimation.pop)
-            Text("Fade").tag(Configuration.BarAnimation.fade)
-          }
-          .pickerStyle(.segmented)
-          .help("How the bars appear and disappear.")
+          Text("Move the pointer over the menu bar directly above the bars to show them.")
         }
         let range = Configuration.barTintRange
         let percent = "\(controller.barTint)%"

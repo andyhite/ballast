@@ -95,13 +95,22 @@ private func tempURL() -> URL {
     #expect(paths(edited(#""version": 1,"#, #""version": 1, "outerGap": -1,"#)) == ["outerGap"])
   }
 
+  @Test(arguments: ["slide", "pop", "fade"])
+  func retiredBarAnimationPreservesAutoHide(_ style: String) throws {
+    let input = edited(
+      #""version": 1,"#, #""version": 1, "barAutoHide": true, "barAnimation": "\#(style)","#)
+    let config = try Configuration.parse(data(input))
+    #expect(config.barAutoHide)
+    #expect(try !String(decoding: config.encoded(), as: UTF8.self).contains("barAnimation"))
+  }
+
   @Test func borderAndLayoutPreferencesDefaultWhenAbsentAndRoundTrip() throws {
     let old = try Configuration.parse(data(fixture))
     #expect(old.borderColor == nil && old.borderWidth == 2)
     #expect(old.layouts == LayoutPreferences())
     #expect(old.windowSnapshots == false)
     #expect(old.barPlacement == .centered)
-    #expect(old.barAutoHide == false && old.barAnimation == .slide)
+    #expect(!old.barAutoHide)
     #expect(old.barTint == 25)
     #expect(old.barTintColor == nil)
     #expect(Configuration.barTintRange == 0...60)
@@ -115,7 +124,6 @@ private func tempURL() -> URL {
     config.windowSnapshots = true
     config.barPlacement = .edges
     config.barAutoHide = true
-    config.barAnimation = .fade
     config.barTint = 60
     config.barTintColor = "#1a2B3c"
     #expect(try Configuration.parse(config.encoded()) == config)
@@ -341,7 +349,7 @@ private func tempURL() -> URL {
       "version", "spaces", "id", "name", "setups", "builtIn", "externals", "space", "display",
       "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy", "innerGap",
       "outerGap", "borderColor", "borderWidth", "windowSnapshots", "barPlacement", "barTint",
-      "barAutoHide", "barAnimation", "layouts",
+      "barAutoHide", "layouts",
       "stackWidth",
       "floatingKeepInside",
       "monocleUseGaps", "bspFirstSplit", "gridColumns", "trackRows", "scrollingWidth",

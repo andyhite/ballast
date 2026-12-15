@@ -57,7 +57,7 @@ private let monitor = DisplayDescriptor(
     let allowed = [
       "version", "spaces", "setups", "shortcuts", "appRules", "innerGap", "outerGap",
       "borderColor", "borderWidth", "windowSnapshots", "barPlacement", "barAutoHide",
-      "barAnimation", "barTint", "barTintColor", "layouts",
+      "barTint", "barTintColor", "layouts",
     ]
     #expect(Set(keys.keys).isSubset(of: allowed))
     #expect(try recovery.load() == state)
