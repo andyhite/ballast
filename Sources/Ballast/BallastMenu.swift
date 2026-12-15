@@ -19,6 +19,7 @@ struct BallastMenu: View {
       Command("Welcome Guide…", "book") { controller.showWelcome() }
       Command("Interactive Tutorial…", "graduationcap") { controller.showTutorial() }
       Command("Diagnostic Report…", "stethoscope") { controller.showDiagnostics() }
+      Command("Report an Issue…", "ladybug") { controller.reportIssue() }
     } label: {
       Label("Help", systemImage: "questionmark.circle")
     }

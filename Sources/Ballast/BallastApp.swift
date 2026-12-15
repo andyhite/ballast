@@ -182,6 +182,28 @@ final class Controller {
     diagnostics?.show()
   }
 
+  /// Confirms, then opens the GitHub issue form; a browser that won't open gets an alert
+  /// with the address to use by hand.
+  func reportIssue() {
+    NSApp.activate()
+    let outcome = BugReport.report(
+      confirm: {
+        let alert = NSAlert()
+        alert.messageText = "Report an Issue"
+        alert.informativeText = BugReport.explanation
+        alert.addButton(withTitle: "Open Issue Form")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+      },
+      open: { NSWorkspace.shared.open($0) })
+    if case .failed(let message) = outcome {
+      let alert = NSAlert()
+      alert.messageText = "Couldn't Open the Issue Form"
+      alert.informativeText = message
+      alert.runModal()
+    }
+  }
+
   /// Turns Ballast's own keys off while the tutorial is the key window, and back on after.
   func setTutorialKeys(_ on: Bool) {
     guard tutorialKeys != on else { return }

@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in Ballast doesn't work the way you expect.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please don't paste window titles, file paths, or other private details.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you thought would happen.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Ballast and macOS versions
+      description: Optional. Ballast's version is in Finder under Get Info on Ballast.app; macOS's is under Apple menu > About This Mac.
+  - type: markdown
+    attributes:
+      value: |
+        **Optional diagnostic report.** In Ballast, choose Help > Diagnostic Report…, read what it contains, and Save… it. If you're comfortable sharing it, drag the saved file into a comment on this issue. Ballast never uploads it for you.
