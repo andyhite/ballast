@@ -87,8 +87,9 @@ private func snapshot(
 
   @Test func releaseCandidatesKeepTheirSuffixAndBuild() {
     for accepted in ["1.0.0-rc.2 (44)", "1.0.0-rc.2", "0.3.0 (7)", "0.3.0", "1.0.0-rc.12 (130)"] {
-      #expect(DiagnosticReport.text(for: snapshot(version: accepted)).contains(
-        "App: Ballast \(accepted)\n"))
+      #expect(
+        DiagnosticReport.text(for: snapshot(version: accepted)).contains(
+          "App: Ballast \(accepted)\n"))
     }
     for rejected in [
       "1.0.0-beta.1 (44)", "1.0.0-rc (44)", "1.0.0-rc.x", "1.0.0-rc.2-rc.3", "1.0.0-rc.2 (44",
