@@ -541,6 +541,15 @@ public struct Recovery: Sendable {
     return unresolved.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
+  /// A confirmed AX replacement can reuse the entire saved key before the next retry.
+  mutating func forgetHide(_ window: WindowID) {
+    leftover.hidden.removeAll { record in
+      guard record.window.id == window else { return false }
+      schedule[record.window] = nil
+      return true
+    }
+  }
+
   /// Drop only verifiably closed leftovers and their pending retries.
   public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
     let previous = leftover.hidden.count

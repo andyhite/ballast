@@ -407,6 +407,52 @@ import Testing
     #expect(scene.session.layoutStates[scene.key]?.hasRestoreFrame(id) == false)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func hiddenMaximizeRevealsOnlyItsOwnLifetime(gap: Bool, replacement: Bool) throws {
+    var scene = try Scene(.floating)
+    let desk = scene.desktop
+    let id = scene.front
+    let home = scene.key.space
+    let away = scene.session.model.spaceOrder[1]
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    let incoming = CGRect(x: 203, y: 91, width: 460, height: 310)
+    var tracker = WindowTracker()
+    var recovery = Recovery()
+    tracker.reconcile(pid: id.pid, listed: scene.windows, alive: nil)
+    func reconcile(_ listed: [WindowID]?, replaced: Set<WindowID> = []) throws {
+      let delta = tracker.reconcile(
+        pid: id.pid, listed: listed, alive: listed.map { Set($0) }, replaced: replaced)
+      if scene.session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key) {
+        _ = try scene.session.showShown(desktop: desk).get()
+      }
+    }
+
+    desk.client.frames[id] = original
+    _ = try scene.place { state, input in state.toggleMaximize(id, frame: input.frames[id]) }.get()
+    _ = try scene.session.show(away, raise: false, desktop: desk).get()
+    let before = scene.session.model
+    if gap { try reconcile([scene.target]) }
+    try reconcile(nil, replaced: [id])
+    #expect(scene.session.concealer.concealed[id]?.restore == scene.screen.visible)
+    #expect(scene.session.layoutStates[scene.key]?.maximized == id)
+
+    if replacement { desk.client.frames[id] = incoming }
+    try reconcile(scene.windows, replaced: replacement ? [id] : [])
+    #expect(scene.session.model == before)
+    let expected = replacement ? incoming : scene.screen.visible
+    let parked = try #require(desk.client.frames[id])
+    #expect(Concealer.exposure(parked, on: desk.screens) == 0)
+    let saved = try desk.store.load().hidden.first { $0.window.id == id }
+    #expect(saved?.restore == expected && saved?.parked == parked)
+
+    _ = try scene.session.show(home, raise: false, desktop: desk).get()
+    #expect(desk.client.frames[id] == expected)
+    _ = try scene.place().get()
+    #expect(scene.session.placedFrames[home]?.contains(WindowFrame(id, expected)) == true)
+    _ = try scene.select(.focusNext).get()
+    #expect(desk.client.frames[id] == (replacement ? incoming : original))
+  }
+
   @Test func confirmedCloseForgetsMaximizeBeforeNumberReuseWithoutAPass() throws {
     var scene = try Scene(.floating)
     let id = scene.front

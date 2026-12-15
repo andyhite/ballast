@@ -112,6 +112,34 @@ private struct ClampClient: ConcealClient {
     #expect(desktop.client.frames[hidden] == parked && !spaces.isShown(fixture.two))
   }
 
+  @Test(arguments: [false, true])
+  func replacementDoesNotInheritABorrowedReturn(afterRestart: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    var tracker = WindowTracker()
+    tracker.reconcile(pid: hidden.pid, listed: [hidden], alive: nil)
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(hidden, desktop: desktop)
+    var recovery = Recovery()
+    if afterRestart {
+      recovery = Recovery(try desktop.store.load())
+      let setup = spaces.setup
+      spaces = SpaceSession(model: spaces.model)
+      spaces.setup = setup
+      desktop.client.unreadable = [hidden]
+      _ = spaces.retryRecovery(&recovery, now: 0, settling: false, desktop: desktop)
+      desktop.client.unreadable = []
+    }
+    let incoming = CGRect(x: 203, y: 91, width: 460, height: 310)
+    desktop.client.frames[hidden] = incoming
+    let delta = tracker.reconcile(pid: hidden.pid, listed: [hidden], alive: nil, replaced: [hidden])
+    spaces.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desktop.key)
+    spaces.endComparison(.interrupted, desktop: desktop)
+    _ = spaces.retryRecovery(&recovery, now: 10, settling: false, desktop: desktop)
+    _ = try spaces.showShown(desktop: desktop).get()
+    _ = try spaces.show(fixture.two, raise: false, desktop: desktop).get()
+    #expect(desktop.client.frames[hidden] == incoming)
+  }
+
   @Test func refusalsBeforeAnyMoveLeaveThePicker() throws {
     var (spaces, desktop) = try fixture.start()
     let frames = desktop.client.frames

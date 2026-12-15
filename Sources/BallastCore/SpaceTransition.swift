@@ -119,7 +119,7 @@ public struct SpaceSession: Sendable {
   }
 
   /// Apply only changes in identity. A resume can collect deltas for many apps before
-  /// touching the desktop. Saved placements and new rules both require a placement pass.
+  /// touching the desktop. Replacements need a placement pass even on a hidden Space.
   @discardableResult
   public mutating func apply(
     _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
@@ -133,11 +133,15 @@ public struct SpaceSession: Sendable {
         placed = true
       }
     }
-    for id in delta.removed { remove(id) }
-    for id in delta.replaced {
-      if let space = model.spaceID(containing: id) { forgetLayout(id, in: space) }
+    for id in delta.removed {
+      remove(id)
+      recovery.forgetHide(id)
     }
-    return placed
+    for id in delta.replaced {
+      forgetPlacement(id)
+      recovery.forgetHide(id)
+    }
+    return placed || !delta.replaced.isEmpty
   }
 
   /// Resolve the actual displays before the first resumed placement. A window the user

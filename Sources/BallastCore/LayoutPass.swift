@@ -93,10 +93,16 @@ extension SpaceSession {
     }
   }
 
-  public mutating func remove(_ window: WindowID) {
+  /// A replacement keeps the Space slot, but none of the previous window's frames.
+  mutating func forgetPlacement(_ window: WindowID) {
     if let space = model.spaceID(containing: window) { forgetLayout(window, in: space) }
     overflowed.remove(window)
     concealer.forget(window)
+    borrowed.removeAll { $0.window.id == window }
+  }
+
+  public mutating func remove(_ window: WindowID) {
+    forgetPlacement(window)
     model.remove(window)
   }
 

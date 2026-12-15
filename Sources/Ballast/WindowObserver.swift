@@ -1291,9 +1291,12 @@ final class WindowObserver: @unchecked Sendable {
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
     }
+    let lostPane =
+      delta.removed.contains(where: session.isComparing)
+      || delta.replaced.contains(where: session.isComparing)
     var placed = session.apply(
       delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: key)
-    if delta.removed.contains(where: session.isComparing) {
+    if lostPane {
       if settling || paused {
         session.interruptComparison(desktop: desktop())
       } else {
