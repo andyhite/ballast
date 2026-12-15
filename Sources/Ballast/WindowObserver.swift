@@ -80,7 +80,28 @@ final class WindowObserver: @unchecked Sendable {
   private var apps: [pid_t: App] = [:]
   private var awaitingOwner: Set<NSRunningApplication> = []
   private var tracker = WindowTracker()
-  private var model = SpaceModel(configuration: .defaults)
+  /// Membership, focus, shown Spaces, hides and overflow: the one value every Space switch,
+  /// focus-driven switch and send commits or rolls back. The accessors below reach into it.
+  private var session = SpaceSession(model: SpaceModel(configuration: .defaults))
+  private var model: SpaceModel {
+    get { session.model }
+    _modify { yield &session.model }
+  }
+  private var concealer: Concealer {
+    get { session.concealer }
+    _modify { yield &session.concealer }
+  }
+  /// The arrangement for the current displays and the Space each display shows; every other
+  /// Space's windows are concealed.
+  private var setup: SetupTracker {
+    get { session.setup }
+    _modify { yield &session.setup }
+  }
+  /// Shown-Space windows the layout had no room for, hidden until they fit again.
+  private var overflowed: Set<WindowID> {
+    get { session.overflowed }
+    _modify { yield &session.overflowed }
+  }
   private var timer: CFRunLoopTimer?
   private var applier = FrameApplier()
   /// Every Accessibility request goes through it: one timeout leaves that owner alone for a
@@ -91,12 +112,8 @@ final class WindowObserver: @unchecked Sendable {
   private var motionEpoch: UInt64 = 0
   private var reduceMotion = false
   private let slides: SlideOverlay
-  private var concealer = Concealer()
   /// The configuration's Spaces (followed by ID) and saved setups (read every pass).
   private var config = Configuration.defaults
-  /// The arrangement for the current displays and the Space each display shows; every other
-  /// Space's windows are concealed.
-  private var setup = SetupTracker()
   /// The latest display snapshot and screens from the main thread, always sent together.
   private var displays: [DisplayDescriptor] = []
   private var screens: [ScreenArea] = []
@@ -117,8 +134,6 @@ final class WindowObserver: @unchecked Sendable {
   private var reflowTimer: CFRunLoopTimer?
   /// Sizing and viewport per Space and display, so two displays never share a strip or tree.
   private var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
-  /// Shown-Space windows the layout had no room for, hidden until they fit again.
-  private var overflowed: Set<WindowID> = []
   /// The last pass placed windows by focus (Monocle, Scrolling, overflow), so a focus change
   /// needs another pass.
   private var followsFocus = false
@@ -952,10 +967,8 @@ final class WindowObserver: @unchecked Sendable {
   /// Arrange new windows on the focused Space or their rule's destination. Startup and
   /// display changes have their own placement pass once the displays are ready.
   private func applyPlacement() {
-    guard !settling, plan() != nil,
-      let result = showShownSpaces(failure: "Kept windows where they were")
+    guard !settling, plan() != nil, showShownSpaces(failure: "Kept windows where they were")
     else { return }
-    overflowed.subtract(result.revealed)
     tilePass(raising: false)
   }
 
@@ -1139,9 +1152,12 @@ final class WindowObserver: @unchecked Sendable {
       ? WindowSlide(
         from: first, to: state.scrollSizing.first, order: members, screen: screen)
       : nil
+    var targets: [WindowID: CGRect] = [:]
+    for tile in placed where reveal.contains(tile.window) { targets[tile.window] = tile.frame }
     guard
-      let switched = switchWindows(
-        hiding: hide, showing: reveal, slide: slide, tiles: placed, current: current)
+      let switched = session.switchWindows(
+        hiding: hide, showing: reveal, targets: targets,
+        desktop: desktop(slide: slide, tiles: placed, current: current))
     else {
       failures.append("could not prepare the window switch")
       return nil
@@ -1185,10 +1201,8 @@ final class WindowObserver: @unchecked Sendable {
       }
     }
     save()
-    guard !stale(since: start),
-      let result = showShownSpaces(failure: "Kept windows where they were")
+    guard !stale(since: start), showShownSpaces(failure: "Kept windows where they were")
     else { return }
-    overflowed.subtract(result.revealed)
     tilePass()
     guard changed, !stale(since: start) else { return }
     let now = focusedWindow()
@@ -1214,101 +1228,80 @@ final class WindowObserver: @unchecked Sendable {
       if geometryChanged { return tilePass(raising: false) }
       return publish()
     }
-    guard let result = showShownSpaces(failure: "Kept windows where they were")
-    else { return publish() }
-    overflowed.subtract(result.revealed)
+    guard showShownSpaces(failure: "Kept windows where they were") else { return publish() }
     tilePass(raising: false)
   }
 
-  /// Shows `target` on its display, concealing what it replaces there, all or nothing. On
-  /// failure every display shows what it showed before, the model is put back as `rollback`
-  /// (default: as it is now) holds it and the reason is reported.
+  /// Shows `target` on its display, concealing what it replaces there, all or nothing
+  /// (`SpaceSession.show`). On failure the reason is reported.
   private func switchSpace(to target: SpaceID, raise: Bool, rollback: ActionRollback? = nil) {
     guard let to = model.space(target) else { return }
     let rollback = rollback ?? ActionRollback(model: model, setup: setup)
     let from = rollback.model.space(rollback.model.focusedSpace)?.name ?? ""
-    func stay(_ text: String) {
-      rollback.restore(&model, &setup)
-      report(text)
+    let desktop = desktop(slide: slide(to: target, from: rollback.visible), showing: target)
+    let result = session.show(
+      target, raise: raise, rollback: rollback, settling: settling, desktop: desktop)
+    finishSwitch(result, to: to.name, from: from)
+  }
+
+  /// Reports a switch to `name` and, once it committed, arranges the shown Spaces.
+  private func finishSwitch(_ result: TransitionResult, to name: String, from: String) {
+    switch result {
+    case .failure(.settling): report("Displays are changing: stayed")
+    case .failure(.noDisplay): report("Stayed on \(from): no display to show \(name) on")
+    case .failure(let refusal): report("Stayed on \(from): \(describe(refusal))")
+    case .success(let result):
+      followsFocus = false
+      report("Showing \(name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
+      tilePass()
     }
-    guard !settling else { return stay("Displays are changing: stayed") }
-    guard setup.show(target) else {
-      return stay("Stayed on \(from): no display to show \(to.name) on")
-    }
-    var slide: WindowSlide?
-    if animate, let arrangement = setup.current,
+  }
+
+  /// The slide for showing `target` where `visible` showed another Space, when motion is on.
+  private func slide(to target: SpaceID, from visible: [ScreenRole: SpaceID]) -> WindowSlide? {
+    guard animate, let arrangement = setup.current,
       let role = arrangement.resolution.spaces[target]?.role,
       let screen = screens.first(where: { $0.id == arrangement.display(of: target) })
-    {
-      slide = WindowSlide(
-        from: rollback.visible[role], to: target, order: model.spaceOrder, screen: screen)
-    }
-    model.focusSpace(target)
-    guard
-      let result = showShownSpaces(failure: "Stayed on \(from)", slide: slide, rollback: rollback)
-    else { return }
-    // A hidden Space may have gained windows or new gaps since its last layout.
-    overflowed.subtract(result.revealed)
-    followsFocus = false
-    if raise, let id = to.lastFocus { self.raise(id) }
-    report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
-    tilePass()
+    else { return nil }
+    return WindowSlide(from: visible[role], to: target, order: model.spaceOrder, screen: screen)
   }
 
   /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,
-  /// all or nothing. The windows about to be hidden are saved first; with no saved record
-  /// nothing is hidden. Nil when nothing changed; `rollback` is restored, then the reason is
-  /// reported after `failure` (which saves what was hidden).
-  private func showShownSpaces(
-    failure prefix: String, slide: WindowSlide? = nil, rollback: ActionRollback? = nil
-  ) -> SwitchReport? {
-    func fail(_ reason: String) -> SwitchReport? {
-      rollback?.restore(&model, &setup)
-      report("\(prefix): \(reason)")
-      return nil
-    }
-    guard let plan = plan() else { return fail("no screens to place windows on") }
-    let outgoing = plan.conceal.filter(isConcealable)
-    let incoming = plan.reveal.filter { !overflowed.contains($0) && isRevealable($0) }
-    guard
-      let result = switchWindows(
-        hiding: outgoing, showing: incoming, slide: slide, destination: model.focusedSpace)
-    else { return fail("could not prepare the window switch") }
-    if let failure = result.failure { return fail(describe(failure)) }
-    save()
-    return result
+  /// all or nothing (`SpaceSession.showShown`). False when nothing changed; the reason is
+  /// reported after `prefix`.
+  private func showShownSpaces(failure prefix: String) -> Bool {
+    guard case .failure(let refusal) = session.showShown(desktop: desktop()) else { return true }
+    report("\(prefix): \(describe(refusal))")
+    return false
   }
 
-  /// Finishes a send the model already made: hides the window when its new Space is not
-  /// shown, else arranges it there. On failure the model is put back as `rollback` holds it,
-  /// so the source's focus history is as it was. With `follow` its Space is shown and it
-  /// keeps focus; without, focus returns to the source's next window when the source is
-  /// shown and has one.
+  /// Finishes a send the model already made (`SpaceSession.send`), then arranges what it
+  /// changed. On failure the reason is reported.
   private func send(
     _ id: WindowID, from: SpaceID, to target: SpaceID, follow: Bool, rollback: ActionRollback
   ) {
     let name = model.space(target)?.name ?? ""
-    let outgoing = !isShown(target) && isConcealable(id) ? [id] : []
-    guard let result = switchWindows(hiding: outgoing, showing: isShown(target) ? [id] : []) else {
-      rollback.restore(&model, &setup)
+    let source = model.space(from)?.name ?? ""
+    let following =
+      follow ? desktop(slide: slide(to: target, from: setup.visible), showing: target) : nil
+    let (sent, followed) = session.send(
+      id, from: from, to: target, follow: follow, rollback: rollback, desktop: desktop(),
+      following: following)
+    switch sent {
+    case .failure(.notPrepared):
       return report("Kept \(label(id)) where it was: could not save recovery state")
+    case .failure(let refusal):
+      return report("Kept \(label(id)) where it was: \(describe(refusal))")
+    case .success:
+      report("Sent \(label(id)) to \(name)")
     }
-    if let failure = result.failure {
-      rollback.restore(&model, &setup)
-      return report("Kept \(label(id)) where it was: \(describe(failure))")
-    }
-    save()
-    report("Sent \(label(id)) to \(name)")
-    if follow {
-      switchSpace(to: target, raise: true)
+    if let followed {
+      finishSwitch(followed, to: name, from: source)
       // The source, when still shown on another display, closes the gap.
       if isShown(from) { tilePass() }
       return
     }
     if isShown(target) || isShown(from) { tilePass() }
-    if model.focusedSpace == from, isShown(from), let back = model.space(from)?.lastFocus {
-      raise(back)
-    }
   }
 
   private var settling: Bool { settleTimer != nil || asleep }
@@ -1357,8 +1350,7 @@ final class WindowObserver: @unchecked Sendable {
     let spaces = reflows.take(settling: settling)
     guard timer != nil, !spaces.isEmpty else { return }
     if spaces.contains(where: { !isShown($0) }) {
-      guard let result = showShownSpaces(failure: "Kept windows where they were") else { return }
-      overflowed.subtract(result.revealed)
+      guard showShownSpaces(failure: "Kept windows where they were") else { return }
     }
     let shown = spaces.filter(isShown)
     if !shown.isEmpty { tilePass(raising: false, only: shown) }
@@ -1370,17 +1362,9 @@ final class WindowObserver: @unchecked Sendable {
 
   private func stale(since start: UInt64) -> Bool { epoch.load(ordering: .relaxed) != start }
 
-  private func plan() -> PlacementPlan? {
-    setup.current.flatMap {
-      PlacementPlan(
-        model: model, arrangement: $0, visible: setup.visible, screens: screens,
-        concealed: Set(concealer.concealed.keys))
-    }
-  }
+  private func plan() -> PlacementPlan? { session.plan(screens: screens) }
 
-  private func isShown(_ space: SpaceID?) -> Bool {
-    space.map { setup.visible.values.contains($0) } ?? false
-  }
+  private func isShown(_ space: SpaceID?) -> Bool { session.isShown(space) }
 
   /// The temporary layout for `space`, else the one the current setup saved, else Stack.
   private func layout(of space: SpaceID) -> LayoutName {
@@ -1430,40 +1414,63 @@ final class WindowObserver: @unchecked Sendable {
         : "Showing all windows except " + kept.map(label).joined(separator: ", "))
   }
 
-  /// Save the unshifted frames before moving anything. The concealer remains the only
-  /// owner of parking, verification and rollback, including for scrolling overflow.
-  private func switchWindows(
-    hiding outgoing: [WindowID], showing incoming: [WindowID], slide: WindowSlide? = nil,
-    destination: SpaceID? = nil, tiles: [WindowFrame] = [], current: [WindowID: CGRect] = [:]
-  ) -> SwitchReport? {
-    guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
-    let client = axClient
-    let start = epoch.load(ordering: .relaxed)
-    var originals: [WindowID: CGRect] = [:]
-    var before: [WindowFrame] = []
-    for id in outgoing where concealer.concealed[id] == nil {
-      guard case .success(let minimized) = client.isMinimized(id) else { return nil }
-      if minimized { continue }
-      guard case .success(let frame) = client.frame(of: id) else { return nil }
-      originals[id] = applier.destination(id) ?? frame
-      if slide != nil { before.append(WindowFrame(id, frame)) }
+  /// The desktop a Space transition drives from this thread. `slide` plays when the switch
+  /// moves windows, toward `showing`; a scrolling `tiles` pass slides from `current`.
+  private func desktop(
+    slide: WindowSlide? = nil, showing: SpaceID? = nil, tiles: [WindowFrame] = [],
+    current: [WindowID: CGRect] = [:]
+  ) -> Desktop {
+    Desktop(
+      observer: self, client: axClient, screens: screens, carried: recovery.leftover,
+      start: epoch.load(ordering: .relaxed), slide: slide, showing: showing, tiles: tiles,
+      current: current)
+  }
+
+  /// `SpaceDesktop` over Accessibility. It never reads or writes `session`: the transition
+  /// calling it holds that.
+  private struct Desktop: SpaceDesktop {
+    unowned let observer: WindowObserver
+    let client: GatedClient<AXFrameClient>
+    let screens: [ScreenArea]
+    let carried: RecoveryState
+    /// The display epoch when the transition began; a change stops it before any move.
+    let start: UInt64
+    let slide: WindowSlide?
+    let showing: SpaceID?
+    let tiles: [WindowFrame]
+    let current: [WindowID: CGRect]
+
+    func key(_ window: WindowID) -> WindowKey? { observer.key(window) }
+    func isConcealable(_ window: WindowID) -> Bool { observer.isConcealable(window) }
+    func isAppHidden(_ pid: Int32) -> Bool { observer.isAppHidden(pid) }
+    func destination(of window: WindowID) -> CGRect? { observer.applier.destination(window) }
+    func persist(_ state: RecoveryState) -> Bool { observer.persist(state) }
+    func willMove(
+      hiding outgoing: [WindowID], showing incoming: [WindowID], from before: [WindowFrame],
+      to after: [WindowFrame]
+    ) -> Bool {
+      observer.willMove(hiding: outgoing, showing: incoming, from: before, to: after, self)
     }
-    guard originals.isEmpty || save(pending: originals) else { return nil }
-    var targets: [WindowID: CGRect] = [:]
-    if !tiles.isEmpty {
-      for tile in tiles where incoming.contains(tile.window) { targets[tile.window] = tile.frame }
-    }
-    if let slide {
-      let after: [WindowFrame]
-      if tiles.isEmpty {
-        after = incoming.compactMap { id in
-          concealer.concealed[id].map { WindowFrame(id, $0.restore) }
+    func moveFailed() { observer.cancelSlide() }
+    func activate(_ window: WindowID) { observer.raise(window) }
+  }
+
+  /// Installs the slide before the first AX write, unless the displays changed since the
+  /// transition began.
+  private func willMove(
+    hiding outgoing: [WindowID], showing incoming: [WindowID], from before: [WindowFrame],
+    to after: [WindowFrame], _ desktop: Desktop
+  ) -> Bool {
+    if let slide = desktop.slide {
+      var before = before
+      var after = after
+      if !desktop.tiles.isEmpty {
+        for tile in desktop.tiles where !incoming.contains(tile.window) {
+          if let frame = desktop.current[tile.window] {
+            before.append(WindowFrame(tile.window, frame))
+          }
         }
-      } else {
-        for tile in tiles where targets[tile.window] == nil {
-          if let frame = current[tile.window] { before.append(WindowFrame(tile.window, frame)) }
-        }
-        after = tiles
+        after = desktop.tiles
       }
       let proxies = slide.proxies(from: before, to: after)
       let images: WindowSnapshots? =
@@ -1471,32 +1478,25 @@ final class WindowObserver: @unchecked Sendable {
         ? WindowSnapshots.capture(proxies.map(\.start), enabled: slides.captureEnabled)
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
-      DispatchQueue.main.sync { [slides] in
+      DispatchQueue.main.sync { [slides, destination = desktop.showing] in
         slides.show(slide.screen, proxies: proxies, images: images, destination: destination)
       }
     }
-    guard !stale(since: start) else {
+    guard !stale(since: desktop.start) else {
       cancelSlide()
-      return nil
+      return false
     }
     for id in outgoing { applier.cancelMotion(id) }
-    let result = concealer.switchSpaces(
-      conceal: outgoing, reveal: incoming, screens: screens, client: client,
-      restoreFrames: originals, targets: targets)
-    if result.failure != nil { cancelSlide() }
-    return result
+    return true
   }
 
-  /// Writes the recovery state when it changed. False when it could not be written, or a
-  /// `pending` window could not be named in it.
+  /// Writes the recovery state when it changed.
   @discardableResult
-  private func save(pending: [WindowID: CGRect] = [:]) -> Bool {
-    guard timer != nil else { return true }
-    guard pending.keys.allSatisfy({ key($0) != nil }) else { return false }
-    let state = RecoveryState(
-      model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-      carried: recovery.leftover, key: key)
-    guard state != saved else { return true }
+  private func save() -> Bool { session.save(to: desktop()) }
+
+  /// False when the state could not be written.
+  private func persist(_ state: RecoveryState) -> Bool {
+    guard timer != nil, state != saved else { return true }
     do {
       try store.save(state)
       saved = state
@@ -1527,6 +1527,16 @@ final class WindowObserver: @unchecked Sendable {
     windowLog.info("\(text, privacy: .public)")
     onReport(text)
     publish()
+  }
+
+  private func describe(_ refusal: TransitionRefusal) -> String {
+    switch refusal {
+    case .settling: "displays are changing"
+    case .noDisplay: "no display shows that Space"
+    case .noScreens: "no screens to place windows on"
+    case .notPrepared: "could not prepare the window switch"
+    case .failed(let failure): describe(failure)
+    }
   }
 
   private func describe(_ failure: SwitchFailure) -> String {
@@ -1602,7 +1612,7 @@ final class WindowObserver: @unchecked Sendable {
   /// False for a window Ballast minimized in an app the user hid: unminimizing it would
   /// unhide the app.
   private func isRevealable(_ id: WindowID) -> Bool {
-    concealer.concealed[id]?.method != .minimized || !isAppHidden(id.pid)
+    session.isRevealable(id, appHidden: isAppHidden)
   }
 
   private func isAppHidden(_ pid: pid_t) -> Bool {
@@ -1628,16 +1638,21 @@ final class WindowObserver: @unchecked Sendable {
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
       let id = windowID(window, pid: app.info.pid)
     else { return }
-    let before = model.spaceID(containing: id).flatMap(model.space)?.lastFocus
-    let rollback = ActionRollback(model: model, setup: setup)
-    guard model.focus(id) else { return }
-    windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
-    if !isShown(model.focusedSpace) {
-      switchSpace(to: model.focusedSpace, raise: false, rollback: rollback)
-    } else if followsFocus, before != id {
-      tilePass()
-    } else {
-      publish()
+    let space = model.spaceID(containing: id)
+    let before = space.flatMap(model.space)?.lastFocus
+    let from = model.space(model.focusedSpace)?.name ?? ""
+    let slide = space.flatMap { isShown($0) ? nil : self.slide(to: $0, from: setup.visible) }
+    let desktop = desktop(slide: slide, showing: space)
+    let outcome = session.focus(id, desktop: desktop)
+    if outcome != .ignored {
+      windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
+    }
+    switch outcome {
+    case .ignored: return
+    case .switched(let result):
+      finishSwitch(result, to: space.flatMap(model.space)?.name ?? "", from: from)
+    case .focused where followsFocus && before != id: tilePass()
+    case .focused: publish()
     }
   }
 

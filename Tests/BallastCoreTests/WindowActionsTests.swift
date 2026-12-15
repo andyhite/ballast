@@ -50,16 +50,15 @@ private let stackFrames = [
     #expect(model.space(two)?.windows == [finder2])
   }
 
-  @Test func sendAndFollowShowsTheWindowAtItsDestination() {
+  /// Planning only; SpaceTransitionTests shows the destination through the production path.
+  @Test func sendAndFollowPlansTheMoveFromTheSource() {
     var (model, one, two) = twoSpaces()
     let step = WindowActions.plan(
       .send(to: two, follow: true), model: &model, context: ActionContext())
     #expect(step == .send(finder1, from: one, at: 0, to: two, follow: true))
-    // The desktop then shows the destination, which focuses its focus target.
-    model.focusSpace(two)
-    #expect(model.focusTarget == finder1)
+    #expect(model.focusedSpace == one)
     #expect(model.space(one)?.lastFocus == safari)
-    #expect(model.previousSpace == one)
+    #expect(model.space(two)?.lastFocus == finder1)
   }
 
   @Test func sendFromTheLastWindowLeavesAnEmptySourceWithNothingToFocus() {

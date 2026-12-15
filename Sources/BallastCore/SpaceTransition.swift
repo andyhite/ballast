@@ -1,0 +1,235 @@
+import CoreGraphics
+
+/// What a Space transition drives around the model: the window client, the durable recovery
+/// state and app activation. WindowObserver supplies the Accessibility ones on its worker
+/// thread; tests supply deterministic ones. An implementation never reads or writes the
+/// `SpaceSession` the transition runs on.
+public protocol SpaceDesktop {
+  associatedtype Client: ConcealClient
+  var client: Client { get }
+  var screens: [ScreenArea] { get }
+  /// What an earlier session left that no live window matched yet; every save carries it.
+  var carried: RecoveryState { get }
+  /// Names a window across sessions; nil when it cannot be named.
+  func key(_ window: WindowID) -> WindowKey?
+  /// Windows Ballast may hide: present, nameable, not fullscreen, app not hidden by the user.
+  func isConcealable(_ window: WindowID) -> Bool
+  func isAppHidden(_ pid: Int32) -> Bool
+  /// Where a window is animating to, if it is.
+  func destination(of window: WindowID) -> CGRect?
+  /// Writes the recovery state. False when it was not written.
+  func persist(_ state: RecoveryState) -> Bool
+  /// After the pending save, before the first move. `before` are the outgoing windows'
+  /// frames, `after` the incoming ones' restore frames. False stops the switch (the displays
+  /// changed): nothing has moved.
+  func willMove(
+    hiding outgoing: [WindowID], showing incoming: [WindowID], from before: [WindowFrame],
+    to after: [WindowFrame]
+  ) -> Bool
+  /// A move that `willMove` let start failed and was rolled back.
+  func moveFailed()
+  /// Raises the window and activates its app.
+  func activate(_ window: WindowID)
+}
+
+/// Why a transition did not commit. The model and shown Spaces are as they were before it.
+public enum TransitionRefusal: Error, Equatable, Sendable {
+  /// Displays are settling.
+  case settling
+  /// No display shows the target Space in this setup.
+  case noDisplay
+  /// A display the arrangement uses has no screen yet.
+  case noScreens
+  /// A window could not be read, its restore frame could not be saved, or the displays
+  /// changed before the first move. Nothing moved.
+  case notPrepared
+  /// The desktop refused; the switch was rolled back except `stranded` windows.
+  case failed(SwitchFailure)
+}
+
+public typealias TransitionResult = Result<SwitchReport, TransitionRefusal>
+
+/// Focus landing on a window outside Ballast (Cmd-Tab, Dock, Mission Control).
+public enum ExternalFocus: Equatable, Sendable {
+  /// Not a tracked window: nothing changed.
+  case ignored
+  /// The window's Space is shown; only focus history changed.
+  case focused
+  /// Its Space was hidden: the switch that showed it, or why it stayed.
+  case switched(TransitionResult)
+}
+
+/// The state Space transitions change together: membership and focus (the model), the Space
+/// each display shows, Ballast's hides and the shown windows the layout had no room for.
+/// Its owner holds one; every switch, focus-driven switch and send commits or rolls back
+/// all of it here.
+public struct SpaceSession: Sendable {
+  public var model: SpaceModel
+  public var setup = SetupTracker()
+  public var concealer = Concealer()
+  /// Shown-Space windows the layout had no room for, hidden until they fit again.
+  public var overflowed: Set<WindowID> = []
+
+  public init(model: SpaceModel) { self.model = model }
+
+  public func isShown(_ space: SpaceID?) -> Bool {
+    space.map { setup.visible.values.contains($0) } ?? false
+  }
+
+  public func plan(screens: [ScreenArea]) -> PlacementPlan? {
+    setup.current.flatMap {
+      PlacementPlan(
+        model: model, arrangement: $0, visible: setup.visible, screens: screens,
+        concealed: Set(concealer.concealed.keys))
+    }
+  }
+
+  /// False for a window Ballast minimized in an app the user hid: unminimizing it would
+  /// unhide the app.
+  public func isRevealable(_ window: WindowID, appHidden: (Int32) -> Bool) -> Bool {
+    concealer.concealed[window]?.method != .minimized || !appHidden(window.pid)
+  }
+
+  /// Writes the session's recovery state. `pending` windows are about to be hidden, with
+  /// their restore frames; while they move the file keeps `committed`'s model, so a crash
+  /// mid-transition comes back to the state before it. False when it was not written or a
+  /// pending window cannot be named.
+  @discardableResult
+  public func save(
+    pending: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
+    to desktop: some SpaceDesktop
+  ) -> Bool {
+    guard pending.keys.allSatisfy({ desktop.key($0) != nil }) else { return false }
+    let model = committed?.model ?? self.model
+    return desktop.persist(
+      RecoveryState(
+        model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
+        carried: desktop.carried, key: desktop.key))
+  }
+
+  /// Hides `outgoing` and shows `incoming`, all or nothing. The restore frames are saved
+  /// before anything moves; without that record nothing moves. `targets` are tiles to show
+  /// incoming windows at directly. Nil when nothing moved because it could not start.
+  public mutating func switchWindows(
+    hiding outgoing: [WindowID], showing incoming: [WindowID],
+    targets: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
+    desktop: some SpaceDesktop
+  ) -> SwitchReport? {
+    guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
+    let client = desktop.client
+    var originals: [WindowID: CGRect] = [:]
+    var before: [WindowFrame] = []
+    for id in outgoing where concealer.concealed[id] == nil {
+      guard case .success(let minimized) = client.isMinimized(id) else { return nil }
+      if minimized { continue }
+      guard case .success(let frame) = client.frame(of: id) else { return nil }
+      originals[id] = desktop.destination(of: id) ?? frame
+      before.append(WindowFrame(id, frame))
+    }
+    guard originals.isEmpty || save(pending: originals, committed: committed, to: desktop)
+    else { return nil }
+    let after = incoming.compactMap { id in
+      concealer.concealed[id].map { WindowFrame(id, $0.restore) }
+    }
+    guard desktop.willMove(hiding: outgoing, showing: incoming, from: before, to: after)
+    else { return nil }
+    let result = concealer.switchSpaces(
+      conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
+      restoreFrames: originals, targets: targets)
+    if result.failure != nil { desktop.moveFailed() }
+    return result
+  }
+
+  /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,
+  /// all or nothing, then saves. On failure the model and shown Spaces go back as `rollback`
+  /// holds them (when given) and that is saved.
+  public mutating func showShown(rollback: ActionRollback? = nil, desktop: some SpaceDesktop)
+    -> TransitionResult
+  {
+    guard let plan = plan(screens: desktop.screens) else {
+      return refuse(.noScreens, rollback, desktop)
+    }
+    let outgoing = plan.conceal.filter(desktop.isConcealable)
+    let incoming = plan.reveal.filter {
+      !overflowed.contains($0) && isRevealable($0, appHidden: desktop.isAppHidden)
+    }
+    guard
+      let result = switchWindows(
+        hiding: outgoing, showing: incoming, committed: rollback, desktop: desktop)
+    else { return refuse(.notPrepared, rollback, desktop) }
+    if let failure = result.failure { return refuse(.failed(failure), rollback, desktop) }
+    // A hidden Space may have gained windows or new gaps since its last layout.
+    overflowed.subtract(result.revealed)
+    save(to: desktop)
+    return .success(result)
+  }
+
+  /// Shows `target` on its display and focuses it, concealing what it replaces there. On
+  /// failure every display shows what it showed before and the model is as `rollback`
+  /// (default: as it is now) holds it. With `raise`, the Space's focus target is activated.
+  public mutating func show(
+    _ target: SpaceID, raise: Bool, rollback: ActionRollback? = nil, settling: Bool = false,
+    desktop: some SpaceDesktop
+  ) -> TransitionResult {
+    let rollback = rollback ?? ActionRollback(model: model, setup: setup)
+    guard !settling else { return refuse(.settling, rollback, desktop) }
+    guard setup.show(target) else { return refuse(.noDisplay, rollback, desktop) }
+    model.focusSpace(target)
+    let result = showShown(rollback: rollback, desktop: desktop)
+    if case .success = result, raise, let id = model.space(target)?.lastFocus {
+      desktop.activate(id)
+    }
+    return result
+  }
+
+  /// Records focus landing on `window` from outside Ballast; a hidden Space it belongs to is
+  /// shown, without activating anything (the app already has focus).
+  public mutating func focus(
+    _ window: WindowID, settling: Bool = false, desktop: some SpaceDesktop
+  ) -> ExternalFocus {
+    let rollback = ActionRollback(model: model, setup: setup)
+    guard model.focus(window) else { return .ignored }
+    guard !isShown(model.focusedSpace) else { return .focused }
+    return .switched(
+      show(
+        model.focusedSpace, raise: false, rollback: rollback, settling: settling,
+        desktop: desktop))
+  }
+
+  /// Finishes a send the model already made (`WindowActions.begin`): hides the window when
+  /// its new Space is not shown, else shows it there. On failure the model is put back as
+  /// `rollback` holds it. Committed, with `follow` the destination is shown through
+  /// `following` (default `desktop`) and the window keeps focus (`followed`; a refused follow
+  /// leaves the send committed); without, the source's next window is activated when the
+  /// source has focus and is shown.
+  public mutating func send<Desktop: SpaceDesktop>(
+    _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
+    rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil
+  ) -> (sent: TransitionResult, followed: TransitionResult?) {
+    let outgoing = !isShown(target) && desktop.isConcealable(window) ? [window] : []
+    guard
+      let result = switchWindows(
+        hiding: outgoing, showing: isShown(target) ? [window] : [], committed: rollback,
+        desktop: desktop)
+    else { return (refuse(.notPrepared, rollback, desktop), nil) }
+    if let failure = result.failure {
+      return (refuse(.failed(failure), rollback, desktop), nil)
+    }
+    save(to: desktop)
+    if follow {
+      return (.success(result), show(target, raise: true, desktop: following ?? desktop))
+    }
+    if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus {
+      desktop.activate(back)
+    }
+    return (.success(result), nil)
+  }
+
+  private mutating func refuse(
+    _ refusal: TransitionRefusal, _ rollback: ActionRollback?, _ desktop: some SpaceDesktop
+  ) -> TransitionResult {
+    rollback?.restore(&model, &setup)
+    save(to: desktop)
+    return .failure(refusal)
+  }
+}

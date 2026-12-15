@@ -319,36 +319,28 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     model.focus(w(10, 1))
     let both = docked.screens
     let client = Server(frames)
-    var tracker = SetupTracker()
-    tracker.displaysChanged(docked.displays, model: model, saved: config.mappings)
-    var concealer = Concealer()
+    let desktop = TestDesktop(client, screens: both)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(docked.displays, model: model, saved: config.mappings)
 
-    func show(_ space: Int, hidden: [Int]) throws {
-      let shown = tracker.show(s[space])
-      try #require(shown)
-      model.focusSpace(s[space])
-      let plan = try #require(
-        PlacementPlan(
-          model: model, arrangement: tracker.current!, visible: tracker.visible, screens: both,
-          concealed: Set(concealer.concealed.keys)))
-      let report = concealer.switchSpaces(
-        conceal: plan.conceal, reveal: plan.reveal, screens: both, client: client)
-      #expect(report.failure == nil)
-      for id in model.space(s[space])!.windows {
+    func show(_ space: Int, hidden: [Int]) {
+      let report = session.show(s[space], raise: false, desktop: desktop)
+      #expect((try? report.get()) != nil)
+      for id in session.model.space(s[space])!.windows {
         #expect(client.frames[id] == frames[id], "\(id)")
-        #expect(concealer.concealed[id] == nil)
+        #expect(session.concealer.concealed[id] == nil)
       }
-      for id in hidden.flatMap({ model.space(s[$0])!.windows }) {
+      for id in hidden.flatMap({ session.model.space(s[$0])!.windows }) {
         #expect(Concealer.exposure(client.frames[id]!, on: both) == 0)
-        #expect(concealer.concealed[id]?.restore == frames[id])
+        #expect(session.concealer.concealed[id]?.restore == frames[id])
       }
       #expect(client.frames[w(20, 1)] == frames[w(20, 1)])  // the other display never moves
     }
 
-    try show(0, hidden: [2, 3])
-    try show(2, hidden: [0, 3])
-    try show(2, hidden: [0, 3])
-    try show(0, hidden: [2, 3])
+    show(0, hidden: [2, 3])
+    show(2, hidden: [0, 3])
+    show(2, hidden: [0, 3])
+    show(0, hidden: [2, 3])
   }
 
   /// Monocle on the laptop, Stack on the monitor, two windows of one app across them. A pass,

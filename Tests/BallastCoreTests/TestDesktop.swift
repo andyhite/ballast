@@ -1,0 +1,84 @@
+import BallastCore
+import CoreGraphics
+import Foundation
+
+/// Moves windows exactly where asked, except as scripted: a window in `writes` accepts that
+/// many moves, then refuses; one in `unreadable` times out on reads. Every accepted move is
+/// logged.
+final class ScriptedClient: ConcealClient {
+  var frames: [WindowID: CGRect]
+  var writes: [WindowID: Int] = [:]
+  var unreadable: Set<WindowID> = []
+  private(set) var moved: [WindowID] = []
+
+  init(_ frames: [WindowID: CGRect]) { self.frames = frames }
+
+  func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    if unreadable.contains(window) { return .failure(.unresponsive) }
+    return frames[window].map { .success($0) } ?? .failure(.rejected)
+  }
+
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  {
+    if let left = writes[window] {
+      guard left > 0 else { return .failure(.rejected) }
+      writes[window] = left - 1
+    }
+    frames[window] = target
+    moved.append(window)
+    return .success(())
+  }
+
+  func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    unreadable.contains(window) ? .failure(.unresponsive) : .success(false)
+  }
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
+}
+
+/// `SpaceDesktop` for tests: every window is concealable and named by pid and number, the
+/// recovery state goes to a `RecoveryStore` in a fresh temporary directory, and activations
+/// and starts are recorded. `failSaves` refuses writes; `displaysChange` stops a switch
+/// before its first move, as a display change does.
+final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
+  let client: Client
+  var screens: [ScreenArea]
+  var carried = RecoveryState()
+  let store: RecoveryStore
+  private let directory: URL
+  var failSaves = false
+  var displaysChange = false
+  /// Every state written, in order.
+  private(set) var written: [RecoveryState] = []
+  private(set) var activated: [WindowID] = []
+  private(set) var failedMoves = 0
+
+  init(_ client: Client, screens: [ScreenArea]) {
+    self.client = client
+    self.screens = screens
+    directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    store = RecoveryStore(url: directory.appending(path: "recovery.json"))
+  }
+
+  deinit { try? FileManager.default.removeItem(at: directory) }
+
+  func key(_ window: WindowID) -> WindowKey? {
+    WindowKey(pid: window.pid, started: 1, number: window.number)
+  }
+  func isConcealable(_ window: WindowID) -> Bool { true }
+  func isAppHidden(_ pid: Int32) -> Bool { false }
+  func destination(of window: WindowID) -> CGRect? { nil }
+
+  func persist(_ state: RecoveryState) -> Bool {
+    guard !failSaves, (try? store.save(state)) != nil else { return false }
+    written.append(state)
+    return true
+  }
+
+  func willMove(
+    hiding outgoing: [WindowID], showing incoming: [WindowID], from before: [WindowFrame],
+    to after: [WindowFrame]
+  ) -> Bool { !displaysChange }
+
+  func moveFailed() { failedMoves += 1 }
+  func activate(_ window: WindowID) { activated.append(window) }
+}

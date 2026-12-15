@@ -1,0 +1,340 @@
+import BallastCore
+import CoreGraphics
+import Foundation
+import Testing
+
+// The production Space transitions (SpaceSession.show, .focus, .send) against a scripted
+// client and a temporary RecoveryStore. Each case checks together what WindowObserver used to
+// coordinate by hand: the model it publishes, the Space each display shows, where the windows
+// actually are, what was activated, and what the next session restores from the file.
+
+private func w(_ pid: Int32, _ n: Int) -> WindowID { WindowID(pid: pid, number: n) }
+private let (a1, a2, b1, b2, c1) = (w(10, 1), w(10, 2), w(20, 1), w(20, 2), w(30, 1))
+private let all = [a1, a2, b1, b2, c1]
+
+private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
+  let cocoa = CGRect(x: x, y: -800, width: 1000, height: 800)
+  return ScreenArea(id: id, frame: cocoa, visible: cocoa, primaryHeight: 0)
+}
+
+private let displays = [
+  DisplayDescriptor(
+    id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1000, height: 800)),
+  DisplayDescriptor(
+    id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1000, y: 0, width: 1000, height: 800)),
+]
+private let screens = [screen(1, x: 0), screen(20, x: 1000)]
+
+/// Where each window is before anything is hidden, and where it comes back to.
+private let home: [WindowID: CGRect] = Dictionary(
+  uniqueKeysWithValues: all.enumerated().map { i, id in
+    (id, CGRect(x: id == c1 ? 1100 : 100, y: 40 + CGFloat(i) * 20, width: 600, height: 400))
+  })
+
+typealias ScriptedDesktop = TestDesktop<ScriptedClient>
+
+@Suite struct SpaceTransitionTests {
+  // Spaces one and two share the laptop, three has the monitor. One shows with a1 focused,
+  // two's windows are hidden, and three was focused before one.
+  let config: Configuration = {
+    var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
+    let s = config.spaceOrder
+    let roles: [ScreenRole] = [.builtIn, .builtIn, .external(1)]
+    config.setMapping(
+      SetupMapping(
+        assignments: Dictionary(
+          uniqueKeysWithValues: s.indices.map {
+            (s[$0], SpaceAssignment(role: roles[$0], layout: .stack))
+          })), for: DisplaySetup(hasBuiltIn: true, externalCount: 1))
+    return config
+  }()
+  var one: SpaceID { config.spaceOrder[0] }
+  var two: SpaceID { config.spaceOrder[1] }
+  var three: SpaceID { config.spaceOrder[2] }
+
+  func start() throws -> (SpaceSession, ScriptedDesktop) {
+    var model = SpaceModel(configuration: config)
+    for (id, space) in [(a1, one), (a2, one), (b1, two), (b2, two), (c1, three)] {
+      model.adopt(id, into: space)
+    }
+    for id in [b2, b1, c1, a2, a1] { model.focus(id) }
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+    let desktop = ScriptedDesktop(ScriptedClient(home), screens: screens)
+    let hid = session.showShown(desktop: desktop)
+    try #require((try? hid.get())?.concealed == [b1, b2])
+    return (session, desktop)
+  }
+
+  /// The published model and shown Spaces, the windows' actual frames, the activations and
+  /// the file the next session starts from, all against what was committed. The monitor's
+  /// window never moves.
+  func expectDesktop(
+    _ session: SpaceSession, _ desktop: ScriptedDesktop, model: SpaceModel, shows laptop: SpaceID,
+    hidden: Set<WindowID>, activated: [WindowID],
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) throws {
+    #expect(session.model == model, sourceLocation: sourceLocation)
+    #expect(
+      session.setup.visible == [.builtIn: laptop, .external(1): three],
+      sourceLocation: sourceLocation)
+    #expect(Set(session.concealer.concealed.keys) == hidden, sourceLocation: sourceLocation)
+    for id in all {
+      let frame = try #require(desktop.client.frames[id])
+      if hidden.contains(id) {
+        #expect(
+          Concealer.exposure(frame, on: screens) == 0, "\(id)", sourceLocation: sourceLocation)
+        #expect(
+          session.concealer.concealed[id]?.restore == home[id], sourceLocation: sourceLocation)
+      } else {
+        #expect(frame == home[id], "\(id)", sourceLocation: sourceLocation)
+      }
+    }
+    #expect(!desktop.client.moved.contains(c1), sourceLocation: sourceLocation)
+    #expect(desktop.activated == activated, sourceLocation: sourceLocation)
+
+    let saved = try desktop.store.load()
+    #expect(saved.shown == model.focusedSpace.rawValue, sourceLocation: sourceLocation)
+    #expect(Set(saved.hidden.map(\.window.id)) == hidden, sourceLocation: sourceLocation)
+    for record in saved.hidden {
+      #expect(record.restore == home[record.window.id], sourceLocation: sourceLocation)
+    }
+    var next = SpaceModel(configuration: config)
+    var recovery = Recovery(saved)
+    if let space = recovery.shown { next.focusSpace(space) }
+    for id in all.reversed() {
+      #expect(
+        recovery.place(id, key: desktop.key(id)!, in: &next), sourceLocation: sourceLocation)
+    }
+    #expect(next.focusedSpace == model.focusedSpace, sourceLocation: sourceLocation)
+    #expect(
+      next.spaces.map(\.windows) == model.spaces.map(\.windows), sourceLocation: sourceLocation)
+  }
+
+  /// Plans `action` as WindowObserver does and returns the rollback with the step.
+  func begin(_ action: WindowAction, _ session: inout SpaceSession) -> (ActionStep, ActionRollback)
+  {
+    let context = ActionContext(
+      displays: [one: screens[0].frame, three: screens[1].frame],
+      resolution: session.setup.current?.resolution)
+    return WindowActions.begin(
+      action, model: &session.model, setup: session.setup, context: context)
+  }
+
+  // MARK: Direct switches
+
+  @Test func aSwitchCommitsTheModelTheDisplayAndTheFileTogether() throws {
+    var (session, desktop) = try start()
+    var expected = session.model
+    let (step, rollback) = begin(.showSpace(two), &session)
+    #expect(step == .show(two))
+    let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    #expect((try? result.get())?.concealed == [a1, a2])
+    expected.focusSpace(two)
+    try expectDesktop(
+      session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
+  }
+
+  /// Displays change after the restore frames are saved but before the first move.
+  @Test func anInterruptedSwitchMovesNothingAndKeepsTheCommittedFile() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.displaysChange = true
+    let (_, rollback) = begin(.showSpace(two), &session)
+    let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    #expect(result == .failure(.notPrepared))
+    #expect(desktop.client.moved == [b1, b2])  // the starting hides only
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+    // While attempted, the file kept the committed model, with the pending restore frames.
+    #expect(desktop.written.allSatisfy { $0.shown == one.rawValue })
+    let pending = desktop.written.dropLast().last
+    #expect(Set(pending?.hidden.map(\.window.id) ?? []) == [a1, a2, b1, b2])
+    #expect(pending?.spaces == desktop.written.last?.spaces)
+  }
+
+  /// The second outgoing window refuses; the first comes back, then a retry succeeds.
+  @Test func aSecondWindowFailureRollsBackAndARetryCommits() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.writes[a2] = 0
+    var (_, rollback) = begin(.focusWindow(b2), &session)
+    let failed = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    guard case .failure(.failed(let failure)) = failed else {
+      Issue.record("\(failed)")
+      return
+    }
+    #expect(failure.window == a2 && failure.step == .conceal && failure.stranded == [])
+    #expect(desktop.failedMoves == 1)
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+    #expect(session.model.focusTarget == a1 && session.model.previousSpace == three)
+
+    desktop.client.writes[a2] = nil
+    (_, rollback) = begin(.focusWindow(b2), &session)
+    let retried = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    #expect((try? retried.get())?.revealed == [b1, b2])
+    var expected = original
+    expected.focus(b2)
+    try expectDesktop(
+      session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b2])
+  }
+
+  /// a1 hides, a2 refuses, and a1 refuses to come back: the model and displays roll back,
+  /// a1 is reported and its record, with the frame it had, survives into the next session.
+  @Test func aFailedRestoreKeepsTheStrandedWindowRecoverable() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.writes = [a1: 1, a2: 0]
+    let (_, rollback) = begin(.showSpace(two), &session)
+    let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.window == a2 && failure.stranded == [a1])
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [a1, b1, b2], activated: [])
+  }
+
+  @Test func anUnavailableDisplayLeavesEverythingAsItWas() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    // The monitor's screen has not arrived yet: nothing may be placed.
+    desktop.screens = [screens[0]]
+    var (_, rollback) = begin(.showSpace(two), &session)
+    #expect(
+      session.show(two, raise: true, rollback: rollback, desktop: desktop)
+        == .failure(.noScreens))
+    desktop.screens = screens
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+
+    // No recognized setup at all: no display to show the Space on.
+    var bare = SpaceSession(model: session.model)
+    bare.concealer = session.concealer
+    (_, rollback) = begin(.showSpace(two), &bare)
+    #expect(
+      bare.show(two, raise: true, rollback: rollback, desktop: desktop) == .failure(.noDisplay))
+    #expect(bare.model == original && bare.setup.visible == [:])
+  }
+
+  @Test func aSaveFailureBeforeTheMoveMovesNothing() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    let file = try desktop.store.load()
+    desktop.failSaves = true
+    let (_, rollback) = begin(.showSpace(two), &session)
+    let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
+    #expect(result == .failure(.notPrepared))
+    #expect(desktop.client.moved == [b1, b2])
+    #expect(try desktop.store.load() == file)
+    desktop.failSaves = false
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+  }
+
+  // MARK: Focus from outside Ballast
+
+  @Test func externalFocusShowsTheHiddenSpaceWithoutActivating() throws {
+    var (session, desktop) = try start()
+    var expected = session.model
+    #expect(session.focus(a2, desktop: desktop) == .focused)
+    expected.focus(a2)
+    #expect(session.model == expected)
+    guard case .switched(.success) = session.focus(b1, desktop: desktop) else {
+      Issue.record("not switched")
+      return
+    }
+    expected.focus(b1)
+    try expectDesktop(
+      session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [])
+    #expect(session.focus(w(99, 1), desktop: desktop) == .ignored)
+  }
+
+  @Test func refusedExternalFocusPutsFocusHistoryBack() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.writes[b1] = 0
+    guard case .switched(.failure(.failed(let failure))) = session.focus(b1, desktop: desktop)
+    else {
+      Issue.record("not refused")
+      return
+    }
+    #expect(failure.window == b1 && failure.step == .reveal)
+    #expect(session.model.space(two)?.recency == original.space(two)?.recency)
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+  }
+
+  // MARK: Sends
+
+  @Test func sendWithoutFollowActivatesTheSourcesNextWindow() throws {
+    var (session, desktop) = try start()
+    var expected = session.model
+    let (step, rollback) = begin(.send(to: two, follow: false), &session)
+    guard case .send(let id, let from, _, let to, let follow) = step else {
+      Issue.record("\(step)")
+      return
+    }
+    let (sent, followed) = session.send(
+      id, from: from, to: to, follow: follow, rollback: rollback, desktop: desktop)
+    #expect((try? sent.get())?.concealed == [a1] && followed == nil)
+    _ = WindowActions.plan(.send(to: two, follow: false), model: &expected, context: .init())
+    try expectDesktop(
+      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2])
+  }
+
+  @Test func sendAndFollowShowsTheWindowAtItsDestination() throws {
+    var (session, desktop) = try start()
+    let (step, rollback) = begin(.send(to: two, follow: true), &session)
+    #expect(step == .send(a1, from: one, at: 0, to: two, follow: true))
+    let (sent, followed) = session.send(
+      a1, from: one, to: two, follow: true, rollback: rollback, desktop: desktop)
+    #expect((try? sent.get())?.concealed == [a1])
+    #expect((try? followed?.get())?.revealed == [b1, b2, a1])
+    #expect(session.model.focusTarget == a1 && session.model.previousSpace == one)
+    #expect(session.model.space(one)?.lastFocus == a2)
+    var expected = rollback.model
+    _ = WindowActions.plan(.send(to: two, follow: true), model: &expected, context: .init())
+    expected.focusSpace(two)
+    try expectDesktop(
+      session, desktop, model: expected, shows: two, hidden: [a2], activated: [a1])
+  }
+
+  /// The send commits; the follow is refused. The window stays sent and hidden, the laptop
+  /// keeps showing one, and the file says so.
+  @Test func aRefusedFollowKeepsTheCommittedSend() throws {
+    var (session, desktop) = try start()
+    desktop.client.writes[a2] = 0
+    let (_, rollback) = begin(.send(to: two, follow: true), &session)
+    let (sent, followed) = session.send(
+      a1, from: one, to: two, follow: true, rollback: rollback, desktop: desktop)
+    #expect((try? sent.get())?.concealed == [a1])
+    guard case .failure(.failed(let failure)) = followed else {
+      Issue.record("\(String(describing: followed))")
+      return
+    }
+    #expect(failure.window == a2)
+    var expected = rollback.model
+    _ = WindowActions.plan(.send(to: two, follow: true), model: &expected, context: .init())
+    try expectDesktop(
+      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [])
+  }
+
+  @Test func aRefusedSendPutsTheWindowBackInItsSpace() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.writes[a1] = 0
+    let (_, rollback) = begin(.send(to: two, follow: true), &session)
+    let (sent, followed) = session.send(
+      a1, from: one, to: two, follow: true, rollback: rollback, desktop: desktop)
+    guard case .failure(.failed(let failure)) = sent else {
+      Issue.record("\(sent)")
+      return
+    }
+    #expect(failure.window == a1 && followed == nil)
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+  }
+}
