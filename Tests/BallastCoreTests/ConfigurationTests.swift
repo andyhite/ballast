@@ -268,6 +268,48 @@ private func tempURL() -> URL {
     #expect(leftovers == ["config.json"])
   }
 
+  @Test func coldLoadOfAnExistingBadFileHoldsAndWritesNeitherFile() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var state = RecoveryState()
+    state.spaces = [.init(id: 13, windows: [WindowKey(pid: 1, started: 1, number: 2)])]
+    try recovery.save(state)
+    let savedRecovery = try Data(contentsOf: recovery.url)
+
+    let unreadable = {
+      try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+    }
+    let bad: [(String, () throws -> Void)] = [
+      ("{ not json", {}), (edited(#""version": 1"#, #""version": 2"#), {}), (fixture, unreadable),
+    ]
+    for (contents, damage) in bad {
+      try data(contents).write(to: url)
+      try damage()
+      defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      }
+      var store = ConfigurationStore(url: url)
+      guard case .hold(let why) = SessionStart.launch(&store, recovery: recovery) else {
+        Issue.record("\(contents.prefix(12)) started management")
+        continue
+      }
+      #expect(why.contains("Reload Config"))
+      #expect(throws: (any Error).self) { try store.save(.defaults) }
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      #expect(try Data(contentsOf: url) == data(contents))
+      #expect(try Data(contentsOf: recovery.url) == savedRecovery)
+    }
+
+    // A genuinely missing file is a first run: defaults written, last session's state kept.
+    try FileManager.default.removeItem(at: url)
+    var store = ConfigurationStore(url: url)
+    #expect(SessionStart.launch(&store, recovery: recovery) == .manage(state))
+    #expect(try Configuration.parse(Data(contentsOf: url)) == .defaults)
+    #expect(try Data(contentsOf: recovery.url) == savedRecovery)
+  }
+
   @Test func savingAnInvalidConfigurationChangesNothing() throws {
     var store = ConfigurationStore(url: tempURL())
     try store.load()

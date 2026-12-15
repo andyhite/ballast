@@ -26,110 +26,120 @@ struct BallastApp: App {
   var body: some Scene {
     MenuBarExtra("Ballast", systemImage: "square.split.2x1") {
       Text(controller.status)
-      switch controller.gate.state {
-      case .needsPermission, .suspended:
-        Button("Grant Accessibility…") { controller.grant() }
-      case .running:
-        Button("Tile Windows") { controller.perform(.tile) }
-        Button("Show All Windows") { controller.perform(.showAll) }
-        if let report = controller.report { Text(report) }
-        Menu("Spaces") {
-          let entries = SpaceBar.entries(
-            spaces: controller.state.spaces, windows: controller.state.windows)
-          ForEach(entries) { entry in
-            SpaceMenu(entry: entry, controller: controller)
-          }
-          Divider()
-          Button("Previous Space") { controller.perform(.showSpaceBefore) }
-          Button("Next Space") { controller.perform(.showSpaceAfter) }
-          Button("Last Used Space") { controller.perform(.showPreviousSpace) }
-          ForEach(Heading.allCases, id: \.self) { heading in
-            Button("Display \(heading.title)") { controller.perform(.focusDisplay(heading)) }
-          }
+      if let holdReason = controller.holdReason {
+        Text(holdReason)
+        if controller.gate.isObserving {
+          Button("Restore Hidden Windows") { controller.restoreHidden() }
+          if let report = controller.report { Text(report) }
+        } else {
+          Button("Grant Accessibility…") { controller.grant() }
         }
-        if let space = controller.state.spaces.first(where: \.focused) {
-          Menu("Layout") {
-            ForEach(LayoutName.all, id: \.self) { layout in
-              Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
-                controller.perform(.setLayout(layout, for: space.id))
+      } else {
+        switch controller.gate.state {
+        case .needsPermission, .suspended:
+          Button("Grant Accessibility…") { controller.grant() }
+        case .running:
+          Button("Tile Windows") { controller.perform(.tile) }
+          Button("Show All Windows") { controller.perform(.showAll) }
+          if let report = controller.report { Text(report) }
+          Menu("Spaces") {
+            let entries = SpaceBar.entries(
+              spaces: controller.state.spaces, windows: controller.state.windows)
+            ForEach(entries) { entry in
+              SpaceMenu(entry: entry, controller: controller)
+            }
+            Divider()
+            Button("Previous Space") { controller.perform(.showSpaceBefore) }
+            Button("Next Space") { controller.perform(.showSpaceAfter) }
+            Button("Last Used Space") { controller.perform(.showPreviousSpace) }
+            ForEach(Heading.allCases, id: \.self) { heading in
+              Button("Display \(heading.title)") { controller.perform(.focusDisplay(heading)) }
+            }
+          }
+          if let space = controller.state.spaces.first(where: \.focused) {
+            Menu("Layout") {
+              ForEach(LayoutName.all, id: \.self) { layout in
+                Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
+                  controller.perform(.setLayout(layout, for: space.id))
+                }
+              }
+              Divider()
+              Button("Cycle Layout") { controller.perform(.cycleLayout) }
+              Button("Toggle Monocle") { controller.perform(.toggleMonocle) }
+              if controller.unsavedLayout(of: space.id) != nil {
+                Divider()
+                Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
               }
             }
+          }
+          Menu("Focused Window") {
+            ForEach(Heading.allCases, id: \.self) { heading in
+              Button("Focus \(heading.title)") { controller.perform(.focus(heading)) }
+            }
+            Button("Focus Next") { controller.perform(.focusNext) }
+            Button("Focus Previous") { controller.perform(.focusPrevious) }
             Divider()
-            Button("Cycle Layout") { controller.perform(.cycleLayout) }
-            Button("Toggle Monocle") { controller.perform(.toggleMonocle) }
-            if controller.unsavedLayout(of: space.id) != nil {
+            ForEach(Heading.allCases, id: \.self) { heading in
+              Button("Swap \(heading.title)") { controller.perform(.swap(heading)) }
+            }
+            Divider()
+            let step = WindowActions.resizeStep
+            Button("Wider") { controller.perform(.resize(.columns, by: step)) }
+            Button("Narrower") { controller.perform(.resize(.columns, by: -step)) }
+            Button("Taller") { controller.perform(.resize(.rows, by: step)) }
+            Button("Shorter") { controller.perform(.resize(.rows, by: -step)) }
+            Button("Float or Tile") { controller.perform(.toggleFloat) }
+            Button("Maximize or Restore") { controller.perform(.toggleMaximize) }
+            Divider()
+            ForEach(Heading.allCases, id: \.self) { heading in
+              Button("Send to Display \(heading.title)") {
+                controller.perform(.sendToDisplay(heading, follow: false))
+              }
+            }
+            ForEach(Heading.allCases, id: \.self) { heading in
+              Button("Send and Follow to Display \(heading.title)") {
+                controller.perform(.sendToDisplay(heading, follow: true))
+              }
+            }
+          }
+          Menu("Track") {
+            Button("Group with Previous Track") { controller.perform(.groupTrack(.previous)) }
+            Button("Group with Next Track") { controller.perform(.groupTrack(.next)) }
+            Button("Split Out of Track") { controller.perform(.splitTrack) }
+            Button("Rotate Tracks") { controller.perform(.rotateTracks) }
+          }
+          Menu("Space Windows") {
+            let windows = controller.state.windows.filter {
+              $0.space == controller.state.spaces.first(where: \.focused)?.id
+            }
+            let labels = AppBar.labels(windows.map { ($0.app, $0.title) })
+            ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+              Button("\(window.active ? "✓ " : "")\(labels[i])") {
+                controller.perform(.focusWindow(window.id))
+              }
+            }
+            if let i = windows.firstIndex(where: \.active) {
               Divider()
-              Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
+              Button("Move Earlier") { controller.perform(.reorder(windows[i].id, to: i - 1)) }
+              Button("Move Later") { controller.perform(.reorder(windows[i].id, to: i + 1)) }
             }
           }
-        }
-        Menu("Focused Window") {
-          ForEach(Heading.allCases, id: \.self) { heading in
-            Button("Focus \(heading.title)") { controller.perform(.focus(heading)) }
-          }
-          Button("Focus Next") { controller.perform(.focusNext) }
-          Button("Focus Previous") { controller.perform(.focusPrevious) }
-          Divider()
-          ForEach(Heading.allCases, id: \.self) { heading in
-            Button("Swap \(heading.title)") { controller.perform(.swap(heading)) }
-          }
-          Divider()
-          let step = WindowActions.resizeStep
-          Button("Wider") { controller.perform(.resize(.columns, by: step)) }
-          Button("Narrower") { controller.perform(.resize(.columns, by: -step)) }
-          Button("Taller") { controller.perform(.resize(.rows, by: step)) }
-          Button("Shorter") { controller.perform(.resize(.rows, by: -step)) }
-          Button("Float or Tile") { controller.perform(.toggleFloat) }
-          Button("Maximize or Restore") { controller.perform(.toggleMaximize) }
-          Divider()
-          ForEach(Heading.allCases, id: \.self) { heading in
-            Button("Send to Display \(heading.title)") {
-              controller.perform(.sendToDisplay(heading, follow: false))
+          Menu("Send Focused Window To") {
+            ForEach(controller.state.spaces) { space in
+              Button(space.name) { controller.perform(.send(to: space.id, follow: false)) }
             }
           }
-          ForEach(Heading.allCases, id: \.self) { heading in
-            Button("Send and Follow to Display \(heading.title)") {
-              controller.perform(.sendToDisplay(heading, follow: true))
+          Menu("Send and Follow") {
+            ForEach(controller.state.spaces) { space in
+              Button(space.name) { controller.perform(.send(to: space.id, follow: true)) }
             }
           }
-        }
-        Menu("Track") {
-          Button("Group with Previous Track") { controller.perform(.groupTrack(.previous)) }
-          Button("Group with Next Track") { controller.perform(.groupTrack(.next)) }
-          Button("Split Out of Track") { controller.perform(.splitTrack) }
-          Button("Rotate Tracks") { controller.perform(.rotateTracks) }
-        }
-        Menu("Space Windows") {
-          let windows = controller.state.windows.filter {
-            $0.space == controller.state.spaces.first(where: \.focused)?.id
-          }
-          let labels = AppBar.labels(windows.map { ($0.app, $0.title) })
-          ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
-            Button("\(window.active ? "✓ " : "")\(labels[i])") {
-              controller.perform(.focusWindow(window.id))
+          Menu("Windows") {
+            ForEach(controller.state.windows) { window in
+              Text(
+                "\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")"
+                  + (window.concealed ? " (hidden)" : ""))
             }
-          }
-          if let i = windows.firstIndex(where: \.active) {
-            Divider()
-            Button("Move Earlier") { controller.perform(.reorder(windows[i].id, to: i - 1)) }
-            Button("Move Later") { controller.perform(.reorder(windows[i].id, to: i + 1)) }
-          }
-        }
-        Menu("Send Focused Window To") {
-          ForEach(controller.state.spaces) { space in
-            Button(space.name) { controller.perform(.send(to: space.id, follow: false)) }
-          }
-        }
-        Menu("Send and Follow") {
-          ForEach(controller.state.spaces) { space in
-            Button(space.name) { controller.perform(.send(to: space.id, follow: true)) }
-          }
-        }
-        Menu("Windows") {
-          ForEach(controller.state.windows) { window in
-            Text(
-              "\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")"
-                + (window.concealed ? " (hidden)" : ""))
           }
         }
       }
@@ -195,8 +205,11 @@ final class Controller {
   /// Preview the tint on every display while the slider is moving.
   var barTintPreview: Int?
   var barTint: Int { barTintPreview ?? config.barTint }
-  /// Why the last load, reload or Settings save was refused, if it was.
+  /// Why the last reload or Settings save was refused, if it was.
   private(set) var configError: String?
+  /// Why Ballast manages no windows at all: an existing configuration never loaded, or the
+  /// recovery state could not be read. Cleared only by a Reload Config that succeeds.
+  private(set) var holdReason: String?
   /// A Settings change held back because the file changed since Ballast read it. Settings asks
   /// whether to reload the file (dropping it) or keep it (applying it on top of the file).
   private(set) var heldEdit: HeldEdit?
@@ -216,7 +229,9 @@ final class Controller {
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
 
   init() {
-    do { try store.load() } catch { configError = "\(error)" }
+    if case .hold(let why) = SessionStart.launch(&store, recovery: RecoveryStore()) {
+      holdReason = why
+    }
     config = store.active
     ring.configure(config)
     slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
@@ -265,6 +280,10 @@ final class Controller {
   private func write(
     _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID]
   ) -> Bool {
+    guard holdReason == nil else {
+      configError = "Not saved: Ballast is not managing windows until Reload Config succeeds."
+      return false
+    }
     var next = config
     do {
       try change(&next)
@@ -283,12 +302,26 @@ final class Controller {
 
   /// Reads the file again through the same validation as Settings. An unchanged file applies
   /// nothing; an invalid one, or one that drops a Space still holding windows (a file cannot
-  /// say where they go), is refused and changes nothing.
+  /// say where they go), is refused and changes nothing. While held, a valid file that keeps
+  /// every Space holding windows starts management once.
   @discardableResult
   func reload() -> Bool {
+    if holdReason != nil {
+      switch SessionStart.reload(&store, recovery: RecoveryStore()) {
+      case .hold(let why):
+        holdReason = why
+        return false
+      case .manage:
+        holdReason = nil
+        configError = nil
+        apply(store.active, destinations: [:])
+        if gate.isObserving { startObserving() }
+        return true
+      }
+    }
     do {
       let file = try store.read()
-      let stranded = RecoveryStore().load().stranded(from: config, to: file.configuration)
+      let stranded = try RecoveryStore().load().stranded(from: config, to: file.configuration)
       guard stranded.isEmpty else {
         let names = stranded.map { "“\($0.name)”" }.joined(separator: ", ")
         configError =
@@ -338,7 +371,7 @@ final class Controller {
   /// Matches the registered keys to the configuration while observing and not recording;
   /// otherwise registers none. Working keys stay until their replacements register.
   private func registerShortcuts() {
-    guard gate.state == .running, recording == nil else {
+    guard gate.state == .running, holdReason == nil, recording == nil else {
       hotKeys.removeAll()
       return
     }
@@ -513,7 +546,8 @@ final class Controller {
   }
 
   var status: String {
-    switch gate.state {
+    if holdReason != nil { return "Not managing windows" }
+    return switch gate.state {
     case .needsPermission: "Accessibility permission needed"
     case .running: "Observing \(state.windows.count) windows"
     case .suspended: "Suspended: Accessibility was revoked"
@@ -525,33 +559,56 @@ final class Controller {
     if AXIsProcessTrustedWithOptions(options) { refreshTrust() }
   }
 
-  private func startObserving() {
-    slides.setCaptureEnabled(config.windowSnapshots)
-    let observer =
-      observer
-      ?? WindowObserver(
-        slides: slides,
-        onChange: { state in
-          DispatchQueue.main.async {
-            if self.state != state { self.state = state }
-            self.slidingTo = nil
-          }
-        },
-        onReport: { report in DispatchQueue.main.async { self.report = report } },
-        onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) })
+  /// Held with permission: puts back every window an earlier session hid, adopting nothing
+  /// and keeping every Space's saved membership and order.
+  func restoreHidden() {
+    guard holdReason != nil, gate.isObserving else { return }
+    makeObserver().restoreRecorded(screens: Self.screens()) { report in
+      DispatchQueue.main.async { self.report = report }
+    }
+  }
+
+  private func makeObserver() -> WindowObserver {
+    if let observer { return observer }
+    let observer = WindowObserver(
+      slides: slides,
+      onChange: { state in
+        DispatchQueue.main.async {
+          if self.state != state { self.state = state }
+          self.slidingTo = nil
+        }
+      },
+      onReport: { report in DispatchQueue.main.async { self.report = report } },
+      onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) })
     self.observer = observer
+    return observer
+  }
+
+  private func startObserving() {
+    guard holdReason == nil else { return }
+    slides.setCaptureEnabled(config.windowSnapshots)
+    let observer = makeObserver()
     watchWorkspace(observer)
     observer.setWorking(working)
     observer.setConfiguration(config)
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
-    observer.start(apps: NSWorkspace.shared.runningApplications)
+    observer.start(apps: NSWorkspace.shared.runningApplications) { why in
+      DispatchQueue.main.async { self.hold(why) }
+    }
     refreshBars()
     registerShortcuts()
   }
 
+  /// The recovery state could not be read as observation started: nothing was observed.
+  private func hold(_ why: String) {
+    holdReason = why
+    stopWatching()
+    refreshBars()
+  }
+
   /// One bar panel per screen while observing; none otherwise.
   private func refreshBars() {
-    let screens = gate.state == .running ? Self.screens() : []
+    let screens = gate.state == .running && holdReason == nil ? Self.screens() : []
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0) {
       BarView(controller: self, screen: $0)
     }

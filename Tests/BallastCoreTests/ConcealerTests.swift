@@ -407,9 +407,9 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
-    #expect(store.load() == RecoveryState())
+    #expect(try store.load() == RecoveryState())
     try store.save(state)
-    let loaded = store.load()
+    let loaded = try store.load()
     #expect(loaded == state)
     #expect(
       loaded.hidden == [
@@ -563,7 +563,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
         model: model, shown: two, concealer: concealer, pending: [notes1: wide],
         key: { key($0) }))
     let record = RecoveryRecord(window: key(notes1), restore: wide)
-    #expect(store.load().hidden == [record])
+    #expect(try store.load().hidden == [record])
 
     client.failAt[notes1] = [.read: [1, 2]]
     let report = concealer.switchSpaces(
@@ -573,14 +573,14 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     for _ in 0..<2 {
       try store.save(
         RecoveryState(model: model, shown: one, concealer: concealer, key: { key($0) }))
-      #expect(store.load().hidden == [record])
+      #expect(try store.load().hidden == [record])
     }
 
     // Restart on a smaller screen with a healthy app.
     client.failAt = [:]
     let small = screen(6, 0, 0, 1024, 640)
     #expect(!Concealer.isReachable(wide, on: [small]))
-    var recovery = Recovery(store.load())
+    var recovery = Recovery(try store.load())
     let taken = recovery.takeRecord(for: key(notes1))
     let saved = try #require(taken)
     var relaunched = Concealer()
@@ -589,5 +589,60 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(Concealer.isReachable(client.frames[notes1]!, on: [small]))
     #expect(relaunched.concealed.isEmpty)
     #expect(client.minimizeCalls.isEmpty)
+  }
+
+  @Test func unreadableRecoveryIsNeverTakenForAnEmptySession() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    #expect(SessionStart.resume(store) == .manage(RecoveryState()))
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for damage in ["{ not json", #"{"spaces": 7}"#] {
+      try Data(damage.utf8).write(to: store.url)
+      #expect(throws: RecoveryStore.Unreadable.self) { try store.load() }
+      guard case .hold = SessionStart.resume(store) else {
+        Issue.record("\(damage) started a session")
+        continue
+      }
+      let ids = SpaceModel(names: ["One", "Two"]).spaceOrder
+      #expect(throws: RecoveryStore.Unreadable.self) { try store.moveSpaces([ids[1]: ids[0]]) }
+      #expect(try Data(contentsOf: store.url) == Data(damage.utf8))
+    }
+    try store.save(RecoveryState())
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: store.url.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o644], ofItemAtPath: store.url.path)
+    }
+    #expect(throws: RecoveryStore.Unreadable.self) { try store.load() }
+  }
+
+  @Test func emergencyRestoreShowsHiddenWindowsAndKeepsEveryMembership() throws {
+    let client = FakeClient([notes1: window, notes2: window])
+    var state = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    // terminal's window is gone for now; its record must survive the restore.
+    state.hidden.append(RecoveryRecord(window: key(terminal), restore: window, parked: window))
+    state.spaces[1].windows.append(key(terminal))
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try store.save(state)
+    let before = try Data(contentsOf: store.url)
+    #expect(!Concealer.isReachable(client.frames[notes1]!, on: [laptop]))
+
+    // A process that replaced notes' pid is never touched.
+    var impostor = state
+    #expect(
+      impostor.restoreHidden(screens: [laptop], started: { _ in 2000 }, client: client).isEmpty)
+    #expect(impostor == state)
+    #expect(try Data(contentsOf: store.url) == before)
+
+    var restored = try store.load()
+    let back = restored.restoreHidden(screens: [laptop], started: { _ in 1000 }, client: client)
+    #expect(back == [key(notes1), key(notes2)])
+    #expect(client.frames[notes1] == window && client.frames[notes2] == window)
+    #expect(restored.spaces == state.spaces)
+    #expect(restored.shown == state.shown)
+    #expect(restored.hidden.map(\.window) == [key(terminal)])
   }
 }

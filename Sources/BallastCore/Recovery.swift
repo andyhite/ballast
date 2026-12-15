@@ -98,6 +98,37 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     return old.spaces.filter { !kept.contains($0.id) && occupied.contains($0.id) }
   }
 
+  /// Spaces still holding saved windows that `config` does not list.
+  public func missingSpaces(in config: Configuration) -> [UInt64] {
+    let listed = Set(config.spaces.map(\.id))
+    return spaces.filter { !$0.windows.isEmpty && !listed.contains($0.id) }.map(\.id)
+  }
+
+  /// Emergency restore while Ballast manages nothing: shows every hidden window `client` can
+  /// reach at its restore frame and drops its record. No window joins a Space and Space
+  /// membership and order stay as they are. A record whose process is not the one that hid
+  /// it (`started`), or whose window did not verifiably come back, is kept. Returns the
+  /// windows restored.
+  public mutating func restoreHidden(
+    screens: [ScreenArea], started: (Int32) -> Double?, client: some ConcealClient
+  ) -> [WindowKey] {
+    var concealer = Concealer()
+    var restored: [WindowKey] = []
+    hidden.removeAll { record in
+      guard started(record.window.pid) == record.window.started else { return false }
+      let back =
+        switch concealer.adopt(record, screens: screens, client: client) {
+        case .failure: false
+        case .success(false): true
+        case .success(true):
+          (try? concealer.reveal(record.window.id, screens: screens, client: client).get()) != nil
+        }
+      if back { restored.append(record.window) }
+      return back
+    }
+    return restored
+  }
+
   /// Hands a removed Space's saved windows to the end of `destination`.
   public mutating func moveSpace(_ id: UInt64, into destination: UInt64) {
     if shown == id { shown = destination }
@@ -191,10 +222,29 @@ public struct RecoveryStore: Sendable {
 
   public init(url: URL = defaultURL) { self.url = url }
 
-  /// The saved state; empty when there is none or it cannot be read.
-  public func load() -> RecoveryState {
-    (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(RecoveryState.self, from: $0) }
-      ?? RecoveryState()
+  /// A recovery file that exists but cannot be read or decoded. It is left as it is.
+  public struct Unreadable: Error, CustomStringConvertible {
+    public let url: URL
+    public let reason: String
+    public var description: String { "\(url.path) cannot be read: \(reason)" }
+  }
+
+  /// The saved state; empty only when there is no file. A file that cannot be read or decoded
+  /// throws `Unreadable`, so it is never mistaken for an empty session.
+  public func load() throws -> RecoveryState {
+    let data: Data
+    do {
+      data = try Data(contentsOf: url)
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      return RecoveryState()
+    } catch {
+      throw Unreadable(url: url, reason: error.localizedDescription)
+    }
+    do {
+      return try JSONDecoder().decode(RecoveryState.self, from: data)
+    } catch {
+      throw Unreadable(url: url, reason: "not a recovery state Ballast can read (\(error))")
+    }
   }
 
   public func save(_ state: RecoveryState) throws {
@@ -208,7 +258,7 @@ public struct RecoveryStore: Sendable {
   /// Hands each removed Space's saved windows to its destination, for the next session.
   public func moveSpaces(_ destinations: [SpaceID: SpaceID]) throws {
     guard !destinations.isEmpty else { return }
-    var state = load()
+    var state = try load()
     for (id, into) in destinations { state.moveSpace(id.rawValue, into: into.rawValue) }
     try save(state)
   }

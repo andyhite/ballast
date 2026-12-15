@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -125,7 +126,7 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     let store = RecoveryStore(url: tempURL().deletingLastPathComponent().appending(path: "r.json"))
     try store.save(state)
     try store.moveSpaces([space(3): space(1)])
-    let moved = store.load()
+    let moved = try store.load()
     #expect(moved.spaces.map(\.id) == [1])
     #expect(moved.spaces[0].windows == [key(1), key(3)])
     #expect(moved.shown == 1)
@@ -140,5 +141,63 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     #expect(recovery.place(window(3), key: key(3), in: &model))
     #expect(model.space(space(1))?.windows == [window(1), window(3)])
     #expect(recovery.leftover.spaces.map(\.id) == [1])
+  }
+
+  @Test func heldSessionStartsOnlyOnARepairedFileWithItsCustomSpaces() throws {
+    let url = tempURL()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let recovery = RecoveryStore(url: url.deletingLastPathComponent().appending(path: "r.json"))
+    var custom = Configuration.defaults
+    custom.nextSpaceID = 9
+    let nine = custom.addSpace(named: "Nine")
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    try store.save(custom)
+    // Space 9 holds two windows in order; the second is parked off screen.
+    var state = RecoveryState()
+    state.spaces = [.init(id: 1, windows: [key(5)]), .init(id: 9, windows: [key(2), key(1)])]
+    state.shown = 9
+    state.hidden = [
+      RecoveryRecord(window: key(1), restore: CGRect(x: 0, y: 0, width: 400, height: 300))
+    ]
+    try recovery.save(state)
+    let savedRecovery = try Data(contentsOf: recovery.url)
+
+    try Data("{ not json".utf8).write(to: url)
+    var relaunched = ConfigurationStore(url: url)
+    guard case .hold = SessionStart.launch(&relaunched, recovery: recovery) else {
+      Issue.record("a malformed file started management")
+      return
+    }
+    // Still broken, missing, or valid but without Space 9: held, nothing accepted or written.
+    #expect(SessionStart.reload(&relaunched, recovery: recovery) != .manage(state))
+    try FileManager.default.removeItem(at: url)
+    #expect(SessionStart.reload(&relaunched, recovery: recovery) != .manage(state))
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    try Configuration.defaults.encoded().write(to: url)
+    guard case .hold(let why) = SessionStart.reload(&relaunched, recovery: recovery) else {
+      Issue.record("a file without Space 9 started management")
+      return
+    }
+    #expect(why.contains("id 9"))
+    #expect(relaunched.active == .defaults)
+    #expect(try Data(contentsOf: recovery.url) == savedRecovery)
+
+    // Repaired: management starts with Space 9 and its order.
+    try custom.encoded().write(to: url)
+    #expect(SessionStart.reload(&relaunched, recovery: recovery) == .manage(state))
+    #expect(relaunched.active == custom)
+    var model = SpaceModel(configuration: relaunched.active)
+    var restored = Recovery(state)
+    if let shown = restored.shown { model.focusSpace(shown) }
+    for n in [1, 2, 5] { #expect(restored.place(window(n), key: key(n), in: &model)) }
+    #expect(model.focusedSpace == nine)
+    #expect(model.space(nine)?.windows == [window(2), window(1)])
+    #expect(restored.takeRecord(for: key(1)) == state.hidden[0])
+
+    // Restart after the repair: an ordinary launch.
+    var restarted = ConfigurationStore(url: url)
+    #expect(SessionStart.launch(&restarted, recovery: recovery) == .manage(state))
+    #expect(restarted.active == custom)
   }
 }

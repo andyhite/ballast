@@ -13,7 +13,8 @@ let windowLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windo
 
 /// A regular app and the process that owns its windows.
 private struct ObservedApp {
-  let running: NSRunningApplication
+  /// Nil only for an app inspected for an emergency restore that LaunchServices does not know.
+  let running: NSRunningApplication?
   let pid: pid_t
   let name: String
   let bundleID: String?
@@ -153,7 +154,13 @@ final class WindowObserver: @unchecked Sendable {
 
   // MARK: Main-thread entry points
 
-  func start(apps launched: [NSRunningApplication]) { perform { self.begin(launched) } }
+  /// Starts observing. `refused` gets why, on the worker thread, when the recovery state
+  /// cannot be read; nothing is observed or written then.
+  func start(
+    apps launched: [NSRunningApplication], refused: @escaping @Sendable (String) -> Void
+  ) {
+    perform { self.begin(launched, refused: refused) }
+  }
   func stop() { perform { self.end() } }
 
   /// Include ignored windows and known windows temporarily missing from the AX list.
@@ -311,6 +318,53 @@ final class WindowObserver: @unchecked Sendable {
       done()
     }
   }
+  /// Emergency restore while nothing is observed: shows every window the recovery state says
+  /// Ballast hid and drops only those records. No window is adopted and no Space membership
+  /// or order changes, so the session that resumes after a repair still has them. `done`
+  /// gets a report on the worker thread.
+  func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
+    perform {
+      guard self.timer == nil else { return done("Windows are managed: use Show All Windows") }
+      var state: RecoveryState
+      do {
+        state = try self.store.load()
+      } catch {
+        return done("Not restored: \(error)")
+      }
+      var apps: [pid_t: App] = [:]
+      for pid in Set(state.hidden.map(\.window.pid)) where pid != self.ownPID {
+        var created: AXObserver?
+        guard AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
+        else { continue }
+        let running = NSRunningApplication(processIdentifier: pid)
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+        let app = App(
+          info: ObservedApp(
+            running: running, pid: pid, name: running?.localizedName ?? "pid \(pid)",
+            bundleID: running?.bundleIdentifier),
+          element: element, observer: observer)
+        app.windows = Dictionary(self.standardWindows(app) ?? [], uniquingKeysWith: { a, _ in a })
+        apps[pid] = app
+      }
+      let restored = state.restoreHidden(
+        screens: screens, started: { apps[$0]?.started }, client: AXFrameClient(apps: apps))
+      let kept = state.hidden.count
+      if !restored.isEmpty {
+        do {
+          try self.store.save(state)
+        } catch {
+          windowLog.error(
+            "recovery state not saved: \(error.localizedDescription, privacy: .public)")
+        }
+      }
+      done(
+        restored.isEmpty && kept == 0
+          ? "No hidden windows to restore"
+          : "Restored \(restored.count) hidden window\(restored.count == 1 ? "" : "s")"
+            + (kept == 0 ? "" : "; \(kept) could not be restored yet"))
+    }
+  }
 
   private func perform(_ block: @escaping () -> Void) {
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
@@ -433,11 +487,14 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
   /// (a crash or lost permission) come back from the recovery state before any new
-  /// window is adopted.
-  private func begin(_ launched: [NSRunningApplication]) {
+  /// window is adopted. A recovery state that cannot be read starts nothing.
+  private func begin(_ launched: [NSRunningApplication], refused: (String) -> Void) {
     guard timer == nil else { return }
+    switch SessionStart.resume(store) {
+    case .hold(let why): return refused(why)
+    case .manage(let state): recovery = Recovery(state)
+    }
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
-    recovery = Recovery(store.load())
     saved = nil
     model = SpaceModel(configuration: config)
     setup = SetupTracker()
