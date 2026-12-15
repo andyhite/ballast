@@ -77,6 +77,73 @@ private func tempURL() -> URL {
     #expect(config.mapping(for: DisplaySetup(hasBuiltIn: false, externalCount: 2)) == nil)
   }
 
+  @Test func gapsDefaultWhenAbsentRoundTripAndStayInBounds() throws {
+    let old = try Configuration.parse(data(fixture))
+    #expect(old.innerGap == 8 && old.outerGap == 8)
+
+    var config = old
+    config.setInnerGap(12)
+    config.setOuterGap(0)
+    let again = try Configuration.parse(config.encoded())
+    #expect(again.innerGap == 12 && again.outerGap == 0)
+
+    config.setInnerGap(500)
+    config.setOuterGap(-3)
+    #expect(config.innerGap == 64 && config.outerGap == 0)
+
+    #expect(paths(edited(#""version": 1,"#, #""version": 1, "innerGap": 65,"#)) == ["innerGap"])
+    #expect(paths(edited(#""version": 1,"#, #""version": 1, "outerGap": -1,"#)) == ["outerGap"])
+  }
+
+  @Test func borderAndLayoutPreferencesDefaultWhenAbsentAndRoundTrip() throws {
+    let old = try Configuration.parse(data(fixture))
+    #expect(old.borderColor == nil && old.borderWidth == 2)
+    #expect(old.layouts == LayoutPreferences())
+    #expect(Configuration.borderWidthRange == 1...8)
+
+    var config = old
+    config.borderColor = "#1a2B3c"
+    config.borderWidth = 8
+    config.layouts.stackWidth = 80
+    config.layouts.floatingKeepInside = true
+    config.layouts.monocleUseGaps = false
+    config.layouts.bspFirstSplit = .rows
+    config.layouts.gridColumns = 8
+    config.layouts.trackRows = true
+    config.layouts.scrollingWidth = 100
+    #expect(try Configuration.parse(config.encoded()) == config)
+  }
+
+  @Test func partialLayoutPreferencesKeepDefaultsForOmittedFields() throws {
+    let json = edited(#""version": 1,"#, #""version": 1, "layouts": {"gridColumns": 3},"#)
+    let config = try Configuration.parse(data(json))
+    var expected = LayoutPreferences()
+    expected.gridColumns = 3
+    #expect(config.layouts == expected)
+  }
+
+  @Test func rejectsMalformedBorderAndLayoutPreferences() {
+    func bad(_ extra: String) -> [String] {
+      paths(edited(#""version": 1,"#, #""version": 1, \#(extra),"#))
+    }
+    #expect(bad(#""borderColor": "red""#) == ["borderColor"])
+    #expect(bad(##""borderColor": "#12345""##) == ["borderColor"])
+    #expect(bad(##""borderColor": "#12345G""##) == ["borderColor"])
+    #expect(bad(#""borderColor": 5"#) == ["borderColor"])
+    #expect(bad(#""borderWidth": 0"#) == ["borderWidth"])
+    #expect(bad(#""borderWidth": 9"#) == ["borderWidth"])
+    #expect(bad(#""borderWidth": "2""#) == ["borderWidth"])
+    #expect(bad(#""layouts": {"stackWidth": 19}"#) == ["layouts.stackWidth"])
+    #expect(bad(#""layouts": {"stackWidth": 81}"#) == ["layouts.stackWidth"])
+    #expect(bad(#""layouts": {"gridColumns": 9}"#) == ["layouts.gridColumns"])
+    #expect(bad(#""layouts": {"gridColumns": -1}"#) == ["layouts.gridColumns"])
+    #expect(bad(#""layouts": {"scrollingWidth": 101}"#) == ["layouts.scrollingWidth"])
+    #expect(bad(#""layouts": {"trackRows": 1}"#) == ["layouts.trackRows"])
+    #expect(bad(#""layouts": {"bspFirstSplit": "diagonal"}"#) == ["layouts.bspFirstSplit"])
+    #expect(bad(#""layouts": "wide""#) == ["layouts"])
+    #expect(bad(#""layouts": {"stackWidth": 20, "scrollingWidth": 20, "gridColumns": 0}"#) == [])
+  }
+
   @Test func rejectsDuplicateIDs() {
     #expect(
       paths(
@@ -185,7 +252,9 @@ private func tempURL() -> URL {
   @Test func jsonHoldsNoRuntimeWindowData() throws {
     let allowed: Set<String> = [
       "version", "spaces", "id", "name", "setups", "builtIn", "externals", "space", "display",
-      "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy",
+      "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy", "innerGap",
+      "outerGap", "borderColor", "borderWidth", "layouts", "stackWidth", "floatingKeepInside",
+      "monocleUseGaps", "bspFirstSplit", "gridColumns", "trackRows", "scrollingWidth",
     ]
     func keys(_ value: Any) -> Set<String> {
       if let dict = value as? [String: Any] {

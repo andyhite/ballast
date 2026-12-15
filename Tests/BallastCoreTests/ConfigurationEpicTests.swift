@@ -54,7 +54,11 @@ private let monitor = DisplayDescriptor(
 
     // Runtime and recovery data never reach the user's file.
     let keys = try JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
-    #expect(Set(keys.keys).isSubset(of: ["version", "spaces", "setups", "shortcuts", "appRules"]))
+    let allowed = [
+      "version", "spaces", "setups", "shortcuts", "appRules", "innerGap", "outerGap",
+      "borderColor", "borderWidth", "layouts",
+    ]
+    #expect(Set(keys.keys).isSubset(of: allowed))
     #expect(recovery.load() == state)
   }
 }

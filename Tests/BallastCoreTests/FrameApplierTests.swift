@@ -118,6 +118,21 @@ private func pass(
     #expect(second.count { $0 == .unchanged } == 3)
   }
 
+  @Test func changingTheGapByOnePointMovesTheTileOnce() {
+    let frame = CGRect(x: 20, y: 40, width: 600, height: 400)
+    let client = FakeClient([editor: frame])
+    let goal = frame.offsetBy(dx: 1, dy: 0)
+    var applier = FrameApplier()
+    var report = FrameReport()
+    for _ in 0..<2 {
+      applier.apply(
+        [WindowFrame(editor, goal)], current: client.frames, now: 0, client: client,
+        report: &report)
+    }
+    #expect(client.frames[editor] == goal)
+    #expect(report.writes == 1)
+  }
+
   @Test func minimumSizeAppConvergesWithoutALoop() {
     let client = FakeClient([
       editor: CGRect(x: 100, y: 100, width: 500, height: 400),

@@ -33,9 +33,11 @@ public enum FocusOutline {
     return frame
   }
 
-  /// The outline window's Cocoa frame: `frame` grown by `width` on every side, so the stroke
-  /// sits just outside the window and never covers its content.
+  /// Leave a clear point between the window edge and the inside of the stroke.
+  public static let clearance: CGFloat = 1
+
   public static func ring(around frame: CGRect, width: CGFloat, primaryHeight: CGFloat) -> CGRect {
-    ScreenArea.flip(frame, primaryHeight).insetBy(dx: -width, dy: -width)
+    let outset = width + clearance
+    return ScreenArea.flip(frame, primaryHeight).insetBy(dx: -outset, dy: -outset)
   }
 }

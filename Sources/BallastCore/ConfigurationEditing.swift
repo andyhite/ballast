@@ -1,6 +1,16 @@
 /// Edits the Settings window makes. Each keeps every saved setup's assignments keyed by Space
 /// ID, so renaming or reordering never moves a Space, and none leaves a dangling reference.
 extension Configuration {
+  /// Sets the gap between tiled windows, clamped to `gapRange`.
+  public mutating func setInnerGap(_ points: Int) {
+    innerGap = min(max(points, Self.gapRange.lowerBound), Self.gapRange.upperBound)
+  }
+
+  /// Sets the gap between tiled windows and the screen edge, clamped to `gapRange`.
+  public mutating func setOuterGap(_ points: Int) {
+    outerGap = min(max(points, Self.gapRange.lowerBound), Self.gapRange.upperBound)
+  }
+
   /// Appends a Space with an ID that was never used before. Without a name it gets the first
   /// "Space N" no other Space has, so names in menus and VoiceOver stay unambiguous.
   @discardableResult

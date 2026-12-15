@@ -176,11 +176,12 @@ public struct FrameApplier: Sendable {
       guard var frame = current[target.window] else { continue }
       let window = target.window
       let goal = target.frame.integral
-      if Self.same(frame, goal) {
+      // A one-point gap edit is a new target, not rounding noise from the previous write.
+      if frame == goal {
         settle(window, at: frame, &report, .unchanged)
         continue
       }
-      if let s = settled[window], Self.same(s.target, goal), Self.same(s.actual, frame) {
+      if let s = settled[window], s.target == goal, Self.same(s.actual, frame) {
         settle(window, at: frame, &report, .unchanged)
         continue
       }
@@ -200,7 +201,7 @@ public struct FrameApplier: Sendable {
           outcome = .failed(error)
         case .success(let readback):
           frame = readback
-          if Self.same(readback, goal) { outcome = .moved }
+          if Self.same(frame, goal) { outcome = .moved }
         }
         if outcome != nil { break }
       }
@@ -209,7 +210,7 @@ public struct FrameApplier: Sendable {
         continue
       }
       if outcome == .moved {
-        settled[window] = nil
+        settled[window] = frame == goal ? nil : Settled(target: goal, actual: frame)
         settle(window, at: frame, &report, .moved)
       } else {
         report.outcomes[window] = outcome

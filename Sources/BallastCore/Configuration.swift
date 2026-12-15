@@ -14,16 +14,47 @@ public struct Configuration: Codable, Equatable, Sendable {
   /// The ID the next added Space gets. Written once a Space is added or removed, so an ID is
   /// never handed out twice, even after the highest one is deleted.
   public var nextSpaceID: UInt64?
+  /// Points between neighbouring tiled windows, `gapRange`. Absent in older files: `defaultGap`.
+  public var innerGap: Int
+  /// Points between tiled windows and the screen edge, `gapRange`. Absent in older files.
+  public var outerGap: Int
+  /// Active window border colour as `#RRGGBB`; nil follows the system accent.
+  public var borderColor: String?
+  /// Active window border thickness in points, `borderWidthRange`.
+  public var borderWidth: Int = defaultBorderWidth
+  public var layouts = LayoutPreferences()
+
+  public static let gapRange = 0...64
+  public static let defaultGap = 8
+  public static let borderWidthRange = 1...8
+  public static let defaultBorderWidth = 2
 
   public init(
     spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
-    appRules: [AppRule] = []
+    appRules: [AppRule] = [], innerGap: Int = defaultGap, outerGap: Int = defaultGap
   ) {
     self.version = Self.currentVersion
     self.spaces = spaces
     self.setups = setups
     self.shortcuts = shortcuts
     self.appRules = appRules
+    self.innerGap = innerGap
+    self.outerGap = outerGap
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    version = try c.decode(Int.self, forKey: .version)
+    spaces = try c.decode([SpaceEntry].self, forKey: .spaces)
+    setups = try c.decode([SetupEntry].self, forKey: .setups)
+    shortcuts = try c.decode([Shortcut].self, forKey: .shortcuts)
+    appRules = try c.decode([AppRule].self, forKey: .appRules)
+    nextSpaceID = try c.decodeIfPresent(UInt64.self, forKey: .nextSpaceID)
+    innerGap = try c.decodeIfPresent(Int.self, forKey: .innerGap) ?? Self.defaultGap
+    outerGap = try c.decodeIfPresent(Int.self, forKey: .outerGap) ?? Self.defaultGap
+    borderColor = try c.decodeIfPresent(String.self, forKey: .borderColor)
+    borderWidth = try c.decodeIfPresent(Int.self, forKey: .borderWidth) ?? Self.defaultBorderWidth
+    layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
   }
 
   /// First-run configuration: four Spaces and the default shortcuts. Setups stay unsaved so
@@ -144,6 +175,10 @@ public struct Configuration: Codable, Equatable, Sendable {
     if let next = nextSpaceID, let top = spaces.map(\.id).max(), next <= top {
       issue("nextSpaceID", "must be greater than every Space ID (\(top))")
     }
+    for (name, value) in [("innerGap", innerGap), ("outerGap", outerGap)]
+    where !Self.gapRange.contains(value) {
+      issue(name, "enter a value from \(Self.gapRange.lowerBound) to \(Self.gapRange.upperBound)")
+    }
     var spaceIndex: [UInt64: Int] = [:]
     for (i, s) in spaces.enumerated() {
       if let first = spaceIndex[s.id] {
@@ -235,7 +270,28 @@ public struct Configuration: Codable, Equatable, Sendable {
         issue("appRules[\(i)].space", "unknown Space ID \(space); not listed in spaces")
       }
     }
+    if let color = borderColor, !Self.isHexColor(color) {
+      issue("borderColor", "enter a color as #RRGGBB, e.g. #3478F6")
+    }
+    if !Self.borderWidthRange.contains(borderWidth) {
+      let r = Self.borderWidthRange
+      issue("borderWidth", "enter a value from \(r.lowerBound) to \(r.upperBound)")
+    }
+    for (name, value, range) in [
+      ("stackWidth", layouts.stackWidth, LayoutPreferences.stackWidthRange),
+      ("gridColumns", layouts.gridColumns, LayoutPreferences.gridColumnsRange),
+      ("scrollingWidth", layouts.scrollingWidth, LayoutPreferences.scrollingWidthRange),
+    ] where !range.contains(value) {
+      issue("layouts.\(name)", "enter a value from \(range.lowerBound) to \(range.upperBound)")
+    }
     return issues
+  }
+
+  private static func isHexColor(_ s: String) -> Bool {
+    s.utf8.count == 7 && s.utf8.first == UInt8(ascii: "#")
+      && s.utf8.dropFirst().allSatisfy {
+        ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 70) || ($0 >= 97 && $0 <= 102)
+      }
   }
 
   // MARK: JSON

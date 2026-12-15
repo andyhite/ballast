@@ -1,31 +1,37 @@
 import AppKit
 import BallastCore
+import SwiftUI
+import Synchronization
 
-/// A thin system-accent ring around the focused window. It never takes clicks, focus or a
-/// VoiceOver stop, never animates, and stays out of native fullscreen Spaces.
+/// A nil window denotes a Space Bar button rather than a tile.
+struct DropPreview: Equatable, Sendable {
+  let frame: CGRect
+  let window: WindowID?
+}
+
 @MainActor
 final class FocusRing {
-  private let window: NSWindow
-  private let ring = RingView()
-  /// The outlined window's Accessibility frame, or nil while hidden.
-  private var frame: CGRect?
+  private let ring = RingPanel()
+  private let highlight = RingPanel()
+  private var focus: WindowFrame?
+  private var destination: DropPreview?
+  private var borderColor: String?
+  private var thickness = CGFloat(Configuration.defaultBorderWidth)
+
+  // The worker can move the existing outline while AppKit draws a new destination.
+  // Only the panel number crosses threads, never an NSWindow or view.
+  private struct Tracking: Sendable {
+    var panel: CGWindowID = 0
+    var outset: CGFloat = 0
+    var focus: WindowFrame?
+    var destination: DropPreview?
+    var pending = false
+  }
+  private nonisolated let tracking = Mutex(Tracking())
 
   init() {
-    window = NSWindow(
-      contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
-    window.isOpaque = false
-    window.backgroundColor = .clear
-    window.hasShadow = false
-    window.ignoresMouseEvents = true
-    window.level = .floating
-    window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-    window.isReleasedWhenClosed = false
-    window.isExcludedFromWindowsMenu = true
-    window.animationBehavior = .none
-    window.setAccessibilityElement(false)
-    window.contentView = ring
     let redraw: @Sendable (Notification) -> Void = { [weak self] _ in
-      MainActor.assumeIsolated { self?.place() }
+      MainActor.assumeIsolated { self?.render(redraw: true) }
     }
     NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil,
@@ -35,46 +41,176 @@ final class FocusRing {
       using: redraw)
   }
 
-  /// Outlines `frame` (Accessibility coordinates), or hides with nil.
-  func show(_ frame: CGRect?) {
-    self.frame = frame
-    place()
+  /// Redraw even when the focused window hasn't moved.
+  func configure(_ config: Configuration) {
+    guard config.borderColor != borderColor || CGFloat(config.borderWidth) != thickness else {
+      return
+    }
+    borderColor = config.borderColor
+    thickness = CGFloat(config.borderWidth)
+    ring.drawing.color = config.customBorderColor
+    render(redraw: true)
   }
 
-  private func place() {
-    guard let frame else { return window.orderOut(nil) }
-    // Increase Contrast: a wider ring with a label-coloured edge, readable on any background.
+  nonisolated func show(_ focus: WindowFrame?, destination: DropPreview?) {
+    let schedule = tracking.withLock { state in
+      let previous = state.focus
+      let targetChanged = destination != state.destination
+      state.focus = focus
+      state.destination = destination
+      if let focus, previous?.window == focus.window, previous?.frame.size == focus.frame.size,
+        state.panel != 0
+      {
+        let rect = focus.frame.insetBy(dx: -state.outset, dy: -state.outset)
+        if WindowGeometry.moveOverlay(state.panel, to: rect.origin), !targetChanged { return false }
+      } else {
+        state.panel = 0
+      }
+      guard !state.pending else { return false }
+      state.pending = true
+      return true
+    }
+    if schedule { DispatchQueue.main.async { self.render(redraw: false) } }
+  }
+
+  private func render(redraw: Bool) {
+    let (focus, destination) = tracking.withLock { state in
+      state.pending = false
+      return (state.focus, state.destination)
+    }
+    let targetChanged = redraw || self.destination != destination
+    if self.focus?.window != focus?.window || self.focus?.frame.size != focus?.frame.size,
+      let focus
+    {
+      ring.drawing.corners = WindowGeometry.corners(of: focus.window.number)
+    }
+    if let destination, self.destination?.window != destination.window || self.destination == nil {
+      highlight.drawing.corners =
+        destination.window.map { WindowGeometry.corners(of: $0.number) } ?? [6, 6, 6, 6]
+    }
+    self.focus = focus
+    self.destination = destination
+    guard let focus else {
+      ring.orderOut(nil)
+      highlight.orderOut(nil)
+      return
+    }
+    let height = NSScreen.screens.first?.frame.height ?? 0
     let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-    ring.contrast = contrast
-    let cocoa = FocusOutline.ring(
-      around: frame, width: RingView.width(contrast: contrast),
-      primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
-    window.setFrame(cocoa, display: false)
-    ring.needsDisplay = true
-    window.orderFrontRegardless()
+    let dropWidth: CGFloat = contrast ? 4 : 2
+    let width = contrast ? thickness + 2 : thickness
+    let frame = FocusOutline.ring(around: focus.frame, width: width, primaryHeight: height)
+    ring.show(frame, height: height, width: width, below: focus.window.number, redraw: redraw)
+    let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
+    tracking.withLock { state in
+      guard state.focus?.window == focus.window, state.focus?.frame.size == focus.frame.size
+      else { return }
+      state.panel = panel
+      state.outset = width + FocusOutline.clearance
+      if let current = state.focus, current.frame.origin != focus.frame.origin {
+        let rect = current.frame.insetBy(dx: -state.outset, dy: -state.outset)
+        _ = WindowGeometry.moveOverlay(panel, to: rect.origin)
+      }
+    }
+    guard targetChanged else { return }
+    guard let destination else { return highlight.orderOut(nil) }
+    let target = ScreenArea.flip(destination.frame, height)
+    highlight.show(target, height: height, width: dropWidth, below: nil, redraw: true)
+  }
+}
+
+/// The solid outline sits immediately behind its window, including during a move. The
+/// dashed drop indicator sits above the destination. Neither panel can take a click or focus.
+private final class RingPanel: NSWindow {
+  let drawing = RingView()
+  private var owner: Int?
+
+  init() {
+    super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+    isOpaque = false
+    backgroundColor = .clear
+    hasShadow = false
+    ignoresMouseEvents = true
+    collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    isReleasedWhenClosed = false
+    isExcludedFromWindowsMenu = true
+    animationBehavior = .none
+    setAccessibilityElement(false)
+    contentView = drawing
+  }
+
+  func show(_ target: CGRect, height: CGFloat, width: CGFloat, below number: Int?, redraw: Bool) {
+    drawing.width = width
+    drawing.isPreview = number == nil
+    let origin = CGPoint(x: target.minX, y: height - target.maxY)
+    if frame.size != target.size {
+      setFrame(target, display: false)
+      drawing.needsDisplay = true
+    } else if !WindowGeometry.moveOverlay(CGWindowID(exactly: windowNumber) ?? 0, to: origin) {
+      setFrameOrigin(target.origin)
+    }
+    if redraw { drawing.needsDisplay = true }
+    guard !isVisible || owner != number else { return }
+    owner = number
+    if let number {
+      order(.below, relativeTo: number)
+    } else {
+      level = .floating
+      orderFrontRegardless()
+    }
   }
 }
 
 private final class RingView: NSView {
-  var contrast = false
-  private static let radius: CGFloat = 10
+  override var isFlipped: Bool { true }
+  var corners: [CGFloat] = [6, 6, 6, 6] {
+    didSet { if corners != oldValue { needsDisplay = true } }
+  }
+  var width: CGFloat = 2
+  var color: NSColor?
+  var isPreview = false
 
-  static func width(contrast: Bool) -> CGFloat { contrast ? 4 : 2 }
+  private func contour(in rect: CGRect, outset: CGFloat) -> CGPath {
+    func corner(_ index: Int) -> CGFloat {
+      corners[index] == 0 ? 0 : max(0, corners[index] + outset)
+    }
+    let radii = RectangleCornerRadii(
+      topLeading: corner(0), bottomLeading: corner(3), bottomTrailing: corner(2),
+      topTrailing: corner(1))
+    return UnevenRoundedRectangle(cornerRadii: radii, style: .continuous).path(in: rect).cgPath
+  }
 
   override func draw(_ dirtyRect: NSRect) {
-    let width = Self.width(contrast: contrast)
-    let ring = NSBezierPath(
-      roundedRect: bounds.insetBy(dx: width / 2, dy: width / 2),
-      xRadius: Self.radius + width / 2, yRadius: Self.radius + width / 2)
-    ring.lineWidth = width
-    NSColor.controlAccentColor.setStroke()
-    ring.stroke()
-    guard contrast else { return }
-    let edge = NSBezierPath(
-      roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius + width,
-      yRadius: Self.radius + width)
-    edge.lineWidth = 1
-    NSColor.labelColor.setStroke()
-    edge.stroke()
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    context.clear(dirtyRect)
+    let accent = NSColor.controlAccentColor
+    let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    if isPreview {
+      let path = contour(in: bounds.insetBy(dx: width, dy: width), outset: -width)
+      if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+        context.addPath(path)
+        context.setFillColor(accent.withAlphaComponent(contrast ? 0.24 : 0.14).cgColor)
+        context.fillPath()
+      }
+      context.addPath(path)
+      context.setLineDash(phase: 0, lengths: [7, 4])
+      context.setLineWidth(width)
+      context.setStrokeColor(accent.cgColor)
+      context.strokePath()
+      return
+    }
+    // Cut out the entire window plus clearance instead of centering a stroke on its edge.
+    let outside = width + FocusOutline.clearance
+    context.addPath(contour(in: bounds, outset: outside))
+    let inside = bounds.insetBy(dx: width, dy: width)
+    context.addPath(contour(in: inside, outset: FocusOutline.clearance))
+    context.setFillColor((color ?? accent).cgColor)
+    context.fillPath(using: .evenOdd)
+    if contrast {
+      context.addPath(contour(in: bounds.insetBy(dx: 0.5, dy: 0.5), outset: outside - 0.5))
+      context.setStrokeColor(NSColor.labelColor.cgColor)
+      context.setLineWidth(1)
+      context.strokePath()
+    }
   }
 }

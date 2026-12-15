@@ -49,12 +49,21 @@ func hidesTheOutline(_ focused: FocusOutline.Focused?) {
   // Primary 1440×900: Accessibility y = 60 from the top is Cocoa y = 900 - 660 = 240.
   #expect(
     FocusOutline.ring(around: frame, width: 2, primaryHeight: 900)
-      == CGRect(x: 98, y: 238, width: 804, height: 604))
+      == CGRect(x: 97, y: 237, width: 806, height: 606))
 }
 
 @Test func ringFollowsAWindowOnADisplayLeftOfAndAboveThePrimary() {
   let window = CGRect(x: -1900, y: -1000, width: 1000, height: 700)
   #expect(
     FocusOutline.ring(around: window, width: 3, primaryHeight: 900)
-      == CGRect(x: -1903, y: 1197, width: 1006, height: 706))
+      == CGRect(x: -1904, y: 1196, width: 1008, height: 708))
+}
+
+@Test(arguments: [2, 4] as [CGFloat])
+func evenTheInnerEdgeOfTheStrokeClearsTheWindow(width: CGFloat) {
+  let ring = FocusOutline.ring(around: frame, width: width, primaryHeight: 900)
+  let inside = ring.insetBy(dx: width, dy: width)
+  let window = ScreenArea.flip(frame, 900)
+  #expect(inside.minX < window.minX && inside.minY < window.minY)
+  #expect(inside.maxX > window.maxX && inside.maxY > window.maxY)
 }
