@@ -320,31 +320,72 @@ private struct SpaceRow: View {
   }
 }
 
-/// Removal always names where the Space's windows, rules and shortcuts go.
+/// Removal always names where the Space's windows, rules and shortcuts go. While config.json
+/// drops Spaces that still hold windows, it removes them too, each to a Space the file keeps
+/// that someone chose explicitly.
 private struct RemoveSpaceSheet: View {
   let controller: Controller
   let space: SpaceID
-  @State private var destination: SpaceID?
+  @State private var picks: [SpaceID: SpaceID] = [:]
   @Environment(\.dismiss) private var dismiss
+
+  private var removing: [SpaceID] {
+    let stranded = Set(controller.stranded?.spaces.map(\.id) ?? [])
+    return controller.config.spaceOrder.filter { $0 == space || stranded.contains($0.rawValue) }
+  }
+
+  private var destinations: [SpaceID] {
+    let removing = removing
+    let kept = controller.stranded.map { Set($0.kept) }
+    return controller.config.spaceOrder.filter {
+      !removing.contains($0) && kept?.contains($0) ?? true
+    }
+  }
+
+  /// Each removed Space's destination. Only a plain removal defaults to the first other Space,
+  /// shown in its picker; resolving the file takes an explicit pick for every Space.
+  private var choices: [SpaceID: SpaceID] {
+    let fallback = controller.stranded == nil ? destinations.first : nil
+    return removing.reduce(into: [:]) { all, id in all[id] = picks[id] ?? fallback }
+  }
 
   var body: some View {
     let config = controller.config
     let names = Dictionary(uniqueKeysWithValues: zip(config.spaceOrder, config.spaces.map(\.name)))
-    let others = config.spaceOrder.filter { $0 != space }
-    let target = destination ?? others.first
+    let removing = removing
+    let choices = choices
+    let complete = choices.count == removing.count
     var preview = config
-    let carried = target.flatMap { try? preview.removeSpace(space, into: $0) }
+    let carried = complete ? try? preview.removeSpaces(choices) : nil
+    let quoted = removing.map { "“\(names[$0] ?? "")”" }.joined(separator: ", ")
     return VStack(alignment: .leading, spacing: 12) {
-      Text("Remove “\(names[space] ?? "")”?").font(.headline)
-      Picker(
-        "Move its windows, rules and shortcuts to",
-        selection: Binding(get: { target }, set: { destination = $0 })
-      ) {
-        ForEach(others) { Text(names[$0] ?? "").tag(Optional($0)) }
+      Text("Remove \(quoted)?").font(.headline)
+      if let stranded = controller.stranded {
+        let held = stranded.spaces.map { "“\($0.name)”" }.joined(separator: ", ")
+        Text(
+          "config.json removes \(held), which still \(stranded.spaces.count == 1 ? "holds" : "hold") "
+            + "windows. Choose a Space the file keeps for each."
+        )
+        .foregroundStyle(.secondary)
       }
-      if let target, let carried {
-        let to = names[target] ?? ""
-        Text("Its windows move to the end of \(to).")
+      ForEach(removing) { id in
+        Picker(
+          removing.count == 1
+            ? "Move its windows, rules and shortcuts to"
+            : "Move “\(names[id] ?? "")” windows, rules and shortcuts to",
+          selection: Binding(get: { choices[id] }, set: { picks[id] = $0 })
+        ) {
+          if choices[id] == nil { Text("Choose a Space").tag(SpaceID?.none) }
+          ForEach(destinations) { Text(names[$0] ?? "").tag(Optional($0)) }
+        }
+      }
+      if let carried {
+        let to =
+          removing.count == 1 ? choices[space].flatMap { names[$0] } ?? "" : "the chosen Spaces"
+        Text(
+          removing.count == 1
+            ? "Its windows move to the end of \(to)."
+            : "Their windows move, in order, to the end of the chosen Spaces.")
         if !carried.rules.isEmpty {
           Text("Rules moving to \(to): \(carried.rules.joined(separator: ", ")).")
         }
@@ -353,8 +394,8 @@ private struct RemoveSpaceSheet: View {
         }
         if !carried.droppedShortcuts.isEmpty {
           Text(
-            "Shortcuts removed because \(to) already has them: "
-              + "\(carried.droppedShortcuts.joined(separator: ", "))."
+            "Shortcuts removed because \(to) already \(removing.count == 1 ? "has" : "have") "
+              + "them: \(carried.droppedShortcuts.joined(separator: ", "))."
           )
         }
       }
@@ -362,15 +403,14 @@ private struct RemoveSpaceSheet: View {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
-        Button("Remove Space", role: .destructive) {
-          // Read the choice now: the Return shortcut can fire a closure built before the pick.
-          if let into = destination ?? controller.config.spaceOrder.first(where: { $0 != space }) {
-            controller.removeSpace(space, into: into)
-          }
+        Button(removing.count == 1 ? "Remove Space" : "Remove Spaces", role: .destructive) {
+          // Read the choices now: the Return shortcut can fire a closure built before a pick.
+          let choices = self.choices
+          if choices.count == self.removing.count { controller.removeSpaces(choices) }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(target == nil)
+        .disabled(!complete)
       }
     }
     .padding(20)

@@ -68,9 +68,16 @@ extension Configuration {
     public var droppedShortcuts: [String] = []
   }
 
-  public enum SpaceRemovalError: Error, Equatable {
+  public enum SpaceRemovalError: Error, Equatable, CustomStringConvertible {
     case lastSpace
     case invalidDestination
+
+    public var description: String {
+      switch self {
+      case .lastSpace: "the last Space cannot be removed"
+      case .invalidDestination: "the Space chosen for its windows is gone or being removed too"
+      }
+    }
   }
 
   /// Removes `id`, carrying its app rules and Space shortcuts to `destination`, and drops it
@@ -106,6 +113,31 @@ extension Configuration {
       removal.shortcuts.append(shortcut.action)
       return Shortcut(action: action, keys: shortcut.keys)
     }
+    return removal
+  }
+
+  /// Removes each Space in `destinations` into its destination, in Space order, and returns
+  /// what they carried. One this configuration no longer lists (a file edited elsewhere already
+  /// dropped it) only keeps its ID reserved. Refuses a destination that is unlisted or removed.
+  @discardableResult
+  public mutating func removeSpaces(_ destinations: [SpaceID: SpaceID])
+    throws(SpaceRemovalError) -> SpaceRemoval
+  {
+    let ids = Set(spaces.map(\.id))
+    for into in destinations.values
+    where !ids.contains(into.rawValue) || destinations[into] != nil {
+      throw .invalidDestination
+    }
+    var removal = SpaceRemoval()
+    for id in spaceOrder {
+      guard let into = destinations[id] else { continue }
+      let carried = try removeSpace(id, into: into)
+      removal.rules += carried.rules
+      removal.shortcuts += carried.shortcuts
+      removal.droppedShortcuts += carried.droppedShortcuts
+    }
+    let gone = destinations.keys.map(\.rawValue).filter { !ids.contains($0) }
+    if let top = gone.max() { nextSpaceID = max(nextSpaceID ?? 0, top + 1) }
     return removal
   }
 }

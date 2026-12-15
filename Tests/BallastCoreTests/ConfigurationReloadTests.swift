@@ -115,8 +115,11 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     var next = Configuration.defaults
     try next.removeSpace(space(3), into: space(1))
     try next.removeSpace(space(4), into: space(1))
-    #expect(state.stranded(from: .defaults, to: next).map(\.id) == [3])
-    #expect(state.stranded(from: .defaults, to: .defaults).isEmpty)
+    let stranded = state.stranded(by: next, running: .defaults)
+    #expect(stranded?.spaces.map(\.id) == [3])
+    #expect(stranded?.kept == [space(1), space(2)])
+    #expect(state.stranded(by: next, running: .defaults, resolved: [space(3): space(1)]) == nil)
+    #expect(state.stranded(by: .defaults, running: .defaults) == nil)
   }
 
   @Test func removedSpaceRecoveryWindowsFollowTheDestination() throws {
@@ -199,5 +202,225 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     var restarted = ConfigurationStore(url: url)
     #expect(SessionStart.launch(&restarted, recovery: recovery) == .manage(state))
     #expect(restarted.active == custom)
+  }
+
+  /// config.json as a hand edit leaves it: Spaces 3 and 4 gone with their references, Space 1
+  /// renamed, nothing else.
+  private func externalEdit(dropping ids: [UInt64], in config: Configuration) -> Configuration {
+    var edited = config
+    edited.spaces.removeAll { ids.contains($0.id) }
+    edited.appRules.removeAll { $0.space.map(ids.contains) ?? false }
+    edited.shortcuts.removeAll { $0.space.map(ids.contains) ?? false }
+    for i in edited.setups.indices { edited.setups[i].spaces.removeAll { ids.contains($0.space) } }
+    edited.renameSpace(space(1), to: "Mail")
+    return edited
+  }
+
+  private struct Files {
+    let dir: URL
+    var store: ConfigurationStore
+    let recovery: RecoveryStore
+    let running: Configuration
+    let state: RecoveryState
+
+    /// Spaces 1 to 4 hold windows; config.json then drops 3 and 4 behind Ballast's back.
+    init() throws {
+      let url = tempURL()
+      dir = url.deletingLastPathComponent()
+      store = ConfigurationStore(url: url)
+      try store.load()
+      var config = store.active
+      config.appRules = [.init(bundleID: "com.apple.mail", space: 3, policy: .tile)]
+      config.shortcuts = [.init(action: "focus-space-3", keys: "ctrl+3")]
+      try store.save(config)
+      running = config
+      recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+      var state = RecoveryState()
+      state.spaces = [
+        .init(id: 1, windows: [key(1)]), .init(id: 2, windows: [key(2)]),
+        .init(id: 3, windows: [key(3), key(4)]), .init(id: 4, windows: [key(5)]),
+      ]
+      state.shown = 3
+      try recovery.save(state)
+      self.state = state
+    }
+
+    var disk: Data { get throws { try Data(contentsOf: store.url) } }
+    var saved: RecoveryState { get throws { try recovery.load() } }
+
+    /// Settings removes the Spaces from the running configuration; the save is held because
+    /// the file changed, exactly as `Controller.write` holds it.
+    mutating func removeInSettings(_ destinations: [SpaceID: SpaceID]) throws
+      -> ConfigurationStore.HeldEdit
+    {
+      let change: (inout Configuration) throws -> Void = { try $0.removeSpaces(destinations) }
+      var next = running
+      try change(&next)
+      do {
+        try store.save(next, moving: destinations, in: recovery)
+      } catch let stale as ConfigurationStore.StaleFile {
+        return .init(change: change, destinations: destinations, file: stale.found)
+      }
+      Issue.record("a save over an edited file was not held")
+      throw CancellationError()
+    }
+  }
+
+  @Test func settingsResolvesSpacesAFileRemovedThenKeepsItsChange() throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let edited = externalEdit(dropping: [3, 4], in: files.running)
+    try edited.encoded().write(to: files.store.url, options: .atomic)
+    let onDisk = try files.disk
+
+    // Reload Config refuses: both removed Spaces still hold windows.
+    let file = try files.store.read()
+    let refused = try #require(files.state.stranded(by: file.configuration, running: files.running))
+    #expect(refused.spaces.map(\.name) == ["Space 3", "Space 4"])
+    #expect(refused.kept == [space(1), space(2)])
+
+    // Removing only one in Settings, then Keep My Change: the other still has no destination,
+    // so nothing is applied anywhere.
+    let partial = try files.removeInSettings([space(3): space(1)])
+    #expect(try files.disk == onDisk)
+    #expect(try files.saved == files.state)
+    #expect {
+      try files.store.keep(partial, over: files.running, recovery: files.recovery, moveSaved: true)
+    } throws: { ($0 as? StrandedSpaces)?.spaces.map(\.id) == [4] }
+    #expect(try files.disk == onDisk)
+    #expect(try files.saved == files.state)
+    #expect(files.store.active == files.running)
+
+    // Both, with explicit destinations: the fresh file is kept as edited, once.
+    let held = try files.removeInSettings([space(3): space(1), space(4): space(2)])
+    let next = try files.store.keep(
+      held, over: files.running, recovery: files.recovery, moveSaved: true)
+    var expected = edited
+    expected.nextSpaceID = 5
+    #expect(next == expected)
+    #expect(try Configuration.parse(files.disk) == expected)
+    #expect(files.store.active == expected)
+    let moved = try files.saved
+    #expect(moved.spaces.map(\.id) == [1, 2])
+    #expect(moved.spaces[0].windows == [key(1), key(3), key(4)])
+    #expect(moved.spaces[1].windows == [key(2), key(5)])
+    #expect(moved.shown == 1)
+
+    // A later Space never reuses a removed ID, and a normal Settings edit saves as usual.
+    var renamed = files.store.active
+    #expect(renamed.addSpace(named: "New").rawValue == 5)
+    try files.store.save(renamed)
+    #expect(try Configuration.parse(files.disk).spaces.map(\.name) == ["Mail", "Space 2", "New"])
+
+    // Restart from the two files: an ordinary launch, every window back in order.
+    var restarted = ConfigurationStore(url: files.store.url)
+    #expect(SessionStart.launch(&restarted, recovery: files.recovery) == .manage(moved))
+    var model = SpaceModel(configuration: restarted.active)
+    var recovery = Recovery(moved)
+    if let shown = recovery.shown { model.focusSpace(shown) }
+    for n in 1...5 { #expect(recovery.place(window(n), key: key(n), in: &model)) }
+    #expect(model.space(space(1))?.windows == [window(1), window(3), window(4)])
+    #expect(model.space(space(2))?.windows == [window(2), window(5)])
+    #expect(model.focusedSpace == space(1))
+  }
+
+  @Test func keepStopsWithoutPartialApplication() throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+
+    // The file also drops the chosen destination.
+    try externalEdit(dropping: [2, 3, 4], in: files.running).encoded()
+      .write(to: files.store.url, options: .atomic)
+    let onDisk = try files.disk
+    let held = try files.removeInSettings([space(3): space(2), space(4): space(1)])
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try files.store.keep(held, over: files.running, recovery: files.recovery, moveSaved: true)
+    }
+    #expect(try files.disk == onDisk)
+    #expect(try files.saved == files.state)
+
+    // The file changes again after the edit was held: stop, and ask about the new version.
+    let edited = externalEdit(dropping: [3, 4], in: files.running)
+    try edited.encoded().write(to: files.store.url, options: .atomic)
+    let again = try files.removeInSettings([space(3): space(1), space(4): space(1)])
+    var newer = edited
+    newer.innerGap = 20
+    try newer.encoded().write(to: files.store.url, options: .atomic)
+    let newest = try files.disk
+    #expect {
+      try files.store.keep(again, over: files.running, recovery: files.recovery, moveSaved: true)
+    } throws: { ($0 as? ConfigurationStore.StaleFile)?.found == newest }
+    #expect(try files.disk == newest)
+    #expect(try files.saved == files.state)
+    #expect(files.store.active == files.running)
+
+    // Cancel (Reload File): the reload is still refused, so the running configuration and the
+    // hand edit on disk both stay as they are.
+    let reloaded = try files.store.read()
+    #expect(files.state.stranded(by: reloaded.configuration, running: files.running) != nil)
+    #expect(try files.disk == newest)
+    #expect(files.store.active == files.running)
+  }
+
+  @Test func runningSessionMovesLiveFloatingAndUnmatchedWindowsInOrder() throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    try externalEdit(dropping: [3, 4], in: files.running).encoded()
+      .write(to: files.store.url, options: .atomic)
+    let held = try files.removeInSettings([space(3): space(1), space(4): space(1)])
+    // A running session saves its own recovery state: the keep leaves it alone.
+    let next = try files.store.keep(
+      held, over: files.running, recovery: files.recovery, moveSaved: false)
+    #expect(try files.saved == files.state)
+
+    // Live: windows 1, 3 (floating) and 5 are matched; 4 is not yet.
+    var model = SpaceModel(configuration: files.running)
+    var recovery = Recovery(files.state)
+    for n in [1, 3, 5] { #expect(recovery.place(window(n), key: key(n), in: &model)) }
+    let floated = model.setFloating(window(3), true)
+    #expect(floated)
+    // As WindowObserver.setConfiguration does it: reconcile, then unmatched windows in order.
+    let order = model.spaceOrder
+    let removed = model.reconcile(with: next, destinations: held.destinations)
+    #expect(removed == [space(3): space(1), space(4): space(1)])
+    for id in order { if let into = removed[id] { recovery.moveSpace(id, into: into) } }
+    #expect(model.spaceOrder == [space(1), space(2)])
+    #expect(model.space(space(1))?.windows == [window(1), window(3), window(5)])
+    #expect(model.space(space(1))?.floating == [window(3)])
+    #expect(recovery.place(window(4), key: key(4), in: &model))
+    #expect(model.space(space(1))?.windows == [window(1), window(3), window(4), window(5)])
+  }
+
+  @Test func recoveryWriteFailureLeavesBothFilesAlone() throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    var next = files.running
+    try next.removeSpaces([space(3): space(1)])
+    let onDisk = try files.disk
+
+    // The recovery state cannot be read: the removal is refused, not half done.
+    let blocked = RecoveryStore(url: files.store.url.appending(path: "recovery.json"))
+    #expect(throws: RecoveryStore.Unreadable.self) {
+      try files.store.save(next, moving: [space(3): space(1)], in: blocked)
+    }
+    #expect(try files.disk == onDisk)
+
+    // The configuration cannot be written: the moved recovery state is put back.
+    let elsewhere = RecoveryStore(
+      url: tempURL().deletingLastPathComponent().appending(path: "r.json"))
+    defer { try? FileManager.default.removeItem(at: elsewhere.url.deletingLastPathComponent()) }
+    try elsewhere.save(files.state)
+    let attributes = [FileAttributeKey.posixPermissions: 0o555]
+    try FileManager.default.setAttributes(attributes, ofItemAtPath: files.dir.path)
+    defer {
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o755], ofItemAtPath: files.dir.path)
+    }
+    #expect(throws: (any Error).self) {
+      try files.store.save(next, moving: [space(3): space(1)], in: elsewhere)
+    }
+    #expect(try files.disk == onDisk)
+    #expect(try elsewhere.load() == files.state)
+    #expect(files.store.active == files.running)
   }
 }

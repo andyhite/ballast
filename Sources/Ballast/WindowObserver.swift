@@ -220,9 +220,9 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
   /// Takes a new configuration. Running, the Spaces follow it by ID at once (a removed Space's
-  /// windows go to `destinations`, unmatched recovery windows too) and the desktop changes only
-  /// where the arrangement does, raising nothing. Stopped, only the saved recovery state
-  /// follows the removals; the rest takes effect when permission returns.
+  /// windows go to `destinations`, unmatched recovery windows too, in Space order) and the
+  /// desktop changes only where the arrangement does, raising nothing. Stopped, it takes
+  /// effect when permission returns; the save already moved removed Spaces' saved windows.
   func setConfiguration(_ config: Configuration, destinations: [SpaceID: SpaceID] = [:]) {
     perform {
       let layoutsChanged = config.layouts != self.config.layouts
@@ -235,17 +235,11 @@ final class WindowObserver: @unchecked Sendable {
         }
       }
       self.config = config
-      guard self.timer != nil else {
-        do {
-          try self.store.moveSpaces(destinations)
-        } catch {
-          windowLog.error(
-            "recovery state not saved: \(error.localizedDescription, privacy: .public)")
-        }
-        return
-      }
-      for (id, into) in self.model.reconcile(with: config, destinations: destinations) {
-        self.recovery.moveSpace(id, into: into)
+      guard self.timer != nil else { return }
+      let order = self.model.spaceOrder
+      let removed = self.model.reconcile(with: config, destinations: destinations)
+      for id in order {
+        if let into = removed[id] { self.recovery.moveSpace(id, into: into) }
       }
       self.applyConfiguration(geometryChanged: geometryChanged)
     }

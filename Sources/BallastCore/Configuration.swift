@@ -464,7 +464,27 @@ public struct ConfigurationStore {
 
   /// The file changed outside Ballast since it was last read or written; nothing was written.
   public struct StaleFile: Error, CustomStringConvertible {
+    /// The file as found on disk.
+    public let found: Data
     public var description: String { "the configuration file changed since Ballast read it" }
+  }
+
+  /// A Settings edit held back because the file changed since Ballast read it.
+  public struct HeldEdit {
+    public let change: (inout Configuration) throws -> Void
+    /// The Spaces the edit removes, and where their windows go.
+    public let destinations: [SpaceID: SpaceID]
+    /// The file the edit was held against; keeping it over any other version stops.
+    public let file: Data
+
+    public init(
+      change: @escaping (inout Configuration) throws -> Void,
+      destinations: [SpaceID: SpaceID], file: Data
+    ) {
+      self.change = change
+      self.destinations = destinations
+      self.file = file
+    }
   }
 
   public let url: URL
@@ -507,16 +527,65 @@ public struct ConfigurationStore {
 
   /// Validates and atomically writes `config`. Refuses to replace a file that is malformed,
   /// invalid or from a newer Ballast, so a hand edit is never lost, and throws `StaleFile`
-  /// for a valid file that changed since it was last read or written.
-  public mutating func save(_ config: Configuration) throws {
+  /// for a valid file that changed since it was last read or written. With a `recovery`
+  /// store (no session tracks windows live), each Space `destinations` removes first hands
+  /// its saved windows over there; a failed write puts the recovery state back, so neither
+  /// file changes alone and no requested move is dropped silently.
+  public mutating func save(
+    _ config: Configuration, moving destinations: [SpaceID: SpaceID] = [:],
+    in recovery: RecoveryStore? = nil
+  ) throws {
+    try save(config, moving: destinations, in: recovery, over: known)
+  }
+
+  /// Keep My Change: applies `edit` on top of the file it was held against, as one save. The
+  /// result must give every Space it drops that still holds windows in `recovery` (one
+  /// `running` lists) a destination it keeps, or nothing is written and `StrandedSpaces`
+  /// names them; a file that changed again throws `StaleFile`. `moveSaved` hands removed
+  /// Spaces' saved windows over in `recovery` too, for when no session tracks them live.
+  public mutating func keep(
+    _ edit: HeldEdit, over running: Configuration, recovery: RecoveryStore, moveSaved: Bool
+  ) throws -> Configuration {
+    let file = try read()
+    guard file.data == edit.file else { throw StaleFile(found: file.data) }
+    var next = file.configuration
+    try edit.change(&next)
+    if let stranded = try recovery.load().stranded(
+      by: next, running: running, resolved: edit.destinations)
+    {
+      throw stranded
+    }
+    try save(next, moving: edit.destinations, in: moveSaved ? recovery : nil, over: file.data)
+    return next
+  }
+
+  private mutating func save(
+    _ config: Configuration, moving destinations: [SpaceID: SpaceID], in recovery: RecoveryStore?,
+    over expected: Data?
+  ) throws {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
     if FileManager.default.fileExists(atPath: url.path) {
       let data = try Data(contentsOf: url)
       _ = try Configuration.parse(data)
-      guard data == known else { throw StaleFile() }
+      guard data == expected else { throw StaleFile(found: data) }
     }
-    try write(config)
+    var before: RecoveryState?
+    if let recovery, !destinations.isEmpty {
+      let state = try recovery.load()
+      var moved = state
+      moved.moveSpaces(destinations)
+      if moved != state {
+        try recovery.save(moved)
+        before = state
+      }
+    }
+    do {
+      try write(config)
+    } catch {
+      if let before { try? recovery?.save(before) }
+      throw error
+    }
     active = config
   }
 

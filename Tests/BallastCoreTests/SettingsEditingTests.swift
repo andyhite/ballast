@@ -165,6 +165,80 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     #expect(config.spaceOrder == [s[0]])
   }
 
+  @Test func removingSeveralSpacesNeedsDestinationsThatStay() throws {
+    var config = Configuration.defaults
+    let s = config.spaceOrder
+    // Into a Space being removed too, or one the file no longer lists: refused, unchanged.
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try config.removeSpaces([s[2]: s[3], s[3]: s[0]])
+    }
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try config.removeSpaces([s[2]: SpaceID(rawValue: 99)])
+    }
+    #expect(config == .defaults)
+
+    // A Space the file already dropped only keeps its ID reserved.
+    config.spaces.removeAll { $0.id == s[3].rawValue }
+    config.shortcuts.removeAll { $0.space == s[3].rawValue }
+    for i in config.setups.indices {
+      config.setups[i].spaces.removeAll { $0.space == s[3].rawValue }
+    }
+    try config.removeSpaces([s[2]: s[0], s[3]: s[1]])
+    #expect(config.spaceOrder == [s[0], s[1]])
+    #expect(config.nextSpaceID == s[3].rawValue + 1)
+    #expect(config.validate().isEmpty)
+  }
+
+  @Test func keepingARemovalOverAnEditedFileCarriesRulesAndShortcutConflicts() throws {
+    let url = FileManager.default.temporaryDirectory
+      .appending(path: "ballast-\(UUID().uuidString)/config.json")
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    let s = store.active.spaceOrder
+    var running = store.active
+    running.appRules = [.init(bundleID: "com.apple.mail", space: s[3].rawValue, policy: .tile)]
+    running.shortcuts = [
+      .init(action: "focus-space-\(s[3].rawValue)", keys: "ctrl+4"),
+      .init(action: "send-to-space-\(s[3].rawValue)", keys: "ctrl+shift+4"),
+      .init(action: "focus-space-\(s[0].rawValue)", keys: "ctrl+1"),
+    ]
+    try store.save(running)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var state = RecoveryState()
+    state.spaces = [.init(id: s[3].rawValue, windows: [WindowKey(pid: 1, started: 1, number: 1)])]
+    try recovery.save(state)
+
+    // Someone changes a gap by hand while Settings removes Space 4 into Space 1.
+    var edited = running
+    edited.innerGap = 20
+    try edited.encoded().write(to: url, options: .atomic)
+    let destinations = [s[3]: s[0]]
+    let change: (inout Configuration) throws -> Void = { try $0.removeSpaces(destinations) }
+    var next = running
+    try change(&next)
+    let held: ConfigurationStore.HeldEdit
+    do {
+      try store.save(next, moving: destinations, in: recovery)
+      Issue.record("a save over an edited file was not held")
+      return
+    } catch let stale as ConfigurationStore.StaleFile {
+      held = .init(change: change, destinations: destinations, file: stale.found)
+    }
+
+    let kept = try store.keep(held, over: running, recovery: recovery, moveSaved: true)
+    #expect(kept.innerGap == 20)
+    #expect(kept.spaceOrder == Array(s.prefix(3)))
+    #expect(kept.appRules.map(\.space) == [s[0].rawValue])
+    #expect(
+      kept.shortcuts.map(\.action) == [
+        "send-to-space-\(s[0].rawValue)", "focus-space-\(s[0].rawValue)",
+      ])
+    #expect(try Configuration.parse(Data(contentsOf: url)) == kept)
+    #expect(try recovery.load().spaces.map(\.id) == [s[0].rawValue])
+  }
+
   @Test func validationRejectsShortcutsForUnknownSpaces() {
     var config = Configuration.defaults
     config.shortcuts = [.init(action: "focus-space-42", keys: "ctrl+9")]

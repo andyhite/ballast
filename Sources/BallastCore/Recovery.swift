@@ -92,13 +92,17 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     hidden = hiding + moving + left
   }
 
-  /// Spaces `old` lists and `new` drops that still hold windows. A file cannot say where those
-  /// windows go, so a reload that strands any is refused.
-  public func stranded(from old: Configuration, to new: Configuration) -> [Configuration.SpaceEntry]
-  {
-    let kept = Set(new.spaces.map(\.id))
-    let occupied = Set(spaces.filter { !$0.windows.isEmpty }.map(\.id))
-    return old.spaces.filter { !kept.contains($0.id) && occupied.contains($0.id) }
+  /// Spaces `running` lists and `next` drops that still hold windows, less those `resolved`
+  /// gives a destination; nil when there are none. A file cannot say where those windows go,
+  /// so a version that strands any is refused until Settings names a destination for each.
+  public func stranded(
+    by next: Configuration, running: Configuration, resolved: [SpaceID: SpaceID] = [:]
+  ) -> StrandedSpaces? {
+    let occupied = Set(missingSpaces(in: next))
+    let spaces = running.spaces.filter {
+      occupied.contains($0.id) && resolved[SpaceID(rawValue: $0.id)] == nil
+    }
+    return spaces.isEmpty ? nil : StrandedSpaces(spaces: spaces, kept: next.spaceOrder)
   }
 
   /// Spaces still holding saved windows that `config` does not list.
@@ -143,6 +147,29 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       spaces.append(SavedSpace(id: destination, windows: moved))
     }
   }
+
+  /// Hands each removed Space's saved windows to its destination, in saved Space order, so
+  /// two Spaces moving into one arrive in the order they had.
+  public mutating func moveSpaces(_ destinations: [SpaceID: SpaceID]) {
+    for id in spaces.map(\.id) + (shown.map { [$0] } ?? []) {
+      if let into = destinations[SpaceID(rawValue: id)] { moveSpace(id, into: into.rawValue) }
+    }
+  }
+}
+
+/// Spaces a version of the file drops that still hold windows, and the Spaces it keeps, which
+/// are the only valid destinations for their windows.
+public struct StrandedSpaces: Error, Equatable, Sendable, CustomStringConvertible {
+  public let spaces: [Configuration.SpaceEntry]
+  public let kept: [SpaceID]
+
+  public var description: String {
+    let names = spaces.map { "“\($0.name)”" }.joined(separator: ", ")
+    let one = spaces.count == 1
+    return "the file removes \(names), which still \(one ? "holds" : "hold") windows. "
+      + "Remove \(one ? "it" : "them") in Settings to choose where \(one ? "its" : "their") "
+      + "windows go."
+  }
 }
 
 /// What an earlier session left, matched against live windows as they appear. A saved window
@@ -150,7 +177,8 @@ public struct RecoveryState: Codable, Equatable, Sendable {
 /// time); titles play no part, so a reused pid or window number never matches.
 public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)]
-  private var placed: [WindowID: Int] = [:]
+  /// Each placed window's saved key; its rank follows `placement`, so moves keep it in order.
+  private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
   private var schedule: [WindowKey: (failures: Int, due: Double)] = [:]
   /// The parts not matched yet; carried into every save until matched or gone.
@@ -181,9 +209,11 @@ public struct Recovery: Sendable {
     guard let (space, rank) = placement[key], model.space(space) != nil,
       model.adopt(window, into: space)
     else { return false }
-    let ahead = model.space(space)!.windows.filter { placed[$0].map { $0 < rank } ?? false }
+    let ahead = model.space(space)!.windows.filter {
+      placed[$0].flatMap { placement[$0] }.map { $0.rank < rank } ?? false
+    }
     model.reorder(window, to: ahead.count)
-    placed[window] = rank
+    placed[window] = key
     for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll { $0 == key } }
     return true
   }
@@ -330,7 +360,7 @@ public struct RecoveryStore: Sendable {
   public func moveSpaces(_ destinations: [SpaceID: SpaceID]) throws {
     guard !destinations.isEmpty else { return }
     var state = try load()
-    for (id, into) in destinations { state.moveSpace(id.rawValue, into: into.rawValue) }
+    state.moveSpaces(destinations)
     try save(state)
   }
 }
