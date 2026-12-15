@@ -312,7 +312,26 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     client.unresponsive = [notes1.pid]
     #expect(
       failure(concealer.reveal(notes1, screens: [laptop], client: client)) == .frame(.unresponsive))
-    #expect(concealer.concealed[notes1] != nil)
+    #expect(concealer.concealed[notes1]?.method == .unverified)
+    #expect(concealer.concealed[notes1]?.restore == window)
+  }
+
+  @Test func aPartlyVisibleRevealIsNotProofOfParking() throws {
+    let client = FakeClient([notes1: window])
+    var concealer = Concealer()
+    #expect(try concealer.conceal(notes1, screens: [laptop], client: client).get())
+    let partial = window.offsetBy(dx: 1200, dy: 0)
+    client.clamping = [notes1.pid]
+    client.bounds = partial
+    #expect(
+      failure(concealer.reveal(notes1, screens: [laptop], client: client))
+        == .notRestored(partial))
+    #expect(concealer.uncertain == [notes1])
+    client.clamping = []
+    #expect(try concealer.conceal(notes1, screens: [laptop], client: client).get())
+    #expect(hidden(client.frames[notes1]!, [laptop]))
+    try concealer.reveal(notes1, screens: [laptop], client: client).get()
+    #expect(client.frames[notes1] == window)
   }
 
   @Test func hideThatMovedButCannotBeVerifiedStaysRecordedAndReported() throws {

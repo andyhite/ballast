@@ -14,8 +14,8 @@ public struct Concealment: Equatable, Sendable {
     case parked(CGRect)
     /// An earlier build recorded this window as minimized by Ballast.
     case minimized
-    /// A hide or its rollback could not be verified: the window may be anywhere. Only a
-    /// verified reveal or the window closing clears it.
+    /// A hide or reveal could not be verified. Keep the restore frame until a verified
+    /// reveal or the window closing clears it.
     case unverified
   }
 
@@ -68,7 +68,7 @@ public struct Concealer: Sendable {
 
   public private(set) var concealed: [WindowID: Concealment] = [:]
 
-  /// Windows whose hide or rollback could not be verified. A transition that needs them
+  /// Windows whose hide or reveal could not be verified. A transition that needs them
   /// hidden must hide them again rather than trust the record.
   public var uncertain: Set<WindowID> {
     Set(concealed.compactMap { $0.value.method == .unverified ? $0.key : nil })
@@ -218,14 +218,27 @@ public struct Concealer: Sendable {
       }
     }
     if !FrameApplier.same(current, target) {
-      switch client.setFrame(target, current: current, of: window).flatMap({
-        client.frame(of: window)
-      }) {
-      case .failure(let error): return .failure(.frame(error))
+      guard client.isAvailable(window.pid) else { return .failure(.frame(.unresponsive)) }
+      let write = client.setFrame(target, current: current, of: window)
+      switch write.flatMap({ client.frame(of: window) }) {
+      case .failure(let error):
+        // A timeout can follow a partial move. Only a fresh read can prove a refused
+        // reveal left the window parked.
+        if case .failure(.rejected) = write, case .success(let frame) = client.frame(of: window),
+          Self.isParked(frame, on: screens)
+        {
+          concealed[window] = Concealment(method: .parked(frame), restore: record.restore)
+        } else {
+          concealed[window] = Concealment(method: .unverified, restore: record.restore)
+        }
+        return .failure(.frame(error))
       case .success(let readback): current = readback
       }
     }
     guard Self.restored(current, at: start, on: screens) else {
+      let method: Concealment.Method =
+        Self.isParked(current, on: screens) ? .parked(current) : .unverified
+      concealed[window] = Concealment(method: method, restore: record.restore)
       return .failure(.notRestored(current))
     }
     concealed[window] = nil
@@ -318,7 +331,7 @@ public struct Concealer: Sendable {
 
   /// Hides again a parked window that a display change left showing, keeping the frame it
   /// comes back to. One still hidden on the new screens only has its parked frame updated.
-  /// Minimized windows need nothing. On failure the record is kept as it was.
+  /// Minimized windows need nothing. A failed re-hide keeps the original restore frame.
   public mutating func repark(
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
@@ -335,7 +348,7 @@ public struct Concealer: Sendable {
     concealed[window] = nil
     let result = conceal(window, screens: screens, client: client)
     guard case .success(true) = result, let method = concealed[window]?.method else {
-      concealed[window] = record
+      concealed[window] = Concealment(method: .unverified, restore: record.restore)
       return result.map { _ in () }
     }
     concealed[window] = Concealment(method: method, restore: record.restore)

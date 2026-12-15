@@ -939,6 +939,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(saved?.shown == one.rawValue, sourceLocation: sourceLocation)
     let a1s = saved?.hidden.filter { $0.window.id == a1 } ?? []
     #expect(a1s.count == 1 && a1s.first?.restore == home[a1], sourceLocation: sourceLocation)
+    #expect(a1s.first?.window == desktop.key(a1), sourceLocation: sourceLocation)
     #expect(a1s.first?.parked == nil, sourceLocation: sourceLocation)
   }
 
@@ -1062,7 +1063,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(b1, desktop)
   }
 
-  @Test func aRefusedRetryRestoresAReverifiedWindowOfTheShownSpace() throws {
+  @Test(arguments: [false, true])
+  func aRefusedRetryRestoresAReverifiedWindowOfTheShownSpace(readTimesOut: Bool) throws {
     var (session, desktop) = try start()
     let original = session.model
     desktop.client.blindAfterMove = [a1]
@@ -1072,15 +1074,52 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     }
     #expect(refusal.stranded == [a1])
     expectUncertainA1(session, desktop)
-    heal(desktop)
+    let parked = try #require(desktop.client.frames[a1])
+    #expect(Concealer.exposure(parked, on: screens) == 0)
+    desktop.client.frameTimeouts = []
+    if !readTimesOut { desktop.client.blindAfterMove = [] }
     desktop.client.writes[a2] = 0
     let second = session.show(two, raise: true, desktop: desktop)
     guard case .failure(.failed(let failure)) = second else {
       throw RefusalMissing(result: "\(second)")
     }
-    #expect(failure.window == a2 && failure.stranded.isEmpty)
+    #expect(failure.window == a2 && failure.stranded == (readTimesOut ? [a1] : []))
+    guard readTimesOut else {
+      try expectDesktop(
+        session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+      return
+    }
+
+    // Rollback moved a1 home but could not confirm it. The earlier park is stale.
+    #expect(desktop.client.frames[a1] == home[a1] && session.model == original)
+    #expect(desktop.activated.isEmpty)
+    expectUncertainA1(session, desktop)
+    heal(desktop)
+    desktop.client.writes[a2] = nil
+    let retry = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(retry.concealed == [a1, a2])
+    var expected = original
+    expected.focusSpace(two)
+    try expectDesktop(
+      session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
+    try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test func aFailedReparkCannotCertifyAVisibleWindowAsHidden() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    let client = desktop.client
+    client.frames[b1] = home[b1]?.offsetBy(dx: 50, dy: 0)
+    client.writes[b1] = 0
+    #expect(throws: ConcealError.self) {
+      try session.concealer.repark(b1, screens: screens, client: client).get()
+    }
+    client.writes[b1] = nil
+    let retry = try session.showShown(desktop: desktop).get()
+    #expect(retry.concealed == [b1])
     try expectDesktop(
       session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+    try expectRevealAfterReload(b1, desktop)
   }
 
   /// (c) The window keeps failing: every retry refuses and reports it, nothing else moves, and
