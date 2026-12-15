@@ -182,15 +182,31 @@ public struct SpaceSession: Sendable {
     }
   }
 
+  /// Keep off-desktop windows pending: leaving fullscreen need not change the AX listing.
+  public mutating func retryRecovery(
+    _ recovery: inout Recovery, now: Double, force: Bool = false, settling: Bool,
+    desktop: some SpaceDesktop
+  ) -> Bool {
+    guard !settling, !desktop.screens.isEmpty else { return false }
+    let taken = recovery.retry(
+      live: { desktop.key($0.id) == $0 && desktop.isOnDesktop($0.id) },
+      now: now, force: force, concealer: &concealer, screens: desktop.screens,
+      client: desktop.client)
+    for (id, hidden) in taken
+    where hidden && isShown(model.spaceID(containing: id)) && isRevealable(id, desktop: desktop) {
+      _ = concealer.reveal(id, screens: desktop.screens, client: desktop.client)
+    }
+    return !taken.isEmpty
+  }
+
   /// An unreadable minimize state blocks a move, but isn't evidence of a user hide.
-  private func hiddenByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
-    if desktop.isAppHidden(window.pid) { return true }
+  private func minimizedByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
     guard case .success(let minimized) = desktop.client.isMinimized(window) else { return nil }
     return minimized && concealer.concealed[window]?.method != .minimized
   }
 
   public func isRevealable(_ window: WindowID, desktop: some SpaceDesktop) -> Bool {
-    hiddenByUser(window, desktop: desktop) == false
+    desktop.isOnDesktop(window) && minimizedByUser(window, desktop: desktop) == false
   }
 
   /// Only a committed arrangement can confirm a parked window is intentional overflow.
@@ -198,7 +214,7 @@ public struct SpaceSession: Sendable {
     concealer.concealed.keys.filter { window in
       guard let space = model.spaceID(containing: window), isShown(space) else { return false }
       if overflowed.contains(window), reflows.included(window, in: space) { return false }
-      return hiddenByUser(window, desktop: desktop) != true
+      return !desktop.isAppHidden(window.pid) && minimizedByUser(window, desktop: desktop) != true
     }
   }
 

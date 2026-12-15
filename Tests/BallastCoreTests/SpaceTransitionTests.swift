@@ -863,6 +863,95 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       session, desktop, model: session.model, shows: one, hidden: [b1, b2], activated: [])
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func lateFullscreenRecoveryWaitsForTheDesktop(shown: Bool, ignoresMoves: Bool) throws {
+    let fullscreen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let client = ScriptedClient([a1: fullscreen])
+    let desktop = ScriptedDesktop(client, screens: screens)
+    let key = try #require(desktop.key(a1))
+    let space = shown ? one : two
+    var saved = RecoveryState()
+    saved.shown = one.rawValue
+    saved.spaces = [.init(id: space.rawValue, windows: [key], floating: [key])]
+    saved.hidden = [RecoveryRecord(window: key, restore: home[a1]!)]
+    var recovery = Recovery(saved)
+    var session = SpaceSession(model: SpaceModel(configuration: config))
+    session.setup.displaysChanged(displays, model: session.model, saved: config.mappings)
+    desktop.carried = recovery
+    _ = try session.showShown(desktop: desktop).get()
+
+    var tracker = WindowTracker()
+    let delta = tracker.reconcile(pid: a1.pid, listed: [a1], alive: [a1])
+    let decision = try #require(recovery.listingDecision(for: key, in: session.model) { .ignore })
+    try #require(
+      session.apply(
+        delta, decisions: [a1: decision], fixed: [], recovery: &recovery, key: desktop.key))
+    let model = session.model
+    try #require(model.spaceID(containing: a1) == space && session.isShown(space) == shown)
+    var writes: [WindowID] = []
+    client.beforeWrite = { writes.append($0) }
+    if ignoresMoves { client.ignoresMoves = [a1] }
+    desktop.fullscreen = [a1]
+    func retry(_ now: Double, settling: Bool = false, force: Bool = false) -> Bool {
+      let taken = session.retryRecovery(
+        &recovery, now: now, force: force, settling: settling, desktop: desktop)
+      desktop.carried = recovery
+      return taken
+    }
+    for now in [1.0, 2] {
+      #expect(!retry(now, force: now == 2))
+      _ = try session.showShown(desktop: desktop).get()
+      #expect(try desktop.store.load().hidden == saved.hidden)
+      #expect(writes.isEmpty && client.frames[a1] == fullscreen)
+    }
+
+    desktop.fullscreen = []
+    desktop.hiddenApps = [a1.pid]
+    #expect(!retry(3))
+    desktop.hiddenApps = []
+    #expect(!retry(4, settling: true))
+    #expect(writes.isEmpty && recovery.leftover.hidden == saved.hidden)
+    client.ignoresMoves = []
+    try #require(retry(5))
+    #expect(writes == (shown ? [a1] : []))
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(!retry(6))
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(writes == [a1] && desktop.activated.isEmpty && session.model == model)
+    let records = try desktop.store.load().hidden
+    if shown {
+      #expect(client.frames[a1] == home[a1] && records.isEmpty)
+    } else {
+      let parked = try #require(client.frames[a1])
+      #expect(Concealer.exposure(parked, on: screens) == 0)
+      #expect(records == [RecoveryRecord(window: key, restore: home[a1]!, parked: parked)])
+    }
+  }
+
+  @Test func fullscreenAfterTakeoverDefersAnUnverifiedReveal() throws {
+    let frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let desktop = ScriptedDesktop(ScriptedClient([a1: frame]), screens: screens)
+    var session = SpaceSession(model: SpaceModel(configuration: config))
+    session.model.adopt(a1, into: one, floating: true)
+    session.setup.displaysChanged(displays, model: session.model, saved: config.mappings)
+    let record = RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!)
+    var writes = 0
+    desktop.client.beforeWrite = { _ in writes += 1 }
+    try #require(
+      try session.concealer.adopt(record, screens: screens, client: desktop.client).get())
+    desktop.fullscreen = [a1]
+    for _ in 0..<2 {
+      #expect(!session.isRevealable(a1, desktop: desktop))
+      _ = try session.showShown(desktop: desktop).get()
+      #expect(writes == 0 && desktop.client.frames[a1] == frame)
+      #expect(try desktop.store.load().hidden == [record])
+    }
+    desktop.fullscreen = []
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(writes == 1 && desktop.client.frames[a1] == home[a1])
+    #expect(try desktop.store.load().hidden.isEmpty && desktop.activated.isEmpty)
+  }
+
   @Test func aLateWindowThatMayNotBeHiddenIsLeftAloneAndARefusedHideIsReported() throws {
     // b2 is fullscreen, or its app hidden by the user: it stays where it is, unrecorded.
     let desktop = ScriptedDesktop(ScriptedClient(home), screens: screens)

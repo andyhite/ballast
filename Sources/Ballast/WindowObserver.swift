@@ -1356,18 +1356,9 @@ final class WindowObserver: @unchecked Sendable {
   /// still hidden stays hidden unless its Space is shown. True when any record was resolved.
   private func retryRecovery(force: Bool = false) -> Bool {
     guard !recovery.leftover.hidden.isEmpty else { return false }
-    let client = axClient
-    let taken = recovery.retry(
-      live: { self.isLive($0) && !self.isAppHidden($0.pid) },
-      now: ProcessInfo.processInfo.systemUptime, force: force, concealer: &concealer,
-      screens: screens, client: client)
-    for (id, hidden) in taken
-    where hidden && isShown(model.spaceID(containing: id))
-      && session.isRevealable(id, desktop: desktop())
-    {
-      _ = concealer.reveal(id, screens: screens, client: client)
-    }
-    return !taken.isEmpty
+    return session.retryRecovery(
+      &recovery, now: ProcessInfo.processInfo.systemUptime, force: force, settling: settling,
+      desktop: desktop())
   }
 
   /// A recorded window listed again by the process that hid it.
@@ -1605,6 +1596,7 @@ final class WindowObserver: @unchecked Sendable {
     focusBefore = nil
     guard let plan = plan() else { return windowLog.info("no screens yet: nothing written") }
     session.endComparison(.interrupted, desktop: desktop())
+    _ = retryRecovery()
     if changed { windowLog.info("setup: \(String(describing: plan.targets.map(\.space)))") }
     let start = epoch.load(ordering: .relaxed)
     let client = axClient
