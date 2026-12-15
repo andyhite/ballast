@@ -4,21 +4,39 @@ import SwiftUI
 
 @MainActor
 final class OverviewHost {
+  struct Application {
+    let pid: pid_t
+    let restore: () -> Void
+  }
+
   private(set) var panel: OverviewPanel?
+  private let frontmost: () -> Application?
   private let present: (OverviewPanel) -> Void
 
-  init(present: @escaping (OverviewPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }) {
+  init(
+    frontmost: @escaping () -> Application? = {
+      guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+      return Application(pid: app.processIdentifier) {
+        if !app.isTerminated { app.activate() }
+      }
+    },
+    present: @escaping (OverviewPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }
+  ) {
+    self.frontmost = frontmost
     self.present = present
   }
 
   func toggle(
     state: ObserverState, screens: [ScreenArea], previews: WindowPreviews,
-    maxWidth: CGFloat = 640, excluding: WindowID? = nil, choose: @escaping (WindowID) -> Void
+    maxWidth: CGFloat = 640, excluding: WindowID? = nil,
+    choose: @escaping (OverviewSelection) -> Void
   ) {
     if let panel { return panel.dismiss() }
     guard let primary = screens.first else { return }
-    let focused = state.spaces.first(where: \.focused)?.screen
-    let screen = screens.first(where: { $0.id == focused }) ?? primary
+    let app = frontmost()
+    let space = state.spaces.first(where: \.focused)
+    let previous = state.windows.first { $0.space == space?.id && $0.active }?.id
+    let screen = screens.first(where: { $0.id == space?.screen }) ?? primary
     let visible = ScreenArea.flip(screen.visible, primary.frame.height)
     let width = min(maxWidth, visible.width * 0.92)
     let height = min(620, visible.height * 0.85)
@@ -26,9 +44,18 @@ final class OverviewHost {
       x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
     let panel = OverviewPanel(
       frame: frame, picker: OverviewPicker(state: state, excluding: excluding), previews: previews
-    ) { [weak self] id in
-      self?.panel = nil
-      if let id { choose(id) }
+    ) { [weak self] window, restore in
+      guard let self else { return }
+      self.panel = nil
+      if let window {
+        choose(OverviewSelection(window: window, previous: previous, app: app?.pid))
+      } else if restore, let app, app.pid != NSRunningApplication.current.processIdentifier {
+        // A nonactivating panel normally leaves the original application in front.
+        let current = self.frontmost()?.pid
+        if current == nil || current == NSRunningApplication.current.processIdentifier {
+          app.restore()
+        }
+      }
     }
     self.panel = panel
     present(panel)
@@ -39,16 +66,18 @@ final class OverviewHost {
 final class OverviewPanel: NSPanel {
   let picker: OverviewPicker
   private let previews: WindowPreviews
-  private var finish: ((WindowID?) -> Void)?
+  private let hadPreviews: Bool
+  private var finish: ((WindowSummary?, Bool) -> Void)?
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 
   init(
     frame: CGRect, picker: OverviewPicker, previews: WindowPreviews,
-    finish: @escaping (WindowID?) -> Void
+    finish: @escaping (WindowSummary?, Bool) -> Void
   ) {
     self.picker = picker
     self.previews = previews
+    hadPreviews = previews.allowed()
     self.finish = finish
     super.init(
       contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
@@ -68,11 +97,20 @@ final class OverviewPanel: NSPanel {
         cancel: { [weak self] in self?.dismiss() }))
     host.sizingOptions = []
     contentView = host
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(displaysChanged(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+  }
+
+  @objc private func displaysChanged(_ notification: Notification) { dismiss(restore: false) }
+
+  func refreshPermissions(trusted: Bool) {
+    if !trusted || hadPreviews != previews.allowed() { dismiss(restore: false) }
   }
 
   override func resignKey() {
     super.resignKey()
-    dismiss()
+    dismiss(restore: false)
   }
 
   override func sendEvent(_ event: NSEvent) {
@@ -95,15 +133,17 @@ final class OverviewPanel: NSPanel {
 
   func accept(_ row: OverviewPicker.Row) {
     guard picker.contains(row) else { return }
-    dismiss(choosing: row.id)
+    dismiss(choosing: row.item.window)
   }
 
-  func dismiss(choosing id: WindowID? = nil) {
+  func dismiss(choosing window: WindowSummary? = nil, restore: Bool = true) {
     guard let finish else { return }
     self.finish = nil
+    NotificationCenter.default.removeObserver(
+      self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
     orderOut(nil)
     contentView = nil
     previews.dismiss()
-    finish(id)
+    finish(window, restore)
   }
 }

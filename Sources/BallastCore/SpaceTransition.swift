@@ -29,8 +29,8 @@ public protocol SpaceDesktop {
   ) -> Bool
   /// A move that `willMove` let start failed and was rolled back.
   func moveFailed()
-  /// Raises the window and activates its app.
-  func activate(_ window: WindowID)
+  /// Raises the exact window and activates its app. False if either refused.
+  @discardableResult func activate(_ window: WindowID) -> Bool
 }
 
 /// Why a transition did not commit. The model and shown Spaces are as they were before it.

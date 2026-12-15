@@ -426,6 +426,39 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
+  func select(_ selection: OverviewSelection) {
+    let start = epoch.load(ordering: .relaxed)
+    perform {
+      guard self.timer != nil else { return }
+      var desk = self.desktop()
+      desk.selection = selection
+      desk.start = start
+      // Preparation reads the last committed layout while the proposed model holds the choice.
+      var next = self.session
+      var frames = FrameReport()
+      let result = selection.commit(
+        to: &next, desktop: desk, settling: self.settling, current: { desk.isCurrent() },
+        prepare: { space, screen in
+          guard
+            let (pass, prepared) = self.prepareTile(
+              space, on: screen, focusing: true, report: &frames)
+          else { return nil }
+          var guarded = prepared
+          guarded.selection = selection
+          guarded.start = start
+          return (pass, guarded)
+        }, apply: { self.applyTiles($0, revealed: $1, report: &frames) })
+      self.session = next
+      switch result {
+      case .success: self.publish()
+      case .failure(.notPrepared):
+        self.report("Kept focus: the window or focus changed, or the app did not respond")
+      case .failure(let refusal):
+        self.report { "Kept focus: " + Self.describe(refusal, label: $0) }
+      }
+    }
+  }
+
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
   func restoreAndStop(then done: @escaping @Sendable () -> Void) {
@@ -1374,7 +1407,10 @@ final class WindowObserver: @unchecked Sendable {
       session.followsFocus.contains(space) || concealer.concealed[id] != nil
         || hiddenByEarlierSession(id)
     else {
-      if activate { raise(id) }
+      if activate, !raise(id) {
+        session.model = rollback.model
+        return report("Kept focus: the window did not accept focus")
+      }
       return publish()
     }
     guard let display = setup.current?.display(of: space),
@@ -1404,16 +1440,39 @@ final class WindowObserver: @unchecked Sendable {
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
-    let client = axClient
-    let layout = layout(of: space.id)
-    let switching = !isShown(id)
-    let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
-    var current = applier.read(candidates, client: client, report: &report)
-    if let rollback, current.count != candidates.count {
-      session.model = rollback.model
-      failures.append { Self.describe(.notPrepared, label: $0) }
+    guard
+      let (pass, desk) = prepareTile(
+        space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
+    else {
+      if let rollback {
+        session.model = rollback.model
+        failures.append { Self.describe(.notPrepared, label: $0) }
+      } else {
+        placedFrames[id] = nil
+        session.reflows.arranged(id, [])
+      }
       return nil
     }
+    let result = session.place(pass, rollback: rollback, activate: activate, desktop: desk) {
+      applyTiles(desk, revealed: $0, report: &report)
+    }
+    if case .failure(let refusal) = result {
+      failures.append { Self.describe(refusal, label: $0) }
+      return nil
+    }
+    return pass.raised
+  }
+
+  private func prepareTile(
+    _ space: Space, on screen: ScreenArea, focusing: Bool, report: inout FrameReport,
+    adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
+  ) -> (LayoutPass, Desktop)? {
+    let client = axClient
+    let layout = layout(of: space.id)
+    let switching = !isShown(space.id)
+    let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
+    var current = applier.read(candidates, client: client, report: &report)
+    if focusing, current.count != candidates.count { return nil }
     current = current.filter { id, _ in isTileable(id) }
     // A user restore can make a parked window eligible without changing the AX listing.
     let desk = desktop()
@@ -1424,11 +1483,7 @@ final class WindowObserver: @unchecked Sendable {
       current[id] = concealer.concealed[id]?.restore
     }
     let members = space.windows.filter { current[$0] != nil }
-    guard !members.isEmpty || rollback != nil else {
-      placedFrames[space.id] = nil
-      session.reflows.arranged(space.id, [])
-      return nil
-    }
+    guard !members.isEmpty || focusing else { return nil }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
     // Floating windows and repeated keyboard resizes start with the intended size,
     // while the animation below retargets from the actual frame on screen.
@@ -1452,19 +1507,16 @@ final class WindowObserver: @unchecked Sendable {
     }
     let placement = desktop(
       slide: slide, showing: switching ? space.id : nil, tiles: pass.placed, current: current)
-    let result = session.place(pass, rollback: rollback, activate: activate, desktop: placement) {
-      revealed in
-      for id in revealed { current[id] = try? client.frame(of: id).get() }
-      applier.apply(
-        pass.placed, current: current, now: ProcessInfo.processInfo.systemUptime, client: client,
-        report: &report, animated: animate && slide == nil)
-      startMotion()
-    }
-    if case .failure(let refusal) = result {
-      failures.append { Self.describe(refusal, label: $0) }
-      return nil
-    }
-    return pass.raised
+    return (pass, placement)
+  }
+
+  private func applyTiles(_ desk: Desktop, revealed: [WindowID], report: inout FrameReport) {
+    var current = desk.current
+    for id in revealed { current[id] = try? desk.client.frame(of: id).get() }
+    applier.apply(
+      desk.tiles, current: current, now: ProcessInfo.processInfo.systemUptime, client: desk.client,
+      report: &report, animated: animate && desk.slide == nil)
+    startMotion()
   }
 
   /// One pass for a settled display change, sleep or wake: re-resolves Spaces for the setup,
@@ -1759,7 +1811,8 @@ final class WindowObserver: @unchecked Sendable {
     let screens: [ScreenArea]
     let carried: Recovery
     /// The display epoch when the transition began; a change stops it before any move.
-    let start: UInt64
+    var start: UInt64
+    var selection: OverviewSelection?
     let slide: WindowSlide?
     let showing: SpaceID?
     let tiles: [WindowFrame]
@@ -1777,9 +1830,18 @@ final class WindowObserver: @unchecked Sendable {
       observer.willMove(hiding: outgoing, showing: incoming, from: before, to: after, self)
     }
     func moveFailed() { observer.cancelSlide() }
-    func activate(_ window: WindowID) { observer.raise(window) }
     func setReservedSource(_ source: WindowFrame?) {
       DispatchQueue.main.sync { [slides = observer.slides] in slides.setReservedSource(source) }
+    }
+
+    func isCurrent() -> Bool {
+      guard let selection else { return !observer.stale(since: start) }
+      return observer.isCurrent(selection) && !observer.stale(since: start)
+    }
+
+    func activate(_ window: WindowID) -> Bool {
+      guard isCurrent() else { return false }
+      return observer.raise(window, confirming: selection == nil ? nil : isCurrent)
     }
   }
 
@@ -1818,7 +1880,7 @@ final class WindowObserver: @unchecked Sendable {
           proxies: proxies, images: images, destination: destination)
       }
     }
-    guard !stale(since: desktop.start) else {
+    guard desktop.isCurrent() else {
       cancelSlide()
       return false
     }
@@ -1890,8 +1952,13 @@ final class WindowObserver: @unchecked Sendable {
       case .noSafeSpot: "the window could not be moved off-screen"
       case .notRestored: "it did not come back on screen"
       }
-    var text =
-      "could not \(failure.step == .conceal ? "hide" : "show") \(label(failure.window)), \(reason)"
+    let action =
+      switch failure.step {
+      case .conceal: "hide"
+      case .reveal: "show"
+      case .focus: "focus"
+      }
+    var text = "could not \(action) \(label(failure.window)), \(reason)"
     if !failure.stranded.isEmpty {
       text += "; not put back: " + failure.stranded.map(label).joined(separator: ", ")
     }
@@ -1907,18 +1974,49 @@ final class WindowObserver: @unchecked Sendable {
     "\(apps[id.pid]?.info.name ?? "pid \(id.pid)") #\(id.number)"
   }
 
+  /// The AX list may already have changed before its notification reaches this run loop.
+  private func isCurrent(_ selection: OverviewSelection) -> Bool {
+    let id = selection.id
+    guard AXIsProcessTrusted(), !hiddenByEarlierSession(id), let app = apps[id.pid],
+      let element = app.windows[id], app.info.running?.isTerminated != true,
+      windowID(element, pid: id.pid) == id,
+      let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
+      windows.contains(where: { CFEqual($0, element) })
+    else { return false }
+    let focused = focusedWindow()
+    return selection.isCurrent(
+      tracker: tracker, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      focused: focused)
+  }
+
   /// Raises `id`, makes it its app's main window and activates the app, so a window of an app
   /// that is already frontmost (one with windows on two displays) still takes focus. Only an
   /// explicit focus, Space switch or focus restore calls this; tile passes use `restack`.
-  private func raise(_ id: WindowID) {
-    guard let app = apps[id.pid], let element = app.windows[id] else { return }
-    send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
-    send(element) {
+  @discardableResult
+  private func raise(_ id: WindowID, confirming current: (() -> Bool)? = nil) -> Bool {
+    guard let app = apps[id.pid], let element = app.windows[id] else { return false }
+    func accepted(_ request: () -> AXError) -> Bool {
+      let result = gate.ask(id.pid) { () -> Result<Void, FrameError> in
+        let error = request()
+        return error == .success ? .success(()) : .failure(FrameError(error))
+      }
+      if case .success = result { return true }
+      return false
+    }
+    let raised = accepted { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+    if current != nil && !raised { return false }
+    let main = accepted {
       AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
     }
-    send(app.element) {
+    // A slow owner may have held the worker while the user switched applications.
+    if let current, !main || !current() { return false }
+    let front = accepted {
       AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
+    guard current != nil else { return front && (raised || main) }
+    guard front, let focused: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute)
+    else { return false }
+    return CFEqual(focused, element)
   }
 
   /// Brings each Space's front window forward on its display without activating its app,

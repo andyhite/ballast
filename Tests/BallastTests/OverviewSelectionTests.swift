@@ -1,0 +1,267 @@
+import AppKit
+import BallastCore
+import Testing
+
+@testable import Ballast
+
+private let local = WindowID(pid: 987_654, number: 1)
+private let remote = WindowID(pid: local.pid, number: 2)
+private let draft = WindowID(pid: local.pid, number: 3)
+private let other = WindowID(pid: local.pid, number: 4)
+
+/// The same app has windows on both displays and two in the inactive Space.
+private final class Desktop: SpaceDesktop, ConcealClient {
+  let screens = [0, 1000].enumerated().map { index, x in
+    let frame = CGRect(x: x, y: 0, width: 1000, height: 800)
+    return ScreenArea(id: UInt32(index + 1), frame: frame, visible: frame, primaryHeight: 800)
+  }
+  var client: Desktop { self }
+  let carried = Recovery()
+  var frames: [WindowID: CGRect] = [:]
+  var moves: [WindowID] = []
+  var saved: RecoveryState?
+  var activated: [WindowID] = []
+  var tracker = WindowTracker()
+  var focused: WindowID? = local
+  var refused: WindowID?
+  var beforeActivation: (() -> Void)?
+  var refusesFocus = false
+  var selection: OverviewSelection?
+  var current: Bool {
+    selection?.isCurrent(tracker: tracker, frontmost: focused?.pid, focused: focused) ?? true
+  }
+
+  func key(_ window: WindowID) -> WindowKey? {
+    WindowKey(pid: window.pid, started: 1, number: window.number)
+  }
+  func isConcealable(_ window: WindowID) -> Bool { tracker.listed.contains(window) }
+  func isAppHidden(_ pid: Int32) -> Bool { false }
+  func destination(of window: WindowID) -> CGRect? { nil }
+  func persist(_ state: RecoveryState) -> Bool {
+    saved = state
+    return true
+  }
+  func willMove(
+    hiding: [WindowID], showing: [WindowID], from: [WindowFrame], to: [WindowFrame]
+  ) -> Bool { current }
+  private(set) var failedMoves = 0
+  func moveFailed() { failedMoves += 1 }
+  func activate(_ window: WindowID) -> Bool {
+    beforeActivation?()
+    guard current, !refusesFocus else { return false }
+    activated.append(window)
+    focused = window
+    return true
+  }
+  func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    frames[window].map { .success($0) } ?? .failure(.rejected)
+  }
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  {
+    guard refused != window else { return .failure(.rejected) }
+    frames[window] = target
+    moves.append(window)
+    return .success(())
+  }
+  func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { .success(false) }
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
+}
+
+@Suite @MainActor struct OverviewSelectionTests {
+  private final class Scene {
+    let desk = Desktop()
+    var session: SpaceSession
+    let spaces: [SpaceID]
+    let layout: LayoutName
+
+    init(overflow: Bool) throws {
+      layout = overflow ? .monocle : .stack
+      var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
+      spaces = config.spaceOrder
+      config.setMapping(
+        SetupMapping(assignments: [
+          spaces[0]: SpaceAssignment(role: .builtIn, layout: .stack),
+          spaces[1]: SpaceAssignment(role: .external(1), layout: .stack),
+          spaces[2]: SpaceAssignment(role: .external(1), layout: layout),
+        ]), for: DisplaySetup(hasBuiltIn: true, externalCount: 1))
+      var model = SpaceModel(configuration: config)
+      for (id, index) in [(local, 0), (remote, 1), (other, 2), (draft, 2)] {
+        model.adopt(id, into: spaces[index])
+        desk.frames[id] = desk.screens[index == 0 ? 0 : 1].visible
+      }
+      desk.tracker.reconcile(pid: local.pid, listed: [local, remote, other, draft], alive: nil)
+      for id in [draft, other, remote, local] { model.focus(id) }
+      session = SpaceSession(model: model)
+      let displays = desk.screens.map {
+        DisplayDescriptor(
+          id: $0.id, isBuiltIn: $0.id == 1,
+          frame: DisplayFrame(x: $0.id == 1 ? 0 : 1000, y: 0, width: 1000, height: 800))
+      }
+      session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+      if overflow {
+        session.setup.show(spaces[2])
+        let pass = layoutPass(model.space(spaces[2])!, desk.screens[1])
+        _ = try session.place(pass, desktop: desk) { _ in }.get()
+        try #require(session.overflowed == [draft])
+        session.setup.show(spaces[1])
+      }
+      _ = try session.showShown(desktop: desk).get()
+      try #require(session.setup.visible == [.builtIn: spaces[0], .external(1): spaces[1]])
+      desk.moves = []
+    }
+
+    var state: ObserverState {
+      ObserverState(
+        windows: session.model.spaces.flatMap { space in
+          space.windows.map { id in
+            WindowSummary(
+              id: id, app: "Editor", title: "Draft \(id.number)", name: desk.tracker.name(of: id),
+              space: space.id, active: space.lastFocus == id,
+              concealed: session.concealer.concealed[id] != nil,
+              overflowed: session.overflowed.contains(id))
+          }
+        },
+        spaces: session.model.spaces.map {
+          SpaceSummary(
+            id: $0.id, name: $0.name, screen: session.setup.current?.display(of: $0.id),
+            shown: session.isShown($0.id), focused: session.model.focusedSpace == $0.id,
+            layout: layout)
+        })
+    }
+
+    func layoutPass(_ space: Space, _ screen: ScreenArea) -> LayoutPass {
+      LayoutPass(
+        space: space, screen: screen.id, layout: layout, state: SpaceLayoutState(),
+        input: LayoutInput(bounds: screen.visible, windows: space.windows, frames: desk.frames))
+    }
+
+    func commit(settling: Bool = false) throws -> TransitionResult {
+      let selection = try #require(desk.selection)
+      return selection.commit(
+        to: &session, desktop: desk, settling: settling, current: { self.desk.current },
+        prepare: { space, screen in (self.layoutPass(space, screen), self.desk) },
+        apply: { desk, revealed in
+          for id in revealed { #expect(desk.frames[id]?.minX ?? 0 >= 1000) }
+        })
+    }
+  }
+
+  private func choose(_ target: WindowID, in scene: Scene) throws {
+    _ = NSApplication.shared
+    let host = OverviewHost(frontmost: {
+      .init(pid: local.pid, restore: { Issue.record("Restored on commit") })
+    }) {
+      $0.contentView?.layoutSubtreeIfNeeded()
+    }
+    let previews = WindowPreviews(enabled: { false }, currentName: scene.desk.tracker.name)
+    let before = scene.session.model
+    host.toggle(state: scene.state, screens: scene.desk.screens, previews: previews) {
+      scene.desk.selection = $0
+    }
+    let panel = try #require(host.panel)
+    panel.picker.query = "Draft \(target.number)"
+    #expect(scene.session.model == before && scene.desk.moves.isEmpty)
+    let enter = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: panel.windowNumber,
+        context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+        keyCode: 36))
+    panel.sendEvent(enter)
+    try #require(host.panel == nil && scene.desk.selection?.id == target)
+  }
+
+  @Test(arguments: [false, true])
+  func returnRevealsOnlyTheChosenSpaceOnItsOwnDisplay(overflow: Bool) throws {
+    let scene = try Scene(overflow: overflow)
+    let order = scene.session.model.spaces.map(\.windows)
+    let localFrame = scene.desk.frames[local]
+    try choose(draft, in: scene)
+    let report = try scene.commit().get()
+    #expect(report.revealed.contains(draft))
+    #expect(scene.session.model.focusTarget == draft && scene.session.model.previousWindow == local)
+    #expect(scene.session.model.spaces.map(\.windows) == order)
+    #expect(
+      scene.session.setup.visible == [.builtIn: scene.spaces[0], .external(1): scene.spaces[2]])
+    #expect(scene.desk.activated == [draft])
+    #expect(!scene.desk.moves.contains(local) && scene.desk.frames[local] == localFrame)
+    #expect(!scene.session.overflowed.contains(draft))
+    #expect(scene.session.concealer.concealed[remote] != nil)
+    if overflow {
+      #expect(scene.session.overflowed == [other])
+      #expect(!scene.desk.moves.contains(other))
+    }
+  }
+
+  @Test func visibleOverflowReplacesOnlyItsOwnFrontWindow() throws {
+    let scene = try Scene(overflow: true)
+    _ = try scene.session.show(scene.spaces[2], raise: false, desktop: scene.desk).get()
+    scene.session.model.focus(local)
+    let before = scene.session.setup
+    scene.desk.moves = []
+    try choose(draft, in: scene)
+    let report = try scene.commit().get()
+    #expect(report.revealed == [draft] && report.concealed == [other])
+    #expect(scene.session.setup == before && scene.desk.activated == [draft])
+    #expect(scene.session.overflowed == [other])
+    #expect(!scene.desk.moves.contains(local))
+  }
+
+  @Test func shownRemoteWindowNeedsNoSwitchOrMove() throws {
+    let scene = try Scene(overflow: false)
+    let before = scene.session.setup
+    try choose(remote, in: scene)
+    _ = try scene.commit().get()
+    #expect(scene.desk.activated == [remote] && scene.desk.moves.isEmpty)
+    #expect(scene.session.model.focusTarget == remote && scene.session.setup == before)
+  }
+
+  enum Fault: CaseIterable {
+    case closed, recycled, newerFocus, otherApp, settling, reveal, lateFocus, lateClose, activation
+  }
+
+  @Test(arguments: Fault.allCases)
+  func failedChoiceKeepsHistoryAndVisibility(_ fault: Fault) throws {
+    let scene = try Scene(overflow: true)
+    let desk = scene.desk
+    let before = scene.session
+    let saved = desk.saved
+    let frames = desk.frames
+    try choose(draft, in: scene)
+    let close = { [unowned desk] in
+      _ = desk.tracker.reconcile(pid: local.pid, listed: [local, remote, other], alive: [])
+    }
+    switch fault {
+    case .closed: close()
+    case .recycled:
+      desk.tracker.reconcile(
+        pid: local.pid, listed: [local, remote, other, draft], alive: nil, replaced: [draft])
+    case .newerFocus: desk.focused = remote
+    case .otherApp: desk.focused = WindowID(pid: local.pid + 1, number: 7)
+    case .activation: desk.refusesFocus = true
+    case .settling: break
+    case .reveal: desk.refused = draft
+    case .lateFocus: desk.beforeActivation = { [unowned desk] in desk.focused = remote }
+    case .lateClose: desk.beforeActivation = close
+    }
+    let result = try scene.commit(settling: fault == .settling)
+    switch (fault, result) {
+    case (.settling, .failure(.settling)): break
+    case (.reveal, .failure(.failed(let failure))): #expect(failure.step == .reveal)
+    case (.lateClose, .failure(.failed(let failure))), (.lateFocus, .failure(.failed(let failure))),
+      (.activation, .failure(.failed(let failure))):
+      #expect(desk.failedMoves == 1)
+      #expect(failure.step == .focus && failure.stranded.isEmpty)
+    case (.closed, .failure(.notPrepared)), (.recycled, .failure(.notPrepared)),
+      (.newerFocus, .failure(.notPrepared)), (.otherApp, .failure(.notPrepared)):
+      #expect(desk.moves.isEmpty)
+    default: Issue.record("Unexpected outcome: \(result)")
+    }
+    #expect(desk.activated.isEmpty)
+    #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+    #expect(scene.session.overflowed == before.overflowed)
+    #expect(scene.session.placedFrames == before.placedFrames)
+    #expect(scene.session.concealer.concealed == before.concealer.concealed)
+    #expect(desk.frames == frames && desk.saved == saved)
+  }
+}

@@ -122,9 +122,11 @@ extension SpaceSession {
     }
     var reveal: [WindowID] = []
     var targets: [WindowID: CGRect] = [:]
+    var prior: [WindowID: Concealment] = [:]
     for tile in pass.placed where concealer.concealed[tile.window] != nil {
       reveal.append(tile.window)
       targets[tile.window] = tile.frame
+      if activate { prior[tile.window] = concealer.concealed[tile.window] }
     }
     // A slide between visible columns still needs the pre-move hook.
     if hide.isEmpty, reveal.isEmpty,
@@ -133,17 +135,24 @@ extension SpaceSession {
       return refuse(.notPrepared, rollback, desktop)
     }
     guard
-      let switched = switchWindows(
+      var switched = switchWindows(
         hiding: hide, showing: reveal, targets: targets, committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
+    // A refused activation must undo the reveals before publishing the new history.
+    if activate, let focus = model.focusTarget,
+      concealer.concealed[focus] != nil || !desktop.activate(focus)
+    {
+      let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
+      let rolledBack = concealer.rollback(
+        &switched, failure, desktop.screens, desktop.client, prior: prior)
+      desktop.moveFailed()
+      return refuse(.failed(rolledBack), rollback, desktop)
+    }
 
     commit(pass)
     apply(switched.revealed)
     if rollback != nil || !hide.isEmpty || !reveal.isEmpty { save(to: desktop) }
-    if activate, let focus = model.focusTarget, concealer.concealed[focus] == nil {
-      desktop.activate(focus)
-    }
     return .success(switched)
   }
 

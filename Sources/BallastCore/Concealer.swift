@@ -35,6 +35,7 @@ public struct SwitchFailure: Equatable, Sendable {
   public enum Step: Equatable, Sendable {
     case conceal
     case reveal
+    case focus
   }
 
   public let window: WindowID
@@ -322,10 +323,11 @@ public struct Concealer: Sendable {
     concealed[window] = concealment
   }
 
-  private mutating func rollback(
+  @discardableResult
+  mutating func rollback(
     _ report: inout SwitchReport, _ failure: SwitchFailure, _ screens: [ScreenArea],
     _ client: some ConcealClient, prior: [WindowID: Concealment]
-  ) {
+  ) -> SwitchFailure {
     var failure = failure
     if failure.step == .conceal, concealed[failure.window]?.method == .unverified {
       failure.stranded.append(failure.window)
@@ -347,6 +349,7 @@ public struct Concealer: Sendable {
     }
     report = SwitchReport()
     report.failure = failure
+    return failure
   }
 
   /// Moves a window whose hide failed back to `frame`. Only a readback proving it there, or on

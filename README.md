@@ -80,6 +80,8 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 
 Choose **Overview** from the Ballast menu or press **Control + Option + O**. Type an app, window title, nickname or Space name. Use **↑** and **↓** to highlight a window, then press **Return** or click a result to go to it on its own display. Browsing leaves your Spaces and window order alone. Press **Escape** or the Overview shortcut again to cancel.
 
+If you switch to another app, cancelling won’t take focus back from it. Overview closes when displays change or Ballast loses Accessibility access. If a window closes or refuses the switch, check the Ballast menu for the reason.
+
 Ballast starts with four Spaces. Number keys map to the first nine configured Spaces. Previous and next stop at either end of the focused display’s list.
 
 Existing shortcut lists stay as you set them. To bind new commands, open **Settings → Shortcuts → Windows**.

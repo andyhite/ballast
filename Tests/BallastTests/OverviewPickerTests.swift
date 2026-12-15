@@ -48,7 +48,7 @@ import Testing
 
   private func offscreen() -> OverviewHost {
     _ = NSApplication.shared
-    return OverviewHost { panel in
+    return OverviewHost(frontmost: { nil }) { panel in
       #expect(!panel.isVisible)
       #expect(panel.styleMask.contains(.nonactivatingPanel))
       #expect(panel.canBecomeKey && !panel.canBecomeMain)
@@ -64,7 +64,7 @@ import Testing
   @Test func keysFilterAndCommitOnlyTheSelectedIdentity() throws {
     let host = offscreen()
     var choices: [WindowID] = []
-    host.toggle(state: state, screens: screens, previews: previews) { choices.append($0) }
+    host.toggle(state: state, screens: screens, previews: previews) { choices.append($0.id) }
     let panel = try #require(host.panel)
     let picker = panel.picker
     #expect(panel.frame.midX == -240 && panel.frame.midY == 300)
@@ -97,7 +97,7 @@ import Testing
     let host = offscreen()
     var choices: [WindowID] = []
     func toggle() {
-      host.toggle(state: state, screens: screens, previews: previews) { choices.append($0) }
+      host.toggle(state: state, screens: screens, previews: previews) { choices.append($0.id) }
     }
     toggle()
     let panel = try #require(host.panel)
@@ -110,11 +110,70 @@ import Testing
     #expect(host.panel == nil && choices.isEmpty)
   }
 
+  @Test func escapeAndRepeatRestoreOnlyDisplacedAppFocus() throws {
+    _ = NSApplication.shared
+    var front: pid_t? = first.pid
+    var restored: [pid_t] = []
+    let host = OverviewHost(frontmost: {
+      front.map { pid in .init(pid: pid) { restored.append(pid) } }
+    }) { $0.contentView?.layoutSubtreeIfNeeded() }
+    func toggle() {
+      host.toggle(state: state, screens: screens, previews: previews) { _ in
+        Issue.record("Cancellation committed a window")
+      }
+    }
+    toggle()
+    front = NSRunningApplication.current.processIdentifier
+    try key(53, in: #require(host.panel))
+    #expect(restored == [first.pid])
+    front = first.pid
+    toggle()
+    front = nil
+    toggle()
+    #expect(restored == [first.pid, first.pid])
+    front = first.pid
+    toggle()
+    front = hidden.pid
+    try key(53, in: #require(host.panel))
+    #expect(restored == [first.pid, first.pid])
+    toggle()
+    front = NSRunningApplication.current.processIdentifier
+    host.panel?.resignKey()
+    #expect(host.panel == nil && restored == [first.pid, first.pid])
+  }
+
+  @Test func changedDisplaysAndPermissionsInvalidatePendingInput() throws {
+    let host = offscreen()
+    var access = false
+    let source = WindowPreviews(
+      enabled: { true }, currentName: { _ in nil }, preflight: { access }, capture: { _ in nil })
+    for change in ["display", "accessibility", "screen recording"] {
+      host.toggle(state: state, screens: screens, previews: source) { _ in
+        Issue.record("Stale panel committed a window")
+      }
+      let panel = try #require(host.panel)
+      let row = try #require(panel.picker.selection)
+      panel.refreshPermissions(trusted: true)
+      #expect(host.panel === panel)
+      if change == "display" {
+        NotificationCenter.default.post(
+          name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+      } else {
+        access = change == "screen recording"
+        panel.refreshPermissions(trusted: change != "accessibility")
+      }
+      #expect(host.panel == nil)
+      panel.accept(row)
+      try key(36, in: panel)
+      #expect(host.panel == nil)
+    }
+  }
+
   @Test func rowActionRejectsClosedAndExcludedRowsAndChoosesByID() throws {
     let host = offscreen()
     var choices: [WindowID] = []
     host.toggle(state: state, screens: screens, previews: previews, excluding: first) {
-      choices.append($0)
+      choices.append($0.id)
     }
     let panel = try #require(host.panel)
     let picker = panel.picker
@@ -162,9 +221,11 @@ import Testing
   @Test func emptyAndNoMatchesIgnoreReturnAndRecover() throws {
     let host = offscreen()
     var choices: [WindowID] = []
-    host.toggle(state: state, screens: [], previews: previews) { choices.append($0) }
+    host.toggle(state: state, screens: [], previews: previews) { choices.append($0.id) }
     #expect(host.panel == nil)
-    host.toggle(state: ObserverState(), screens: screens, previews: previews) { choices.append($0) }
+    host.toggle(state: ObserverState(), screens: screens, previews: previews) {
+      choices.append($0.id)
+    }
     let panel = try #require(host.panel)
     try snapshot(panel, named: "empty")
     try key(125, in: panel)
@@ -188,7 +249,7 @@ import Testing
         space: spaces[0], active: number == 301)
     }
     var choices: [WindowID] = []
-    host.toggle(state: drafts, screens: screens, previews: previews) { choices.append($0) }
+    host.toggle(state: drafts, screens: screens, previews: previews) { choices.append($0.id) }
     let panel = try #require(host.panel)
     let view = try #require(panel.contentView)
     func descendant<T: NSView>(in view: NSView, matching matches: (T) -> Bool) -> T? {
@@ -236,7 +297,7 @@ import Testing
     }
     var choices: [WindowID] = []
     host.toggle(state: crowded, screens: screens, previews: previews, maxWidth: 280) {
-      choices.append($0)
+      choices.append($0.id)
     }
     let panel = try #require(host.panel)
     #expect(panel.frame.width == 280 && panel.frame.height < 400)

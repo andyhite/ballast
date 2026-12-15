@@ -29,7 +29,7 @@ final class WindowPreview {
 /// Request visible rows only. Keep one source across presentations and dismiss it on close.
 @MainActor
 final class WindowPreviews {
-  private let allowed: () -> Bool
+  let allowed: () -> Bool
   private let currentName: (WindowID) -> WindowName?
   private let capture: @MainActor (WindowID) async -> CGImage?
   private var rows: [WindowID: WindowPreview] = [:]

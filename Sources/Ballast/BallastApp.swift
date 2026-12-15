@@ -281,7 +281,6 @@ final class Controller {
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
-        self?.overview.panel?.dismiss()
         self?.refreshDisplays()
         self?.refreshBars()
       }
@@ -606,7 +605,7 @@ final class Controller {
       guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
       held.stop()
       overview.toggle(state: state, screens: Self.screens(), previews: windowPreviews) {
-        [weak self] id in self?.perform(.focusWindow(id))
+        [weak self] selection in self?.observer?.select(selection)
       }
     case .restoreWindowLayouts:
       working = WorkingLayouts()
@@ -922,7 +921,9 @@ final class Controller {
 
   private func refreshTrust() {
     windowPreviews.refresh()
-    guard gate.update(trusted: AXIsProcessTrusted()) else { return }
+    let trusted = AXIsProcessTrusted()
+    overview.panel?.refreshPermissions(trusted: trusted)
+    guard gate.update(trusted: trusted) else { return }
     if tiling != .active {
       registerShortcuts()
     } else if gate.isObserving {
@@ -941,7 +942,7 @@ final class Controller {
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
     slides.setCaptureEnabled(false)
-    overview.panel?.dismiss()
+    overview.panel?.dismiss(restore: false)
     windowPreviews.dismiss()
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
@@ -971,12 +972,18 @@ final class Controller {
       })
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
       workspaceTokens.append(
-        center.addObserver(forName: name, object: nil, queue: .main) { _ in observer.willSleep() })
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated {
+            self?.overview.panel?.dismiss(restore: false)
+            observer.willSleep()
+          }
+        })
     }
     for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
       workspaceTokens.append(
-        center.addObserver(forName: name, object: nil, queue: .main) { _ in
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
           MainActor.assumeIsolated {
+            self?.overview.panel?.dismiss(restore: false)
             observer.didWake(ActiveDisplays.snapshot(), screens: Self.screens())
           }
         })

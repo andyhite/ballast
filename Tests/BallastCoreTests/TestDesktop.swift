@@ -101,5 +101,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
 
   func moveFailed() { failedMoves += 1 }
   func setReservedSource(_ source: WindowFrame?) { reserved.append(source) }
-  func activate(_ window: WindowID) { activated.append(window) }
+  func activate(_ window: WindowID) -> Bool {
+    activated.append(window)
+    return true
+  }
 }
