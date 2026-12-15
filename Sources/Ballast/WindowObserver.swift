@@ -507,7 +507,7 @@ final class WindowObserver: @unchecked Sendable {
   private func noteDrag(_ id: WindowID, at frame: CGRect, from before: CGRect?) {
     guard drags[id] == nil, Self.buttonDown,
       let pointer = CGEvent(source: nil)?.location,
-      frame.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(pointer),
+      frame.insetBy(dx: -WindowDrag.edgeSlop, dy: -WindowDrag.edgeSlop).contains(pointer),
       let space = model.spaceID(containing: id), isShown(space),
       let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame
     else { return }
@@ -521,10 +521,8 @@ final class WindowObserver: @unchecked Sendable {
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
   }
 
-  /// How often a drag checks for the button coming up, and how far outside a window's frame
-  /// the pointer may be while resizing it by an edge.
+  /// How often a drag checks for the button coming up.
   private static let dragPoll: CFTimeInterval = 0.03
-  private static let edgeSlop: CGFloat = 12
 
   private static var buttonDown: Bool {
     CGEventSource.buttonState(.combinedSessionState, button: .left)

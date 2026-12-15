@@ -89,8 +89,10 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
   }
 
   @Test func widthAndHeightChangesRunTheResizeKeysByTheDraggedAmount() {
+    // The pointer holds the left and bottom edges that moved.
     let outcome = drop(
-      top, by: CGPoint(x: -80, y: 0), grow: CGSize(width: 80, height: -30), at: .zero)
+      top, by: CGPoint(x: -80, y: 0), grow: CGSize(width: 80, height: -30),
+      at: CGPoint(x: 420, y: 370))
     #expect(outcome == .run([.resize(.columns, by: 80), .resize(.rows, by: -30)]))
     guard case .resize(let axis, _) = catalog("grow-width"), case .run(let actions) = outcome,
       case .resize(let dragged, _) = actions[0]
@@ -101,6 +103,49 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(axis == dragged)
     let (_, steps) = apply(outcome, dragging: top)
     #expect(steps == [.resize(top, .columns, by: 80), .resize(top, .rows, by: -30)])
+  }
+
+  @Test func edgeResizeAtADisplayBoundaryStillOnlyAdjustsTheShare() {
+    // Primary's right edge dragged to the display boundary: the pointer sits on, or just past,
+    // the other display, yet only the share changes.
+    for pointer in [CGPoint(x: 1000, y: 400), CGPoint(x: 1008, y: 400)] {
+      let outcome = drop(primary, grow: CGSize(width: 500, height: 0), at: pointer)
+      #expect(outcome == .run([.resize(.columns, by: 500)]))
+      let (_, steps) = apply(outcome, dragging: primary)
+      #expect(steps == [.resize(primary, .columns, by: 500)])
+    }
+  }
+
+  @Test func moveWithIncidentalSizeChangeOnASpaceBarNameSendsOnceWithoutFollowing() {
+    let outcome = drop(
+      top, by: CGPoint(x: -400, y: 0), grow: CGSize(width: -70, height: 30),
+      at: CGPoint(x: 80, y: 40))
+    #expect(outcome == .run([catalog("send-to-space-\(two.rawValue)")]))
+    let (after, steps) = apply(outcome, dragging: top)
+    #expect(steps == [.send(top, from: one, at: 1, to: two, follow: false)])
+    #expect(after.space(two)?.windows == [top])
+  }
+
+  @Test func moveWithIncidentalSizeChangeOnAnotherDisplayFollowsOnce() {
+    let right = drop(
+      top, by: CGPoint(x: 800, y: 30), grow: CGSize(width: -70, height: 30),
+      at: CGPoint(x: 1500, y: 300))
+    #expect(right == .run([catalog("follow-to-display-right")]))
+    let (after, steps) = apply(right, dragging: top)
+    #expect(steps == [.send(top, from: one, at: 1, to: two, follow: true)])
+    #expect(after.space(two)?.windows == [top])
+    // A resized float moved across displays still moves between Spaces.
+    #expect(
+      drop(
+        float, by: CGPoint(x: 800, y: 0), grow: CGSize(width: -50, height: 0),
+        at: CGPoint(x: 1500, y: 300), floating: true) == .run([catalog("follow-to-display-right")]))
+  }
+
+  @Test func moveWithIncidentalSizeChangeWithinTheDisplayPutsItBack() {
+    let outcome = drop(
+      top, by: CGPoint(x: -30, y: 20), grow: CGSize(width: -70, height: 0),
+      at: CGPoint(x: 700, y: 50))
+    #expect(outcome == .restore)
   }
 
   @Test func draggedResizeStopsAtTheOtherWindowsMinimum() {
@@ -151,7 +196,9 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(
       drop(float, by: CGPoint(x: 500, y: -500), at: CGPoint(x: 700, y: 150), floating: true)
         == .keep)
-    #expect(drop(float, grow: CGSize(width: 100, height: 0), at: .zero, floating: true) == .keep)
+    #expect(
+      drop(float, grow: CGSize(width: 100, height: 0), at: CGPoint(x: 400, y: 675), floating: true)
+        == .keep)
     // A tile dropped on a float, even one over another tile, swaps with nothing.
     #expect(drop(top, by: CGPoint(x: -400, y: 600), at: CGPoint(x: 200, y: 675)) == .restore)
     // Floats still move between Spaces.

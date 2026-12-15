@@ -34,9 +34,11 @@ public struct WindowDrag: Equatable, Sendable {
     self.pointer = pointer
   }
 
-  /// A changed size resizes (floats keep theirs); otherwise the pointer decides: a Space Bar
-  /// destination sends there, another display moves into the Space it shows, another tile
-  /// swaps, anywhere else puts the window back.
+  /// A size change with one edge held in place and the pointer on the opposite, moved edge
+  /// resizes (floats keep theirs). A title-bar move shifts both edges or leaves the pointer
+  /// inside the window, so a size macOS changed on the way is not a resize. Otherwise the
+  /// pointer decides: a Space Bar destination sends there, another display moves into the
+  /// Space it shows, another tile swaps, anywhere else puts the window back.
   /// - Parameters:
   ///   - space: the dragged window's Space.
   ///   - frames: where the last pass placed that Space's windows, the frames Swap keys choose
@@ -53,11 +55,17 @@ public struct WindowDrag: Equatable, Sendable {
     let tolerance = FrameApplier.tolerance
     let width = end.width - start.width
     let height = end.height - start.height
-    if abs(width) > tolerance || abs(height) > tolerance {
+    let resizesWidth = Self.dragsEdge(
+      startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
+      pointer: pointer.x)
+    let resizesHeight = Self.dragsEdge(
+      startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
+      pointer: pointer.y)
+    if resizesWidth || resizesHeight {
       if floating { return .keep }
       var actions: [WindowAction] = []
-      if abs(width) > tolerance { actions.append(.resize(.columns, by: width)) }
-      if abs(height) > tolerance { actions.append(.resize(.rows, by: height)) }
+      if resizesWidth { actions.append(.resize(.columns, by: width)) }
+      if resizesHeight { actions.append(.resize(.rows, by: height)) }
       return .run(actions)
     }
     let back: DragOutcome = floating ? .keep : .restore
@@ -96,5 +104,19 @@ public struct WindowDrag: Equatable, Sendable {
       }
     }
     return .send(to: target, follow: true)
+  }
+
+  /// How far outside a window's frame the pointer may be while resizing it by an edge.
+  public static let edgeSlop: CGFloat = 12
+
+  /// One axis changed size by moving a single edge, with the pointer on that edge.
+  private static func dragsEdge(
+    startMin: CGFloat, startMax: CGFloat, endMin: CGFloat, endMax: CGFloat, pointer: CGFloat
+  ) -> Bool {
+    let tolerance = FrameApplier.tolerance
+    let minMoved = abs(endMin - startMin) > tolerance
+    let maxMoved = abs(endMax - startMax) > tolerance
+    if minMoved == maxMoved { return false }
+    return abs(pointer - (minMoved ? endMin : endMax)) <= edgeSlop
   }
 }
