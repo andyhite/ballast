@@ -53,18 +53,22 @@ enum SessionEvidence {
       let path = url.percentEncodedPath.removingPercentEncoding,
       path.rangeOfCharacter(from: .controlCharacters) == nil
     else { return nil }
-    let parts = path.lowercased().dropFirst().split(
+    let components = path.lowercased().dropFirst().split(
       separator: "/", omittingEmptySubsequences: false)
+    // The writable roots also appear under the Data volume's mount point.
+    let parts =
+      components.starts(with: ["system", "volumes", "data"])
+      ? components.dropFirst(3) : components[...]
     guard parts.count >= 2, let root = parts.first, let name = parts.last,
       !["var", "private", "dev", ".file"].contains(root),
-      !parts.contains(where: {
+      !parts.contains(where: { part in
         [
           "", ".", "..", ".trash", ".trashes", ".temporaryitems", "autosave information", "caches",
           "tmp", "temp",
-        ].contains($0)
+        ].contains(part)
+          || [".tmp", ".temp", ".part", ".download", ".crdownload"].contains(where: part.hasSuffix)
       }),
-      !name.hasPrefix("~$"), !name.hasSuffix("~"),
-      ![".tmp", ".temp", ".part", ".download", ".crdownload"].contains(where: name.hasSuffix)
+      !name.hasPrefix("~$"), !name.hasSuffix("~")
     else { return nil }
     return path
   }

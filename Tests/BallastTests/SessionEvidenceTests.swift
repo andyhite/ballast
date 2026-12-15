@@ -51,6 +51,32 @@ import Testing
     #expect(plan.decisions[original] == .adopt(rule))
   }
 
+  @Test(arguments: [
+    "file:///System/Volumes/Data/private/var/folders/xx/abc123/T/Preview.pdf",
+    "file:///System/Volumes/Data/var/folders/xx/abc123/T/Preview.pdf",
+    "file:///Users/Pat/Downloads/Report.pdf.download/Report.pdf",
+    "file:///Users/Pat/Downloads/Report.pdf%2EDOWNLOAD/Contents/Report.pdf",
+  ])
+  func reusedTemporaryPathsCannotClaimPlacement(_ url: String) throws {
+    let other = WindowKey(pid: 90, started: 200, number: 17)
+    let saved = try identity(url)
+    let reopened = try identity(url, window: other)
+    #expect(saved.document == nil)
+    #expect(reopened.document == nil)
+
+    let space = Configuration.defaults.spaceOrder[0]
+    let now = Date(timeIntervalSince1970: 300)
+    let record = SessionMatcher.Record(
+      id: UUID(), identity: saved, space: space, floating: true, lastSeen: now)
+    let rule = Adoption.place(space: space, floating: false)
+    let plan = SessionMatcher.plan(
+      records: [record],
+      arrivals: [.init(key: other, identity: reopened, placement: .ordinary(rule))],
+      completeApps: [saved.app], spaces: [space], now: now)
+    #expect(plan.claims.isEmpty)
+    #expect(plan.decisions[other] == .adopt(rule))
+  }
+
   @Test func fingerprintsArePrivateKeyedAndScoped() throws {
     let one = try identity(document)
     let other = try identity(document, app: "org.example.OtherEditor")
