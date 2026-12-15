@@ -2055,14 +2055,10 @@ final class WindowObserver: @unchecked Sendable {
       return true
     }
     guard !members.isEmpty else { return [] }
-    var input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
     var state = layoutState(for: LayoutKey(space: space.id, screen: screen.id))
     state.select(layout(of: space.id))
-    state.windowsChanged(input)
-    state.focusChanged(to: space.lastFocus)
-    state.restoreFrames(in: &input, members: space.windows)
-    let arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
-    return SpaceSummary.preview(arrangement, focus: space.lastFocus)
+    return state.preview(of: space, input: input)
   }
 
   /// Frames through Accessibility. Position, then size, then position again when the size

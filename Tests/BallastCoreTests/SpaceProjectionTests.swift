@@ -1,0 +1,229 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let drag = WindowID(pid: 10, number: 1)
+private let stay = WindowID(pid: 10, number: 2)
+private let hidden = WindowID(pid: 10, number: 3)
+private let overflow = WindowID(pid: 10, number: 4)
+private let safari = WindowID(pid: 20, number: 1)
+private let notes = WindowID(pid: 30, number: 1)
+private let float = WindowID(pid: 40, number: 1)
+private let bounds = CGRect(x: 0, y: 0, width: 1000, height: 800)
+
+private let first = WindowID(pid: 10, number: 5)
+private let eligible = [first, safari, overflow, float, notes]
+
+private func makeModel(dragFloating: Bool = false) -> (SpaceModel, SpaceID, SpaceID) {
+  var model = SpaceModel(names: ["Source", "Destination"])
+  let (a, b) = (model.spaceOrder[0], model.spaceOrder[1])
+  model.adopt(drag, into: a, floating: dragFloating)
+  model.adopt(stay, into: a)
+  model.adopt(first, into: b)
+  model.adopt(hidden, into: b)
+  model.adopt(safari, into: b)
+  model.adopt(overflow, into: b)
+  model.adopt(float, into: b, floating: true)
+  model.adopt(notes, into: b)
+  model.focus(safari)
+  model.focus(stay)
+  return (model, a, b)
+}
+
+private func input(_ windows: [WindowID] = eligible) -> LayoutInput {
+  LayoutInput(
+    bounds: bounds, windows: windows,
+    frames: [
+      float: CGRect(x: 100, y: 100, width: 300, height: 200),
+      drag: CGRect(x: 50, y: 60, width: 200, height: 100),
+    ])
+}
+
+private func miniature(
+  _ model: SpaceModel, _ to: SpaceID, _ layout: LayoutName = .stack,
+  windows: [WindowID] = eligible, dragging: WindowID = drag
+) -> SpaceMiniature? {
+  SpaceMiniature(
+    model: model, dragging: dragging, to: to, state: SpaceLayoutState(layout: layout),
+    input: input(windows))
+}
+
+@Suite struct SpaceProjectionTests {
+  @Test func guttersUseDestinationSizingAndFullOrderOnAnotherDisplay() throws {
+    let (model, _, b) = makeModel()
+    var layout = LayoutInput(
+      bounds: CGRect(x: -1600, y: -120, width: 1240, height: 880),
+      reserved: EdgeInsets(top: 40), gap: 20, windows: [first, safari, notes])
+    layout.preferences.stackPrimaryRight = true
+    let state = SpaceLayoutState(layout: .stack, primaryRatio: 0.6)
+    let original = try #require(
+      SpaceMiniature(model: model, dragging: drag, to: b, state: state, input: layout))
+    // The 1200 × 800 work area has dividers at x = 472...492 and y = 390...410.
+    let panel = CGRect(x: 400, y: 100, width: 300, height: 200)
+    func hit(_ x: CGFloat, _ y: CGFloat) -> SpaceMiniature.Target? {
+      original.target(at: CGPoint(x: x, y: y), in: panel)
+    }
+    #expect(hit(460, 150) == .exchange(safari))
+    #expect(hit(610, 200) == .exchange(first))
+    #expect(hit(519, 150) == .after(first))
+    #expect(hit(460, 200) == .after(safari))
+    let target = try #require(hit(520, 200))
+    #expect(target == .after(first))
+    let result = try #require(original.project(target))
+    #expect(result.destination.windows == [first, drag, hidden, safari, overflow, float, notes])
+    layout.windows = [first, drag, safari, notes]
+    let expected = StackLayout.arrange(layout, primaryRatio: 0.6)
+    #expect(result.preview == SpaceSummary.preview(expected, focus: drag))
+  }
+
+  @Test func oneExposedTileHasEdgesCenterAndBackground() throws {
+    let (model, _, b) = makeModel()
+    var layout = input([first, safari, notes])
+    layout.preferences.monocleWidth = 80
+    layout.preferences.monocleHeight = 80
+    let original = try #require(
+      SpaceMiniature(
+        model: model, dragging: drag, to: b, state: .init(layout: .monocle), input: layout))
+    func hit(_ x: CGFloat, _ y: CGFloat = 400) -> SpaceMiniature.Target? {
+      original.target(at: CGPoint(x: x, y: y), in: bounds)
+    }
+    #expect(hit(-1) == nil)
+    #expect(hit(1000) == nil)
+    #expect(hit(500, 800) == nil)
+    #expect(hit(0) == .append)
+    #expect(hit(100) == .before(safari))
+    #expect(hit(500, 81) == .before(safari))
+    #expect(hit(500) == .exchange(safari))
+    #expect(hit(500, 719) == .after(safari))
+    #expect(hit(899) == .after(safari))
+    #expect(hit(900) == .append)
+    #expect(original.project(.exchange(first)) == nil)
+    let result = try #require(original.project(.exchange(safari)))
+    #expect(result.destination.windows == [first, hidden, drag, overflow, float, notes])
+    #expect(result.preview == [WindowFrame(drag, CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8))])
+  }
+
+  @Test func zeroGapBoundariesAreHalfOpen() throws {
+    let (model, _, b) = makeModel()
+    let original = try #require(miniature(model, b, windows: [first, safari]))
+    func hit(_ x: CGFloat) -> SpaceMiniature.Target? {
+      original.target(at: CGPoint(x: x, y: 400), in: bounds)
+    }
+    #expect(hit(124) == .before(first))
+    #expect(hit(125) == .exchange(first))
+    #expect(hit(375) == .after(first))
+    #expect(hit(499) == .after(first))
+    #expect(hit(500) == .before(safari))
+    #expect(original.target(at: .zero, in: .zero) == nil)
+  }
+
+  @Test func coveringFloatAndFloatingLayoutNeverExchange() throws {
+    let (model, _, b) = makeModel()
+    let point = CGPoint(x: 250, y: 250)
+    let stack = try #require(miniature(model, b))
+    #expect(stack.target(at: point, in: bounds) == .append)
+    let floating = try #require(miniature(model, b, .floating))
+    #expect(floating.target(at: CGPoint(x: 500, y: 400), in: bounds) == .append)
+    #expect(floating.project(.exchange(first)) == nil)
+    #expect(floating.project(.append)?.destination.windows == model.space(b)!.windows + [drag])
+  }
+
+  @Test func everyOperationProjectsFullOrdersAndReflowsOnlyEligibleMembers() throws {
+    let (model, a, b) = makeModel()
+    let snapshot = model
+    let original = try #require(miniature(model, b))
+    let cases: [(SpaceMiniature.Target, [WindowID], [WindowID])] = [
+      (.before(safari), [first, hidden, drag, safari, overflow, float, notes], [stay]),
+      (.after(first), [first, drag, hidden, safari, overflow, float, notes], [stay]),
+      (.append, [first, hidden, safari, overflow, float, notes, drag], [stay]),
+      (.exchange(safari), [first, hidden, drag, overflow, float, notes], [safari, stay]),
+    ]
+    for (target, destination, source) in cases {
+      let result = try #require(original.project(target))
+      #expect(result.destination.windows == destination)
+      #expect(result.source.windows == source)
+      #expect(result.source.id == a && result.destination.id == b)
+      #expect(result.destination.floating == [float])
+      var expected = input(destination.filter { $0 != hidden })
+      expected.floating = [float]
+      #expect(result.preview == SpaceSummary.preview(StackLayout.arrange(expected), focus: drag))
+    }
+    #expect(model == snapshot)
+    #expect(model.focusTarget == stay)
+  }
+
+  @Test func overflowRemainsInOrderButCannotBeTargetedUntilExposed() throws {
+    let (originalModel, _, b) = makeModel()
+    var model = originalModel
+    var layout = input()
+    layout.minimums[overflow] = CGSize(width: 1200, height: 800)
+    func current() throws -> SpaceMiniature {
+      try #require(
+        SpaceMiniature(model: model, dragging: drag, to: b, state: .init(), input: layout))
+    }
+    let original = try current()
+    #expect(original.project(.exchange(overflow)) == nil)
+    let result = try #require(original.project(.before(notes)))
+    #expect(result.destination.windows == [first, hidden, safari, overflow, float, drag, notes])
+    #expect(result.preview.map(\.window) == [first, safari, drag, notes, float])
+    model.focus(overflow)
+    let raised = try current()
+    #expect(raised.target(at: CGPoint(x: 500, y: 400), in: bounds) == .exchange(overflow))
+    let exchanged = try #require(raised.project(.exchange(overflow)))
+    #expect(exchanged.destination.windows == [first, hidden, safari, drag, float, notes])
+    #expect(exchanged.source.windows == [overflow, stay])
+  }
+
+  @Test func floatsOnlyAppendAndKeepFloating() throws {
+    let (model, _, b) = makeModel(dragFloating: true)
+    let original = try #require(miniature(model, b))
+    #expect(original.target(at: CGPoint(x: 750, y: 400), in: bounds) == .append)
+    let result = try #require(original.project(.append))
+    #expect(result.destination.windows.last == drag)
+    #expect(result.destination.floating == [drag, float])
+    #expect(result.source.floating.isEmpty)
+    let frame = CGRect(x: 0.05, y: 0.075, width: 0.2, height: 0.125)
+    #expect(result.preview.last == WindowFrame(drag, frame))
+    for target in [SpaceMiniature.Target.before(safari), .after(safari), .exchange(safari)] {
+      #expect(original.project(target) == nil)
+    }
+  }
+
+  @Test func emptyDestinationAcceptsAppend() throws {
+    var model = SpaceModel(names: ["Source", "Destination"])
+    model.adopt(drag)
+    let original = try #require(miniature(model, model.spaceOrder[1], windows: []))
+    #expect(original.target(at: .zero, in: bounds) == .append)
+    let result = try #require(original.project(.append))
+    #expect(result.source.windows.isEmpty)
+    #expect(result.destination.windows == [drag])
+    #expect(result.preview == [WindowFrame(drag, CGRect(x: 0, y: 0, width: 1, height: 1))])
+  }
+
+  @Test func unusableEligibilityIsRejected() {
+    let (model, a, b) = makeModel()
+    func make(_ to: SpaceID, _ windows: [WindowID], _ dragging: WindowID = drag) -> Bool {
+      miniature(model, to, windows: windows, dragging: dragging) != nil
+    }
+    #expect(make(b, eligible))
+    #expect(!make(b, eligible + [WindowID(pid: 99, number: 1)]))  // unknown
+    #expect(!make(b, eligible + [stay]))  // belongs to another Space
+    #expect(!make(b, [first, safari, safari]))  // duplicate
+    #expect(!make(b, [safari, first]))  // out of Space order
+    #expect(!make(b, eligible + [drag]))  // the dragged window is not a destination member
+    #expect(!make(a, []))  // self-drop
+    #expect(!make(SpaceModel(names: ["A", "B", "C"]).spaceOrder[2], eligible))  // unknown Space
+    #expect(!make(b, eligible, WindowID(pid: 99, number: 1)))  // dragging an untracked window
+  }
+
+  @Test func missingFloatingOrIneligibleAnchorsFail() throws {
+    let (model, _, b) = makeModel()
+    let original = try #require(miniature(model, b))
+    for target in [
+      SpaceMiniature.Target.before(WindowID(pid: 99, number: 1)), .after(float), .exchange(float),
+      .before(hidden), .exchange(hidden), .after(stay), .exchange(drag),
+    ] {
+      #expect(original.project(target) == nil)
+    }
+  }
+}
