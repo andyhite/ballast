@@ -10,20 +10,26 @@ extension NativeTabGroups where Bar == AXUIElement {
   ) {
     reconcile(listed: listed, tracker: tracker) { id in
       guard let window = windows[id] else { return nil }
-      return NativeTabBar.find(
-        in: window,
-        children: { element in
-          guard let children = attribute(element, kAXChildrenAttribute) as? [CFTypeRef],
-            children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
-          else { return nil }
-          return children as? [AXUIElement]
-        },
-        string: { attribute($0, $1) as? String },
-        belongs: { bar in
-          guard let owner = attribute(bar, kAXWindowAttribute) else { return false }
-          return CFEqual(owner, window)
-        })
+      return Self.bar(in: window, attribute: attribute)
     }
+  }
+
+  public static func bar(
+    in window: AXUIElement, attribute: (AXUIElement, String) -> CFTypeRef?
+  ) -> AXUIElement? {
+    NativeTabBar.find(
+      in: window,
+      children: { element in
+        guard let children = attribute(element, kAXChildrenAttribute) as? [CFTypeRef],
+          children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
+        else { return nil }
+        return children as? [AXUIElement]
+      },
+      string: { attribute($0, $1) as? String },
+      belongs: { bar in
+        guard let owner = attribute(bar, kAXWindowAttribute) else { return false }
+        return CFEqual(owner, window)
+      })
   }
 }
 

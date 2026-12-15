@@ -269,6 +269,8 @@ public struct Recovery: Sendable {
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
   private var schedule: [WindowKey: (failures: Int, due: Double)] = [:]
+  /// Pending hides whose physical host changed before takeover succeeded.
+  private var owners: [WindowKey: WindowID] = [:]
   /// The parts not matched yet; carried into every save until matched or gone.
   public private(set) var leftover: RecoveryState
 
@@ -292,6 +294,19 @@ public struct Recovery: Sendable {
 
   /// The Space shown when the state was saved.
   public var shown: SpaceID? { leftover.shown.map(SpaceID.init(rawValue:)) }
+
+  /// Follow a proven tab switch even while a failed takeover is backing off.
+  public mutating func retarget(_ tile: WindowID, from old: WindowKey, to new: WindowKey) {
+    guard old != new, old.pid == new.pid, old.started == new.started,
+      let index = leftover.hidden.firstIndex(where: { $0.window == old })
+    else { return }
+    let record = leftover.hidden[index]
+    leftover.hidden[index] = RecoveryRecord(
+      window: new, restore: record.restore, parked: record.parked, minimized: record.minimized)
+    owners[old] = nil
+    owners[new] = tile
+    schedule[new] = schedule.removeValue(forKey: old)
+  }
 
   /// Windows that are back (`live`) but whose earlier-session hide is not taken over yet, so
   /// they may still be off screen. Reads only what is recorded.
@@ -460,9 +475,10 @@ public struct Recovery: Sendable {
         kept.append(record)
         continue
       }
-      let result = concealer.adopt(record, screens: screens, client: client)
+      let tile = owners[key] ?? key.id
+      let result = concealer.adopt(record, as: tile, screens: screens, client: client)
       // A reveal that failed after adopting leaves the window with the concealer.
-      if case .failure(let error) = result, concealer.concealed[key.id] == nil {
+      if case .failure(let error) = result, concealer.concealed[tile] == nil {
         let failures = (schedule[key]?.failures ?? 0) + 1
         let due = now + Self.retryDelay(after: failures)
         schedule[key] = (failures, due)
@@ -470,7 +486,8 @@ public struct Recovery: Sendable {
         kept.append(record)
         continue
       }
-      taken[key.id] = (try? result.get()) ?? true
+      taken[tile] = (try? result.get()) ?? true
+      owners[key] = nil
       schedule[key] = nil
     }
     leftover.hidden = kept
@@ -554,9 +571,10 @@ public struct Recovery: Sendable {
   public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
     let previous = leftover.hidden.count
     leftover.prune(started: started, alive: alive)
-    if !schedule.isEmpty, previous != leftover.hidden.count {
+    if previous != leftover.hidden.count, !schedule.isEmpty || !owners.isEmpty {
       let pending = Set(leftover.hidden.map(\.window))
       schedule = schedule.filter { pending.contains($0.key) }
+      owners = owners.filter { pending.contains($0.key) }
     }
   }
 }
@@ -618,9 +636,10 @@ extension Concealer {
   /// Takes over an earlier hide. True transfers the record (including uncertain moves) to
   /// this concealer. False means the window is back and needs no record.
   public mutating func adopt(
-    _ record: RecoveryRecord, screens: [ScreenArea], client: some ConcealClient
+    _ record: RecoveryRecord, as tile: WindowID? = nil, screens: [ScreenArea],
+    client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
-    let window = record.window.id
+    let window = tile ?? record.window.id
     let minimized: Bool
     let frame: CGRect
     switch client.isMinimized(window).flatMap({ m in client.frame(of: window).map { (m, $0) } }) {

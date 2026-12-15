@@ -21,6 +21,10 @@ public struct NativeTabGroups<Bar: Hashable> {
     groups.values.first { $0.lifetimes[window] != nil }
   }
 
+  func group(id: UUID) -> Group? { groups.values.first { $0.id == id } }
+
+  func bar(for id: UUID) -> Bar? { groups.first { $0.value.id == id }?.key }
+
   /// Use the same listing just reconciled by the tracker. A nil listing leaves its last
   /// `listed` set intact, but that set cannot tell us which tab is actionable now.
   public mutating func reconcile(
@@ -50,7 +54,12 @@ public struct NativeTabGroups<Bar: Hashable> {
           groups[token]?.lifetimes[window] = nil
         }
       }
-      if groups[token]?.lifetimes.isEmpty == true { groups[token] = nil }
+      // A listing gap can age out the old host in the very pass that proves the next.
+      if groups[token]?.lifetimes.isEmpty == true,
+        hosts[token] == nil || members.keys.contains(where: present.contains)
+      {
+        groups[token] = nil
+      }
     }
     for (token, window) in hosts {
       groups[token, default: Group()].active = window

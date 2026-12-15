@@ -73,13 +73,15 @@ final class WindowObserver: @unchecked Sendable {
     /// When the process started; names its windows across Ballast sessions.
     let started: Double
     var windows: [WindowID: AXUIElement] = [:]
-    var ignored: Set<WindowID> = []
+    var routes: NativeTabRouting<AXUIElement>
+    var pendingTargets: Set<WindowID> = []
 
     init(info: ObservedApp, started: Double, element: AXUIElement, observer: AXObserver) {
       self.info = info
       self.element = element
       self.observer = observer
       self.started = started
+      routes = NativeTabRouting(pid: info.pid)
     }
   }
 
@@ -93,7 +95,6 @@ final class WindowObserver: @unchecked Sendable {
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
   private var awaitingOwner: Set<NSRunningApplication> = []
-  private var tracker = WindowTracker()
   /// Membership, focus, shown Spaces, hides and overflow: the one value every Space switch,
   /// focus-driven switch and send commits or rolls back. The accessors below reach into it.
   private var session = SpaceSession(model: SpaceModel(configuration: .defaults))
@@ -155,8 +156,6 @@ final class WindowObserver: @unchecked Sendable {
     get { session.layoutStates }
     _modify { yield &session.layoutStates }
   }
-  /// Each tracked window's title, read when first seen and on every title change.
-  private var titles: [WindowID: String] = [:]
   private let store = RecoveryStore()
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
@@ -268,15 +267,21 @@ final class WindowObserver: @unchecked Sendable {
       perform {
         var results: [RuleWindow] = []
         for app in self.apps.values where app.info.bundleID == bundleID {
-          var windows = app.windows
-          for (id, element) in self.standardWindows(app) ?? [] { windows[id] = element }
+          var windows = Dictionary(self.standardWindows(app) ?? [], uniquingKeysWith: { a, _ in a })
+          for space in self.model.spaces {
+            for id in space.windows where id.pid == app.info.pid {
+              if let host = app.routes.recoveryTarget(of: id), windows[host] == nil {
+                windows[host] = app.windows[host]
+              }
+            }
+          }
           for (id, element) in windows {
-            let tracked = app.windows[id].map { CFEqual($0, element) } == true
-            let fallback = tracked ? self.titles[id] ?? "" : ""
+            let tile = app.routes.tile(for: id)
+            let fallback = tile.map(app.routes.title(of:)) ?? ""
             results.append(
               RuleWindow(
                 id: id, title: self.attribute(element, kAXTitleAttribute) ?? fallback,
-                nickname: tracked ? self.tracker.name(of: id)?.nickname : nil,
+                nickname: tile.flatMap { app.routes.name(of: $0)?.nickname },
                 identifier: self.attribute(element, kAXIdentifierAttribute)))
           }
         }
@@ -287,7 +292,8 @@ final class WindowObserver: @unchecked Sendable {
 
   func rename(_ name: WindowName, to input: String?) {
     perform {
-      guard self.timer != nil, self.tracker.rename(name, to: input) else { return }
+      guard self.timer != nil, self.apps[name.window.pid]?.routes.rename(name, to: input) == true
+      else { return }
       self.publish()
     }
   }
@@ -312,9 +318,7 @@ final class WindowObserver: @unchecked Sendable {
     perform {
       self.awaitingOwner.remove(running)
       guard self.timer != nil, let pid = self.observedPID(running) else { return }
-      self.gate.forget(pid)
-      self.forget(pid)
-      self.apply(self.tracker.retainApps(Set(self.apps.keys)), reason: "app quit")
+      self.terminated(pid)
     }
   }
   /// Every activation moves the outline, also to an app Ballast does not observe (none then).
@@ -794,12 +798,11 @@ final class WindowObserver: @unchecked Sendable {
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
     focusBefore = nil
-    tracker = WindowTracker()
     applier = FrameApplier()
     if let space = recovery.shown { model.focusSpace(space) }
     startTimer()
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
-    recovery.prune(started: Self.processStart, alive: alive)
+    pruneRecovery(alive)
     placementPass()
     save()
     windowLog.info("observing \(self.apps.count) apps")
@@ -819,9 +822,10 @@ final class WindowObserver: @unchecked Sendable {
     for id in concealer.concealed.keys {
       if apps[id.pid]?.info.running?.isTerminated == true {
         concealer.forget(id)
-      } else if alive?.contains(id) == false, let app = apps[id.pid],
+      } else if let app = apps[id.pid], let host = app.routes.recoveryTarget(of: id),
+        alive?.contains(host) == false,
         let listed = gate.complete(id.pid, { standardWindows(app)?.map(\.0) }),
-        !listed.contains(id)
+        !listed.contains(host)
       {
         concealer.forget(id)
       }
@@ -832,13 +836,17 @@ final class WindowObserver: @unchecked Sendable {
     if !recovery.leftover.hidden.isEmpty {
       owners.merge(restoreApps(for: recovery.leftover.hidden)) { _, fresh in fresh }
     }
+    let liveTiles = concealer.concealed.keys
+    let client = RoutedClient(GatedClient(AXFrameClient(apps: owners), gate: gate)) { id in
+      liveTiles.contains(id) ? self.verifiedTarget(id) : id
+    }
     let kept = recovery.revealForPause(
       live: { owners[$0.pid]?.started == $0.started }, concealer: &concealer,
       appHidden: { id in
         guard let app = owners[id.pid], app.info.running?.isHidden != true else { return true }
         let hidden: Bool? = self.attribute(app.element, kAXHiddenAttribute)
         return hidden != false
-      }, screens: screens, client: GatedClient(AXFrameClient(apps: owners), gate: gate))
+      }, screens: screens, client: client)
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
     return (kept + session.pendingComparisonReturns).map(displayLabel)
@@ -847,10 +855,8 @@ final class WindowObserver: @unchecked Sendable {
   private func resumeSession(_ launched: [NSRunningApplication]) {
     let alive = Self.aliveWindows()
     for (pid, app) in apps where app.info.running?.isTerminated == true {
-      gate.forget(pid)
-      forget(pid)
+      terminated(pid)
     }
-    apply(tracker.retainApps(Set(apps.keys)), reason: "app quit while paused")
     awaitingOwner.removeAll()
     for app in apps.values { reconcile(app, alive: alive) }
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
@@ -941,6 +947,22 @@ final class WindowObserver: @unchecked Sendable {
     CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(app.observer), .defaultMode)
   }
 
+  private func terminated(_ pid: pid_t) {
+    guard let app = apps[pid] else { return }
+    let delta = app.routes.terminate()
+    gate.forget(pid)
+    forget(pid)
+    apply(delta, reason: "app quit")
+  }
+
+  private func currentTile(_ element: AXUIElement, in app: App) -> WindowID? {
+    guard let host = windowID(element, pid: app.info.pid), let current = app.windows[host],
+      CFEqual(current, element), let tile = app.routes.tile(for: host),
+      model.spaceID(containing: tile) != nil, verifiedTarget(tile) == host
+    else { return nil }
+    return tile
+  }
+
   private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
   fileprivate func handle(_ element: AXUIElement, _ notification: String) {
@@ -959,24 +981,21 @@ final class WindowObserver: @unchecked Sendable {
       focus(app)
       refreshOutline()
     case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
-      if let id = windowID(element, pid: app.info.pid) {
+      if let id = currentTile(element, in: app) {
         applier.cancelMotion(id)
         noteMinimize(id)
       }
       logWindow(app, element, notification)
       refreshOutline()
     case kAXTitleChangedNotification:
-      guard let id = windowID(element, pid: app.info.pid), let current = app.windows[id],
-        CFEqual(current, element)
-      else { return }
+      guard let id = currentTile(element, in: app) else { return }
       let read: Result<String?, FrameError> = self.read(element, kAXTitleAttribute)
       guard case .success(let value) = read else { return }
       let title = value ?? ""
-      guard titles[id] != title else { return }
-      titles[id] = title
+      guard let host = actionTarget(id), app.routes.updateTitle(title, of: host) else { return }
       publish()
     case kAXMovedNotification, kAXResizedNotification:
-      guard let id = windowID(element, pid: app.info.pid) else { return }
+      guard let id = currentTile(element, in: app) else { return }
       if session.isComparing(id) {
         if id == outline?.window { refreshOutline() }
         return
@@ -984,7 +1003,7 @@ final class WindowObserver: @unchecked Sendable {
       // The motion tick already verified the frame and moved the outline. A hand drag
       // still gets the usual readback and takes over from the live frame.
       if applier.destination(id) != nil && !Self.buttonDown { return }
-      if drag?.window == id, let frame = WindowGeometry.frame(of: id.number) {
+      if drag?.window == id, let frame = liveFrame(id) {
         updateDrag(frame)
         return
       }
@@ -1028,7 +1047,7 @@ final class WindowObserver: @unchecked Sendable {
       nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0
     ) { [unowned self] _ in
       guard Self.buttonDown else { return endDrag() }
-      if let drag { updateDrag(WindowGeometry.frame(of: drag.window.number) ?? drag.end) }
+      if let drag { updateDrag(liveFrame(drag.window) ?? drag.end) }
     }
     dragTimer = timer
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
@@ -1071,7 +1090,7 @@ final class WindowObserver: @unchecked Sendable {
       switch target {
       case .tile(let id):
         next = frames.first(where: { $0.window == id }).map {
-          DropPreview(frame: WindowGeometry.frame(of: id.number) ?? $0.frame, window: id)
+          DropPreview(frame: liveFrame(id) ?? $0.frame, window: id)
         }
       case .spaceBar(_, let rect):
         next = DropPreview(frame: rect.insetBy(dx: -2, dy: -2), window: nil)
@@ -1198,16 +1217,27 @@ final class WindowObserver: @unchecked Sendable {
     guard next != outline || destination != preview else { return }
     outline = next
     preview = destination
-    onOutline(next, destination)
+    let focus = next.flatMap { frame in
+      actionTarget(frame.window).map { WindowFrame($0, frame.frame) }
+    }
+    let drop = destination.map {
+      DropPreview(frame: $0.frame, window: $0.window.flatMap(actionTarget))
+    }
+    onOutline(focus, drop)
   }
 
   private func reconcileAll() {
     let alive = Self.aliveWindows()
-    for app in apps.values { reconcile(app, alive: alive) }
+    for app in apps.values {
+      if app.info.running?.isTerminated == true {
+        terminated(app.info.pid)
+      } else {
+        reconcile(app, alive: alive)
+      }
+    }
     for app in awaitingOwner { observe(app, alive: alive) }
-    apply(tracker.retainApps(Set(apps.keys)), reason: "app gone")
     // A takeover that failed is retried here, also when the listing did not change.
-    recovery.prune(started: Self.processStart, alive: alive)
+    pruneRecovery(alive)
     var returned = false
     if !settling, plan() != nil, case .returning = session.comparison.phase {
       returned = session.endComparison(.interrupted, desktop: desktop())
@@ -1218,65 +1248,139 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
+  /// Keep a pending takeover through the same WindowServer gaps the tracker tolerates.
+  private func pruneRecovery(_ alive: Set<WindowID>?) {
+    guard var alive else { return }
+    for record in recovery.leftover.hidden {
+      let host = record.window.id
+      if apps[host.pid]?.windows[host] != nil { alive.insert(host) }
+    }
+    recovery.prune(started: Self.processStart, alive: alive)
+  }
+
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
   private func reconcile(_ app: App, alive: Set<WindowID>?) {
-    if let alive, !app.ignored.isEmpty { app.ignored.formIntersection(alive) }
+    var routes = app.routes
+    var windows: [WindowID: AXUIElement] = [:]
     var decisions: [WindowID: Adoption] = [:]
     var fixed: Set<WindowID> = []
-    var ignored: Set<WindowID> = []
-    var replaced: Set<WindowID> = []
-    var found: [WindowID: (element: AXUIElement, title: String)] = [:]
-    let listed = gate.complete(app.info.pid) {
-      standardWindows(app)?.compactMap { id, element -> WindowID? in
-        if let previous = app.windows[id] {
-          if CFEqual(previous, element) {
-            if paused, let title: String = attribute(element, kAXTitleAttribute) {
-              titles[id] = title
-            }
-            return id
-          }
-          replaced.insert(id)
+    var titleChanged = false
+    let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
+      guard let listing = standardWindows(app) else { return nil }
+      windows = Dictionary(listing, uniquingKeysWith: { a, _ in a })
+      let replaced = Set(
+        windows.compactMap { id, element -> WindowID? in
+          guard let previous = app.windows[id], !CFEqual(previous, element) else { return nil }
+          return id
+        })
+      let change = routes.reconcile(
+        listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused
+      ) {
+        guard let window = windows[$0] else { return nil }
+        return NativeTabGroups.bar(in: window) { self.attribute($0, $1) }
+      }
+      for (host, element) in windows {
+        guard let id = routes.tile(for: host) else { continue }
+        let added = change.delta.added.contains(id)
+        guard paused || added || change.retargeted.contains(id) || routes.isGrouped(id) else {
+          continue
         }
-        guard !app.ignored.contains(id) else { return nil }
         let title: String? = attribute(element, kAXTitleAttribute)
-        let identity = WindowKey(pid: id.pid, started: app.started, number: id.number)
-        let resizable = isResizable(element)
-        if !resizable { fixed.insert(id) }
-        let decision = recovery.listingDecision(for: identity, in: model) {
-          let bundleID = app.info.bundleID
-          let needsIdentifier = config.appRules.contains {
-            $0.bundleID == bundleID && $0.match?.field == .identifier
+        if added {
+          let identity = WindowKey(pid: host.pid, started: app.started, number: host.number)
+          let resizable = isResizable(element)
+          if !resizable { fixed.insert(id) }
+          let decision = recovery.listingDecision(for: identity, in: model) {
+            let bundleID = app.info.bundleID
+            let needsIdentifier = config.appRules.contains {
+              $0.bundleID == bundleID && $0.match?.field == .identifier
+            }
+            let identifier: String? =
+              needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+            return config.adoption(
+              of: bundleID, resizable: resizable, title: title, identifier: identifier)
           }
-          let identifier: String? =
-            needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
-          return config.adoption(
-            of: bundleID, resizable: resizable, title: title, identifier: identifier)
+          guard let decision else { continue }
+          decisions[id] = decision
+        } else if model.spaceID(containing: id) == nil {
+          continue
         }
-        guard let decision else {
-          ignored.insert(id)
-          return nil
-        }
-        decisions[id] = decision
-        found[id] = (element, title ?? "")
-        for name in Self.windowNotifications {
-          send(element) {
-            AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+        if routes.updateTitle(title ?? "", of: host) { titleChanged = true }
+        if app.windows[host] == nil || replaced.contains(host) {
+          for name in Self.windowNotifications {
+            send(element) {
+              AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+            }
           }
         }
-        return id
+      }
+      return change
+    }
+    guard let change else {
+      let gap = app.routes.reconcile(listed: nil, alive: nil) { _ in nil }
+      if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
+      return
+    }
+    if !recovery.leftover.hidden.isEmpty {
+      for id in change.retargeted {
+        if let old = key(id), let host = routes.recoveryTarget(of: id) {
+          recovery.retarget(
+            id, from: old, to: WindowKey(pid: host.pid, started: app.started, number: host.number))
+        }
       }
     }
-    if listed != nil {
-      app.ignored.formUnion(ignored)
-      for (id, window) in found {
-        app.windows[id] = window.element
-        titles[id] = window.title
-      }
-    }
-    let delta = tracker.reconcile(
-      pid: app.info.pid, listed: listed, alive: alive, replaced: replaced, afterPause: paused)
+    app.routes = routes
+    for id in change.closed { app.windows[id] = nil }
+    app.windows.merge(windows) { _, new in new }
+    var delta = change.delta
+    delta.added.removeAll { decisions[$0] == nil }
+    app.pendingTargets.subtract(delta.removed)
+    app.pendingTargets.formUnion(change.retargeted.filter { model.spaceID(containing: $0) != nil })
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
+    guard !paused else { return }
+    if !change.retargeted.isEmpty || !app.pendingTargets.isEmpty {
+      targetsChanged(change.retargeted, in: app)
+    } else if titleChanged, delta.isEmpty {
+      publish()
+    }
+  }
+
+  /// Switching tabs is not a layout change. Keep the last tile (including float size)
+  /// and the original restore frame. Save the new physical key before any parking write.
+  private func targetsChanged(_ changed: [WindowID], in app: App) {
+    for id in changed where model.spaceID(containing: id) != nil {
+      if drag?.window == id { clearDrag() }
+      if outline?.window == id { setOutline(nil) }
+      applier.cancelMotion(id)
+      app.pendingTargets.insert(id)
+    }
+    guard !paused, !settling, !screens.isEmpty, save() else { return publish() }
+    let client = axClient
+    for id in app.pendingTargets {
+      guard let space = model.spaceID(containing: id), isConcealable(id) else { continue }
+      if concealer.concealed[id] != nil {
+        guard case .success = concealer.repark(id, screens: screens, client: client) else {
+          continue
+        }
+      } else if !isShown(space) {
+        guard showShownSpaces(failure: "Kept windows where they were") else { continue }
+      } else if isTileable(id) {
+        guard let frame = placedFrames[space]?.first(where: { $0.window == id }) else {
+          noteMinimize(id)
+          app.pendingTargets.remove(id)
+          continue
+        }
+        var report = FrameReport()
+        let current = applier.read([id], client: client, report: &report)
+        applier.apply(
+          [frame], current: current, now: ProcessInfo.processInfo.systemUptime,
+          client: client, report: &report)
+        if case .failed = report.outcomes[id] { continue }
+      }
+      app.pendingTargets.remove(id)
+    }
+    publish()
   }
 
   private func apply(
@@ -1308,9 +1412,7 @@ final class WindowObserver: @unchecked Sendable {
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       if drag?.window == id { clearDrag() }
-      apps[id.pid]?.windows[id] = nil
       applier.forget(id)
-      titles[id] = nil
     }
     // Batch all resume deltas before resolving displays and making one placement pass.
     guard !paused else { return }
@@ -1352,7 +1454,12 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// A recorded window listed again by the process that hid it.
-  private func isLive(_ key: WindowKey) -> Bool { isPresent(key.id) && self.key(key.id) == key }
+  private func isLive(_ key: WindowKey) -> Bool {
+    guard let app = apps[key.pid], app.started == key.started,
+      let id = app.routes.tile(for: key.id)
+    else { return false }
+    return isPresent(id)
+  }
 
   // MARK: Window motion
 
@@ -1541,6 +1648,11 @@ final class WindowObserver: @unchecked Sendable {
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty || focusing else { return nil }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
+    for id in members where apps[id.pid]?.pendingTargets.contains(id) == true {
+      if let previous = placedFrames[space.id]?.first(where: { $0.window == id }) {
+        input.frames[id] = previous.frame
+      }
+    }
     // Floating windows and repeated keyboard resizes start with the intended size,
     // while the animation below retargets from the actual frame on screen.
     if applier.isAnimating {
@@ -1725,7 +1837,8 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func appShown(_ app: App) {
-    for id in app.windows.keys {
+    for host in app.windows.keys {
+      guard let id = app.routes.tile(for: host) else { continue }
       if concealer.concealed[id] != nil {
         noteMinimize(id)
       } else {
@@ -1843,7 +1956,13 @@ final class WindowObserver: @unchecked Sendable {
         result = .failure(.rejected)
         continue
       }
-      return .success((tracker.window(numbered: id.number, reported: id.pid), window))
+      for owner in apps.values {
+        let host = WindowID(pid: owner.info.pid, number: id.number)
+        if let tile = owner.routes.tile(for: host) {
+          return .success((tile, window))
+        }
+      }
+      return .success((id, window))
     }
     return result
   }
@@ -1885,7 +2004,7 @@ final class WindowObserver: @unchecked Sendable {
   /// calling it holds that.
   private struct Desktop: CompareDesktop {
     unowned let observer: WindowObserver
-    let client: GatedClient<AXFrameClient>
+    let client: RoutedClient<GatedClient<AXFrameClient>>
     let screens: [ScreenArea]
     let carried: Recovery
     /// The display epoch when the transition began; a change stops it before any move.
@@ -1965,7 +2084,8 @@ final class WindowObserver: @unchecked Sendable {
       let proxies = slide.proxies(from: before, to: after)
       let images: WindowSnapshots? =
         config.windowSnapshots
-        ? WindowSnapshots.capture(proxies.map(\.start), enabled: slides.captureEnabled)
+        ? WindowSnapshots.capture(
+          proxies.map(\.start), enabled: slides.captureEnabled, target: actionTarget)
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
       DispatchQueue.main.sync { [slides, destination = desktop.showing] in
@@ -2000,7 +2120,8 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func key(_ id: WindowID) -> WindowKey? {
-    apps[id.pid].map { WindowKey(pid: id.pid, started: $0.started, number: id.number) }
+    guard let app = apps[id.pid], let host = app.routes.recoveryTarget(of: id) else { return nil }
+    return WindowKey(pid: id.pid, started: app.started, number: host.number)
   }
 
   /// A missing process and a failed sysctl both return nil.
@@ -2065,7 +2186,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func displayLabel(_ id: WindowID) -> String {
-    guard let nickname = tracker.name(of: id)?.nickname else { return label(id) }
+    guard let nickname = apps[id.pid]?.routes.name(of: id)?.nickname else { return label(id) }
     return "\(nickname) — \(label(id))"
   }
 
@@ -2102,7 +2223,8 @@ final class WindowObserver: @unchecked Sendable {
   /// explicit focus, Space switch or focus restore calls this; tile passes use `restack`.
   @discardableResult
   private func raise(_ id: WindowID, confirming current: (() -> Bool)? = nil) -> Bool {
-    guard let app = apps[id.pid], let element = app.windows[id] else { return false }
+    guard let app = apps[id.pid], let host = verifiedTarget(id), let element = app.windows[host]
+    else { return false }
     func accepted(_ request: () -> AXError) -> Bool {
       let result = gate.ask(id.pid) { () -> Result<Void, FrameError> in
         let error = request()
@@ -2131,19 +2253,40 @@ final class WindowObserver: @unchecked Sendable {
   /// skipping the focused app's windows (`Arrangement.restack`).
   private func restack(_ raised: [WindowID]) {
     for id in Arrangement.restack(raised, focused: focusedWindow()) {
-      guard let element = apps[id.pid]?.windows[id] else { continue }
+      guard let host = verifiedTarget(id), let element = apps[id.pid]?.windows[host] else {
+        continue
+      }
       send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
     }
   }
 
-  /// Listed by its app, so Accessibility can reach it.
-  private func isPresent(_ id: WindowID) -> Bool {
-    tracker.listed.contains(id) && apps[id.pid]?.windows[id] != nil
+  private func actionTarget(_ id: WindowID) -> WindowID? {
+    apps[id.pid]?.routes.name(of: id)?.target
   }
+
+  private func verifiedTarget(_ id: WindowID) -> WindowID? {
+    guard let app = apps[id.pid] else { return nil }
+    return app.routes.target(of: id) { host, bar in
+      guard let element = app.windows[host],
+        let owner: CFTypeRef = attribute(bar, kAXWindowAttribute)
+      else { return false }
+      return CFEqual(owner, element)
+    }
+  }
+
+  private func actionElement(_ id: WindowID) -> AXUIElement? {
+    actionTarget(id).flatMap { apps[$0.pid]?.windows[$0] }
+  }
+
+  private func liveFrame(_ id: WindowID) -> CGRect? {
+    actionTarget(id).flatMap { WindowGeometry.frame(of: $0.number) }
+  }
+
+  private func isPresent(_ id: WindowID) -> Bool { actionElement(id) != nil }
 
   /// Minimized and fullscreen windows and hidden apps keep their state.
   private func isTileable(_ id: WindowID) -> Bool {
-    guard let app = apps[id.pid], let element = app.windows[id] else { return false }
+    guard let element = actionElement(id) else { return false }
     let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
     return minimized != true && isConcealable(id)
   }
@@ -2157,7 +2300,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func isOnDesktop(_ id: WindowID) -> Bool {
-    guard isPresent(id), let element = apps[id.pid]?.windows[id], !isAppHidden(id.pid)
+    guard let element = actionElement(id), !isAppHidden(id.pid)
     else {
       return false
     }
@@ -2202,7 +2345,7 @@ final class WindowObserver: @unchecked Sendable {
   private func focus(_ app: App) {
     if session.comparison.id != nil { return checkComparisonFocus() }
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = windowID(window, pid: app.info.pid), focusedWindow() == id
+      let id = currentTile(window, in: app), focusedWindow() == id
     else { return }
     focus(id)
   }
@@ -2255,7 +2398,11 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func hiddenByEarlierSession(_ id: WindowID) -> Bool {
-    key(id).map { key in recovery.leftover.hidden.contains { $0.window == key } } ?? false
+    guard let started = apps[id.pid]?.started else { return false }
+    let host = apps[id.pid]?.routes.recoveryTarget(of: id) ?? id
+    return recovery.leftover.hidden.contains {
+      $0.window.id == host && $0.window.started == started
+    }
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
@@ -2272,8 +2419,8 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Frames, hiding and recovery through the gate.
-  private var axClient: GatedClient<AXFrameClient> {
-    GatedClient(AXFrameClient(apps: apps), gate: gate)
+  private var axClient: RoutedClient<GatedClient<AXFrameClient>> {
+    RoutedClient(GatedClient(AXFrameClient(apps: apps), gate: gate), target: verifiedTarget)
   }
 
   private func gatedFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
@@ -2325,9 +2472,10 @@ final class WindowObserver: @unchecked Sendable {
       let marksOverflow = isShown(space.id) && layout != .monocle && layout != .scrolling
       return space.windows.map { id in
         WindowSummary(
-          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", title: titles[id] ?? "",
-          name: tracker.name(of: id),
-          space: space.id, active: id == space.lastFocus, listed: tracker.listed.contains(id),
+          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",
+          title: apps[id.pid]?.routes.title(of: id) ?? "",
+          name: apps[id.pid]?.routes.name(of: id),
+          space: space.id, active: id == space.lastFocus, listed: isPresent(id),
           concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
           maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id },
           overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil

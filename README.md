@@ -205,7 +205,9 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Ballast stopped tiling.** If the menu says **Tiling Paused**, choose **Resume Tiling**. If Accessibility is off, grant access again before restoring hidden windows or resuming.
 
-**Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Ballast’s identity rule links two windows only after each has hosted the same Accessibility tab bar in the same app. The bar must belong to the listed window and expose at least two distinct native tab buttons. A missing listing leaves no current target. Matching titles, frames, or process IDs never establish membership.
+**Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.
+
+The bar must belong to the listed window and expose at least two distinct native tab buttons. While macOS reports no selected window, Ballast keeps the tile and its recovery record but sends no window actions to the group. Matching titles, frames, or process IDs never establish membership.
 
 This rule can’t identify tabs that haven’t shown their bar, bars that macOS hides or rebuilds (including some full-screen transitions), or tabs inside app content. Ambiguous windows stay independent. The rule uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
 

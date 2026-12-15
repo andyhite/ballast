@@ -543,7 +543,7 @@ private struct WindowItem: View {
       Label {
         Text("\(item.window.active ? "✓ " : "")\(WindowSummary.menuText(item.label))")
       } icon: {
-        AppIcon(pid: item.window.id.pid)
+        AppIcon(window: item.window.name?.target ?? item.window.id)
       }
     }
     .help(item.label)
@@ -590,7 +590,7 @@ private struct AppBar: View {
             Label {
               Text("\(window.active ? "✓ " : "")\(WindowSummary.menuText(detail))")
             } icon: {
-              AppIcon(pid: window.id.pid)
+              AppIcon(window: window.name?.target ?? window.id)
             }
           }
           .help(detail)
@@ -643,7 +643,7 @@ private struct AppBar: View {
           controller.perform(.focusWindow(window.id))
         } label: {
           HStack(spacing: 6) {
-            AppIcon(pid: window.id.pid)
+            AppIcon(window: window.name?.target ?? window.id)
               .overlay(alignment: .bottomTrailing) {
                 if BallastCore.AppBar.overflowNote(window) != nil {
                   Image(systemName: "arrow.right.circle.fill")
@@ -728,9 +728,10 @@ private struct AppBar: View {
 }
 
 private struct AppIcon: View {
-  let pid: pid_t
+  let window: WindowID
 
   var body: some View {
+    let pid = window.pid
     let icon =
       NSRunningApplication(processIdentifier: pid)?.icon
       ?? NSWorkspace.shared.runningApplications.first { $0.processIdentifier == pid }?.icon

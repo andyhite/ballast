@@ -1,0 +1,178 @@
+import CoreGraphics
+import Foundation
+
+/// One app's physical AX lifetimes, projected onto the IDs used by Spaces and layouts.
+/// The first host lends its number to the tile, but need not stay open or selected.
+public struct NativeTabRouting<Bar: Hashable> {
+  private struct Tile {
+    var name: WindowName
+    var group: UUID?
+    var last: WindowID
+    var title = ""
+  }
+
+  public struct Change {
+    public fileprivate(set) var delta = WindowDelta()
+    public fileprivate(set) var retargeted: [WindowID] = []
+    public fileprivate(set) var closed: [WindowID] = []
+  }
+
+  private let pid: Int32
+  private var tracker = WindowTracker()
+  private var groups: NativeTabGroups<Bar>
+  private var tiles: [WindowID: Tile] = [:]
+  private var selected: [WindowID: WindowID] = [:]
+  private var nextLocalNumber = -1
+
+  public init(pid: Int32) {
+    self.pid = pid
+    groups = NativeTabGroups(pid: pid)
+  }
+
+  public func name(of tile: WindowID) -> WindowName? { tiles[tile]?.name }
+
+  public func title(of tile: WindowID) -> String { tiles[tile]?.title ?? "" }
+
+  @discardableResult
+  public mutating func updateTitle(_ title: String, of host: WindowID) -> Bool {
+    guard let id = selected[host], tiles[id]?.title != title else { return false }
+    tiles[id]?.title = title
+    return true
+  }
+
+  /// A switch may precede both its notification and the next poll. Recheck the bar's
+  /// owner before acting, without guessing a replacement from the focus notification.
+  public func target(of tile: WindowID, owns: (WindowID, Bar) -> Bool) -> WindowID? {
+    guard let route = tiles[tile], let host = route.name.target else { return nil }
+    if let group = route.group {
+      guard let bar = groups.bar(for: group), owns(host, bar) else { return nil }
+    }
+    return host
+  }
+
+  public func isGrouped(_ tile: WindowID) -> Bool { tiles[tile]?.group != nil }
+
+  /// Only current hosts may deliver focus, geometry or title events to a tile.
+  public func tile(for host: WindowID) -> WindowID? { selected[host] }
+
+  /// For the recovery file only. A listing gap must not erase a parked window's owner.
+  public func recoveryTarget(of tile: WindowID) -> WindowID? { tiles[tile]?.last }
+
+  public mutating func rename(_ original: WindowName, to input: String?) -> Bool {
+    tiles[original.window]?.name.rename(original, to: input) ?? false
+  }
+
+  public mutating func terminate() -> WindowDelta {
+    var delta = WindowDelta(removed: tiles.keys.sorted { $0.number < $1.number })
+    delta.listingChanged = !tiles.isEmpty
+    self = Self(pid: pid)
+    return delta
+  }
+
+  public mutating func reconcile(
+    listed: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
+    afterPause: Bool = false, bar: (WindowID) -> Bar?
+  ) -> Change {
+    var change = Change()
+    change.closed =
+      tracker.reconcile(
+        pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause
+      ).removed
+    groups.reconcile(listed: listed, tracker: tracker, bar: bar)
+    selected.removeAll(keepingCapacity: true)
+
+    for id in tiles.keys {
+      guard var tile = tiles[id] else { continue }
+      let group = tile.group.flatMap(groups.group(id:))
+      let previous = tile.name.target
+      let oldOwner = tile.last
+      let wasGrouped = tile.group != nil
+      if let active = group?.active {
+        tile.name.target = active
+      } else if listed != nil, tracker.listed.contains(tile.last) {
+        // The selected window can outlive its bar, e.g. when another tab closes.
+        tile.group = groups.group(of: tile.last)?.id
+        tile.name.target = tile.last
+        if replaced.contains(tile.last) {
+          tile.name = WindowName(window: id)
+          tile.name.target = tile.last
+        }
+      } else if group != nil || tracker.name(of: tile.last) != nil {
+        if wasGrouped || listed != nil { tile.name.target = nil }
+        // The last host closed before AX listed the survivor. Keep recovery on a
+        // known live member without promoting it to an action target.
+        if tracker.name(of: tile.last) == nil,
+          let survivor = group?.members.min(by: { $0.number < $1.number })
+        {
+          tile.last = survivor
+        }
+      } else {
+        tiles[id] = nil
+        change.delta.removed.append(id)
+        change.delta.listingChanged = true
+        continue
+      }
+      if let host = tile.name.target {
+        tile.last = host
+        selected[host] = id
+      }
+      if previous != tile.name.target || oldOwner != tile.last || replaced.contains(tile.last) {
+        if wasGrouped || tile.group != nil || replaced.contains(tile.last) {
+          change.retargeted.append(id)
+        } else {
+          change.delta.listingChanged = true
+        }
+      }
+      tiles[id] = tile
+    }
+
+    for host in listed ?? [] where selected[host] == nil {
+      var id = host
+      // A former host's number may be reused while its group still owns the tile ID.
+      if tiles[id] != nil {
+        id = WindowID(pid: pid, number: nextLocalNumber)
+        nextLocalNumber -= 1
+      }
+      var name = WindowName(window: id)
+      name.target = host
+      tiles[id] = Tile(name: name, group: groups.group(of: host)?.id, last: host)
+      selected[host] = id
+      change.delta.added.append(id)
+      change.delta.listingChanged = true
+    }
+    return change
+  }
+}
+
+/// Layout and concealment use tile IDs. Resolve only at the physical client boundary,
+/// including readback and rollback; never fall back to the first tab during a gap.
+public struct RoutedClient<Base: ConcealClient>: ConcealClient {
+  private let base: Base
+  private let target: (WindowID) -> WindowID?
+
+  public init(_ base: Base, target: @escaping (WindowID) -> WindowID?) {
+    self.base = base
+    self.target = target
+  }
+
+  public func isAvailable(_ pid: Int32) -> Bool { base.isAvailable(pid) }
+
+  public func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    target(window).map(base.frame(of:)) ?? .failure(.rejected)
+  }
+
+  public func setFrame(_ frame: CGRect, current: CGRect, of window: WindowID) -> Result<
+    Void, FrameError
+  > {
+    guard let host = target(window) else { return .failure(.rejected) }
+    return base.setFrame(frame, current: current, of: host)
+  }
+
+  public func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    target(window).map(base.isMinimized) ?? .failure(.rejected)
+  }
+
+  public func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
+    target(window).map(base.unminimize) ?? .failure(.rejected)
+  }
+}

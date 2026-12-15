@@ -37,21 +37,24 @@ final class WindowSnapshots {
 
   /// Blocks the calling thread for at most ~50ms; call only from the AX worker, never the
   /// main thread. Never requests Screen Recording access.
-  nonisolated static func capture(_ windows: [WindowFrame], enabled: Bool) -> WindowSnapshots? {
+  nonisolated static func capture(
+    _ windows: [WindowFrame], enabled: Bool, target: (WindowID) -> WindowID?
+  ) -> WindowSnapshots? {
     guard enabled, !windows.isEmpty, CGPreflightScreenCaptureAccess(),
       available.wait(timeout: .now()) == .success
     else { return nil }
     let end = DispatchTime.now() + waitBudget
 
     // Budget memory up front so work stops at the cap rather than after the fact.
-    var wanted: [(WindowFrame, CGSize)] = []
+    var wanted: [(logical: WindowID, physical: WindowID, size: CGSize)] = []
     var bytes = 0
     for window in windows.prefix(maxWindows) {
+      guard let physical = target(window.window) else { continue }
       let size = pixelSize(window.frame.size, limit: maxSide)
       let cost = Int(size.width) * Int(size.height) * 4
       guard cost > 0, bytes + cost <= maxBytes else { continue }
       bytes += cost
-      wanted.append((window, size))
+      wanted.append((window.window, physical, size))
     }
     let batch = WindowSnapshots()
     let group = DispatchGroup()
@@ -63,10 +66,9 @@ final class WindowSnapshots {
         log.error("Window discovery failed: \((error as NSError?)?.code ?? 0)")
         return
       }
-      for (frame, size) in wanted {
+      for (id, physical, size) in wanted {
         guard batch != nil else { return }
-        let id = frame.window
-        guard let window = match(id, in: content) else { continue }
+        guard let window = match(physical, in: content) else { continue }
         let config = configuration(size)
         let filter = SCContentFilter(desktopIndependentWindow: window)
         group.enter()

@@ -63,6 +63,7 @@ final class WindowPreviews {
     }
     let row = WindowPreview(window)
     rows[id] = row
+    guard name.target != nil else { return row }  // Tab listing gap: icon only.
     pending.append(id)
     startNext()
     return row
@@ -91,6 +92,7 @@ final class WindowPreviews {
   private func startNext() {
     // A cancelled system request still occupies its slot until ScreenCaptureKit replies.
     while running < 2, let id = pending.popLast(), let row = rows[id] {
+      guard let target = row.name?.target else { continue }
       running += 1
       row.task = Task { [weak self, weak row, capture] in
         defer {
@@ -98,7 +100,7 @@ final class WindowPreviews {
           self?.startNext()
         }
         guard !Task.isCancelled, let row, self?.canCapture(row, id: id) == true else { return }
-        let image = await capture(id)
+        let image = await capture(target)
         guard !Task.isCancelled, self?.canCapture(row, id: id) == true else { return }
         row.task = nil
         if let image, WindowSnapshots.usable(image) { row.thumbnail = image }

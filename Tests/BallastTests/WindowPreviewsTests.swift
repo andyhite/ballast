@@ -127,6 +127,39 @@ private final class Picker {
     #expect(late.icon != nil && ready.icon != nil)
   }
 
+  @Test func tabSwitchCapturesPhysicalTargetAndDropsStaleImage() async throws {
+    let good = try image()
+    let logical = WindowID(pid: 987_654, number: 1)
+    let tabA = WindowID(pid: logical.pid, number: 2)
+    let tabB = WindowID(pid: logical.pid, number: 3)
+    var tabs = NativeTabRouting<String>(pid: logical.pid)
+    _ = tabs.reconcile(listed: [logical], alive: nil) { _ in "shared" }
+    _ = tabs.reconcile(listed: [tabA], alive: nil) { _ in "shared" }
+    let space = SpaceModel(names: ["Work"]).spaceOrder[0]
+    func summary() -> WindowSummary {
+      WindowSummary(
+        id: logical, app: "Editor", title: "Document", name: tabs.name(of: logical), space: space,
+        listed: false, concealed: true, overflowed: true)
+    }
+    var requests: [WindowID] = []
+    let source = WindowPreviews(
+      enabled: { true }, currentName: { tabs.name(of: $0) }, preflight: { true },
+      capture: { id in
+        requests.append(id)
+        if id == tabA { _ = tabs.reconcile(listed: [tabB], alive: nil) { _ in "shared" } }
+        return good
+      })
+    let stale = source.preview(for: summary())
+    await stale.task?.value
+    #expect(requests == [tabA] && stale.thumbnail == nil)
+    let fresh = source.preview(for: summary())
+    await fresh.task?.value
+    #expect(requests == [tabA, tabB] && fresh.thumbnail === good)
+    _ = tabs.reconcile(listed: [], alive: nil) { _ in "shared" }
+    let gap = source.preview(for: summary())
+    #expect(gap.task == nil && gap.icon != nil && requests.count == 2)
+  }
+
   @Test func refreshRevokesAlreadyDisplayedPixelsWithoutAnotherRequest() async throws {
     let picker = Picker()
     weak var released: CGImage?

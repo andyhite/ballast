@@ -1,0 +1,275 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let a = WindowID(pid: 10, number: 41)
+private let b = WindowID(pid: 10, number: 42)
+private let c = WindowID(pid: 10, number: 43)
+private let other = WindowID(pid: 10, number: 44)
+private let home = CGRect(x: 20, y: 30, width: 480, height: 350)
+private let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+private let screen = ScreenArea(id: 1, frame: bounds, visible: bounds, primaryHeight: 800)
+
+private func key(_ id: WindowID) -> WindowKey {
+  WindowKey(pid: id.pid, started: 1, number: id.number)
+}
+
+private final class TabDesktop: SpaceDesktop {
+  var routes = NativeTabRouting<String>(pid: a.pid)
+  let physical = ScriptedClient([a: home, b: home, c: home, other: home])
+  var owner: WindowID? = a
+  let screens = [screen]
+  let carried = Recovery()
+  var saved = RecoveryState()
+  var raised: [WindowID] = []
+  var client: RoutedClient<ScriptedClient> { RoutedClient(physical, target: target) }
+
+  func target(_ id: WindowID) -> WindowID? {
+    routes.target(of: id) { host, bar in bar == "bar" && host == self.owner }
+  }
+
+  func key(_ window: WindowID) -> WindowKey? {
+    routes.recoveryTarget(of: window).map { WindowKey(pid: $0.pid, started: 1, number: $0.number) }
+  }
+
+  func isConcealable(_ window: WindowID) -> Bool { target(window) != nil }
+  func isAppHidden(_ pid: Int32) -> Bool { false }
+  func destination(of window: WindowID) -> CGRect? { nil }
+  func persist(_ state: RecoveryState) -> Bool {
+    saved = state
+    return true
+  }
+  func willMove(
+    hiding outgoing: [WindowID], showing incoming: [WindowID], from before: [WindowFrame],
+    to after: [WindowFrame]
+  ) -> Bool { true }
+  func moveFailed() {}
+  func activate(_ window: WindowID) {
+    if let host = target(window) { raised.append(host) }
+  }
+
+  @discardableResult
+  func select(_ host: WindowID, alive: Set<WindowID>? = nil) -> WindowDelta {
+    owner = host
+    let change = routes.reconcile(listed: [host, host], alive: alive) { _ in "bar" }
+    routes.updateTitle("Document \(host.number)", of: host)
+    return change.delta
+  }
+}
+
+@Suite struct NativeTabRoutingTests {
+  @Test(arguments: [false, true])
+  func repeatedSwitchesKeepTheTileAndOnlyMoveItsSelectedHost(floating: Bool) throws {
+    let desk = TabDesktop()
+    var model = SpaceModel(names: ["Work", "Elsewhere"])
+    model.adopt(other)
+    let first = desk.select(a)
+    #expect(first.added == [a])
+    model.adopt(a, as: .place(space: nil, floating: floating))
+    model.focus(other)
+    model.focus(a)
+    let before = model
+    let space = try #require(model.space(model.focusedSpace))
+    var input = LayoutInput(
+      bounds: bounds, windows: space.windows, floating: space.floating,
+      frames: [a: home, other: home])
+    var state = SpaceLayoutState(layout: .stack)
+    let resized = state.resize(a, axis: .columns, by: 60, in: &input)
+    #expect(resized)
+    let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: state, input: input)
+    let tile = try #require(pass.placed.first { $0.window == a })
+    let name = try #require(desk.routes.name(of: a))
+    let renamed = desk.routes.rename(name, to: "Work")
+    #expect(renamed)
+    var applier = FrameApplier()
+    for host in [b, c, b, a, c] {
+      let original = desk.physical.frames
+      let delta = desk.select(host)
+      #expect(delta.isEmpty)  // No adoption, rule evaluation or layout membership change.
+      model.apply(delta)
+      #expect(model == before)
+      #expect(desk.routes.tile(for: host) == a)
+      #expect([a, b, c].compactMap(desk.target) == [host])
+      let stale = host == b ? a : b
+      #expect(desk.routes.tile(for: stale) == nil)
+      let changed = desk.routes.updateTitle("Late title", of: stale)
+      #expect(!changed)
+      let currentSpace = try #require(model.space(space.id))
+      let summaries = currentSpace.windows.map { id in
+        WindowSummary(
+          id: id, app: "Editor", title: desk.routes.title(of: id), name: desk.routes.name(of: id),
+          space: space.id, active: model.focusTarget == id,
+          floating: currentSpace.floating.contains(id))
+      }
+      let summary = try #require(summaries.first { $0.id == a })
+      #expect(summary.name?.target == host && summary.name?.nickname == "Work")
+      #expect(summary.title == "Document \(host.number)")
+      #expect(summary.active && summary.floating == floating)
+      #expect(AppBar.labels(summaries) == ["Editor", "Work"])
+      var report = FrameReport()
+      let current = applier.read([a], client: desk.client, report: &report)
+      applier.apply([tile], current: current, now: 0, client: desk.client, report: &report)
+      #expect(desk.physical.frames[host] == tile.frame.integral)
+      for id in [a, b, c, other] where id != host {
+        #expect(desk.physical.frames[id] == original[id])
+      }
+    }
+    #expect(desk.physical.moved == [b, c, a])
+  }
+
+  @Test func hiddenSwitchesRetainOneRestoreFrameAndRevealAndRaiseTheCurrentTab() throws {
+    let desk = TabDesktop()
+    var model = SpaceModel(names: ["Work", "Home"])
+    let work = model.focusedSpace
+    let second = model.spaceOrder[1]
+    model.apply(desk.select(a))
+    model.focus(a)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(
+      [
+        DisplayDescriptor(
+          id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
+      ],
+      model: model, saved: [:])
+    _ = try session.show(second, raise: false, desktop: desk).get()
+    let hidden = session.model
+    for host in [b, a, b, c] {
+      session.model.apply(desk.select(host))
+      #expect(session.model == hidden)
+      #expect(session.save(to: desk))
+      #expect(desk.saved.hidden.map(\.window) == [key(host)])
+      #expect(desk.saved.spaces.first?.windows == [key(host)])
+      try session.concealer.repark(a, screens: desk.screens, client: desk.client).get()
+      #expect(session.concealer.concealed[a]?.restore == home)
+      let parked = try #require(desk.physical.frames[host])
+      #expect(Concealer.exposure(parked, on: desk.screens) == 0)
+      #expect(desk.raised.isEmpty)
+    }
+    desk.physical.writes[c] = 0
+    guard case .failure = session.show(work, raise: true, desktop: desk) else {
+      Issue.record("A rejected reveal must retain the hide")
+      return
+    }
+    #expect(session.model == hidden && desk.raised.isEmpty)
+    #expect(desk.saved.hidden.map(\.window) == [key(c)])
+    desk.physical.writes[c] = nil
+    _ = try session.show(work, raise: true, desktop: desk).get()
+    #expect(desk.physical.frames[c] == home && desk.raised == [c])
+    #expect(desk.saved.hidden.isEmpty && session.concealer.concealed.isEmpty)
+    #expect(desk.physical.moved == [a, b, c, c])
+  }
+
+  @Test func missedAndReorderedEventsNeverActOnTheLastKnownHost() throws {
+    let desk = TabDesktop()
+    desk.select(a)
+    var concealer = Concealer()
+    _ = try concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    desk.owner = b  // Selection changed before the notification or poll.
+    #expect(desk.client.frame(of: a) == .failure(.rejected))
+    for gap: [WindowID]? in [nil, []] {
+      let change = desk.routes.reconcile(listed: gap, alive: [a, b]) { _ in nil }
+      #expect(change.delta.isEmpty)
+      #expect(desk.routes.tile(for: a) == nil && desk.routes.name(of: a)?.target == nil)
+      #expect(desk.key(a) == key(a))
+      desk.activate(a)
+      #expect(throws: ConcealError.self) {
+        try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
+      }
+      #expect(concealer.concealed[a]?.restore == home)
+    }
+    #expect(desk.physical.moved == [a] && desk.raised.isEmpty)
+    #expect(desk.select(b).isEmpty)
+    desk.physical.unreadable.insert(b)
+    #expect(throws: ConcealError.self) {
+      try concealer.repark(a, screens: desk.screens, client: desk.client).get()
+    }
+    #expect(concealer.concealed[a]?.restore == home && desk.key(a) == key(b))
+    desk.physical.unreadable.remove(b)
+    try concealer.repark(a, screens: desk.screens, client: desk.client).get()
+    try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
+    #expect(desk.physical.moved == [a, b, b])
+  }
+
+  @Test func closingTheFirstHostAndLosingTheBarDoNotRetireTheTile() throws {
+    let desk = TabDesktop()
+    var session = SpaceSession(model: SpaceModel(names: ["Work"]))
+    session.model.apply(desk.select(a))
+    session.model.focus(a)
+    let before = session.model
+    let gap = desk.routes.reconcile(listed: [], alive: []) { _ in nil }
+    #expect(gap.delta.isEmpty)
+    #expect(desk.select(b, alive: [b]).isEmpty)
+    for _ in 0..<WindowTracker.closureMisses {
+      let change = desk.routes.reconcile(listed: [b], alive: [b]) { _ in nil }
+      #expect(change.delta.isEmpty)
+      #expect(desk.routes.tile(for: b) == a && desk.target(a) == b)
+    }
+    #expect(session.model == before)
+    _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    let quit = desk.routes.terminate()
+    #expect(quit.removed == [a])
+    for id in quit.removed { session.remove(id) }
+    #expect(session.model.focusTarget == nil && session.concealer.concealed.isEmpty)
+    #expect(desk.target(a) == nil && desk.routes.tile(for: b) == nil)
+  }
+
+  @Test func closureDuringAGapKeepsRecoveryWithoutGuessingFocus() {
+    let desk = TabDesktop()
+    desk.select(a)
+    desk.select(b)
+    for _ in 0..<WindowTracker.closureMisses {
+      let change = desk.routes.reconcile(listed: [], alive: [a]) { _ in nil }
+      #expect(change.delta.isEmpty)
+    }
+    #expect(desk.key(a) == key(a))
+    #expect(desk.target(a) == nil && desk.routes.tile(for: a) == nil)
+    desk.activate(a)
+    #expect(desk.raised.isEmpty)
+    let back = desk.routes.reconcile(listed: [a], alive: [a]) { _ in nil }
+    #expect(back.delta.isEmpty && desk.target(a) == a)
+  }
+
+  @Test func aReusedFirstNumberCannotStealTheGroupOrReceiveItsActions() throws {
+    let desk = TabDesktop()
+    desk.select(a)
+    desk.select(b)
+    for _ in 0..<WindowTracker.closureMisses {
+      #expect(desk.select(b, alive: [b]).isEmpty)
+    }
+    let change = desk.routes.reconcile(listed: [a, b], alive: [a, b]) {
+      $0 == b ? "bar" : nil
+    }
+    let fresh = try #require(change.delta.added.first)
+    #expect(fresh != a && desk.routes.tile(for: a) == fresh)
+    #expect(desk.routes.tile(for: b) == a)
+    #expect(desk.key(fresh) == key(a) && desk.key(a) == key(b))
+    desk.activate(a)
+    #expect(desk.raised == [b])
+    _ = try desk.client.setFrame(bounds, current: home, of: fresh).get()
+    #expect(desk.physical.moved == [a])
+  }
+
+  @Test func failedTakeoverFollowsTheSelectedTabAndKeepsItsLogicalOwner() throws {
+    let desk = TabDesktop()
+    desk.select(a)
+    var state = RecoveryState()
+    state.hidden = [RecoveryRecord(window: key(a), restore: home)]
+    var recovery = Recovery(state)
+    var concealer = Concealer()
+    desk.physical.unreadable.insert(a)
+    let first = recovery.retry(
+      live: { _ in true }, now: 0, concealer: &concealer, screens: desk.screens, client: desk.client
+    )
+    #expect(first.isEmpty)
+    desk.select(b)
+    recovery.retarget(a, from: key(a), to: key(b))
+    #expect(recovery.leftover.hidden == [RecoveryRecord(window: key(b), restore: home)])
+    desk.physical.frames[b] = Concealer.parkingSpots(for: home, on: desk.screens).first
+    let retry = recovery.retry(
+      live: { $0 == key(b) }, now: 5, concealer: &concealer, screens: desk.screens,
+      client: desk.client)
+    #expect(retry == [a: true] && recovery.leftover.hidden.isEmpty)
+    try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
+    #expect(desk.physical.moved == [b] && desk.physical.frames[b] == home)
+  }
+}

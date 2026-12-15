@@ -28,9 +28,9 @@ public struct WindowDelta: Equatable, Sendable {
   public var added: [WindowID] = []
   public var removed: [WindowID] = []
   /// A new AX element took a tracked number without closing its slot in the Space.
-  public fileprivate(set) var replaced: Set<WindowID> = []
+  public internal(set) var replaced: Set<WindowID> = []
   /// The listed elements changed, even if their window numbers stayed the same.
-  public fileprivate(set) var listingChanged = false
+  public internal(set) var listingChanged = false
 
   public init(added: [WindowID] = [], removed: [WindowID] = []) {
     self.added = added
@@ -44,7 +44,23 @@ public struct WindowDelta: Equatable, Sendable {
 public struct WindowName: Equatable, Sendable {
   public let window: WindowID
   package let lifetime = UUID()
-  public fileprivate(set) var nickname: String?
+  /// The physical window to preview. A native group can temporarily have no selected host.
+  public internal(set) var target: WindowID?
+  public private(set) var nickname: String?
+
+  init(window: WindowID) {
+    self.window = window
+    target = window
+  }
+
+  mutating func rename(_ original: WindowName, to input: String?) -> Bool {
+    guard let input, self == original else { return false }
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    let updated = trimmed.isEmpty ? nil : trimmed
+    guard nickname != updated else { return false }
+    nickname = updated
+    return true
+  }
 }
 
 /// Tracks live window identities across missed, duplicated and transient notifications.
@@ -74,12 +90,7 @@ public struct WindowTracker: Equatable, Sendable {
   /// Nil cancels. A blank submission clears the nickname without touching the app's title.
   @discardableResult
   public mutating func rename(_ original: WindowName, to input: String?) -> Bool {
-    guard let input, name(of: original.window) == original else { return false }
-    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    let nickname = trimmed.isEmpty ? nil : trimmed
-    guard nickname != original.nickname else { return false }
-    tracked[original.window]?.name.nickname = nickname
-    return true
+    tracked[original.window]?.name.rename(original, to: input) ?? false
   }
 
   /// The tracked window with WindowServer `number`, else one owned by `reported`. Numbers are
