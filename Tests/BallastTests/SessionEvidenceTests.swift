@@ -27,6 +27,36 @@ import Testing
     return try #require(batch?[live])
   }
 
+  @Test func tabEvidenceReadsTheDocumentOfTheKeyedHostAndSkipsListingGaps() throws {
+    let first = WindowKey(pid: original.pid, started: original.started, number: 41)
+    var routes = NativeTabRouting<String>(pid: first.pid)
+    var reads: [WindowID] = []
+    func observe(_ listed: [WindowID]?) -> [WindowKey: SessionMatcher.Identity]? {
+      _ = routes.reconcile(listed: listed, alive: [first.id, original.id]) { _ in "bar" }
+      return SessionEvidence.collect(
+        enabled: true, listed: Set(routes.listed), loadKey: { secret }, bundleID: { _ in bundle },
+        windowKey: { tile in
+          routes.recoveryTarget(of: tile).map {
+            WindowKey(pid: $0.pid, started: original.started, number: $0.number)
+          }
+        },
+        read: { host, attribute in
+          #expect(attribute == kAXDocumentAttribute)
+          reads.append(host)
+          return host == original.id ? document : nil
+        })
+    }
+    let firstIdentity = try identity(nil)
+    let selected = try identity(document)
+    #expect(observe([first.id]) == [first: firstIdentity])
+    #expect(observe([original.id]) == [original: selected])
+    #expect(observe(nil) == [:])
+    #expect(observe([]) == [:])
+    #expect(routes.recoveryTarget(of: first.id) == original.id)
+    #expect(observe([original.id]) == [original: selected])
+    #expect(reads == [first.id, original.id, original.id])
+  }
+
   @Test func reopenedDocumentMatchesButRecycledNumbersDoNot() throws {
     let other = WindowKey(pid: 90, started: 200, number: 17)
     let saved = try identity(document)

@@ -36,6 +36,7 @@ private final class TabDesktop: SpaceDesktop {
   }
 
   func isConcealable(_ window: WindowID) -> Bool { target(window) != nil }
+  func isOnDesktop(_ window: WindowID) -> Bool { target(window) != nil }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
   func persist(_ state: RecoveryState) -> Bool {
@@ -47,8 +48,11 @@ private final class TabDesktop: SpaceDesktop {
     to after: [WindowFrame]
   ) -> Bool { true }
   func moveFailed() {}
-  func activate(_ window: WindowID) {
-    if let host = target(window) { raised.append(host) }
+  @discardableResult
+  func activate(_ window: WindowID) -> Bool {
+    guard let host = target(window) else { return false }
+    raised.append(host)
+    return true
   }
 
   @discardableResult
@@ -160,6 +164,54 @@ private final class TabDesktop: SpaceDesktop {
     #expect(desk.physical.frames[c] == home && desk.raised == [c])
     #expect(desk.saved.hidden.isEmpty && session.concealer.concealed.isEmpty)
     #expect(desk.physical.moved == [a, b, c, c])
+  }
+
+  @Test(arguments: [false, true])
+  func pauseAfterSelectedTabClosesRestoresTheProvenSurvivor(refused: Bool) throws {
+    let desk = TabDesktop()
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    session.model.apply(desk.select(a))
+    _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    session.model.focusSpace(session.model.spaceOrder[1])
+    session.model.apply(desk.select(b))
+    try session.concealer.repark(a, screens: desk.screens, client: desk.client).get()
+    #expect(session.save(to: desk))
+    #expect(desk.saved.hidden.map(\.window) == [key(b)])
+
+    desk.physical.frames[b] = nil
+    desk.owner = nil
+    desk.listedWithoutBar = a
+    if desk.routes.closedForPause(a, alive: [a], listed: [a], sameLifetime: { $0 == a }) {
+      session.concealer.forget(a)
+    }
+    var recovery = Recovery()
+    func pause() -> [WindowID] {
+      recovery.revealForPause(
+        live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+        screens: desk.screens, client: desk.client)
+    }
+    if refused {
+      desk.physical.writes[a] = 0
+      #expect(pause() == [a])
+      #expect(session.save(to: desk))
+      #expect(desk.saved.hidden.map(\.window) == [key(a)])
+      #expect(desk.saved.hidden.first?.restore == home)
+      desk.physical.writes[a] = nil
+    }
+    #expect(pause().isEmpty)
+    #expect(desk.physical.moved == [a, b, a])
+    #expect(desk.physical.frames[a] == home)
+    #expect(session.save(to: desk))
+    #expect(desk.saved.hidden.isEmpty)
+  }
+
+  @Test func pauseDoesNotTransferAHideToARecycledNumber() {
+    let desk = TabDesktop()
+    desk.select(a)
+    desk.select(b)
+    let closed = desk.routes.closedForPause(a, alive: [a], listed: [a]) { _ in false }
+    #expect(closed)
+    #expect(desk.routes.tile(for: a) == nil)
   }
 
   @Test func missedAndReorderedEventsNeverActOnTheLastKnownHost() throws {

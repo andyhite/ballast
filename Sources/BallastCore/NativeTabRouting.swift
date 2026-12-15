@@ -37,6 +37,9 @@ public struct NativeTabRouting<Bar: Hashable> {
     groups = NativeTabGroups(pid: pid)
   }
 
+  /// Listed tile IDs only, never the last recovery owner during a gap.
+  package var listed: Dictionary<WindowID, WindowID>.Values { selected.values }
+
   public func name(of tile: WindowID) -> WindowName? { tiles[tile]?.name }
 
   public func title(of tile: WindowID) -> String { tiles[tile]?.title ?? "" }
@@ -65,6 +68,25 @@ public struct NativeTabRouting<Bar: Hashable> {
 
   /// For the recovery file only. A listing gap must not erase a parked window's owner.
   public func recoveryTarget(of tile: WindowID) -> WindowID? { tiles[tile]?.last }
+
+  /// Pause has fresh closure evidence but must not discover or adopt unrelated windows.
+  package mutating func closedForPause(
+    _ tile: WindowID, alive: Set<WindowID>, listed: [WindowID], sameLifetime: (WindowID) -> Bool
+  ) -> Bool {
+    guard var route = tiles[tile], !alive.contains(route.last), !listed.contains(route.last)
+    else { return false }
+    guard let id = route.group,
+      let group = groups.survivorsForPause(
+        id, alive: alive, listed: listed, sameLifetime: sameLifetime),
+      let survivor = group.unconfirmed ?? group.members.min(by: { $0.number < $1.number })
+    else { return true }
+    selected[route.last] = nil
+    route.last = survivor
+    route.name.target = group.standalone
+    if let host = group.standalone { selected[host] = tile }
+    tiles[tile] = route
+    return false
+  }
 
   public mutating func rename(_ original: WindowName, to input: String?) -> Bool {
     tiles[original.window]?.name.rename(original, to: input) ?? false

@@ -39,14 +39,14 @@ extension SpaceSession {
   /// A release never selects a Space. Keep the old model throughout the switch, including
   /// the pending recovery write. Publish neither layout until both moves are durable.
   public mutating func drop(
-    _ drop: SpaceDrop, tracker: WindowTracker, desktop: some SpaceDesktop,
+    _ drop: SpaceDrop, tracker: some WindowTracking, desktop: some SpaceDesktop,
     config: Configuration = .defaults, working: WorkingLayouts = WorkingLayouts(),
     minimums: [WindowID: CGSize] = [:]
   ) -> TransitionResult {
     let window = drop.dragged.window
     var frames: [WindowID: CGRect] = [:]
     func liveName(_ id: WindowID) -> WindowName? {
-      guard tracker.listed.contains(id), desktop.key(id) != nil else { return nil }
+      guard tracker.isPresent(id), desktop.key(id) != nil else { return nil }
       return tracker.name(of: id)
     }
     guard drop.matches(model), let arrangement = setup.current,

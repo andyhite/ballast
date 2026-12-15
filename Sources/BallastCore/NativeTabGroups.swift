@@ -32,6 +32,22 @@ public struct NativeTabGroups<Bar: Hashable> {
     return (group.active == host || group.standalone == host) && owns(host, bar)
   }
 
+  /// Only a sole, listed survivor can attempt a restore, still subject to `canAct`.
+  mutating func survivorsForPause(
+    _ id: UUID, alive: Set<WindowID>, listed: [WindowID], sameLifetime: (WindowID) -> Bool
+  ) -> Group? {
+    guard let (bar, group) = groups.first(where: { $0.value.id == id }) else { return nil }
+    var remaining = group
+    remaining.lifetimes = group.lifetimes.filter { window, _ in
+      listed.contains(window) ? sameLifetime(window) : alive.contains(window)
+    }
+    guard !remaining.lifetimes.isEmpty else { return nil }
+    remaining.active = nil
+    remaining.unconfirmed = listed.first { remaining.lifetimes[$0] != nil }
+    groups[bar] = remaining
+    return remaining
+  }
+
   /// Use the same listing just reconciled by the tracker. A nil listing leaves its last
   /// `listed` set intact, but that set cannot tell us which tab is actionable now.
   public mutating func reconcile(

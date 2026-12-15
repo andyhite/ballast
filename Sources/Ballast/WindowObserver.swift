@@ -49,7 +49,7 @@ struct ObserverState: Sendable, Equatable {
 /// Owns every Accessibility call on a dedicated thread with its own run loop, so an unresponsive
 /// app can delay only this thread (bounded by the messaging timeout), never the menu.
 /// All mutable state is touched only on that thread.
-final class WindowObserver: @unchecked Sendable {
+final class WindowObserver: WindowTracking, @unchecked Sendable {
   private static let messagingTimeout: Float = 1
   private static let reconcileInterval: CFTimeInterval = 2
   /// Quiet time after the last display, sleep or wake event before a placement pass.
@@ -250,7 +250,7 @@ final class WindowObserver: @unchecked Sendable {
     await withCheckedContinuation { continuation in
       perform {
         let identities = SessionEvidence.collect(
-          enabled: enabled, listed: self.tracker.listed,
+          enabled: enabled, listed: Set(self.apps.values.lazy.flatMap { $0.routes.listed }),
           bundleID: { self.apps[$0]?.info.bundleID }, windowKey: self.key,
           read: { id, name in
             guard let element = self.apps[id.pid]?.windows[id] else { return nil }
@@ -687,7 +687,7 @@ final class WindowObserver: @unchecked Sendable {
       send(id, from: from, to: to, follow: follow, rollback: rollback)
     case .drop(let drop):
       let result = session.drop(
-        drop, tracker: tracker, desktop: desktop(), config: config, working: working,
+        drop, tracker: self, desktop: desktop(), config: config, working: working,
         minimums: applier.learnedMinimums)
       switch result {
       case .failure(let refusal):
@@ -823,9 +823,14 @@ final class WindowObserver: @unchecked Sendable {
       if apps[id.pid]?.info.running?.isTerminated == true {
         concealer.forget(id)
       } else if let app = apps[id.pid], let host = app.routes.recoveryTarget(of: id),
-        alive?.contains(host) == false,
-        let listed = gate.complete(id.pid, { standardWindows(app)?.map(\.0) }),
-        !listed.contains(host)
+        let alive, !alive.contains(host),
+        let listing = gate.complete(id.pid, { standardWindows(app) }),
+        app.routes.closedForPause(
+          id, alive: alive, listed: listing.map(\.0),
+          sameLifetime: { member in
+            guard let known = app.windows[member] else { return false }
+            return listing.contains { $0.0 == member && CFEqual(known, $0.1) }
+          })
       {
         concealer.forget(id)
       }
@@ -2199,8 +2204,8 @@ final class WindowObserver: @unchecked Sendable {
   /// The AX list may already have changed before its notification reaches this run loop.
   private func isLiveWindow(_ id: WindowID) -> Bool {
     guard AXIsProcessTrusted(), !hiddenByEarlierSession(id), let app = apps[id.pid],
-      let element = app.windows[id], app.info.running?.isTerminated != true,
-      windowID(element, pid: id.pid) == id,
+      let host = verifiedTarget(id), let element = app.windows[host],
+      app.info.running?.isTerminated != true, windowID(element, pid: id.pid) == host,
       let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
       windows.contains(where: { CFEqual($0, element) })
     else { return false }
@@ -2211,12 +2216,12 @@ final class WindowObserver: @unchecked Sendable {
     guard isLiveWindow(selection.id) else { return false }
     let focused = focusedElement()
     if case .success(let (window, live)?) = focused,
-      let tracked = apps[window.pid]?.windows[window], !CFEqual(tracked, live)
+      let tracked = actionElement(window), !CFEqual(tracked, live)
     {
       return false
     }
     return selection.isCurrent(
-      tracker: tracker, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      tracker: self, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
       focused: focused.map { $0?.0 })
   }
 
@@ -2293,7 +2298,9 @@ final class WindowObserver: @unchecked Sendable {
     actionTarget(id).flatMap { WindowGeometry.frame(of: $0.number) }
   }
 
-  private func isPresent(_ id: WindowID) -> Bool { actionElement(id) != nil }
+  func name(of window: WindowID) -> WindowName? { apps[window.pid]?.routes.name(of: window) }
+
+  func isPresent(_ id: WindowID) -> Bool { actionElement(id) != nil }
 
   /// Minimized and fullscreen windows and hidden apps keep their state.
   private func isTileable(_ id: WindowID) -> Bool {

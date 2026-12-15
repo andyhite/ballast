@@ -9,10 +9,10 @@ struct OverviewSelection: Sendable {
   var id: WindowID { window.id }
 
   func isCurrent(
-    tracker: WindowTracker, frontmost: Int32?, focused: Result<WindowID?, FrameError>
+    tracker: some WindowTracking, frontmost: Int32?, focused: Result<WindowID?, FrameError>
   ) -> Bool {
     guard case .success(let focused) = focused,
-      let name = window.name, tracker.name(of: id) == name, tracker.listed.contains(id)
+      let name = window.name, tracker.name(of: id) == name, tracker.isPresent(id)
     else { return false }
     if let previousName, tracker.name(of: previousName.window)?.lifetime != previousName.lifetime {
       return false

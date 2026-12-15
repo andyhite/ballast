@@ -63,13 +63,19 @@ public struct WindowName: Equatable, Sendable {
   }
 }
 
+/// The lifetime and availability checks shared by Overview and Space drops.
+public protocol WindowTracking {
+  func name(of window: WindowID) -> WindowName?
+  func isPresent(_ window: WindowID) -> Bool
+}
+
 /// Tracks live window identities across missed, duplicated and transient notifications.
 ///
 /// A window that drops out of its app's Accessibility list (a background Finder tab, a window on
 /// another macOS Space, an app mid-update) stays tracked while the window server still has it.
 /// It closes only when its app quits, or when it is gone from the window server on
 /// `closureMisses` consecutive reconciles.
-public struct WindowTracker: Equatable, Sendable {
+public struct WindowTracker: WindowTracking, Equatable, Sendable {
   public static let closureMisses = 2
 
   private struct Tracked: Equatable, Sendable {
@@ -86,6 +92,8 @@ public struct WindowTracker: Equatable, Sendable {
   public var windows: Set<WindowID> { Set(tracked.keys) }
 
   public func name(of window: WindowID) -> WindowName? { tracked[window]?.name }
+
+  public func isPresent(_ window: WindowID) -> Bool { listed.contains(window) }
 
   /// Nil cancels. A blank submission clears the nickname without touching the app's title.
   @discardableResult

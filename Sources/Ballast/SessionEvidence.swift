@@ -25,7 +25,7 @@ enum SessionEvidence {
       else { continue }
       guard let window = windowKey(id) else { return nil }
       let app = fingerprint(.app, bundle: bundle, key: key)
-      let document = read(id, kAXDocumentAttribute).flatMap(documentPath).map {
+      let document = read(window.id, kAXDocumentAttribute).flatMap(documentPath).map {
         fingerprint(.document, bundle: bundle, value: $0, key: key)
       }
       result[window] = SessionMatcher.Identity(app: app, document: document)
