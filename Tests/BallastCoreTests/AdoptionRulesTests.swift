@@ -181,6 +181,30 @@ struct AdoptionRulesTests {
     #expect(model == before)
   }
 
+  @Test func ignoreStillAppliesToNewReusedAndClosedIdentities() {
+    let config = configured()
+    let model = SpaceModel(configuration: config)
+    let member = key(w(1, 1))
+    let pending = key(w(1, 2))
+    var saved = RecoveryState()
+    saved.spaces = [.init(id: model.spaceOrder[1].rawValue, windows: [member])]
+    saved.hidden = [.init(window: pending, restore: .zero)]
+    var recovery = Recovery(saved)
+    func listing(_ key: WindowKey) -> Adoption? {
+      recovery.listingDecision(for: key, in: model) {
+        config.adoption(of: "com.apple.finder", resizable: true)
+      }
+    }
+    #expect(listing(member) == .place(space: model.spaceOrder[1], floating: false))
+    #expect(listing(pending) != nil)
+    #expect(listing(key(w(1, 3))) == nil)
+    #expect(listing(WindowKey(pid: member.pid, started: 2000, number: member.number)) == nil)
+    #expect(listing(WindowKey(pid: pending.pid, started: 2000, number: pending.number)) == nil)
+    recovery.prune(started: { _ in member.started }, alive: [])
+    #expect(listing(member) == nil)
+    #expect(listing(pending) == nil)
+  }
+
   @Test func onlyNewWindowsFollowTheRuleAfterAManualMoveAndEverySetupChange() {
     let config = configured()
     let s = config.spaceOrder
@@ -325,10 +349,12 @@ struct AdoptionRulesTests {
     var model = SpaceModel(configuration: config)
     model.adopt(newcomer, into: s[3], floating: true)
     for id in [plain, fixedMail, calc, mail] {
-      let decision = config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
+      let listing = recovery.listingDecision(for: key(id), in: model) {
+        config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
+      }
+      let decision = try #require(listing)
       #expect(
-        recovery.place(
-          id, key: key(id), floating: decision.floating, resizable: id != fixedMail, in: &model))
+        recovery.adopt(id, key: key(id), as: decision, resizable: id != fixedMail, in: &model))
     }
     #expect(model.space(s[0])?.windows == [mail, calc, fixedMail, plain])
     #expect(model.space(s[0])?.floating == [calc, fixedMail])

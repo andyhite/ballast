@@ -293,6 +293,33 @@ public struct Recovery: Sendable {
     leftover.hidden.filter { live($0.window) }.map(\.window.id)
   }
 
+  /// A saved rank can still anchor other windows after this one returned or closed.
+  /// Only an unmatched member may claim its old Space.
+  private func unmatchedSpace(for key: WindowKey) -> SpaceID? {
+    guard let space = placement[key]?.space,
+      leftover.spaces.contains(where: { $0.id == space.rawValue && $0.windows.contains(key) })
+    else { return nil }
+    return space
+  }
+
+  /// Only nil goes in the observer's ignore cache. A saved member needs no rule lookup
+  /// except for an older file's missing float flag. Even an otherwise ignored window
+  /// must reach the tracker if it has a hide to recover.
+  public func listingDecision(for key: WindowKey, in model: SpaceModel, rule: () -> Adoption)
+    -> Adoption?
+  {
+    if let space = unmatchedSpace(for: key) {
+      return .place(space: space, floating: floats[key] ?? rule().floating)
+    }
+    let decision = rule()
+    if decision == .ignore, model.spaceID(containing: key.id) == nil,
+      !leftover.hidden.contains(where: { $0.window == key })
+    {
+      return nil
+    }
+    return decision
+  }
+
   /// Puts a newly seen window back in the same slot an intermediate save would give it,
   /// floating or tiled as saved. A window that cannot be resized always floats. With no
   /// saved float state (an older file) it takes `fallback`, its adoption rule's float
@@ -303,7 +330,7 @@ public struct Recovery: Sendable {
     in model: inout SpaceModel
   ) -> Bool {
     let floating = !resizable || (floats[key] ?? fallback)
-    guard let space = placement[key]?.space, model.adopt(window, into: space, floating: floating)
+    guard let space = unmatchedSpace(for: key), model.adopt(window, into: space, floating: floating)
     else { return false }
     let index = slot(for: key, among: model.space(space)!.windows) { placed[$0] }
     model.reorder(window, to: index)

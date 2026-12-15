@@ -392,6 +392,53 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       session, desktop, model: session.model, shows: one, hidden: [b1, b2], activated: [])
   }
 
+  @Test func renamedMembersReturnAfterCleanQuitDespiteANewTitleMatch() throws {
+    var rules = config
+    rules.setRule(
+      .init(
+        bundleID: "editor", policy: .ignore,
+        match: .init(field: .title, comparison: .startsWith, value: "Preview")))
+    let original = rules.adoption(of: "editor", resizable: true, title: "Document")
+    var (session, desktop) = try start()
+    var recovery = Recovery()
+    let kept = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+      screens: screens, client: desktop.client)
+    try #require(kept.isEmpty && session.save(to: desktop))
+    let clean = try desktop.store.load()
+    try #require(clean.hidden.isEmpty && desktop.client.frames == home)
+
+    recovery = Recovery(clean)
+    session = SpaceSession(model: SpaceModel(configuration: rules))
+    session.setup.displaysChanged(displays, model: session.model, saved: rules.mappings)
+    for id in [a1, a2, c1] {
+      #expect(recovery.adopt(id, key: desktop.key(id), as: original, in: &session.model))
+    }
+    desktop.carried = recovery
+    _ = try session.showShown(desktop: desktop).get()
+    var tracker = WindowTracker()
+    let newcomer = w(b1.pid, 3)
+    let windows = [b2, newcomer, b1]
+    var decisions: [WindowID: Adoption] = [:]
+    let listed = windows.filter { id in
+      decisions[id] = recovery.listingDecision(for: desktop.key(id)!, in: session.model) {
+        #expect(id == newcomer, "Saved members must not trigger rule-specific AX reads")
+        return rules.adoption(of: "editor", resizable: true, title: "Preview Document")
+      }
+      return decisions[id] != nil
+    }
+    let delta = tracker.reconcile(pid: b1.pid, listed: listed, alive: Set(windows))
+    try #require(delta.added == [b2, b1])
+    for id in delta.added {
+      #expect(recovery.adopt(id, key: desktop.key(id), as: decisions[id], in: &session.model))
+    }
+    desktop.carried = recovery
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(session.model.space(two)?.windows == [b1, b2])
+    try expectDesktop(
+      session, desktop, model: session.model, shows: one, hidden: [b1, b2], activated: [])
+  }
+
   @Test func aLateWindowThatMayNotBeHiddenIsLeftAloneAndARefusedHideIsReported() throws {
     // b2 is fullscreen, or its app hidden by the user: it stays where it is, unrecorded.
     let desktop = ScriptedDesktop(ScriptedClient(home), screens: screens)

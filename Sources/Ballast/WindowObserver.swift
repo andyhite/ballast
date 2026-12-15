@@ -953,18 +953,20 @@ final class WindowObserver: @unchecked Sendable {
         }
         guard !app.ignored.contains(id) else { return nil }
         let title: String? = attribute(element, kAXTitleAttribute)
-        let bundleID = app.info.bundleID
-        let needsIdentifier = config.appRules.contains {
-          $0.bundleID == bundleID && $0.match?.field == .identifier
-        }
-        let identifier: String? =
-          needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+        let identity = WindowKey(pid: id.pid, started: app.started, number: id.number)
         let resizable = isResizable(element)
         if !resizable { fixed.insert(id) }
-        let decision = config.adoption(
-          of: bundleID, resizable: resizable, title: title, identifier: identifier)
-        // A title change must not bring an ignored window under management.
-        if decision == .ignore, model.spaceID(containing: id) == nil, !hiddenByEarlierSession(id) {
+        let decision = recovery.listingDecision(for: identity, in: model) {
+          let bundleID = app.info.bundleID
+          let needsIdentifier = config.appRules.contains {
+            $0.bundleID == bundleID && $0.match?.field == .identifier
+          }
+          let identifier: String? =
+            needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+          return config.adoption(
+            of: bundleID, resizable: resizable, title: title, identifier: identifier)
+        }
+        guard let decision else {
           ignored.insert(id)
           return nil
         }
