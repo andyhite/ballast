@@ -138,6 +138,51 @@ import Testing
     #expect(spaces.comparison.phase == .idle && desktop.reserved.last == .some(nil))
   }
 
+  enum Click: CaseIterable { case reveal, activation }
+
+  @Test(arguments: [false, true], Click.allCases)
+  func laterClickOnOtherDisplayWinsThroughActivation(active: Bool, click: Click) throws {
+    var (spaces, desktop) = try fixture.start()
+    let third = WindowID(pid: 40, number: 1)
+    spaces.model.adopt(third, into: fixture.three)
+    desktop.client.frames[third] = CGRect(x: 1700, y: 100, width: 300, height: 400)
+    try spaces.startComparison(focused: first, desktop: desktop)
+    if active { try spaces.selectComparison(remote, desktop: desktop) }
+    desktop.comparisonFocus = active ? remote : first
+    let activations = desktop.activated
+    let (step, rollback) = spaces.beginAction(
+      .showSpace(fixture.two), context: ActionContext(), desktop: desktop)
+    try #require(step == .show(fixture.two))
+    switch click {
+    case .reveal:
+      desktop.client.beforeWrite = { [weak desktop] id in
+        if id == hidden { desktop?.comparisonFocus = third }
+      }
+    case .activation:
+      desktop.beforeActivation = { [weak desktop] in desktop?.comparisonFocus = third }
+    }
+    _ = try spaces.show(fixture.two, raise: true, rollback: rollback, desktop: desktop).get()
+    #expect(desktop.comparisonFocus == third && desktop.activated == activations)
+    #expect(spaces.isShown(fixture.two) && spaces.comparison.phase == .idle)
+    let outcome = spaces.focus(third, desktop: desktop)
+    #expect(outcome == .focused && spaces.model.focusTarget == third)
+  }
+
+  @Test func followingASendDoesNotOverrideALaterClick() throws {
+    var (spaces, desktop) = try fixture.start()
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let (step, rollback) = spaces.beginAction(
+      .send(to: fixture.two, follow: true), context: ActionContext(), desktop: desktop)
+    try #require(step == .send(first, from: fixture.one, at: 0, to: fixture.two, follow: true))
+    desktop.client.beforeWrite = { [weak desktop] id in
+      if id == hidden { desktop?.comparisonFocus = remote }
+    }
+    let (_, followed) = spaces.send(
+      first, from: fixture.one, to: fixture.two, follow: true, rollback: rollback, desktop: desktop)
+    #expect(try followed?.get().revealed.contains(first) == true)
+    #expect(desktop.comparisonFocus == remote && desktop.activated.isEmpty)
+  }
+
   @Test func externalFocusOnHiddenSpaceReturnsThePairWithoutRaisingAnything() throws {
     var (spaces, desktop) = try fixture.start()
     let home = desktop.client.frames[first]

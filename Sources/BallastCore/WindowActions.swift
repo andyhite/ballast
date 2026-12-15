@@ -135,6 +135,7 @@ public struct ActionContext: Equatable, Sendable {
 public struct ActionRollback: Equatable, Sendable {
   public let model: SpaceModel
   public let visible: [ScreenRole: SpaceID]
+  var panes: CompareSession.Panes?
 
   public init(model: SpaceModel, setup: SetupTracker) {
     self.model = model

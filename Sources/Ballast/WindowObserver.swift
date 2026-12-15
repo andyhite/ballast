@@ -579,16 +579,14 @@ final class WindowObserver: @unchecked Sendable {
 
   private func applyComparison(_ request: ComparisonRequest) throws(CompareRefusal) {
     guard timer != nil, !settling, drag == nil, plan() != nil else { throw .wrongPhase }
-    var desk = desktop()
-    desk.comparing = session.comparison
+    let desk = desktop()
+    let previous = session.comparison
     func fixed(_ id: WindowID) -> Set<WindowID> {
       guard let element = apps[id.pid]?.windows[id], !isResizable(element) else { return [] }
       return [id]
     }
     defer {
-      if let previous = desk.comparing, previous.id != nil, session.comparison.id == nil,
-        desk.isCurrent()
-      {
+      if previous.id != nil, session.comparison.id == nil, desk.isCurrent() {
         finishComparison(previous, desktop: desk)
       }
       publish()
@@ -1462,7 +1460,7 @@ final class WindowObserver: @unchecked Sendable {
       session.followsFocus.contains(space) || concealer.concealed[id] != nil
         || hiddenByEarlierSession(id)
     else {
-      if activate, !raise(id) {
+      if activate, !desktop().activate(id, after: rollback) {
         session.model = rollback.model
         return report("Kept focus: the window did not accept focus")
       }
@@ -1891,7 +1889,6 @@ final class WindowObserver: @unchecked Sendable {
     /// The display epoch when the transition began; a change stops it before any move.
     var start: UInt64
     var selection: OverviewSelection?
-    var comparing: CompareSession?
     let slide: WindowSlide?
     let showing: SpaceID?
     let tiles: [WindowFrame]
@@ -1932,15 +1929,11 @@ final class WindowObserver: @unchecked Sendable {
 
     func activate(_ window: WindowID) -> Bool {
       guard isCurrent() else { return false }
-      if let comparing {
-        func current() -> Bool {
-          guard isCurrent() else { return false }
-          guard let focused = comparisonFocus else { return true }
-          return focused == window || comparing.contains(focused)
-        }
-        return current() && observer.raise(window, confirming: current)
-      }
       return observer.raise(window, confirming: selection == nil ? nil : isCurrent)
+    }
+
+    func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
+      observer.raise(window, confirming: current)
     }
   }
 
@@ -2113,7 +2106,7 @@ final class WindowObserver: @unchecked Sendable {
       return false
     }
     let raised = accepted { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
-    if current != nil && !raised { return false }
+    if let current, !raised || !current() { return false }
     let main = accepted {
       AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
     }

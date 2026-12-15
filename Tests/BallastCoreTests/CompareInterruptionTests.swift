@@ -102,19 +102,28 @@ import Testing
 
   enum Path: CaseIterable { case pause, quit, update, retry }
 
-  @Test(arguments: Path.allCases)
-  func ownedReturnSurvivesPauseQuitUpdateAndRetry(path: Path) throws {
+  @Test(arguments: Path.allCases, [false, true])
+  func ownedReturnSurvivesPauseQuitUpdateAndRetry(path: Path, unplug: Bool) throws {
     var (spaces, desktop) = try fixture.start()
+    let owed = unplug ? remote : first
+    if unplug {
+      // Only one point of the original frame will remain on the built-in display.
+      desktop.client.frames[remote] = CGRect(x: 999, y: 100, width: 400, height: 400)
+    }
     let home = desktop.client.frames
     try spaces.startComparison(focused: first, desktop: desktop)
     try spaces.selectComparison(remote, desktop: desktop)
     spaces.interruptComparison(desktop: desktop)
-    desktop.client.writes[first] = 0
+    if unplug {
+      desktop.screens = [desktop.screens[0]]
+      spaces.setup.displaysChanged([builtIn], model: spaces.model, saved: fixture.config.mappings)
+    }
+    desktop.client.writes[owed] = 0
     let denied = spaces.endComparison(.interrupted, desktop: desktop, revealingAll: true)
     #expect(!denied)
     let saved = try desktop.store.load()
-    #expect(saved.hidden.contains { $0.window.id == first })
-    #expect(!saved.hidden.contains { $0.window.id == remote })
+    #expect(saved.hidden.contains { $0.window.id == owed && $0.restore == home[owed] })
+    #expect(!saved.hidden.contains { $0.window.id == (unplug ? first : remote) })
 
     var recovery = Recovery(saved)
     var concealer = Concealer()
@@ -139,11 +148,34 @@ import Testing
         return recovery.leftover.hidden.map(\.window.id)
       }
     }
-    #expect(run() == [first])
-    #expect(desktop.client.frames[first] != home[first])
+    #expect(run() == [owed])
+    #expect(desktop.client.frames[owed] != home[owed])
     desktop.client.writes = [:]
     #expect(run().isEmpty && recovery.leftover.hidden.isEmpty)
-    #expect(desktop.client.frames[first] == home[first])
+    let frame = try #require(desktop.client.frames[owed])
+    #expect(Concealer.isReachable(frame, on: desktop.screens))
+    if !unplug { #expect(frame == home[owed]) }
     #expect(desktop.activated == [remote])
+  }
+
+  @Test func unpluggedPartnerMustReachTheRemainingDisplayBeforeRelease() throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = CGRect(x: 999, y: 100, width: 400, height: 400)
+    desktop.client.frames[remote] = home
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    spaces.interruptComparison(desktop: desktop)
+    desktop.screens = [desktop.screens[0]]
+    spaces.setup.displaysChanged([builtIn], model: spaces.model, saved: fixture.config.mappings)
+    desktop.client.redirectNext[remote] = home
+    let denied = spaces.endComparison(.interrupted, desktop: desktop, revealingAll: true)
+    #expect(!denied && spaces.pendingComparisonReturns == [remote])
+    let saved = try desktop.store.load()
+    #expect(saved.hidden.contains { $0.window.id == remote })
+
+    let returned = spaces.endComparison(.interrupted, desktop: desktop, revealingAll: true)
+    let frame = try #require(desktop.client.frames[remote])
+    #expect(returned && Concealer.isReachable(frame, on: desktop.screens))
+    #expect(try !desktop.store.load().hidden.contains { $0.window.id == remote })
   }
 }

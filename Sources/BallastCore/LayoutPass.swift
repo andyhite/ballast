@@ -170,7 +170,7 @@ extension SpaceSession {
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
     if activate, let focus = model.focusTarget,
-      concealer.concealed[focus] != nil || !desktop.activate(focus)
+      concealer.concealed[focus] != nil || !desktop.activate(focus, after: rollback)
     {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
       let rolledBack = concealer.rollback(&switched, failure, desktop.screens, desktop.client)

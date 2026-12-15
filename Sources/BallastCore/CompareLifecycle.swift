@@ -2,19 +2,51 @@ import CoreGraphics
 import Foundation
 
 extension CompareSession {
-  package func contains(_ id: WindowID) -> Bool {
+  /// Keep just the window identities across a reveal, not the old layouts or presentation.
+  struct Panes: Equatable, Sendable {
+    let original: WindowID
+    let partner: WindowID?
+
+    func contains(_ id: WindowID) -> Bool { id == original || id == partner }
+  }
+
+  var panes: Panes? {
     switch phase {
-    case .picking(let left, _): left.window == id
-    case .active(let left, let right, _): left.window == id || right.window == id
-    case .idle, .returning: false
+    case .picking(let left, _): Panes(original: left.window, partner: nil)
+    case .active(let left, let right, _): Panes(original: left.window, partner: right.window)
+    case .idle, .returning: nil
     }
   }
+
+  package func contains(_ id: WindowID) -> Bool { panes?.contains(id) == true }
 
   package enum Callback: Sendable {
     case select(WindowID)
     case resize(CGFloat)
     case dismiss
     case escape
+  }
+}
+
+extension SpaceDesktop {
+  /// A click can precede its notification while a Space switch is writing frames.
+  @discardableResult
+  package func activate(_ window: WindowID, after rollback: ActionRollback?) -> Bool {
+    guard let panes = rollback?.panes else { return activate(window) }
+    guard let desktop = self as? any CompareDesktop else { return false }
+    return desktop.activate(window, from: panes)
+  }
+}
+
+extension CompareDesktop {
+  @discardableResult
+  func activate(_ window: WindowID, from panes: CompareSession.Panes) -> Bool {
+    func current() -> Bool {
+      guard isCurrent() else { return false }
+      guard let focused = comparisonFocus else { return true }
+      return focused == window || panes.contains(focused)
+    }
+    return current() && activate(window, confirming: current)
   }
 }
 
@@ -46,7 +78,7 @@ extension SpaceSession {
   ) -> (ActionStep, ActionRollback) {
     let (step, rollback) = WindowActions.begin(
       action, model: &model, setup: setup, context: context)
-    guard comparison.id != nil, step != .none else { return (step, rollback) }
+    guard let panes = comparison.panes, step != .none else { return (step, rollback) }
     let proposed = model
     model = rollback.model
     let exit: CompareSession.Exit
@@ -58,17 +90,18 @@ extension SpaceSession {
     default: exit = .interrupted
     }
     if case .activated(let id) = exit, isComparing(id) {
-      desktop.activate(id)
+      desktop.activate(id, from: panes)
       return (.none, rollback)
     }
-    let previous = comparison
     let restored = endComparison(exit, desktop: desktop)
     guard desktop.isCurrent() else { return (.none, rollback) }
-    if let focused = desktop.comparisonFocus, !previous.contains(focused) {
+    if let focused = desktop.comparisonFocus, !panes.contains(focused) {
       return (.none, rollback)
     }
     if !restored, exit == .interrupted { return (.none, rollback) }
     model = proposed
-    return (step, rollback)
+    var navigation = rollback
+    navigation.panes = panes
+    return (step, navigation)
   }
 }

@@ -356,7 +356,7 @@ public struct SpaceSession: Sendable {
     if case .success = result, raise, let id = model.space(target)?.lastFocus,
       concealer.concealed[id] == nil
     {
-      desktop.activate(id)
+      desktop.activate(id, after: rollback)
     }
     return result
   }
@@ -401,13 +401,16 @@ public struct SpaceSession: Sendable {
     overflowed.remove(window)
     save(to: desktop)
     if follow {
-      return (.success(result), show(target, raise: true, desktop: following ?? desktop))
+      var committed = ActionRollback(model: model, setup: setup)
+      committed.panes = rollback.panes
+      let shown = show(target, raise: true, rollback: committed, desktop: following ?? desktop)
+      return (.success(result), shown)
     }
     if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus,
       concealer.concealed[back] == nil
     {
       model.focus(back)
-      desktop.activate(back)
+      desktop.activate(back, after: rollback)
     }
     return (.success(result), nil)
   }

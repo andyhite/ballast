@@ -136,6 +136,12 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
 
   func moveFailed() { failedMoves += 1 }
   func setReservedSource(_ source: WindowFrame?) { reserved.append(source) }
+  var beforeActivation: (() -> Void)?
+  func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
+    beforeActivation?()
+    return current() && activate(window)
+  }
+
   func activate(_ window: WindowID) -> Bool {
     guard !refusesFocus else { return false }
     activated.append(window)

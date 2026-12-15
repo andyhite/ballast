@@ -635,10 +635,11 @@ extension Concealer {
         }
         return conceal(window, restore: record.restore, screens: screens, client: client)
       }
-      let target =
-        Self.isParked(record.restore, on: screens)
-        ? Self.reachable(record.restore, on: screens) : record.restore
-      return client.moveExactly(window, from: frame, to: target).map { _ in false }
+      // Re-resolve on today's screens: a home that once fit may now leave a sliver.
+      let target = Self.reachable(record.restore, on: screens)
+      return client.moveExactly(window, from: frame, to: target).flatMap { actual in
+        Self.isReachable(actual, on: screens) ? .success(false) : .failure(.noSafeSpot)
+      }
     }
     if Self.isParked(frame, on: screens) {
       insert(window, Concealment(method: .parked(frame), restore: record.restore))

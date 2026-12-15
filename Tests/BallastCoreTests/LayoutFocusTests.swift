@@ -264,6 +264,28 @@ import Testing
     try SpaceTransitionTests().expectRevealAfterReload(target, desktop)
   }
 
+  @Test func clickDuringOverflowRevealAfterCompareKeepsTheNewFocus() throws {
+    var scene = try Scene(.monocle)
+    let desktop = scene.desktop
+    let remote = WindowID(pid: 30, number: 1)
+    let target = scene.target
+    try scene.session.startComparison(focused: scene.front, desktop: desktop)
+    let (step, rollback) = scene.session.beginAction(
+      .focusWindow(target), context: ActionContext(), desktop: desktop)
+    try #require(step == .focus(target))
+    desktop.client.beforeWrite = { [weak desktop] id in
+      if id == target { desktop?.comparisonFocus = remote }
+    }
+    let result = scene.place(rollback, activate: true)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("Expected the superseded focus request to roll back")
+      return
+    }
+    #expect(failure.step == .focus && failure.stranded.isEmpty)
+    #expect(desktop.comparisonFocus == remote && desktop.activated.isEmpty)
+    #expect(scene.session.model.focusTarget == scene.front)
+  }
+
   @Test func failedRollbackKeepsThePhysicalRecoveryRecord() throws {
     var scene = try Scene(.monocle)
     let old = scene.session.model

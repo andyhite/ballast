@@ -5,6 +5,8 @@ public protocol CompareDesktop: SpaceDesktop {
   /// Live foreground standard window, never a notification's possibly stale sender.
   var comparisonFocus: WindowID? { get }
   func isCurrent() -> Bool
+  /// Recheck after raising the window, before making its application frontmost.
+  func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool
 }
 
 extension FrameClient {
@@ -83,7 +85,9 @@ extension SpaceSession {
     try borrow(partner, into: next, desktop: desktop)
     try placePane(original.window, at: split.left, desktop: desktop)
     try placePane(window, at: split.right, desktop: desktop)
-    if !endComparisonIfFocusMoved(desktop: desktop) { desktop.activate(window) }
+    if !endComparisonIfFocusMoved(desktop: desktop), let panes = comparison.panes {
+      desktop.activate(window, from: panes)
+    }
     return split
   }
 
@@ -185,6 +189,7 @@ extension SpaceSession {
   public mutating func endComparison(
     _ exit: CompareSession.Exit, desktop: some CompareDesktop, revealingAll: Bool = false
   ) -> Bool {
+    let panes = comparison.panes
     let reserved = comparison.reservedSource
     let plan = comparison.end(exit, in: model)
     guard case .returning = comparison.phase else { return comparison.phase == .idle }
@@ -214,10 +219,8 @@ extension SpaceSession {
     }
     if borrowed.isEmpty { comparison.returned() }
     save(to: desktop)
-    if let plan, let id = plan.activate, !isComparing(id), desktop.isCurrent(),
-      desktop.comparisonFocus.map({ $0 == id || $0 == plan.borrowed?.window }) ?? true
-    {
-      desktop.activate(id)
+    if let id = plan?.activate, !isComparing(id), let panes {
+      desktop.activate(id, from: panes)
     }
     return borrowed.isEmpty
   }
