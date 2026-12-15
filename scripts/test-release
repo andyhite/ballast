@@ -2,6 +2,9 @@
 # Use a disposable repository as its own origin. Never sign, upload or publish.
 set -eu
 cd "$(dirname "$0")/.."
+root=$PWD
+sign_update=$root/.build/artifacts/sparkle/Sparkle/bin/sign_update
+[ -x "$sign_update" ] || swift package resolve
 mkdir -p .build
 sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
@@ -75,11 +78,13 @@ record 'chore: change format
 BREAKING CHANGE: remove legacy settings'
 expect '2.0.0 (build 43)'
 expect 'Asset: Ballast.dmg'
+expect 'Feed: appcast.xml offering Ballast-2.0.0-43.dmg at releases/latest/download/appcast.xml'
 expect 'GitHub: --latest'
 
 # Release candidates: numbered per target version, prereleases, never the stable download.
 expect '2.0.0-rc.1 (build 43)' --rc
-for text in 'Channel: prerelease, not latest' 'Asset: Ballast-2.0.0-rc.1-43.dmg' 'GitHub: --prerelease --latest=false'; do
+for text in 'Channel: prerelease, not latest' 'Asset: Ballast-2.0.0-rc.1-43.dmg' 'GitHub: --prerelease --latest=false' \
+  'Feed: unchanged; candidates never enter the stable feed'; do
   case "$output" in *"$text"*) ;; *) echo "Missing $text" >&2; exit 1 ;; esac
 done
 absent 'Ballast.dmg'
@@ -133,4 +138,133 @@ head=$(git rev-parse HEAD)
 if BALLAST_NOTARY_PROFILE=ballast-test-missing-profile scripts/release 2>error.log; then exit 1; fi
 grep -q 'notarytool' error.log || { cat error.log >&2; exit 1; }
 [ ! -e built ] && [ "$(git rev-parse HEAD)" = "$head" ]
+
+# Publish offline. Stubs stand in for GitHub, Apple's tools, pushes and the keychain; the feed is
+# written by the real scripts/appcast and signed by Sparkle's sign_update with a throwaway key.
+stubs=$PWD/.git/stubs
+mkdir -p "$stubs" .git/github .build/artifacts/sparkle/Sparkle/bin
+printf '%s\n' scripts/developer-id scripts/build scripts/verify scripts/appcast .build build >>.git/info/exclude
+rm -f untracked error.log
+echo '[]' >.git/github/releases.json
+head -c 32 /dev/urandom | base64 >.git/sparkle.key
+stub() { printf '#!/bin/sh\n%s\n' "$2" >"$1"; chmod +x "$1"; }
+stub scripts/build 'mkdir -p build/Ballast.app/Contents && cp Resources/Info.plist build/Ballast.app/Contents/'
+stub scripts/verify :
+stub scripts/appcast "echo \"\$*\" >>.git/appcast.log; exec '$root/scripts/appcast' --ed-key-file .git/sparkle.key \"\$@\""
+# The keychain: a stable publish compares this key with SUPublicEDKey.
+stub .build/artifacts/sparkle/Sparkle/bin/generate_keys 'cat .git/keychain'
+stub "$stubs/git" "case \"\$*\" in
+  'remote get-url --push origin') echo git@github.com:andyhite/ballast.git ;;
+  push\\ *) echo \"\$*\" >>.git/push.log ;;
+  *) exec '$(command -v git)' \"\$@\" ;;
+esac"
+stub "$stubs/codesign" 'case "$*" in *--display*) printf "Authority=Developer ID Application: Test (TEAMID)\nTimestamp=now\n" >&2 ;; esac'
+stub "$stubs/xcrun" 'case "$*" in *"notarytool submit"*) echo "{\"status\":\"Accepted\",\"id\":\"1\"}" ;; esac'
+stub "$stubs/spctl" :
+stub "$stubs/hdiutil" 'case "$1" in
+  create) for dmg; do :; done; od -An -N16 -tx1 /dev/urandom >"$dmg" ;;
+  attach) while [ "$1" != -mountpoint ]; do shift; done
+    mkdir -p "$2/Ballast.app"; ln -s /Applications "$2/Applications" ;;
+esac'
+# GitHub releases as JSON. GH_INTERRUPT stops before uploading the named asset; GH_CORRUPT
+# reports the named asset one byte short.
+stub "$stubs/gh" 'set -eu
+db=.git/github/releases.json
+save() { jq "$@" "$db" >"$db.new"; mv "$db.new" "$db"; }
+case "$1 $2" in
+  "api repos/andyhite/ballast/commits/main") git rev-parse HEAD ;;
+  "api repos/andyhite/ballast/releases") jq -r "$5" "$db" ;;
+  "api repos/andyhite/ballast/releases/"*/assets)
+    id=${2%/assets}; jq -r --argjson id "${id##*/}" "(.[] | select(.id == \$id) | .assets) | $5" "$db" ;;
+  "api -X") echo "delete ${4##*/}" >>.git/github/log; save --argjson id "${4##*/}" "map(select(.id != \$id))" ;;
+  "release create")
+    tag=$3; shift 3
+    id=$(($(cat .git/github/next 2>/dev/null || echo 0) + 1)); echo "$id" >.git/github/next
+    target=; for a; do [ "$a" != --target ] || target=next; [ "$target" != next ] || [ "$a" = --target ] || target=$a; done
+    save --argjson id "$id" --arg tag "$tag" --arg target "$target" \
+      ". + [{id: \$id, tag_name: \$tag, target: \$target, draft: true, prerelease: false, latest: false, assets: []}]"
+    mkdir -p ".git/github/assets/$id"
+    for file; do
+      case "$file" in --*) break ;; esac
+      name=${file##*/}
+      [ "${GH_INTERRUPT-}" != "$name" ] || exit 1
+      cp "$file" ".git/github/assets/$id/"
+      size=$(stat -f %z "$file"); [ "${GH_CORRUPT-}" != "$name" ] || size=$((size - 1))
+      save --argjson id "$id" --arg name "$name" --argjson size "$size" --arg digest "sha256:$(shasum -a 256 "$file" | cut -d" " -f1)" \
+        "map(if .id == \$id then .assets += [{name: \$name, state: \"uploaded\", size: \$size, digest: \$digest}] else . end)"
+    done ;;
+  "release edit")
+    tag=$3; pre=false; latest=false
+    for a; do case "$a" in --prerelease) pre=true ;; --latest) latest=true ;; esac; done
+    git tag "$tag" "$(jq -r --arg tag "$tag" ".[] | select(.draft and .tag_name == \$tag) | .target" "$db")"
+    save --arg tag "$tag" --argjson pre "$pre" --argjson latest "$latest" \
+      "map(if .draft and .tag_name == \$tag then .draft = false | .prerelease = \$pre | .latest = \$latest
+        elif \$latest then .latest = false else . end)"
+    ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac'
+PATH=$stubs:$PATH
+export PATH
+fails() {
+  expected=$1
+  shift
+  if "$@" >.git/run.log 2>&1; then echo "Expected failure: $expected" >&2; exit 1; fi
+  grep -qF -- "$expected" .git/run.log || { cat .git/run.log >&2; exit 1; }
+}
+passes() { "$@" >.git/run.log 2>&1 || { cat .git/run.log >&2; exit 1; }; }
+releases() { jq -r "$1" .git/github/releases.json; }
+check() { eval "$1" || { echo "Failed: $1" >&2; cat .git/github/releases.json >&2; exit 1; }; }
+
+# A missing or untrusted Sparkle key stops a stable publish before anything is committed or built.
+fails 'Sparkle key in keychain account ballast is missing' scripts/release --publish
+echo 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' >.git/keychain
+fails 'does not match SUPublicEDKey' scripts/release --publish
+check '[ "$(git rev-parse HEAD)" = "$head" ] && [ ! -e build ] && [ ! -e .git/push.log ]'
+check '[ "$(releases length)" = 0 ]'
+
+# Local builds and release candidates never write a feed; a candidate needs no Sparkle key.
+passes scripts/release --local
+check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
+passes scripts/release --publish --rc
+check '[ ! -e .git/appcast.log ]'
+check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0-rc.6\" and .prerelease and (.latest | not) and (.draft | not))] | length")" = 1 ]'
+check '[ "$(releases ".[0].assets | map(.name) | join(\" \")")" = Ballast-2.1.0-rc.6-46.dmg ]'
+check 'git rev-parse -q --verify refs/tags/v2.1.0-rc.6 >/dev/null'
+
+# Stable after the candidate takes the next build. Failed or partial uploads stay private drafts.
+plutil -extract SUPublicEDKey raw -o - "$plist" >.git/keychain
+export GH_CORRUPT=Ballast-2.1.0-47.dmg
+fails 'v2.1.0 draft does not hold the verified files' scripts/release --publish
+unset GH_CORRUPT
+export GH_INTERRUPT=appcast.xml
+fails 'Uploading v2.1.0 stopped' scripts/release --publish
+unset GH_INTERRUPT
+check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0\" and .draft)] | length")" = 1 ]'
+check '! git rev-parse -q --verify refs/tags/v2.1.0 >/dev/null'
+check '[ "$(releases "[.[] | select(.latest)] | length")" = 0 ]'
+passes scripts/release --publish
+check '[ "$(grep -c delete .git/github/log)" = 2 ]'
+check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0\")] | length")" = 1 ]'
+check '[ "$(releases ".[] | select(.latest) | .tag_name")" = v2.1.0 ]'
+check '[ "$(releases ".[] | select(.tag_name == \"v2.1.0\") | [.draft, .prerelease] | map(tostring) | join(\" \")")" = "false false" ]'
+id=$(releases '.[] | select(.tag_name == "v2.1.0") | .id')
+check '[ "$(releases ".[] | select(.id == $id) | .assets | map(.name) | sort | join(\" \")")" = "Ballast-2.1.0-47.dmg Ballast.dmg appcast.xml" ]'
+assets=.git/github/assets/$id
+cmp -s "$assets/Ballast.dmg" "$assets/Ballast-2.1.0-47.dmg"
+"$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/appcast.xml" >/dev/null
+feed=$(cat "$assets/appcast.xml")
+for text in '<sparkle:version>47</sparkle:version>' '<sparkle:shortVersionString>2.1.0</sparkle:shortVersionString>' \
+  '<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>' '- add rules' \
+  "url=\"https://github.com/andyhite/ballast/releases/download/v2.1.0/Ballast-2.1.0-47.dmg\" length=\"$(stat -f %z "$assets/Ballast.dmg")\""; do
+  case "$feed" in *"$text"*) ;; *) echo "Feed lacks $text" >&2; exit 1 ;; esac
+done
+for text in -rc. latest/download '<item>
+*<item>'; do
+  case "$feed" in *$text*) echo "Feed holds $text" >&2; exit 1 ;; esac
+done
+signature=$(printf '%s\n' "$feed" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+"$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/Ballast.dmg" "$signature" >/dev/null
+# Rerunning after a publish adds no release.
+passes scripts/release --publish
+check 'grep -q "No releasable changes" .git/run.log && [ "$(releases length)" = 2 ]'
 echo 'Release checks passed.'

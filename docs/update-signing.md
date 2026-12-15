@@ -33,6 +33,21 @@ To restore the key on another Mac, save the backup to a file and run `generate_k
 - Sparkle's `sign_update --account ballast` reads the key from the keychain, so release signing needs no key file.
 - Tests create throwaway keys for each run. They never read the keychain.
 
+## The update feed
+
+Installed copies read `https://github.com/andyhite/ballast/releases/latest/download/appcast.xml`, the `appcast.xml` asset of the latest stable GitHub release. Each stable release carries its own feed with one item: that release's build, version, minimum macOS and release notes, and the versioned DMG at `https://github.com/andyhite/ballast/releases/download/vX.Y.Z/Ballast-X.Y.Z-B.dmg`. The item carries the DMG's EdDSA signature, and the feed itself is signed and names `io.github.andyhite.ballast`. `Ballast.dmg` beside it stays the permanent manual download.
+
+`scripts/release --publish` writes the feed with `scripts/appcast` after notarization, from the exact DMG it uploads. Release candidates (`--rc`), `--local`, `--dry-run` and plain `scripts/release` runs never write or upload a feed.
+
+### Publishing a stable release
+
+1. On the release Mac, check the key: `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account ballast -p` MUST print `SUPublicEDKey`. A stable publish checks this before it commits anything, and stops if the key is missing or different.
+2. Run `scripts/release --publish`. Allow the keychain prompts from `generate_keys` and `sign_update`.
+3. The script uploads both DMGs and `appcast.xml` into a private draft release and checks each uploaded file's size and SHA-256 against the local files. Only then does it publish the draft as latest, so the feed and its DMG go public together.
+4. Confirm the feed: `curl -L https://github.com/andyhite/ballast/releases/latest/download/appcast.xml` shows the new build and a `sparkle-signatures` comment.
+
+If an upload stops or a file arrives damaged, the draft stays private and the live feed is unchanged. Rerun the same command: it deletes the leftover draft and publishes one release. Never upload or edit `appcast.xml` by hand; any change breaks its signature, and installed copies then reject it.
+
 ## If the key is lost
 
 Installed copies trust only the key they shipped with, and key rotation is off. A release signed with a new key cannot update them. Put the new public key in `Resources/Info.plist`, release, and tell users to install that release once by hand from the [latest DMG](https://github.com/andyhite/ballast/releases/latest/download/Ballast.dmg). The DMG stays available for manual installs.

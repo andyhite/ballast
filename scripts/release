@@ -82,15 +82,17 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     channel='prerelease, not latest; the stable download stays on the latest stable release'
     asset=Ballast-$version-$build.dmg
     flags='--prerelease --latest=false'
+    feed='unchanged; candidates never enter the stable feed'
     intro="Release candidate for testing, not a stable release. Download **$asset** $install"
   else
     channel=latest
     asset=Ballast.dmg
     flags=--latest
+    feed="appcast.xml offering Ballast-$version-$build.dmg at releases/latest/download/appcast.xml"
     intro="Download **$asset** $install"
   fi
-  printf 'Ballast %s (build %s) → %s (build %s)\nChannel: %s\nAsset: %s\nGitHub: %s\n%s\n' \
-    "$previous" "$last_build" "$version" "$build" "$channel" "$asset" "$flags" "$notes"
+  printf 'Ballast %s (build %s) → %s (build %s)\nChannel: %s\nAsset: %s\nFeed: %s\nGitHub: %s\n%s\n' \
+    "$previous" "$last_build" "$version" "$build" "$channel" "$asset" "$feed" "$flags" "$notes"
   [ "$mode" = --publish ] || exit 0
 
   repo=andyhite/ballast
@@ -118,6 +120,14 @@ if [ -z "$suffix" ]; then
   done
   xcrun notarytool history --keychain-profile "$profile" >/dev/null \
     || fail "notarytool profile $profile is missing or rejected. Run: xcrun notarytool store-credentials $profile"
+fi
+if [ "$mode" = --publish ] && [ "$rc" = no ]; then
+  # Installed copies accept only a feed signed by the key matching SUPublicEDKey.
+  sparkle=.build/artifacts/sparkle/Sparkle/bin
+  [ -x "$sparkle/generate_keys" ] || swift package resolve
+  key=$("$sparkle/generate_keys" --account ballast -p) || key=
+  [ -n "$key" ] && [ "$key" = "$(plutil -extract SUPublicEDKey raw -o - "$plist")" ] \
+    || fail 'The Sparkle key in keychain account ballast is missing or does not match SUPublicEDKey. See docs/update-signing.md.'
 fi
 
 if [ "$mode" = --publish ]; then
@@ -188,11 +198,27 @@ if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
     || fail 'The checkout changed during the build. Nothing published.'
-  ln "build/$name" "$work/$asset"
-  # $flags holds several options, so it stays unquoted.
-  gh release create "$tag" "$work/$asset" --repo "$repo" --target "$revision" \
-    $flags --title "Ballast $version (build $build)" \
-    --notes "$intro
+  set -- "build/$name"
+  if [ "$rc" = no ]; then
+    ln "build/$name" "$work/$asset"
+    printf '%s\n' "$notes" >"$work/notes.md"
+    scripts/appcast build/Ballast.app "build/$name" "$work/notes.md" "$work/appcast.xml"
+    set -- "$@" "$work/$asset" "$work/appcast.xml"
+  fi
+  drafts() { gh api "repos/$repo/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id"; }
+  # Drafts stay private. One left by a stopped attempt is replaced, never published beside a new one.
+  for id in $(drafts); do gh api -X DELETE "repos/$repo/releases/$id" >/dev/null; done
+  gh release create "$tag" "$@" --draft --repo "$repo" --target "$revision" \
+    --title "Ballast $version (build $build)" --notes "$intro
 
-$notes"
+$notes" || fail "Uploading $tag stopped. Its draft stays private; rerun the same command."
+  id=$(drafts)
+  case "$id" in '' | *[!0-9]*) fail "Expected one draft release for $tag." ;; esac
+  expected=$(for file; do
+    printf '%s uploaded %s sha256:%s\n' "$(basename "$file")" "$(stat -f %z "$file")" "$(shasum -a 256 "$file" | cut -d' ' -f1)"
+  done | sort)
+  uploaded=$(gh api "repos/$repo/releases/$id/assets" --paginate --jq '.[] | "\(.name) \(.state) \(.size) \(.digest)"' | sort)
+  [ "$uploaded" = "$expected" ] || fail "The $tag draft does not hold the verified files. It stays private; rerun the same command."
+  # Publishing makes the DMGs and the stable feed public at once. $flags holds several options.
+  gh release edit "$tag" --repo "$repo" --draft=false $flags
 fi

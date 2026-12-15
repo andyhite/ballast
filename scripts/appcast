@@ -1,0 +1,61 @@
+#!/bin/sh
+# Write Ballast's signed Sparkle feed for one stable release DMG.
+# Usage: scripts/appcast [--ed-key-file <file>] <Ballast.app> <Ballast-X.Y.Z-B.dmg> <notes> <appcast.xml>
+# Signs with the keychain key under account ballast unless --ed-key-file names a key file.
+set -eu
+fail() { echo "scripts/appcast: $*" >&2; exit 1; }
+usage='usage: scripts/appcast [--ed-key-file <file>] <Ballast.app> <dmg> <notes> <appcast.xml>'
+keyopt=--account
+keyval=ballast
+if [ "${1-}" = --ed-key-file ]; then
+  [ "$#" = 6 ] || fail "$usage"
+  keyopt=$1 keyval=$2
+  shift 2
+fi
+[ "$#" = 4 ] || fail "$usage"
+app=$1 dmg=$2 notes=$3 out=$4
+sparkle=$(cd "$(dirname "$0")/.." && pwd)/.build/artifacts/sparkle/Sparkle/bin
+[ -x "$sparkle/sign_update" ] || fail 'missing Sparkle tools; run swift package resolve'
+info() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist" || fail "$app has no $1"; }
+version=$(info CFBundleShortVersionString)
+build=$(info CFBundleVersion)
+bundle=$(info CFBundleIdentifier)
+minimum=$(info LSMinimumSystemVersion)
+case "$version" in
+  *[!0-9.]*) fail "$version is a prerelease; release candidates never enter the stable feed." ;;
+esac
+asset=Ballast-$version-$build.dmg
+[ "$(basename "$dmg")" = "$asset" ] && [ -f "$dmg" ] || fail "expected $asset for Ballast $version (build $build)"
+[ -f "$notes" ] || fail "missing release notes $notes"
+
+sign() { "$sparkle/sign_update" "$keyopt" "$keyval" "$@"; }
+signature=$(sign -p "$dmg")
+sign --verify "$dmg" "$signature" >/dev/null
+escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+repo=https://github.com/andyhite/ballast
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# One item per feed: the feed depends only on this release, so retries never regress it.
+cat >"$work/appcast.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Ballast</title>
+    <link>$repo</link>
+    <sparkle:bundleIdentifier>$bundle</sparkle:bundleIdentifier>
+    <item>
+      <title>Ballast $version</title>
+      <link>$repo/releases/tag/v$version</link>
+      <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
+      <sparkle:version>$build</sparkle:version>
+      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>$minimum</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">$(escape <"$notes")</description>
+      <enclosure url="$repo/releases/download/v$version/$asset" length="$(stat -f %z "$dmg")" type="application/x-apple-diskimage" sparkle:edSignature="$signature"/>
+    </item>
+  </channel>
+</rss>
+EOF
+sign "$work/appcast.xml" >/dev/null
+sign --verify "$work/appcast.xml" >/dev/null
+mv "$work/appcast.xml" "$out"

@@ -98,6 +98,38 @@ struct UpdateFeedTests {
     let updater = fixture.updater(delegate: nil)
     #expect(throws: (any Error).self) { try updater.start() }
   }
+
+  @Test func releaseFeedOffersTheExactSignedArtifact() async throws {
+    let fixture = try Fixture()
+    let build = fixture.current + 1
+    let feed = try #require(try fixture.releaseFeed(version: "9.0.0", build: build))
+    #expect(try await fixture.check(feed) == .found(build: "\(build)"))
+    let item = try #require(fixture.found)
+    let tag = "https://github.com/andyhite/ballast/releases/download/v9.0.0"
+    #expect(item.fileURL?.absoluteString == "\(tag)/Ballast-9.0.0-\(build).dmg")
+    #expect(item.displayVersionString == "9.0.0")
+    #expect(item.minimumSystemVersion == "15.0")
+    #expect(item.itemDescriptionFormat == "markdown")
+    #expect(item.itemDescription?.contains("- keep <focus> & order") == true)
+    let archive = try Data(contentsOf: fixture.releaseArchive(version: "9.0.0", build: build))
+    #expect(item.contentLength == UInt64(archive.count))
+    let enclosure = try #require(item.propertiesDictionary["enclosure"] as? [String: Any])
+    let signature = try #require(
+      Data(base64Encoded: enclosure["sparkle:edSignature"] as? String ?? ""))
+    #expect(fixture.key.publicKey.isValidSignature(signature, for: archive))
+  }
+
+  @Test func stableReleaseAfterCandidatesReachesCandidateInstalls() async throws {
+    let fixture = try Fixture(version: "9.0.0-rc.2", build: try Fixture.shippedBuild() + 1)
+    let build = fixture.current + 1
+    let feed = try #require(try fixture.releaseFeed(version: "9.0.0", build: build))
+    #expect(try await fixture.check(feed) == .found(build: "\(build)"))
+  }
+
+  @Test func releaseCandidateNeverEntersTheFeed() throws {
+    let fixture = try Fixture()
+    #expect(try fixture.releaseFeed(version: "9.0.0-rc.1", build: fixture.current + 1) == nil)
+  }
 }
 
 enum Outcome: Equatable {
@@ -125,8 +157,11 @@ final class Fixture {
   let root: URL
   let key: Curve25519.Signing.PrivateKey
   let host: Bundle
-  /// The shipped CFBundleVersion, so newer and stale fixtures follow every release bump.
+  /// The host's CFBundleVersion: the shipped one unless overridden, so newer and stale fixtures
+  /// follow every release bump.
   let current: Int
+  /// The item the last `check` found.
+  var found: SUAppcastItem?
   private let defaultsDomain: String
 
   static func shippedInfo() throws -> [String: Any] {
@@ -135,15 +170,25 @@ final class Fixture {
       PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
   }
 
-  /// `publicKey` replaces the fixture's own key; `omitsPublicKey` ships none at all.
-  init(publicKey: String? = nil, omitsPublicKey: Bool = false) throws {
+  static func shippedBuild() throws -> Int {
+    try #require(Int(shippedInfo()["CFBundleVersion"] as? String ?? ""))
+  }
+
+  /// `publicKey` replaces the fixture's own key; `omitsPublicKey` ships none at all. `version`
+  /// and `build` stand in for an installed release candidate.
+  init(
+    publicKey: String? = nil, omitsPublicKey: Bool = false, version: String? = nil,
+    build: Int? = nil
+  ) throws {
     root = FileManager.default.temporaryDirectory.appending(
       path: "ballast-update-\(UUID().uuidString)")
     defaultsDomain = "io.github.andyhite.ballast.tests.\(UUID().uuidString)"
     let contents = root.appending(path: "Ballast.app/Contents")
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
     var info = try Self.shippedInfo()
-    current = try #require(Int(info["CFBundleVersion"] as? String ?? ""))
+    current = try build ?? Self.shippedBuild()
+    info["CFBundleVersion"] = "\(current)"
+    if let version { info["CFBundleShortVersionString"] = version }
     let fixtureKey = Curve25519.Signing.PrivateKey()
     key = fixtureKey
     info["SUPublicEDKey"] =
@@ -224,6 +269,45 @@ final class Fixture {
     return url
   }
 
+  func releaseArchive(version: String, build: Int) -> URL {
+    root.appending(path: "Ballast-\(version)-\(build).dmg")
+  }
+
+  /// Runs `scripts/appcast`, the release's feed writer, for a disposable release app and DMG
+  /// signed with the fixture key. Returns nil when the script refuses and writes no feed.
+  func releaseFeed(version: String, build: Int) throws -> URL? {
+    let release = root.appending(path: "release-\(UUID().uuidString)")
+    let contents = release.appending(path: "Ballast.app/Contents")
+    try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+    var info = try Self.shippedInfo()
+    info["CFBundleShortVersionString"] = version
+    info["CFBundleVersion"] = "\(build)"
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+      .write(to: contents.appending(path: "Info.plist"))
+    let archive = releaseArchive(version: version, build: build)
+    try Data("Ballast \(version) build \(build)".utf8).write(to: archive)
+    let notes = release.appending(path: "notes.md")
+    try "## Fixes\n\n- keep <focus> & order\n".write(to: notes, atomically: true, encoding: .utf8)
+    let keyFile = release.appending(path: "key")
+    try key.rawRepresentation.base64EncodedString().write(
+      to: keyFile, atomically: true, encoding: .utf8)
+    let feed = root.appending(path: "appcast-\(UUID().uuidString).xml")
+    let process = Process()
+    process.executableURL = Self.packageRoot.appending(path: "scripts/appcast")
+    process.arguments = [
+      "--ed-key-file", keyFile.path, release.appending(path: "Ballast.app").path, archive.path,
+      notes.path, feed.path,
+    ]
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+      #expect(!FileManager.default.fileExists(atPath: feed.path))
+      return nil
+    }
+    return feed
+  }
+
   /// Starts a fresh updater and runs one information-only check. A file under `root` is served
   /// over loopback HTTP, since Sparkle refuses file URLs; any other URL is used as is.
   func check(_ feed: URL) async throws -> Outcome {
@@ -238,10 +322,12 @@ final class Fixture {
     let probe = Probe(feed: url)
     let updater = updater(delegate: probe)
     try updater.start()
-    return await withCheckedContinuation { continuation in
+    let outcome = await withCheckedContinuation { continuation in
       probe.finished = continuation
       updater.checkForUpdateInformation()
     }
+    found = probe.found
+    return outcome
   }
 }
 
