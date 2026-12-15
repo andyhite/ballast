@@ -1,3 +1,5 @@
+import Foundation
+
 /// What Ballast does with a window the first time it sees it. Decided once, at adoption: a
 /// window already in a Space is never ruled again, so a manual move or a display change cannot
 /// be undone by a rule.
@@ -9,35 +11,54 @@ public enum Adoption: Equatable, Sendable {
 }
 
 extension Configuration {
-  /// The rule for an app, if any. Rules are keyed by bundle identifier.
-  public func rule(for bundleID: String?) -> AppRule? {
-    bundleID.flatMap { id in appRules.first { $0.bundleID == id } }
+  /// The rule for a window of an app: the first specific rule (one with a match) that matches
+  /// its title or identifier, else the app's rule without a match. Keyed by bundle identifier.
+  public func rule(for bundleID: String?, title: String? = nil, identifier: String? = nil)
+    -> AppRule?
+  {
+    guard let bundleID else { return nil }
+    var fallback: AppRule?
+    for rule in appRules where rule.bundleID == bundleID {
+      guard let match = rule.match else {
+        fallback = rule
+        continue
+      }
+      if match.matches(title: title, identifier: identifier) { return rule }
+    }
+    return fallback
   }
 
-  /// True when `bundleID` has an ignore rule.
-  public func ignores(_ bundleID: String?) -> Bool { rule(for: bundleID)?.policy == .ignore }
+  /// True when the window has an ignore rule.
+  public func ignores(_ bundleID: String?, title: String? = nil, identifier: String? = nil)
+    -> Bool
+  {
+    rule(for: bundleID, title: title, identifier: identifier)?.policy == .ignore
+  }
 
   /// Decides a new window of `bundleID`. A window that cannot be resized never tiles, whatever
   /// the rule says, since a tile it cannot fill would only overlap its neighbours. Panels and
   /// dialogs never get here: only standard windows are adopted at all.
-  public func adoption(of bundleID: String?, resizable: Bool) -> Adoption {
-    let rule = rule(for: bundleID)
+  public func adoption(
+    of bundleID: String?, resizable: Bool, title: String? = nil, identifier: String? = nil
+  ) -> Adoption {
+    let rule = rule(for: bundleID, title: title, identifier: identifier)
     if rule?.policy == .ignore { return .ignore }
     let floating = rule?.policy == .float || !resizable
     return .place(space: rule?.space.map(SpaceID.init(rawValue:)), floating: floating)
   }
 
-  /// Adds a rule, replacing the one for the same bundle identifier.
+  /// Adds a rule, replacing the one with the same bundle identifier and match.
   public mutating func setRule(_ rule: AppRule) {
-    if let i = appRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
+    if let i = appRules.firstIndex(where: { $0.id == rule.id }) {
       appRules[i] = rule
     } else {
       appRules.append(rule)
     }
   }
 
-  public mutating func removeRule(bundleID: String) {
-    appRules.removeAll { $0.bundleID == bundleID }
+  public mutating func removeRule(bundleID: String, match: AppRule.Match? = nil) {
+    let id = AppRule.id(bundleID: bundleID, match: match)
+    appRules.removeAll { $0.id == id }
   }
 }
 

@@ -19,6 +19,12 @@ private struct ObservedApp {
   let bundleID: String?
 }
 
+struct RuleWindow: Identifiable, Sendable {
+  let id: WindowID
+  let title: String
+  let identifier: String?
+}
+
 /// What the menu shows.
 struct ObserverState: Sendable, Equatable {
   var windows: [WindowSummary] = []
@@ -50,6 +56,7 @@ final class WindowObserver: @unchecked Sendable {
     /// When the process started; names its windows across Ballast sessions.
     let started: Double?
     var windows: [WindowID: AXUIElement] = [:]
+    var ignored: Set<WindowID> = []
 
     init(info: ObservedApp, element: AXUIElement, observer: AXObserver) {
       self.info = info
@@ -148,6 +155,27 @@ final class WindowObserver: @unchecked Sendable {
 
   func start(apps launched: [NSRunningApplication]) { perform { self.begin(launched) } }
   func stop() { perform { self.end() } }
+
+  /// Include ignored windows and known windows temporarily missing from the AX list.
+  func ruleWindows(for bundleID: String) async -> [RuleWindow] {
+    await withCheckedContinuation { continuation in
+      perform {
+        var results: [RuleWindow] = []
+        for app in self.apps.values where app.info.bundleID == bundleID {
+          var windows = app.windows
+          for (id, element) in self.standardWindows(app) ?? [] { windows[id] = element }
+          for (id, element) in windows {
+            results.append(
+              RuleWindow(
+                id: id, title: self.attribute(element, kAXTitleAttribute) ?? self.titles[id] ?? "",
+                identifier: self.attribute(element, kAXIdentifierAttribute)))
+          }
+        }
+        continuation.resume(returning: results.sorted { $0.id.number < $1.id.number })
+      }
+    }
+  }
+
   func setReduceMotion(_ reduce: Bool) {
     perform {
       self.reduceMotion = reduce
@@ -738,30 +766,47 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func reconcile(_ app: App, alive: Set<WindowID>?) {
-    let listed = manageableWindows(app)
-    if let listed {
-      for (id, element) in listed where app.windows[id] == nil {
-        app.windows[id] = element
-        titles[id] = attribute(element, kAXTitleAttribute) ?? ""
-        for name in Self.windowNotifications {
-          AXObserverAddNotification(app.observer, element, name as CFString, refcon)
-        }
+    if let alive, !app.ignored.isEmpty { app.ignored.formIntersection(alive) }
+    var decisions: [WindowID: Adoption] = [:]
+    let listed = standardWindows(app)?.compactMap { id, element -> WindowID? in
+      if app.windows[id] != nil { return id }
+      guard !app.ignored.contains(id) else { return nil }
+      let title: String? = attribute(element, kAXTitleAttribute)
+      let bundleID = app.info.bundleID
+      let needsIdentifier = config.appRules.contains {
+        $0.bundleID == bundleID && $0.match?.field == .identifier
       }
+      let identifier: String? = needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+      let decision = config.adoption(
+        of: bundleID, resizable: isResizable(element), title: title, identifier: identifier)
+      // A title change must not bring an ignored window under management.
+      if decision == .ignore, model.spaceID(containing: id) == nil, !hiddenByEarlierSession(id) {
+        app.ignored.insert(id)
+        return nil
+      }
+      decisions[id] = decision
+      app.windows[id] = element
+      titles[id] = title ?? ""
+      for name in Self.windowNotifications {
+        AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+      }
+      return id
     }
-    let delta = tracker.reconcile(pid: app.info.pid, listed: listed?.map(\.0), alive: alive)
-    apply(delta, reason: app.info.name)
+    let delta = tracker.reconcile(pid: app.info.pid, listed: listed, alive: alive)
+    apply(delta, reason: app.info.name, decisions: decisions)
   }
 
-  private func apply(_ delta: WindowDelta, reason: String) {
+  private func apply(
+    _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:]
+  ) {
     guard !delta.isEmpty else { return }
     var placed = false
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
       let key = key(id)
       if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true {
-        // Rules apply here and nowhere else: only a window seen for the first time. An ignored
-        // app's window reaches this point only to give back a hide an earlier session left.
-        if model.adopt(id, as: adoption(of: id)) {
+        // An ignored window can reach here to recover a previous session's hide.
+        if let decision = decisions[id], model.adopt(id, as: decision) {
           placed = true
         } else {
           model.adopt(id)
@@ -786,14 +831,8 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
-  /// What a rule decides for a window just seen.
-  private func adoption(of id: WindowID) -> Adoption {
-    config.adoption(of: apps[id.pid]?.info.bundleID, resizable: isResizable(id))
-  }
-
   /// Windows macOS lets Ballast resize. A refused or unanswered check counts as resizable.
-  private func isResizable(_ id: WindowID) -> Bool {
-    guard let element = apps[id.pid]?.windows[id] else { return true }
+  private func isResizable(_ element: AXUIElement) -> Bool {
     var settable: DarwinBoolean = true
     let result = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
     return result != .success || settable.boolValue
@@ -1268,10 +1307,10 @@ final class WindowObserver: @unchecked Sendable {
         after = tiles
       }
       let proxies = slide.proxies(from: before, to: after)
-      let images: [WindowID: CGImage] =
+      let images: WindowSnapshots? =
         config.windowSnapshots
         ? WindowSnapshots.capture(proxies.map(\.start), enabled: slides.captureEnabled)
-        : [:]
+        : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
       DispatchQueue.main.sync { [slides] in
         slides.show(slide.screen, proxies: proxies, images: images)
@@ -1422,24 +1461,18 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  /// The app's manageable windows, or `nil` when it did not answer in time.
-  private func manageableWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
+  /// Standard windows before applying ignore rules, or nil if the app did not answer.
+  private func standardWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
     var value: CFTypeRef?
     let result = AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
     if result == .cannotComplete || result == .notImplemented { return nil }
     guard result == .success, let elements = value as? [AXUIElement] else { return [] }
-    let ignored = config.ignores(app.info.bundleID)
     return elements.compactMap { element in
       guard let id = windowID(element, pid: app.info.pid) else { return nil }
       let candidate = WindowCandidate(
         id: id, role: attribute(element, kAXRoleAttribute),
         subrole: attribute(element, kAXSubroleAttribute))
       guard WindowClassifier.isManageable(candidate, ownPID: ownPID) else { return nil }
-      // An ignored app's window is never tracked, so Ballast never writes to it. One already
-      // in a Space stays there, and one an earlier session hid is still given back.
-      guard !ignored || model.spaceID(containing: id) != nil || hiddenByEarlierSession(id) else {
-        return nil
-      }
       return (id, element)
     }
   }

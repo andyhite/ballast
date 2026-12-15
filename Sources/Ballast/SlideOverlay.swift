@@ -2,12 +2,17 @@ import AppKit
 import BallastCore
 import QuartzCore
 import Synchronization
+import os
 
 /// One click-through surface clips every proxy to the switching display. The window
 /// server animates the strip while AX parks and restores the real windows underneath.
 @MainActor
 final class SlideOverlay {
   private var panel: NSPanel?
+  private var snapshots: WindowSnapshots?
+  private var displayed = 0
+  private var requested = 0
+  private let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
   private nonisolated let capture = Atomic<Bool>(false)
   nonisolated var captureEnabled: Bool { capture.load(ordering: .acquiring) }
 
@@ -17,12 +22,16 @@ final class SlideOverlay {
   }
 
   func cancel() {
+    if snapshots != nil {
+      log.info("Slide used \(self.displayed) of \(self.requested) window snapshots")
+    }
+    snapshots = nil
     panel?.orderOut(nil)
     panel?.contentView = nil
     panel = nil
   }
 
-  func show(_ screen: ScreenArea, proxies: [WindowSlide.Proxy], images: [WindowID: CGImage]) {
+  func show(_ screen: ScreenArea, proxies: [WindowSlide.Proxy], images: WindowSnapshots?) {
     cancel()
     guard !proxies.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
       let height = NSScreen.screens.first?.frame.height
@@ -54,6 +63,9 @@ final class SlideOverlay {
     guard let root = canvas.layer else { return }
     root.masksToBounds = true
     self.panel = panel
+    snapshots = captureEnabled ? images : nil
+    displayed = 0
+    requested = proxies.count
     let duration = 0.2
     let timing = CAMediaTimingFunction(name: .easeOut)
     CATransaction.begin()
@@ -68,9 +80,19 @@ final class SlideOverlay {
       layer.cornerRadius = 12
       layer.cornerCurve = .continuous
       layer.masksToBounds = true
-      if captureEnabled, let image = images[id] {
-        layer.contents = image
-        layer.contentsGravity = .resizeAspectFill
+      let image = snapshots?.image(for: id) { [weak self, weak layer] image in
+        guard let self, let layer, self.captureEnabled else { return }
+        // Only replace the plate's contents. Keep its in-flight position animation.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayers = nil
+        layer.backgroundColor = nil
+        layer.borderWidth = 0
+        self.display(image, on: layer)
+        CATransaction.commit()
+      }
+      if let image {
+        display(image, on: layer)
       } else {
         plate(layer, for: id)
       }
@@ -92,6 +114,12 @@ final class SlideOverlay {
     DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak panel] in
       if self?.panel === panel { self?.cancel() }
     }
+  }
+
+  private func display(_ image: CGImage, on layer: CALayer) {
+    layer.contents = image
+    layer.contentsGravity = .resizeAspectFill
+    displayed += 1
   }
 
   private func plate(_ layer: CALayer, for id: WindowID) {

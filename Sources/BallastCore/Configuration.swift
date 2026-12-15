@@ -114,15 +114,65 @@ public struct Configuration: Codable, Equatable, Sendable {
     }
   }
 
-  public struct AppRule: Codable, Equatable, Sendable {
+  public struct AppRule: Codable, Equatable, Sendable, Identifiable {
     public enum Policy: String, Codable, Sendable { case tile, float, ignore }
+
+    /// Narrows a rule to windows whose title or AXIdentifier satisfies the comparison.
+    public struct Match: Hashable, Codable, Sendable {
+      public enum Field: String, Codable, Hashable, Sendable, CaseIterable {
+        case title, identifier
+      }
+      public enum Comparison: String, Codable, Hashable, Sendable, CaseIterable {
+        case equals, contains, startsWith, endsWith
+      }
+      public var field: Field
+      public var comparison: Comparison
+      public var value: String
+      public init(field: Field, comparison: Comparison, value: String) {
+        self.field = field
+        self.comparison = comparison
+        self.value = value
+      }
+
+      /// Case-insensitive; an empty value or a missing text never matches.
+      func matches(title: String?, identifier: String?) -> Bool {
+        guard !value.isEmpty, let text = field == .title ? title : identifier else { return false }
+        switch comparison {
+        case .equals: return text.caseInsensitiveCompare(value) == .orderedSame
+        case .contains: return text.localizedCaseInsensitiveContains(value)
+        case .startsWith: return text.lowercased().hasPrefix(value.lowercased())
+        case .endsWith: return text.lowercased().hasSuffix(value.lowercased())
+        }
+      }
+    }
+
+    /// A rule's identity: bundle plus match, with the match value folded to lower case.
+    public struct ID: Hashable, Sendable {
+      public var bundleID: String
+      public var field: Match.Field?
+      public var comparison: Match.Comparison?
+      public var value: String?
+    }
+
     public var bundleID: String
     public var space: UInt64?
     public var policy: Policy
-    public init(bundleID: String, space: UInt64? = nil, policy: Policy) {
+    public var match: Match?
+    public init(
+      bundleID: String, space: UInt64? = nil, policy: Policy, match: Match? = nil
+    ) {
       self.bundleID = bundleID
       self.space = space
       self.policy = policy
+      self.match = match
+    }
+
+    public var id: ID { Self.id(bundleID: bundleID, match: match) }
+
+    static func id(bundleID: String, match: Match?) -> ID {
+      ID(
+        bundleID: bundleID, field: match?.field, comparison: match?.comparison,
+        value: match?.value.lowercased())
     }
   }
 
@@ -260,14 +310,17 @@ public struct Configuration: Codable, Equatable, Sendable {
       }
     }
 
-    var bundles: [String: Int] = [:]
+    var ruleIDs: [AppRule.ID: Int] = [:]
     for (i, r) in appRules.enumerated() {
-      if let first = bundles[r.bundleID] {
+      if let first = ruleIDs[r.id] {
         issue(
           "appRules[\(i)].bundleID",
           "duplicate rule for \"\(r.bundleID)\"; also defined by appRules[\(first)]")
       } else {
-        bundles[r.bundleID] = i
+        ruleIDs[r.id] = i
+      }
+      if let m = r.match, m.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        issue("appRules[\(i)].match.value", "enter a value to match")
       }
       if let space = r.space, spaceIndex[space] == nil {
         issue("appRules[\(i)].space", "unknown Space ID \(space); not listed in spaces")

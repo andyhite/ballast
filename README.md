@@ -57,6 +57,7 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 ## Editing your setup
 
 - **Settings…** (⌘,) has five tabs: **Spaces**, **Windows**, **Layouts**, **App Rules** and **Shortcuts**. Ballast checks and saves changes to the config file.
+- In **App Rules**, choose a windowed app by name. Ballast lists running and installed apps, excluding background services and menu-bar agents. Use **All Windows** for a default, or pick a known window to copy its title or accessibility identifier. Edit the text to match just part of it. Ballast uses the first matching window rule in the list, then the app default. Matches ignore case and run only when Ballast first sees a standard window. Later title changes and manual moves don’t trigger rules.
 - **Spaces** lets you choose a display and a saved layout for each Space, even for a setup that isn’t connected. Drag a handle on the left to reorder Spaces, or right-click it to move a Space up or down. Names and order apply to every setup.
 - **Windows** sets the gaps between tiles (`innerGap`) and around the layout (`outerGap`) independently. Both default to 8 points and accept 0–64. Choose an active border color (`borderColor`, `#RRGGBB`) or use the system accent. Thickness (`borderWidth`) is 1–8 points, plus 2 with Increase Contrast.
 - **Layouts** lets you preview and change one layout at a time. Defaults apply to every display setup. Selecting a layout here doesn’t switch your Space. **Reset** restores only the selected layout’s defaults.

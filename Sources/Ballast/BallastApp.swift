@@ -229,6 +229,10 @@ final class Controller {
     let destinations: [SpaceID: SpaceID]
   }
 
+  func ruleWindows(for bundleID: String) async -> [RuleWindow] {
+    await observer?.ruleWindows(for: bundleID) ?? []
+  }
+
   /// Validates and writes one Settings edit. A refused write (an invalid result, or a file that
   /// no longer parses) leaves both the file and `config` unchanged; a file edited elsewhere
   /// since it was read holds the edit until Settings gets an answer.

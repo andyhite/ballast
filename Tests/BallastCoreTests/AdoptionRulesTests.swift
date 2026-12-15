@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 private func w(_ pid: Int32, _ number: Int) -> WindowID { WindowID(pid: pid, number: number) }
@@ -42,6 +43,63 @@ struct AdoptionRulesTests {
       config.adoption(of: "org.example.none", resizable: true)
         == .place(space: nil, floating: false))
     #expect(config.adoption(of: nil, resizable: true) == .place(space: nil, floating: false))
+  }
+
+  @Test func aMatchedRuleBeatsTheBundleRuleAndIsCaseInsensitive() {
+    var config = Configuration.defaults
+    config.appRules = [
+      .init(bundleID: "app", policy: .tile),
+      .init(
+        bundleID: "app", policy: .ignore,
+        match: .init(field: .title, comparison: .startsWith, value: "PREVIEW")),
+      .init(
+        bundleID: "app", policy: .float,
+        match: .init(field: .identifier, comparison: .equals, value: "")),
+    ]
+    #expect(config.adoption(of: "app", resizable: true, title: "preview 1") == .ignore)
+    #expect(config.ignores("app", title: "Preview"))
+    #expect(
+      config.adoption(of: "app", resizable: true, title: "x", identifier: "")
+        == .place(space: nil, floating: false))
+    #expect(!config.validate().isEmpty)
+    #expect(config.rule(for: "other", title: "preview") == nil)
+  }
+
+  @Test func rulesAreKeyedByBundleAndMatchAndOldConfigsDecode() throws {
+    var config = Configuration.defaults
+    let m = Configuration.AppRule.Match(field: .title, comparison: .contains, value: "Log")
+    config.setRule(.init(bundleID: "a", policy: .tile))
+    config.setRule(.init(bundleID: "a", policy: .float, match: m))
+    config.setRule(
+      .init(
+        bundleID: "a", policy: .ignore,
+        match: .init(field: .title, comparison: .contains, value: "LOG")))
+    #expect(config.appRules.count == 2)
+    #expect(config.ignores("a", title: "Build Log — Project"))
+    #expect(try Configuration.parse(config.encoded()) == config)
+    config.appRules.append(.init(bundleID: "a", policy: .tile, match: m))
+    #expect(!config.validate().isEmpty)
+    config.removeRule(bundleID: "a", match: m)
+    #expect(config.appRules.count == 1)
+    let old = try JSONDecoder().decode(
+      Configuration.AppRule.self, from: Data(#"{"bundleID":"a","policy":"tile"}"#.utf8))
+    #expect(old.match == nil)
+  }
+
+  @Test func specificRulesOverrideIgnoreInListOrder() {
+    var config = configured()
+    let app = "com.apple.finder"
+    config.setRule(
+      .init(
+        bundleID: app, policy: .float,
+        match: .init(field: .identifier, comparison: .equals, value: "browser")))
+    config.setRule(
+      .init(
+        bundleID: app, policy: .tile,
+        match: .init(field: .title, comparison: .endsWith, value: "Projects")))
+    #expect(config.rule(for: app, title: "My projects", identifier: "Browser")?.policy == .float)
+    #expect(config.rule(for: app, title: "My projects")?.policy == .tile)
+    #expect(config.ignores(app, title: "Projects Archive"))
   }
 
   @Test(arguments: [1, 2] as [Int32])

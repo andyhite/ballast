@@ -23,7 +23,8 @@ struct SettingsView: View {
         LayoutSettings(config: controller.config, edit: controller.edit)
       }
       Tab("App Rules", systemImage: "app.badge", value: .rules) {
-        RuleSettings(controller: controller)
+        RuleSettings(
+          config: controller.config, edit: controller.edit, loadWindows: controller.ruleWindows)
       }
       Tab("Shortcuts", systemImage: "keyboard", value: .shortcuts) {
         ShortcutSettings(controller: controller)
@@ -129,50 +130,6 @@ private struct SpaceSettings: View {
       }
     }
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
-  }
-}
-
-private struct RuleSettings: View {
-  let controller: Controller
-  @State private var newRule = ""
-
-  var body: some View {
-    let rules = controller.config.appRules
-    Form {
-      Section {
-        HStack {
-          TextField("Bundle identifier", text: $newRule, prompt: Text("com.apple.mail"))
-            .textFieldStyle(.roundedBorder)
-            .onSubmit(addRule)
-          Button("Add Rule", systemImage: "plus", action: addRule)
-            .disabled(newRule.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-      } header: {
-        Text("New Rule")
-      } footer: {
-        Text("Rules apply to new windows. Moving a window yourself overrides its rule.")
-      }
-      if rules.isEmpty {
-        ContentUnavailableView(
-          "No App Rules", systemImage: "app.badge",
-          description: Text("Choose where new windows open and whether they tile or float.")
-        )
-        .frame(maxWidth: .infinity)
-      } else {
-        Section("App Rules") {
-          ForEach(rules, id: \.bundleID) { rule in
-            RuleRow(controller: controller, rule: rule)
-          }
-        }
-      }
-    }
-  }
-
-  private func addRule() {
-    let bundleID = newRule.trimmingCharacters(in: .whitespaces)
-    guard !bundleID.isEmpty else { return }
-    controller.edit { $0.setRule(.init(bundleID: bundleID, policy: .tile)) }
-    newRule = ""
   }
 }
 
@@ -297,53 +254,6 @@ private struct SpaceRow: View {
       return
     }
     controller.edit { $0.moveSpace(id, to: index + offset) }
-  }
-}
-
-/// One app rule: where its new windows go and whether they tile, float or are left alone.
-private struct RuleRow: View {
-  let controller: Controller
-  let rule: Configuration.AppRule
-
-  var body: some View {
-    let config = controller.config
-    HStack {
-      Text(rule.bundleID)
-        .textSelection(.enabled)
-        .lineLimit(2)
-        .help(rule.bundleID)
-      Spacer()
-      Picker("Space for \(rule.bundleID)", selection: field(\.space)) {
-        Text("Focused Space").tag(UInt64?.none)
-        ForEach(config.spaces, id: \.id) { Text($0.name).tag(UInt64?.some($0.id)) }
-      }
-      .labelsHidden()
-      .frame(width: 180)
-      .disabled(rule.policy == .ignore)
-      Picker("Policy for \(rule.bundleID)", selection: field(\.policy)) {
-        Text("Tile").tag(Configuration.AppRule.Policy.tile)
-        Text("Float").tag(Configuration.AppRule.Policy.float)
-        Text("Ignore").tag(Configuration.AppRule.Policy.ignore)
-      }
-      .labelsHidden()
-      .frame(width: 100)
-      Button("Remove", systemImage: "minus.circle") {
-        controller.edit { $0.removeRule(bundleID: rule.bundleID) }
-      }
-      .labelStyle(.iconOnly)
-      .accessibilityLabel("Remove rule for \(rule.bundleID)")
-      .help("Remove rule")
-    }
-  }
-
-  private func field<T>(_ path: WritableKeyPath<Configuration.AppRule, T>) -> Binding<T> {
-    Binding(
-      get: { rule[keyPath: path] },
-      set: { value in
-        var next = rule
-        next[keyPath: path] = value
-        controller.edit { $0.setRule(next) }
-      })
   }
 }
 
