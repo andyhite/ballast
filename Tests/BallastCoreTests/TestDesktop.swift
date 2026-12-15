@@ -12,6 +12,7 @@ final class ScriptedClient: ConcealClient {
   /// Reads of just AXMinimized fail with `.rejected`; frames stay readable.
   var minimizedRejected: Set<WindowID> = []
   var minimized: Set<WindowID> = []
+  var allowUnminimize = false
   private(set) var moved: [WindowID] = []
   var beforeWrite: ((WindowID) -> Void)?
 
@@ -39,7 +40,12 @@ final class ScriptedClient: ConcealClient {
     if unreadable.contains(window) { return .failure(.unresponsive) }
     return .success(minimized.contains(window))
   }
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
+    beforeWrite?(window)
+    guard allowUnminimize else { return .failure(.rejected) }
+    minimized.remove(window)
+    return .success(())
+  }
 }
 
 /// `CompareDesktop` for tests: windows are named by pid and number, the

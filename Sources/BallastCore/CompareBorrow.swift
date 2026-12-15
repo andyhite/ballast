@@ -90,8 +90,10 @@ extension SpaceSession {
     let id = home.window
     guard let key = desktop.key(id) else { throw .unavailable(id) }
     var parked: CGRect?
-    if case .parked(let frame) = concealer.concealed[id]?.method { parked = frame }
-    var record = RecoveryRecord(window: key, restore: home.frame, parked: parked)
+    let method = concealer.concealed[id]?.method
+    if case .parked(let frame) = method { parked = frame }
+    var record = RecoveryRecord(
+      window: key, restore: home.frame, parked: parked, minimized: method == .minimized)
     record.compareVisible = home.visible
     borrowed.append(record)
     guard save(to: desktop) else {
@@ -125,8 +127,19 @@ extension SpaceSession {
   {
     let client = desktop.client
     if concealer.concealed[id] != nil {
-      if case .success = concealer.reveal(id, at: target, screens: desktop.screens, client: client),
-        case .success(let frame) = client.frame(of: id), FrameApplier.same(frame, target)
+      let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
+      // Once shown, a later minimize belongs to the user, even if the split write failed.
+      if let index = borrowed.firstIndex(where: { $0.window.id == id && $0.minimized }),
+        concealer.concealed[id] == nil || client.isMinimized(id) == .success(false)
+      {
+        borrowed[index].minimized = false
+        guard save(to: desktop) else {
+          endComparison(.interrupted, desktop: desktop)
+          throw .unavailable(id)
+        }
+      }
+      if case .success = revealed, case .success(let frame) = client.frame(of: id),
+        FrameApplier.same(frame, target)
       {
         return
       }

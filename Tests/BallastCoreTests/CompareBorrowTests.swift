@@ -209,6 +209,94 @@ private struct ClampClient: ConcealClient {
     rolledBack()
   }
 
+  private func legacyMinimize() throws -> (SpaceSession, ScriptedDesktop) {
+    var (spaces, desktop) = try fixture.start()
+    let home = try #require(spaces.concealer.concealed[hidden]?.restore)
+    let key = try #require(desktop.key(hidden))
+    let record = RecoveryRecord(window: key, restore: home, minimized: true)
+    desktop.client.frames[hidden] = home
+    desktop.client.minimized = [hidden]
+    _ = try spaces.concealer.adopt(record, screens: desktop.screens, client: desktop.client).get()
+    return (spaces, desktop)
+  }
+
+  @Test(arguments: [true, false])
+  func refusedLegacyRevealPreservesRecoveryAcrossRestart(crashBeforeReveal: Bool) throws {
+    var (spaces, desktop) = try legacyMinimize()
+    let frames = desktop.client.frames
+    let original = try #require(spaces.concealer.concealed[hidden])
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let store = desktop.store
+    var beforeReveal: RecoveryState?
+    desktop.client.beforeWrite = { id in
+      if id == hidden { beforeReveal = try? store.load() }
+    }
+    #expect(throws: CompareRefusal.unavailable(hidden)) {
+      try spaces.selectComparison(hidden, desktop: desktop)
+    }
+    desktop.client.beforeWrite = nil
+    #expect(spaces.comparison.phase == .idle && spaces.pendingComparisonReturns.isEmpty)
+    #expect(spaces.concealer.concealed[hidden] == original)
+    #expect(desktop.client.frames == frames && desktop.client.minimized == [hidden])
+    #expect(desktop.reserved.isEmpty)
+    let snapshot = try #require(beforeReveal)
+    let saved = try crashBeforeReveal ? snapshot : store.load()
+    #expect(saved.hidden.first { $0.window.id == hidden }?.minimized == true)
+
+    desktop.client.allowUnminimize = true
+    let returned = spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(returned)
+    var recovery = Recovery(saved)
+    var fresh = Concealer()
+    let unresolved = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &fresh, unminimizable: { _ in true },
+      screens: desktop.screens, client: desktop.client)
+    #expect(unresolved.isEmpty && desktop.client.minimized.isEmpty)
+    #expect(desktop.client.frames[hidden] == original.restore)
+  }
+
+  @Test func retryAfterRefusalCanRevealButFailToPlaceThePartner() throws {
+    var (spaces, desktop) = try legacyMinimize()
+    let home = desktop.client.frames[hidden]
+    try spaces.startComparison(focused: first, desktop: desktop)
+    #expect(throws: CompareRefusal.unavailable(hidden)) {
+      try spaces.selectComparison(hidden, desktop: desktop)
+    }
+    desktop.client.allowUnminimize = true
+    desktop.client.writes[hidden] = 0
+    try spaces.startComparison(focused: first, desktop: desktop)
+    #expect(throws: CompareRefusal.unavailable(hidden)) {
+      try spaces.selectComparison(hidden, desktop: desktop)
+    }
+    #expect(spaces.pendingComparisonReturns == [hidden] && desktop.client.minimized.isEmpty)
+    let saved = try desktop.store.load()
+    #expect(saved.hidden.first { $0.window.id == hidden }?.minimized == false)
+    desktop.client.writes = [:]
+    let returned = spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(returned && spaces.concealer.concealed[hidden]?.restore == home)
+    #expect(desktop.client.frames[hidden] != home)
+  }
+
+  @Test func userMinimizeAfterLegacyRevealIsNotBallastsToUndo() throws {
+    var (spaces, desktop) = try legacyMinimize()
+    desktop.client.allowUnminimize = true
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(hidden, desktop: desktop)
+    #expect(desktop.client.minimized.isEmpty)
+    desktop.client.minimized.insert(hidden)
+    var recovery = Recovery(try desktop.store.load())
+    var fresh = Concealer()
+    let unresolved = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &fresh, unminimizable: { _ in true },
+      screens: desktop.screens, client: desktop.client)
+    #expect(unresolved == [hidden] && desktop.client.minimized == [hidden])
+    let ended = spaces.endComparison(.dismiss, desktop: desktop)
+    #expect(!ended && spaces.pendingComparisonReturns == [hidden])
+    desktop.client.minimized.remove(hidden)
+    let retried = spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(retried && spaces.concealer.concealed[hidden]?.method != .minimized)
+  }
+
   @Test(arguments: [-300, 300])
   func aClampedReadbackIsRefusedAndRolledBack(delta: CGFloat) throws {
     var (spaces, scripted) = try fixture.start()

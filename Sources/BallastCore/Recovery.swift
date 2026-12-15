@@ -33,7 +33,7 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
   /// Where Ballast parked it; `nil` when minimized, or written before the hide happened.
   public let parked: CGRect?
   /// True only for a confirmed minimize by an earlier build.
-  public let minimized: Bool
+  public internal(set) var minimized: Bool
   /// Non-nil for Compare: a reachable pane still owes its original geometry and visibility.
   var compareVisible: Bool?
 
@@ -619,8 +619,17 @@ extension Concealer {
     case .failure(let error): return .failure(.frame(error))
     case .success(let state): (minimized, frame) = state
     }
+    if minimized {
+      // A failed legacy reveal can leave the original hide intact. Never claim a new minimize.
+      guard record.compareVisible == nil || record.minimized else {
+        return .failure(.frame(.rejected))
+      }
+      let method: Concealment.Method = record.minimized ? .minimized : .parked(frame)
+      insert(window, Concealment(method: method, restore: record.restore))
+      return .success(true)
+    }
     if let visible = record.compareVisible {
-      guard !minimized, !screens.isEmpty else { return .failure(.frame(.rejected)) }
+      guard !screens.isEmpty else { return .failure(.frame(.rejected)) }
       if !visible {
         if let parked = record.parked, Self.isParked(parked, on: screens) {
           return client.moveExactly(window, from: frame, to: parked).flatMap { actual in
@@ -635,12 +644,6 @@ extension Concealer {
         Self.isParked(record.restore, on: screens)
         ? Self.reachable(record.restore, on: screens) : record.restore
       return client.moveExactly(window, from: frame, to: target).map { _ in false }
-    }
-    if minimized {
-      // A pending move is not proof that Ballast minimized the window.
-      let method: Concealment.Method = record.minimized ? .minimized : .parked(frame)
-      insert(window, Concealment(method: method, restore: record.restore))
-      return .success(true)
     }
     if Self.isParked(frame, on: screens) {
       insert(window, Concealment(method: .parked(frame), restore: record.restore))
