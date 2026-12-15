@@ -41,7 +41,7 @@ public struct WindowDelta: Equatable, Sendable {
 /// A snapshot for the rename field. A recycled window number must reject an old editor's save.
 public struct WindowName: Equatable, Sendable {
   public let window: WindowID
-  fileprivate let lifetime = UUID()
+  let lifetime = UUID()
   public fileprivate(set) var nickname: String?
 }
 

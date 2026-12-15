@@ -171,6 +171,12 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Ballast stopped tiling.** Check Accessibility access. If you revoked it, grant it again before restoring hidden windows. When Ballast is running, the menu shows how many windows it’s observing.
 
+**Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Ballast’s identity rule links two windows only after each has hosted the same Accessibility tab bar in the same app. The bar must belong to the listed window and expose at least two distinct native tab buttons. A missing listing leaves no current target. Matching titles, frames, or process IDs never establish membership.
+
+This rule can’t identify tabs that haven’t shown their bar, bars that macOS hides or rebuilds (including some full-screen transitions), or tabs inside app content. Ambiguous windows stay independent. The rule uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
+
+The rule follows [observations of the shared tab bar in Finder, Terminal, and TextEdit](https://github.com/lwouis/alt-tab-macos/blob/master/src/switcher/state/TabGroupResolverSpecs.md) and [macOS 26 observations of changing window numbers and incomplete listings](https://github.com/nikitabobko/AeroSpace/discussions/2214). These are observed behaviors, not guarantees from macOS.
+
 **A shortcut doesn’t work.** If macOS or another app already uses the key, Ballast names the conflict in the menu. Assign a different key in **Settings → Shortcuts**.
 
 ## Updates and removal
