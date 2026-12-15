@@ -76,7 +76,11 @@ extension SpaceSession {
       let key = LayoutKey(space: id, screen: screen.id)
       var state = moveState(key, config: config)
       if case .exchange(let other) = drop.target {
-        if id == drop.to { state.exchange(other, for: window) } else { state.exchange(window, for: other) }
+        if id == drop.to {
+          state.exchange(other, for: window)
+        } else {
+          state.exchange(window, for: other)
+        }
       }
       var input = LayoutInput(
         screen: screen, screens: desktop.screens, config: config,

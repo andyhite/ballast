@@ -188,8 +188,10 @@ struct DropRig {
     let hiddenKey = LayoutKey(space: rig.two, screen: 1)
     func grouped(_ members: [WindowID]) -> SpaceLayoutState {
       var state = SpaceLayoutState(layout: .track)
-      let input = LayoutInput(bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), windows: members)
-      let change = TrackLayout.group(state.trackSizing, input, window: members[1], toward: .previous)
+      let input = LayoutInput(
+        bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), windows: members)
+      let change = TrackLayout.group(
+        state.trackSizing, input, window: members[1], toward: .previous)
       state.setTrackSizing(change.sizing)
       return state
     }
