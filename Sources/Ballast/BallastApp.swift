@@ -518,7 +518,7 @@ final class Controller {
     observer.setWorking(working)
     observer.setConfiguration(config)
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
-    observer.start(apps: NSWorkspace.shared.runningApplications.compactMap(Self.observed))
+    observer.start(apps: NSWorkspace.shared.runningApplications)
     refreshBars()
     registerShortcuts()
   }
@@ -634,28 +634,10 @@ final class Controller {
           }
         })
     }
-    on(NSWorkspace.didLaunchApplicationNotification) { app in
-      if let info = Self.observed(app) { observer.appLaunched(info) }
-    }
-    on(NSWorkspace.didTerminateApplicationNotification) {
-      observer.appTerminated($0.processIdentifier)
-    }
-    on(NSWorkspace.didActivateApplicationNotification) {
-      observer.appChanged($0.processIdentifier, "activated")
-    }
-    on(NSWorkspace.didHideApplicationNotification) {
-      observer.appChanged($0.processIdentifier, "hidden")
-    }
-    on(NSWorkspace.didUnhideApplicationNotification) {
-      observer.appChanged($0.processIdentifier, "unhidden")
-    }
-  }
-
-  /// Only regular (Dock) apps own manageable windows; launchers and agents are skipped.
-  nonisolated private static func observed(_ app: NSRunningApplication) -> ObservedApp? {
-    guard app.activationPolicy == .regular else { return nil }
-    return ObservedApp(
-      pid: app.processIdentifier, name: app.localizedName ?? "pid \(app.processIdentifier)",
-      bundleID: app.bundleIdentifier)
+    on(NSWorkspace.didLaunchApplicationNotification) { observer.appLaunched($0) }
+    on(NSWorkspace.didTerminateApplicationNotification) { observer.appTerminated($0) }
+    on(NSWorkspace.didActivateApplicationNotification) { observer.appChanged($0, "activated") }
+    on(NSWorkspace.didHideApplicationNotification) { observer.appChanged($0, "hidden") }
+    on(NSWorkspace.didUnhideApplicationNotification) { observer.appChanged($0, "unhidden") }
   }
 }

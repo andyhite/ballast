@@ -27,6 +27,26 @@ private let editorB = WindowID(pid: 20, number: 202)
 }
 
 @Suite struct WindowTrackerTests {
+  @Test func missingProcessIdentifierResolvesWhenTheAppOwnsAWindow() throws {
+    let application = 42
+    let owner = WindowID(pid: 123, number: 77)
+    let other = WindowID(pid: 321, number: 78)
+    let running = [owner.pid: application, other.pid: 43]
+    func resolve(_ windows: Set<WindowID>?) -> Int32? {
+      WindowTracker.ownerPID(reported: -1, windows: windows) { running[$0] == application }
+    }
+    #expect(resolve(nil) == nil)
+    #expect(resolve([other]) == nil)
+    let pid = try #require(resolve([other, owner]))
+    #expect(pid == owner.pid)
+    var tracker = WindowTracker()
+    var model = SpaceModel(names: ["One", "Two"])
+    model.apply(tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]))
+    model.move(owner, to: model.spaceOrder[1])
+    model.apply(tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]))
+    #expect(model.spaces.map(\.windows) == [[], [owner]])
+  }
+
   @Test func missedNotificationsReconcileWithoutDuplicates() {
     var tracker = WindowTracker()
     var model = SpaceModel(names: ["One"])

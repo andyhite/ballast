@@ -11,8 +11,9 @@ private func axWindowNumber(_ element: AXUIElement, _ number: UnsafeMutablePoint
 
 let windowLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windows")
 
-/// A regular app as seen from the main thread when it launched.
-struct ObservedApp: Sendable {
+/// A regular app and the process that owns its windows.
+private struct ObservedApp {
+  let running: NSRunningApplication
   let pid: pid_t
   let name: String
   let bundleID: String?
@@ -69,6 +70,7 @@ final class WindowObserver: @unchecked Sendable {
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
+  private var awaitingOwner: Set<NSRunningApplication> = []
   private var tracker = WindowTracker()
   private var model = SpaceModel(configuration: .defaults)
   private var timer: CFRunLoopTimer?
@@ -139,21 +141,28 @@ final class WindowObserver: @unchecked Sendable {
 
   // MARK: Main-thread entry points
 
-  func start(apps launched: [ObservedApp]) { perform { self.begin(launched) } }
+  func start(apps launched: [NSRunningApplication]) { perform { self.begin(launched) } }
   func stop() { perform { self.end() } }
-  func appLaunched(_ app: ObservedApp) { perform { if self.timer != nil { self.observe(app) } } }
-  func appTerminated(_ pid: pid_t) {
+  func appLaunched(_ app: NSRunningApplication) {
     perform {
-      guard self.timer != nil, self.apps[pid] != nil else { return }
+      if self.timer != nil, app.activationPolicy == .regular {
+        self.observe(app, alive: Self.aliveWindows())
+      }
+    }
+  }
+  func appTerminated(_ running: NSRunningApplication) {
+    perform {
+      self.awaitingOwner.remove(running)
+      guard self.timer != nil, let pid = self.observedPID(running) else { return }
       self.forget(pid)
       self.apply(self.tracker.retainApps(Set(self.apps.keys)), reason: "app quit")
     }
   }
   /// Every activation moves the outline, also to an app Ballast does not observe (none then).
-  func appChanged(_ pid: pid_t, _ event: String) {
+  func appChanged(_ running: NSRunningApplication, _ event: String) {
     perform {
       guard self.timer != nil else { return }
-      if let app = self.apps[pid] {
+      if let pid = self.observedPID(running), let app = self.apps[pid] {
         windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
         self.reconcile(app, alive: Self.aliveWindows())
         if event == "activated" { self.focus(app) }
@@ -367,7 +376,7 @@ final class WindowObserver: @unchecked Sendable {
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
   /// (a crash, a pause, lost permission) come back from the recovery state before any new
   /// window is adopted.
-  private func begin(_ launched: [ObservedApp]) {
+  private func begin(_ launched: [NSRunningApplication]) {
     guard timer == nil else { return }
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
     recovery = Recovery(store.load())
@@ -384,8 +393,9 @@ final class WindowObserver: @unchecked Sendable {
       nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
     ) { [unowned self] _ in reconcileAll() }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
-    for app in launched { observe(app) }
-    recovery.prune(started: Self.processStart, alive: Self.aliveWindows())
+    let alive = Self.aliveWindows()
+    for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
+    recovery.prune(started: Self.processStart, alive: alive)
     placementPass()
     save()
     windowLog.info("observing \(self.apps.count) apps")
@@ -404,12 +414,32 @@ final class WindowObserver: @unchecked Sendable {
     if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
     dragTimer = nil
     for pid in Array(apps.keys) { forget(pid) }
+    awaitingOwner.removeAll()
     windowLog.info("observation suspended")
     publish()
   }
 
-  private func observe(_ info: ObservedApp) {
-    guard info.pid != ownPID, apps[info.pid] == nil else { return }
+  private func observedPID(_ running: NSRunningApplication) -> pid_t? {
+    let pid = running.processIdentifier
+    if pid > 0 { return apps[pid] == nil ? nil : pid }
+    return apps.first { $0.value.info.running == running }?.key
+  }
+
+  private func observe(_ running: NSRunningApplication, alive: Set<WindowID>?) {
+    guard
+      let pid = WindowTracker.ownerPID(
+        reported: running.processIdentifier, windows: alive,
+        matches: { NSRunningApplication(processIdentifier: $0) == running })
+    else {
+      // Launch can precede the first window. Reuse the normal reconciliation snapshot.
+      awaitingOwner.insert(running)
+      return
+    }
+    awaitingOwner.remove(running)
+    guard pid != ownPID, apps[pid] == nil else { return }
+    let info = ObservedApp(
+      running: running, pid: pid, name: running.localizedName ?? "pid \(pid)",
+      bundleID: running.bundleIdentifier)
     var created: AXObserver?
     guard AXObserverCreate(info.pid, axCallback, &created) == .success, let observer = created
     else { return }
@@ -421,7 +451,7 @@ final class WindowObserver: @unchecked Sendable {
       AXObserverAddNotification(observer, element, name as CFString, refcon)
     }
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
-    reconcile(app, alive: Self.aliveWindows())
+    reconcile(app, alive: alive)
   }
 
   private func forget(_ pid: pid_t) {
@@ -572,6 +602,7 @@ final class WindowObserver: @unchecked Sendable {
   private func reconcileAll() {
     let alive = Self.aliveWindows()
     for app in apps.values { reconcile(app, alive: alive) }
+    for app in awaitingOwner { observe(app, alive: alive) }
     apply(tracker.retainApps(Set(apps.keys)), reason: "app gone")
     // Listed state changes (tab switches, other Spaces) without a delta; refresh the menu too.
     publish()

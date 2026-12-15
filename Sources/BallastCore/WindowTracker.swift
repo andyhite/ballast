@@ -54,6 +54,20 @@ public struct WindowTracker: Equatable, Sendable {
 
   public var windows: Set<WindowID> { Set(misses.keys) }
 
+  /// A regular app can report -1 even when WindowServer knows its process. Match the
+  /// running application itself, not a name or bundle ID shared with other processes.
+  public static func ownerPID(
+    reported: Int32, windows: Set<WindowID>?, matches: (Int32) -> Bool
+  ) -> Int32? {
+    if reported > 0 { return reported }
+    guard let windows else { return nil }
+    var checked: Set<Int32> = []
+    for window in windows where window.pid > 0 && checked.insert(window.pid).inserted {
+      if matches(window.pid) { return window.pid }
+    }
+    return nil
+  }
+
   /// Reconciles one app's windows.
   /// - Parameters:
   ///   - listed: the manageable windows the app's Accessibility list returned, in order; `nil`
