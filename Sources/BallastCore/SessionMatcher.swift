@@ -36,6 +36,11 @@ public enum SessionMatcher {
     public let lastSeen: Date
     public let superseded: Bool
 
+    package func isFresh(at now: Date) -> Bool {
+      let age = now.timeIntervalSince(lastSeen)
+      return age >= 0 && age < 7 * 24 * 60 * 60
+    }
+
     public init(
       id: UUID, identity: Identity, space: SpaceID, floating: Bool, lastSeen: Date,
       superseded: Bool = false
@@ -93,9 +98,8 @@ public enum SessionMatcher {
     var saved = Index<UUID>()
     var hints: [Identity: Record] = [:]
     for record in records {
-      let age = now.timeIntervalSince(record.lastSeen)
       guard !record.superseded, claims[record.id] == nil, spaces.contains(record.space),
-        age >= 0, age < 7 * 24 * 60 * 60
+        record.isFresh(at: now)
       else { continue }
       saved.add(record.id, record.identity)
       hints[record.identity] = record

@@ -1,0 +1,258 @@
+import BallastCore
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import Ballast
+
+@Suite final class SessionStoreTests: Sendable {
+  private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  private let key = SymmetricKey(data: Data(repeating: 7, count: 32))
+  private let start = Date(timeIntervalSince1970: 1_800_000_000)
+  private let week: TimeInterval = 7 * 24 * 60 * 60
+  private let elapsed = Mutex<TimeInterval>(0)
+  private let spaces = Configuration.defaults.spaceOrder
+
+  private var file: SessionFile { SessionFile(url: directory.appending(path: "Session/latest")) }
+
+  deinit { try? FileManager.default.removeItem(at: directory) }
+
+  private func launch() -> SessionStore {
+    SessionStore(
+      enabled: true, file: file, loadKey: { [key] in key },
+      clock: { [self] in start.addingTimeInterval(elapsed.withLock { $0 }) })
+  }
+
+  private func hint(_ document: String, id: UUID = UUID(), seen: TimeInterval = 0, space: Int = 0)
+    -> SessionHint
+  {
+    let bundle = "org.example.Editor"
+    let identity = SessionMatcher.Identity(
+      app: SessionEvidence.fingerprint(.app, bundle: bundle, key: key),
+      document: SessionEvidence.fingerprint(.document, bundle: bundle, value: document, key: key))
+    return SessionHint(
+      id: id, identity: identity, space: spaces[space], floating: true,
+      lastSeen: start.addingTimeInterval(seen))
+  }
+
+  @Test func onlyApprovedFieldsCrossTheBoundary() throws {
+    let store = launch()
+    let document = "/Users/synthetic/Private Document.pdf"
+    let plain = hint(document)
+    let durable = SessionEvidence.fingerprint(
+      .durableWindow, bundle: "org.example.Editor", value: "private-ax-id", key: key)
+    let identity = SessionMatcher.Identity(
+      app: plain.record.identity.app, window: .durable(durable))
+    let named = SessionHint(
+      id: UUID(), identity: identity, space: spaces[1], floating: false, lastSeen: start,
+      nickname: "Private label", group: .init(id: UUID(), rank: 2, selected: true),
+      width: 1.0 / 3, height: 0.75)
+    let token = try #require(store.generation)
+    #expect(store.save([plain, named], generation: token))
+    let restarted = launch()
+    let restored = restarted.load(try #require(restarted.generation))
+    #expect(restored == [plain, named])
+    #expect(restored.map(\.record) == [plain.record, named.record])
+    #expect(!String(reflecting: restored).contains("Private label"))
+    #expect(Mirror(reflecting: named).children.isEmpty)
+    let bytes = try Data(contentsOf: file.url)
+    #expect(bytes.range(of: Data("Private label".utf8)) == nil)
+    #expect(bytes.range(of: durable) == nil)
+    let decoded = try #require(try file.read(using: key))
+    let json = try #require(try JSONSerialization.jsonObject(with: decoded) as? [String: Any])
+    #expect(Set(json.keys) == ["version", "hints"])
+    let hints = try #require(json["hints"] as? [[String: Any]])
+    let base: Set<String> = ["id", "app", "spaceID", "floating", "lastSeen"]
+    #expect(Set(hints[0].keys) == base.union(["document"]))
+    #expect(
+      Set(hints[1].keys) == base.union(["durableWindow", "nickname", "group", "width", "height"]))
+    let text = String(decoding: decoded, as: UTF8.self)
+    for secret in ["Private Document", "org.example.Editor", "private-ax-id", "Users"] {
+      #expect(!text.contains(secret))
+    }
+    #expect(!text.contains(key.withUnsafeBytes { Data($0).base64EncodedString() }))
+  }
+
+  @Test func partialSavesSurviveTwoInterruptionsWithoutRenewingMissingMembers() throws {
+    let a = hint("a")
+    let b = hint("b")
+    let c = hint("c")
+    let initial = launch()
+    let first = try #require(initial.generation)
+    #expect(initial.save([a, b, c], generation: first))
+    elapsed.withLock { $0 = 100 }
+    let partial = launch()
+    let second = try #require(partial.generation)
+    let returned = hint("c", id: c.id, seen: 100)
+    let new = hint("d", seen: 100)
+    #expect(partial.save([returned, new], generation: second))
+    let retry = launch()
+    let third = try #require(retry.generation)
+    #expect(retry.load(third) == [a, b, returned, new])
+    elapsed.withLock { $0 = week - 0.001 }
+    let again = hint("a", id: a.id, seen: 200)
+    #expect(retry.save([again, returned, new], generation: third))
+    let final = launch()
+    let last = try #require(final.generation)
+    for _ in 0..<3 { #expect(final.load(last) == [again, b, returned, new]) }
+    elapsed.withLock { $0 = week }
+    #expect(final.load(last) == [again, returned, new])
+    elapsed.withLock { $0 = week - 1 }
+    let rollback = launch()
+    #expect(rollback.load(try #require(rollback.generation)) == [again, returned, new])
+    elapsed.withLock { $0 = week + 200 }
+    #expect(final.load(last).isEmpty)
+    #expect(try file.read(using: key) == nil)
+  }
+
+  @Test func futureEvidenceCannotBeRedatedByRollbackOrRetry() throws {
+    let store = launch()
+    let a = hint("a")
+    #expect(store.save([a], generation: try #require(store.generation)))
+    elapsed.withLock { $0 = -1 }
+    let token = try #require(store.generation)
+    #expect(!store.save([a], generation: token))
+    #expect(store.load(token).isEmpty)
+    elapsed.withLock { $0 = 10 }
+    #expect(store.load(token).isEmpty)
+  }
+
+  @Test func omissionAndAppExitAreNotIndividualClosures() throws {
+    let store = launch()
+    let a = hint("a")
+    let b = hint("b")
+    let c = hint("c")
+    #expect(store.save([a, b, c], generation: try #require(store.generation)))
+    #expect(store.save([a], generation: try #require(store.generation)))
+    #expect(store.save([], generation: try #require(store.generation)))
+    let token = try #require(store.generation)
+    #expect(store.load(token) == [a, b, c])
+    #expect(store.save([a, b], closed: [b.id], generation: token))
+    #expect(!store.save([b], generation: token))
+    let next = launch()
+    #expect(next.load(try #require(next.generation)) == [a, c])
+  }
+
+  @Test func movingAnAnchorDoesNotMoveItsMissingNeighbors() throws {
+    let a = hint("a")
+    let b = hint("b")
+    let c = hint("c")
+    let d = hint("d", space: 1)
+    let store = launch()
+    #expect(store.save([a, b, c, d], generation: try #require(store.generation)))
+    let moved = hint("a", id: a.id, space: 1)
+    #expect(store.save([c, d, moved], generation: try #require(store.generation)))
+    let hints = store.load(try #require(store.generation))
+    #expect(hints.filter { $0.space == spaces[0] } == [b, c])
+    #expect(hints.filter { $0.space == spaces[1] } == [d, moved])
+  }
+
+  @Test func optOutAndClearRejectDelayedWorkEvenAfterReenable() throws {
+    let store = SessionStore(
+      file: file, loadKey: { [key] in key }, clock: { [start] in start })
+    #expect(store.generation == nil)
+    #expect(store.setEnabled(true))
+    let a = hint("a")
+    #expect(store.save([a], generation: try #require(store.generation)))
+    let beforeClear = try #require(store.generation)
+    #expect(store.load(beforeClear) == [a])
+    #expect(store.clear())
+    #expect(try file.read(using: key) == nil)
+    #expect(!store.save([a], generation: beforeClear))
+    let b = hint("b")
+    #expect(store.save([b], generation: try #require(store.generation)))
+    #expect(store.load(beforeClear).isEmpty)
+    let beforeDisable = try #require(store.generation)
+    #expect(store.setEnabled(false))
+    #expect(store.generation == nil)
+    #expect(store.load(beforeDisable).isEmpty)
+    #expect(!store.save([a], generation: beforeDisable))
+    #expect(store.setEnabled(true))
+    #expect(!store.save([a], generation: beforeDisable))
+    #expect(try file.read(using: key) == nil)
+  }
+
+  @Test func disabledStoreDoesNotAskForKeysAndFailedEraseBlocksReuse() throws {
+    let store = SessionStore(file: file) {
+      Issue.record("Unexpected credential access")
+      return nil
+    }
+    let token = UUID()
+    #expect(store.load(token).isEmpty)
+    #expect(!store.save([hint("a")], generation: token))
+    try FileManager.default.createDirectory(at: file.url, withIntermediateDirectories: true)
+    #expect(store.setEnabled(true))
+    let current = try #require(store.generation)
+    #expect(!store.clear())
+    #expect(store.generation == nil)
+    #expect(store.load(current).isEmpty)
+    #expect(!store.setEnabled(false))
+    #expect(!store.setEnabled(true))
+    try FileManager.default.removeItem(at: file.url)
+    #expect(store.setEnabled(true))
+    #expect(store.generation != nil)
+  }
+
+  @Test func invalidOrExcessiveSnapshotsLeaveTheLastSessionIntact() throws {
+    let store = launch()
+    let a = hint("a")
+    #expect(store.save([a], generation: try #require(store.generation)))
+    let token = try #require(store.generation)
+    let bytes = try Data(contentsOf: file.url)
+    let unresolved = SessionHint(
+      id: UUID(), identity: .init(app: a.record.identity.app), space: spaces[0], floating: false,
+      lastSeen: start)
+    let tooMany = (0..<SessionEvidence.windowLimit).map { hint(String($0)) }
+    #expect(!store.save([unresolved], generation: token))
+    #expect(!store.save([a, a], generation: token))
+    #expect(!store.save(tooMany, generation: token))
+    #expect(!store.save(tooMany + [a], generation: token))
+    #expect(try Data(contentsOf: file.url) == bytes)
+    #expect(store.load(token) == [a])
+  }
+
+  @Test func optionalFailuresNeverBlockAdoptionOrTouchEmergencyRecovery() throws {
+    let recovery = RecoveryStore(url: directory.appending(path: "recovery.json"))
+    let window = WindowKey(pid: 4, started: 10, number: 9)
+    var state = RecoveryState()
+    state.hidden = [.init(window: window, restore: CGRect(x: 1, y: 2, width: 640, height: 480))]
+    try recovery.save(state)
+    let original = try Data(contentsOf: recovery.url)
+    let a = hint("a")
+    let store = launch()
+    #expect(store.save([a], generation: try #require(store.generation)))
+    let bytes = try Data(contentsOf: file.url)
+    let missing = SessionStore(enabled: true, file: file, loadKey: { nil })
+    let absent = try #require(missing.generation)
+    #expect(missing.load(absent).isEmpty)
+    #expect(!missing.save([hint("b")], generation: absent))
+    #expect(try Data(contentsOf: file.url) == bytes)
+    let item = try #require(
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(a)) as? [String: Any])
+    let rule = Adoption.place(space: spaces[1], floating: false)
+    let arrival = SessionMatcher.Arrival(
+      key: window, identity: a.record.identity, placement: .ordinary(rule))
+    for (version, fields) in [
+      (2, item), (1, [:]), (1, item.merging(["width": 1.1]) { $1 }),
+      (1, item.merging(["app": "AA=="]) { $1 }),
+      (1, item.merging(["nickname": String(repeating: "x", count: 4097)]) { $1 }),
+    ] {
+      let data = try JSONSerialization.data(withJSONObject: ["version": version, "hints": [fields]])
+      try file.replace(data, using: key)
+      let token = try #require(store.generation)
+      let loaded = store.load(token)
+      #expect(loaded.isEmpty)
+      let plan = SessionMatcher.plan(
+        records: loaded.map(\.record), arrivals: [arrival], completeApps: [arrival.identity.app],
+        spaces: Set(spaces), now: start)
+      #expect(plan.decisions[window] == .adopt(rule))
+      #expect(!store.save([a], generation: token))
+      #expect(try file.read(using: key) == data)
+    }
+    #expect(store.clear())
+    #expect(store.setEnabled(false))
+    #expect(try Data(contentsOf: recovery.url) == original)
+    #expect(try recovery.load() == state)
+  }
+}
