@@ -14,6 +14,9 @@ public struct Concealment: Equatable, Sendable {
     case parked(CGRect)
     /// An earlier build recorded this window as minimized by Ballast.
     case minimized
+    /// A hide or its rollback could not be verified: the window may be anywhere. Only a
+    /// verified reveal or the window closing clears it.
+    case unverified
   }
 
   public let method: Method
@@ -118,11 +121,21 @@ public struct Concealer: Sendable {
   }
 
   /// Hides one window. Returns false when it was left alone because it is already minimized
-  /// (the user's choice, so Ballast records nothing). On failure the window is back at its frame.
+  /// (the user's choice, so Ballast records nothing). On failure the window is put back at its
+  /// frame; when that cannot be verified it stays recorded as `unverified`.
   public mutating func conceal(
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
-    if concealed[window] != nil { return .success(true) }
+    conceal(window, restore: nil, screens: screens, client: client)
+  }
+
+  /// `intended` is the frame to give back when there is no record yet, else the live frame.
+  private mutating func conceal(
+    _ window: WindowID, restore intended: CGRect?, screens: [ScreenArea],
+    client: some ConcealClient
+  ) -> Result<Bool, ConcealError> {
+    let record = concealed[window]
+    if let record, record.method != .unverified { return .success(true) }
     let original: CGRect
     switch client.isMinimized(window).flatMap({ minimized in
       minimized ? .success(nil) : client.frame(of: window).map(Optional.some)
@@ -131,23 +144,27 @@ public struct Concealer: Sendable {
     case .success(nil): return .success(false)
     case .success(let frame?): original = frame
     }
+    // An uncertain window keeps the frame it had before Ballast first moved it.
+    let restore = record?.restore ?? intended ?? original
     var current = original
     for spot in Self.parkingSpots(for: original, on: screens) {
       switch client.setFrame(spot, current: current, of: window).flatMap({
         client.frame(of: window)
       }) {
       case .failure(let error):
-        putBack(window, original, client)
+        putBack(window, original, restore: restore, screens, client)
         return .failure(.frame(error))
       case .success(let readback):
         if Self.isParked(readback, on: screens) {
-          concealed[window] = Concealment(method: .parked(readback), restore: original)
+          concealed[window] = Concealment(method: .parked(readback), restore: restore)
           return .success(true)
         }
         current = readback  // clamped: try the next spot
       }
     }
-    if !FrameApplier.same(current, original) { putBack(window, original, client) }
+    if !FrameApplier.same(current, original) {
+      putBack(window, original, restore: restore, screens, client)
+    }
     return .failure(.noSafeSpot)
   }
 
@@ -176,6 +193,11 @@ public struct Concealer: Sendable {
       case .failure(let error): return .failure(.frame(error))
       case .success(let frame): current = frame
       }
+    case .unverified:
+      switch client.frame(of: window) {
+      case .failure(let error): return .failure(.frame(error))
+      case .success(let frame): current = frame
+      }
     }
     if !FrameApplier.same(current, target) {
       switch client.setFrame(target, current: current, of: window).flatMap({
@@ -201,13 +223,10 @@ public struct Concealer: Sendable {
     var report = SwitchReport()
     var prior: [WindowID: Concealment] = [:]
     for window in outgoing {
-      let already = concealed[window] != nil
-      switch conceal(window, screens: screens, client: client) {
-      case .success(true):
-        report.concealed.append(window)
-        if !already, let original = restoreFrames[window], let c = concealed[window] {
-          concealed[window] = Concealment(method: c.method, restore: original)
-        }
+      switch conceal(
+        window, restore: restoreFrames[window], screens: screens, client: client)
+      {
+      case .success(true): report.concealed.append(window)
       case .success(false): continue
       case .failure(let error):
         rollback(
@@ -270,11 +289,14 @@ public struct Concealer: Sendable {
     _ client: some ConcealClient, prior: [WindowID: Concealment]
   ) {
     var failure = failure
+    if failure.step == .conceal, concealed[failure.window]?.method == .unverified {
+      failure.stranded.append(failure.window)
+    }
     for window in report.revealed.reversed() {
-      if case .failure = conceal(window, screens: screens, client: client) {
+      if case .failure = conceal(
+        window, restore: prior[window]?.restore, screens: screens, client: client)
+      {
         failure.stranded.append(window)
-      } else if let old = prior[window], let c = concealed[window] {
-        concealed[window] = Concealment(method: c.method, restore: old.restore)
       }
     }
     for window in report.concealed.reversed() {
@@ -286,9 +308,24 @@ public struct Concealer: Sendable {
     report.failure = failure
   }
 
-  private func putBack(_ window: WindowID, _ frame: CGRect, _ client: some ConcealClient) {
-    if case .success(let now) = client.frame(of: window), !FrameApplier.same(now, frame) {
-      _ = client.setFrame(frame, current: now, of: window)
+  /// Moves a window whose hide failed back to `frame`. Only a readback proving it there, or on
+  /// a screen, drops its record; anything else leaves it `unverified` with `restore`.
+  private mutating func putBack(
+    _ window: WindowID, _ frame: CGRect, restore: CGRect, _ screens: [ScreenArea],
+    _ client: some ConcealClient
+  ) {
+    var now = client.frame(of: window)
+    if case .success(let moved) = now, !FrameApplier.same(moved, frame) {
+      now = client.setFrame(frame, current: moved, of: window).flatMap { client.frame(of: window) }
+    }
+    // Back at an off-screen frame Ballast moved it to earlier is not a restoration.
+    let fresh = concealed[window] == nil
+    if case .success(let back) = now,
+      Self.isReachable(back, on: screens) || (fresh && FrameApplier.same(back, frame))
+    {
+      concealed[window] = nil
+    } else {
+      concealed[window] = Concealment(method: .unverified, restore: restore)
     }
   }
 }

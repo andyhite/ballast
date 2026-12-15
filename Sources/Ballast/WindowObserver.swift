@@ -1333,10 +1333,12 @@ final class WindowObserver: @unchecked Sendable {
     return result
   }
 
-  /// Writes the recovery state when it changed. False when it could not be written.
+  /// Writes the recovery state when it changed. False when it could not be written, or a
+  /// `pending` window could not be named in it.
   @discardableResult
   private func save(pending: [WindowID: CGRect] = [:]) -> Bool {
     guard timer != nil else { return true }
+    guard pending.keys.allSatisfy({ key($0) != nil }) else { return false }
     let state = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
       carried: recovery.leftover, key: key)

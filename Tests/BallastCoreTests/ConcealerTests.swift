@@ -35,18 +35,29 @@ private final class FakeClient: ConcealClient {
   var minimizeCalls: [WindowID] = []
   var frameWrites: [WindowID] = []
   var resizeCount = 0
+  enum Op: Hashable { case read, write }
+  /// Per-operation behavior: which of a window's frame reads or writes (counted from 0) time
+  /// out. A failed write is not applied.
+  var failAt: [WindowID: [Op: Set<Int>]] = [:]
+  private var calls: [WindowID: [Op: Int]] = [:]
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
+  private func fails(_ op: Op, _ window: WindowID) -> Bool {
+    let n = calls[window, default: [:]][op, default: 0]
+    calls[window, default: [:]][op] = n + 1
+    return unresponsive.contains(window.pid) || failAt[window]?[op]?.contains(n) == true
+  }
+
   func frame(of window: WindowID) -> Result<CGRect, FrameError> {
-    if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
+    if fails(.read, window) { return .failure(.unresponsive) }
     guard let frame = frames[window] else { return .failure(.rejected) }
     return .success(frame)
   }
 
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
-    if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
+    if fails(.write, window) { return .failure(.unresponsive) }
     var frame = target
     if target.size != current.size { resizeCount += 1 }
     if clamping.contains(window.pid) {
@@ -297,6 +308,68 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
       failure(concealer.reveal(notes1, screens: [laptop], client: client)) == .frame(.unresponsive))
     #expect(concealer.concealed[notes1] != nil)
   }
+
+  @Test func hideThatMovedButCannotBeVerifiedStaysRecordedAndReported() throws {
+    let goal = window.offsetBy(dx: -40, dy: 0)  // where an interrupted slide was taking it
+    let client = FakeClient([terminal: window, notes1: window, notes2: window])
+    var concealer = Concealer()
+    _ = concealer.conceal(notes2, screens: [laptop], client: client)
+    // notes1 accepts the off-screen spot, then times out on verification and the rollback read.
+    client.failAt[notes1] = [.read: [1, 2]]
+    let report = concealer.switchSpaces(
+      conceal: [terminal, notes1], reveal: [notes2], screens: [laptop], client: client,
+      restoreFrames: [notes1: goal])
+    #expect(report.failure?.window == notes1)
+    #expect(report.failure?.error == .frame(.unresponsive))
+    #expect(report.failure?.stranded == [notes1])
+    #expect(hidden(client.frames[notes1]!, [laptop]))
+    #expect(concealer.concealed[notes1]?.method == .unverified)
+    #expect(concealer.concealed[notes1]?.restore == goal)
+    // The rest of the switch is undone.
+    #expect(client.frames[terminal] == window && concealer.concealed[terminal] == nil)
+    #expect(hidden(client.frames[notes2]!, [laptop]))
+
+    // The user minimizes it meanwhile: not claimed, and the record stays.
+    client.minimized = [notes1]
+    #expect(try !concealer.conceal(notes1, screens: [laptop], client: client).get())
+    #expect(concealer.concealed[notes1]?.method == .unverified)
+    client.minimized = []
+
+    // A later hide parks it but keeps the original restore frame, never the off-screen one.
+    #expect(try concealer.conceal(notes1, screens: [laptop], client: client).get())
+    #expect(concealer.concealed[notes1]?.restore == goal)
+    try concealer.reveal(notes1, screens: [laptop], client: client).get()
+    #expect(client.frames[notes1] == goal)
+    #expect(concealer.concealed.keys.sorted { $0.number < $1.number } == [notes2])
+    #expect(client.minimizeCalls.isEmpty)
+  }
+
+  @Test func rejectedRollbackLeavesTheWindowUnresolved() {
+    let client = FakeClient([notes1: window])
+    // Moves, the readback times out, then the app refuses to be put back.
+    client.failAt[notes1] = [.read: [1], .write: [1]]
+    var concealer = Concealer()
+    let report = concealer.switchSpaces(
+      conceal: [notes1], reveal: [], screens: [laptop], client: client)
+    #expect(report.failure?.window == notes1)
+    #expect(report.failure?.stranded == [notes1])
+    #expect(report.concealed.isEmpty)
+    #expect(hidden(client.frames[notes1]!, [laptop]))
+    #expect(concealer.concealed[notes1]?.method == .unverified)
+    #expect(concealer.concealed[notes1]?.restore == window)
+  }
+
+  @Test func verifiedRollbackLeavesNoHiddenRecord() {
+    let client = FakeClient([notes1: window])
+    client.failAt[notes1] = [.read: [1]]
+    var concealer = Concealer()
+    let report = concealer.switchSpaces(
+      conceal: [notes1], reveal: [], screens: [laptop], client: client)
+    #expect(report.failure?.error == .frame(.unresponsive))
+    #expect(report.failure?.stranded == [])
+    #expect(client.frames[notes1] == window)
+    #expect(concealer.concealed.isEmpty)
+  }
 }
 
 private func key(_ id: WindowID, started: Double = 1000) -> WindowKey {
@@ -472,5 +545,49 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let saved = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, key: { key($0) })
     #expect(saved.hidden.map(\.restore) == [window])
+  }
+
+  @Test func uncertainHideSurvivesSavesAndARestartOnASmallerScreen() throws {
+    let wide = CGRect(x: 600, y: 100, width: 800, height: 600)
+    let client = FakeClient([notes1: wide])
+    var model = SpaceModel(names: ["One", "Two"])
+    let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
+    model.adopt(notes1, into: one)
+    var concealer = Concealer()
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    // The pending record is on disk before anything moves.
+    try store.save(
+      RecoveryState(
+        model: model, shown: two, concealer: concealer, pending: [notes1: wide],
+        key: { key($0) }))
+    let record = RecoveryRecord(window: key(notes1), restore: wide)
+    #expect(store.load().hidden == [record])
+
+    client.failAt[notes1] = [.read: [1, 2]]
+    let report = concealer.switchSpaces(
+      conceal: [notes1], reveal: [], screens: [laptop], client: client)
+    #expect(report.failure?.stranded == [notes1])
+    // Every later save (publish, the switch's failure report, quit) keeps that one record.
+    for _ in 0..<2 {
+      try store.save(
+        RecoveryState(model: model, shown: one, concealer: concealer, key: { key($0) }))
+      #expect(store.load().hidden == [record])
+    }
+
+    // Restart on a smaller screen with a healthy app.
+    client.failAt = [:]
+    let small = screen(6, 0, 0, 1024, 640)
+    #expect(!Concealer.isReachable(wide, on: [small]))
+    var recovery = Recovery(store.load())
+    let taken = recovery.takeRecord(for: key(notes1))
+    let saved = try #require(taken)
+    var relaunched = Concealer()
+    #expect(try relaunched.adopt(saved, screens: [small], client: client).get())
+    try relaunched.reveal(notes1, screens: [small], client: client).get()
+    #expect(Concealer.isReachable(client.frames[notes1]!, on: [small]))
+    #expect(relaunched.concealed.isEmpty)
+    #expect(client.minimizeCalls.isEmpty)
   }
 }

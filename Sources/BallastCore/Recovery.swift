@@ -76,6 +76,8 @@ public struct RecoveryState: Codable, Equatable, Sendable {
         return switch record.method {
         case .parked(let frame): RecoveryRecord(window: key, restore: record.restore, parked: frame)
         case .minimized: RecoveryRecord(window: key, restore: record.restore, minimized: true)
+        // Where it is is unknown: carried like a pending hide, adopted from its live frame.
+        case .unverified: RecoveryRecord(window: key, restore: record.restore)
         }
       }
       + pending.keys.sorted(by: byNumber).compactMap { id in
