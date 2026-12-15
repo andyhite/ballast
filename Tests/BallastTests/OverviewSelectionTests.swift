@@ -269,6 +269,69 @@ private final class Desktop: CompareDesktop, ConcealClient {
     #expect(scene.session.model == before.model && scene.session.setup == before.setup)
   }
 
+  @Test(arguments: [false, true])
+  func compareNavigationOutlivesARefusedReturnAndQueuedPanelInput(active: Bool) throws {
+    _ = NSApplication.shared
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    desk.focused = remote
+    scene.session.model.focus(remote)
+    let homes = desk.frames
+    let order = desk.saved?.spaces
+    let host = CompareHost { $0.contentView?.layoutSubtreeIfNeeded() }
+    let previews = WindowPreviews(enabled: { false }, currentName: desk.tracker.name)
+    var pending: CompareRequest?
+    func refresh() {
+      host.update(scene.state, primaryHeight: 800, previews: previews) { pending = $0 }
+    }
+    func start() throws {
+      try scene.compare(.toggle)
+      refresh()
+      let panel = try #require(host.picker)
+      #expect(scene.state.comparisonID(on: 1) == nil && scene.state.comparisonID(on: 2) != nil)
+      #expect(desk.screens[1].frame.contains(panel.frame))
+      panel.picker.query = "Draft \(local.number)"
+      panel.accept(try #require(panel.picker.selection))
+      if active {
+        try scene.compare(#require(pending))
+        refresh()
+        #expect(desk.reserved == WindowFrame(local, try #require(homes[local])))
+        let handle = try #require(host.divider?.contentView as? DividerView)
+        pending = nil
+        try #require(handle.accessibilityPerformIncrement())
+      }
+    }
+
+    try start()
+    let delayed = try #require(pending)
+    desk.refused = remote
+    let destination = scene.spaces[2]
+    let (step, rollback) = scene.session.beginAction(
+      .showSpace(destination), context: ActionContext(), desktop: desk)
+    try #require(step == .show(destination))
+    _ = try scene.session.show(destination, raise: true, rollback: rollback, desktop: desk).get()
+    refresh()
+    #expect(host.picker == nil && host.divider == nil && desk.reserved == nil)
+    #expect(scene.state.comparisonID(on: 2) == nil && desk.focused == other)
+    #expect(scene.session.pendingComparisonReturns == [remote])
+    #expect(desk.saved?.hidden.first { $0.window.id == remote }?.restore == homes[remote])
+    #expect(desk.frames[local] == homes[local])
+
+    // The original's Space is now hidden. Retry must park it, not raise it over the destination.
+    desk.refused = nil
+    let returned = scene.session.endComparison(.interrupted, desktop: desk)
+    #expect(returned && scene.session.concealer.concealed[remote]?.restore == homes[remote])
+    #expect(desk.focused == other && desk.saved?.spaces == order)
+    try start()
+    let frames = desk.frames
+    #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(delayed) }
+    #expect(desk.frames == frames)
+    try scene.compare(.toggle)
+    refresh()
+    #expect(desk.focused == other && desk.saved?.spaces == order)
+    #expect(host.picker == nil && host.divider == nil && desk.reserved == nil)
+  }
+
   @Test func compareRefusesAnOriginalThatLeavesNoRoomForSearch() throws {
     let scene = try Scene(overflow: false)
     let frames = scene.desk.frames
