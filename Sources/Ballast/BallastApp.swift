@@ -153,6 +153,7 @@ struct BallastApp: App {
         }
       }
       Divider()
+      Button("Welcome Guide…") { controller.showWelcome() }
       SettingsButton()
       Button("Open Config File") { controller.openConfigFile() }
       Button("Reload Config") { controller.reload() }
@@ -243,7 +244,15 @@ final class Controller {
   /// Each Space button's frame in its bar, per screen, for window drops.
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
 
+  @ObservationIgnored private let welcome = WelcomeWindow(introduction: Introduction())
+  /// Decided in `init`, before the configuration loads, because loading writes the defaults.
+  @ObservationIgnored private let isNewInstall: Bool
+
   init() {
+    let existingInstall = [ConfigurationStore.defaultURL, RecoveryStore.defaultURL].contains {
+      FileManager.default.fileExists(atPath: $0.path)
+    }
+    isNewInstall = Introduction().shouldShowOnLaunch(existingInstall: existingInstall)
     if case .hold(let why) = SessionStart.launch(&store, recovery: RecoveryStore()) {
       holdReason = why
     }
@@ -260,7 +269,10 @@ final class Controller {
     }
   }
 
+  func showWelcome() { welcome.show() }
+
   func observePermissions() {
+    if isNewInstall { welcome.show() }
     refreshDisplays()
     refreshTrust()
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
