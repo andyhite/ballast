@@ -181,6 +181,8 @@ private struct SpaceSettings: View {
             controller: controller, id: id, name: space.name, setup: setup,
             resolved: resolution.spaces[id],
             unsaved: isLive ? controller.unsavedLayout(of: id) : nil,
+            unsavedDisplay: isLive ? controller.unsavedDisplay(of: id) : nil,
+            changed: isLive && controller.hasUnsavedChanges(of: id),
             remove: { removing = id })
         }
         Button("Add Space", systemImage: "plus") {
@@ -285,6 +287,8 @@ private struct SpaceRow: View {
   let setup: DisplaySetup
   let resolved: ResolvedSpace?
   let unsaved: LayoutName?
+  let unsavedDisplay: ScreenRole?
+  let changed: Bool
   let remove: () -> Void
   @State private var draft = ""
   @State private var targeted = false
@@ -365,13 +369,20 @@ private struct SpaceRow: View {
     } isTargeted: {
       targeted = $0
     }
-    if let unsaved {
+    if changed {
       HStack {
-        Label("\(name) is using \(unsaved.title) temporarily", systemImage: "clock")
-          .foregroundStyle(.secondary)
+        Label(
+          "\(name) is "
+            + [
+              unsavedDisplay.map { "on \(setup.title(of: $0))" },
+              unsaved.map { "using \($0.title)" },
+            ].compactMap { $0 }.joined(separator: " and ") + " temporarily",
+          systemImage: "clock"
+        )
+        .foregroundStyle(.secondary)
         Spacer()
         Button("Save to This Setup") { controller.perform(.saveLayout(id)) }
-          .accessibilityLabel("Save \(unsaved.title) layout of \(name) to this setup")
+          .accessibilityLabel("Save \(name) to this setup")
       }
     }
   }
@@ -515,7 +526,7 @@ private struct ShortcutSettings: View {
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
         .sendWindow:
         self = .spaces
-      case .focusDisplay, .sendToDisplay:
+      case .focusDisplay, .sendToDisplay, .moveSpaceToDisplay:
         self = .displays
       case .groupTrack, .splitTrack, .rotateTracks:
         self = .tracks

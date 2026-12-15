@@ -166,7 +166,7 @@ public struct Tutorial: Equatable, Sendable {
         layouts[space]?.toggleMaximize(window, frame: frames[window])
       }
     case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout, .tile,
-      .showAll, .groupTrack, .splitTrack, .rotateTracks:
+      .showAll, .groupTrack, .splitTrack, .rotateTracks, .moveSpaceToDisplay:
       return false
     default:
       let context = context
@@ -177,7 +177,7 @@ public struct Tutorial: Equatable, Sendable {
         layouts[space]?.resize(window, axis: axis, by: delta, edge: edge, in: &input)
         frames = input.frames
       case .focus(let window): layouts[space]?.focusChanged(to: window)
-      case .none, .arrange, .send: break
+      case .none, .arrange, .send, .moveSpace: break
       }
     }
     guard self != before else { return false }
@@ -257,7 +257,8 @@ public struct Tutorial: Equatable, Sendable {
     switch action {
     case .showSpace(let id):
       return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
-    case .renameFocusedWindow, .send, .sendWindow, .setLayout, .saveLayout: return nil
+    case .renameFocusedWindow, .send, .sendWindow, .setLayout, .saveLayout, .moveSpaceToDisplay:
+      return nil
     default: return action
     }
   }

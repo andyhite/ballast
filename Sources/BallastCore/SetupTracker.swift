@@ -9,6 +9,24 @@ public struct ScreenArrangement: Equatable, Sendable {
   }
 }
 
+/// A temporary display edit. Exchanges stay together, including across successive exchanges.
+public struct DisplayMove: Equatable, Sendable {
+  public let setup: DisplaySetup
+  public let roles: [SpaceID: ScreenRole]
+
+  /// Validate both sides before editing, including when replayed over a newer file.
+  public func apply(to configuration: inout Configuration) throws(Configuration.AssignmentError) {
+    let saved = configuration.resolution(for: setup).spaces
+    for id in roles.keys {
+      guard let space = saved[id] else { throw .spaceRemoved }
+      guard !space.isFallback else { throw .noDisplay }
+    }
+    for (id, role) in roles {
+      try configuration.assign(\.role, role, to: id, in: setup)
+    }
+  }
+}
+
 /// Follows display snapshots and re-resolves Spaces when the setup changes. It reads the Space
 /// model and saved mappings and never changes either. A window's display always derives from
 /// its current Space, so no earlier placement is replayed.
@@ -16,6 +34,8 @@ public struct SetupTracker: Equatable, Sendable {
   public private(set) var current: ScreenArrangement?
   /// The Space each display shows now: the arrangement's choice, then every `show` since.
   public private(set) var visible: [ScreenRole: SpaceID] = [:]
+  public private(set) var moves: [DisplayMove] = []
+  private var baseline: [SpaceID: ResolvedSpace] = [:]
 
   public init() {}
 
@@ -29,14 +49,67 @@ public struct SetupTracker: Equatable, Sendable {
     guard case .recognized(let placement) = SetupRecognizer.recognize(displays) else {
       return false
     }
-    let resolution = SpaceMapper.resolve(
+    let savedSpaces = SpaceMapper.resolve(
       setup: placement.setup, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
       saved: saved[placement.setup], priorVisible: visible)
-    guard placement != current?.placement || resolution.spaces != current?.resolution.spaces
+    if current?.placement.setup != placement.setup { moves.removeAll() }
+    baseline = savedSpaces.spaces
+    let resolution = moves.isEmpty ? savedSpaces : resolve(placement.setup, model, visible)
+    guard
+      placement != current?.placement || resolution.spaces != current?.resolution.spaces
+        || resolution.order != current?.resolution.order
     else { return false }
     current = ScreenArrangement(placement: placement, resolution: resolution)
     visible = resolution.visible
     return true
+  }
+
+  /// Propose the new assignment and both visible Spaces before touching the desktop.
+  mutating func moveFocused(_ model: SpaceModel, toDisplayOf target: SpaceID) -> Bool {
+    let id = model.focusedSpace
+    guard let arrangement = current,
+      let source = arrangement.resolution.spaces[id]?.role, visible[source] == id,
+      let destination = arrangement.resolution.spaces[target]?.role, visible[destination] == target,
+      source != destination
+    else { return false }
+    let local = arrangement.resolution.spaces(on: source)
+    guard let index = local.firstIndex(of: id) else { return false }
+    var roles = [id: destination]
+    if local.count == 1 {
+      roles[target] = source
+      visible[source] = target
+    } else {
+      visible[source] = local[index + 1 < local.count ? index + 1 : index - 1]
+    }
+    visible[destination] = id
+    moves.removeAll { move in
+      guard move.roles.keys.contains(where: { roles[$0] != nil }) else { return false }
+      roles.merge(move.roles) { latest, _ in latest }
+      return true
+    }
+    let setup = arrangement.placement.setup
+    moves.append(DisplayMove(setup: setup, roles: roles))
+    let resolution = resolve(setup, model, visible)
+    current = ScreenArrangement(placement: arrangement.placement, resolution: resolution)
+    return true
+  }
+
+  /// A saved role, a move back home or a removed Space no longer needs an override.
+  private mutating func resolve(
+    _ setup: DisplaySetup, _ model: SpaceModel, _ prior: [ScreenRole: SpaceID]
+  ) -> SpaceResolution {
+    var spaces = baseline
+    moves = moves.compactMap { move in
+      let roles = move.roles.filter { id, role in
+        guard let space = baseline[id], space.role != role else { return false }
+        spaces[id] = ResolvedSpace(role: role, layout: space.layout, isFallback: space.isFallback)
+        return true
+      }
+      return roles.isEmpty ? nil : DisplayMove(setup: setup, roles: roles)
+    }
+    return SpaceMapper.resolution(
+      spaces: spaces, roles: setup.roles, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
+      priorVisible: prior)
   }
 
   /// Shows `space` on the display it is assigned to. False without an arrangement or for a

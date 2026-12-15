@@ -91,6 +91,15 @@ public enum SpaceMapper {
         isFallback: !present)
     }
 
+    return resolution(
+      spaces: resolved, roles: roles, spaceOrder: spaceOrder, focused: focused,
+      priorVisible: priorVisible)
+  }
+
+  static func resolution(
+    spaces resolved: [SpaceID: ResolvedSpace], roles: [ScreenRole], spaceOrder: [SpaceID],
+    focused: SpaceID?, priorVisible: [ScreenRole: SpaceID]
+  ) -> SpaceResolution {
     var visible: [ScreenRole: SpaceID] = [:]
     for role in roles {
       let assigned = spaceOrder.filter { resolved[$0]?.role == role }

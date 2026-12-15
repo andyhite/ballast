@@ -63,6 +63,16 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       "a direct layout key is a temporary choice, never a save")
   }
 
+  @Test func moveSpaceToDisplayIsBindableButUnboundByDefault() {
+    let config = Configuration.defaults
+    let bound = Set(config.shortcuts.map(\.action))
+    for heading in Heading.allCases {
+      let name = "move-space-to-display-\(heading)"
+      #expect(ShortcutAction.named(name)?.action == .moveSpaceToDisplay(heading))
+      #expect(!bound.contains(name))
+    }
+  }
+
   @Test func spaceArrowsFollowTheFocusedDisplayInCurrentOrder() throws {
     let config = Configuration.defaults
     var model = SpaceModel(configuration: config)

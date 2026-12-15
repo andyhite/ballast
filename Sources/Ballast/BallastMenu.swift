@@ -195,6 +195,15 @@ private struct SpacesMenu: View {
         } label: {
           Label("Go to Display", systemImage: "display")
         }
+        Menu {
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Command("Display \(heading.title)", heading.symbol) {
+              controller.perform(.moveSpaceToDisplay(heading))
+            }
+          }
+        } label: {
+          Label("Move Space to Display", systemImage: "rectangle.portrait.arrowtriangle.2.outward")
+        }
       }
     } label: {
       Label("Spaces", systemImage: "rectangle.3.group")
@@ -217,9 +226,9 @@ private struct LayoutMenu: View {
         Divider()
         Command("Leave Monocle", "arrow.uturn.backward") { controller.perform(.toggleMonocle) }
       }
-      if controller.unsavedLayout(of: space.id) != nil {
+      if controller.hasUnsavedChanges(of: space.id) {
         Divider()
-        Command("Save \(space.name) Layout to This Setup", "square.and.arrow.down") {
+        Command("Save to This Setup", "square.and.arrow.down") {
           controller.perform(.saveLayout(space.id))
         }
       }

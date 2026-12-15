@@ -222,7 +222,7 @@ public struct Concealer: Sendable {
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
-    targets: [WindowID: CGRect] = [:]
+    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = []
   ) -> SwitchReport {
     var report = SwitchReport()
     var prior: [WindowID: Concealment] = [:]
@@ -251,7 +251,41 @@ public struct Concealer: Sendable {
       }
       report.revealed.append(window)
     }
+    // Already-visible windows change displays without being parked or losing focus.
+    for (index, old) in relocating.enumerated() {
+      guard let target = targets[old.window] else { continue }
+      let result = move(old.window, from: old.frame, to: target, screens: screens, client: client)
+      if case .failure(let error) = result {
+        var failure = SwitchFailure(window: old.window, step: .reveal, error: error)
+        for priorFrame in relocating[...index].reversed() {
+          let id = priorFrame.window
+          guard case .success(let now) = client.frame(of: id),
+            case .success = move(
+              id, from: now, to: priorFrame.frame, screens: screens, client: client)
+          else {
+            failure.stranded.append(id)
+            continue
+          }
+        }
+        rollback(&report, failure, screens, client, prior: prior)
+        return report
+      }
+    }
     return report
+  }
+
+  /// An app may clamp its size, but refusing to leave the old display fails the move.
+  private func move(
+    _ id: WindowID, from frame: CGRect, to target: CGRect, screens: [ScreenArea],
+    client: some ConcealClient
+  ) -> Result<Void, ConcealError> {
+    if FrameApplier.same(frame, target) { return .success(()) }
+    return client.setFrame(target, current: frame, of: id).flatMap { client.frame(of: id) }
+      .mapError(ConcealError.frame)
+      .flatMap { actual in
+        ScreenArea.index(of: actual, in: screens) == ScreenArea.index(of: target, in: screens)
+          ? .success(()) : .failure(.notRestored(actual))
+      }
   }
 
   /// Hides again a parked window that a display change left showing, keeping the frame it

@@ -54,9 +54,11 @@ public enum WindowAction: Equatable, Sendable {
   case focusDisplay(Heading)
   /// Sends the focused window to the Space shown on the display toward a heading.
   case sendToDisplay(Heading, follow: Bool)
+  /// Moves the focused Space, not its individual windows, to the adjacent display.
+  case moveSpaceToDisplay(Heading)
   /// Shows a Space in a layout for this setup session; nothing is saved.
   case setLayout(LayoutName, for: SpaceID)
-  /// Save to This Setup: keeps a Space's temporary layout in the current setup's mapping.
+  /// Save to This Setup: keeps a Space's temporary layout and display assignment.
   case saveLayout(SpaceID)
   /// `setLayout` and `saveLayout` for whichever Space has focus when the key is pressed.
   case setFocusedLayout(LayoutName)
@@ -87,6 +89,8 @@ public enum ActionStep: Equatable, Sendable {
   case focus(WindowID)
   /// Show the Space on its display and focus its focus target.
   case show(SpaceID)
+  /// Move the focused Space onto the display currently showing this Space.
+  case moveSpace(toDisplayOf: SpaceID)
   /// The model moved the window from `from` (at `position`) to `to`; hide or show it,
   /// putting it back on failure.
   case send(WindowID, from: SpaceID, at: Int, to: SpaceID, follow: Bool)
@@ -237,6 +241,9 @@ public enum WindowActions {
     case .sendToDisplay(let heading, let follow):
       guard let target = display(toward: heading, model, context) else { return .none }
       return send(window, to: target, follow: follow, &model)
+    case .moveSpaceToDisplay(let heading):
+      guard let target = display(toward: heading, model, context) else { return .none }
+      return .moveSpace(toDisplayOf: target)
     case .renameFocusedWindow, .setLayout, .saveLayout, .setFocusedLayout, .saveFocusedLayout,
       .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks, .tile,
       .showAll:

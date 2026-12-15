@@ -10,6 +10,19 @@ public struct LayoutKey: Hashable, Sendable {
   }
 }
 
+extension LayoutInput {
+  public init(
+    screen: ScreenArea, screens: [ScreenArea], config: Configuration, windows: [WindowID],
+    floating: Set<WindowID>, minimums: [WindowID: CGSize], frames: [WindowID: CGRect]
+  ) {
+    self.init(
+      bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
+      gap: CGFloat(config.innerGap), outerGap: CGFloat(config.outerGap), windows: windows,
+      floating: floating, minimums: minimums, frames: frames, preferences: config.layouts)
+    (displayLeft, displayRight) = screen.neighbours(in: screens)
+  }
+}
+
 /// A proposed arrangement. Computing one never advances the live viewport or consumes a
 /// pending float restoration. SpaceSession installs it only after the visibility switch.
 public struct LayoutPass {
@@ -123,17 +136,22 @@ extension SpaceSession {
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
 
-    overflowed.subtract(pass.members)
-    overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
-    layoutStates[pass.key] = pass.state
-    placedFrames[space] = pass.placed.isEmpty ? nil : pass.placed
-    reflows.arranged(space, pass.members)
-    if pass.followsFocus { followsFocus.insert(space) } else { followsFocus.remove(space) }
+    commit(pass)
     apply(switched.revealed)
     if rollback != nil || !hide.isEmpty || !reveal.isEmpty { save(to: desktop) }
     if activate, let focus = model.focusTarget, concealer.concealed[focus] == nil {
       desktop.activate(focus)
     }
     return .success(switched)
+  }
+
+  mutating func commit(_ pass: LayoutPass) {
+    let space = pass.key.space
+    overflowed.subtract(pass.members)
+    overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
+    layoutStates[pass.key] = pass.state
+    placedFrames[space] = pass.placed.isEmpty ? nil : pass.placed
+    reflows.arranged(space, pass.members)
+    if pass.followsFocus { followsFocus.insert(space) } else { followsFocus.remove(space) }
   }
 }

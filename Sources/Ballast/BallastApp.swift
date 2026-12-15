@@ -506,6 +506,18 @@ final class Controller {
     return working.layout(of: space, resolved: resolved)
   }
 
+  private func displayMove(of space: SpaceID) -> DisplayMove? {
+    state.moves.first { $0.setup == liveSetup && $0.roles[space] != nil }
+  }
+
+  func unsavedDisplay(of space: SpaceID) -> ScreenRole? {
+    displayMove(of: space)?.roles[space]
+  }
+
+  func hasUnsavedChanges(of space: SpaceID) -> Bool {
+    unsavedDisplay(of: space) != nil || unsavedLayout(of: space) != nil
+  }
+
   func renameWindow(_ window: WindowSummary) {
     guard let name = window.name, NSApp.modalWindow == nil else { return }
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
@@ -570,32 +582,32 @@ final class Controller {
     observer?.setWorking(working, changed: space)
   }
 
-  /// Save to This Setup: writes only `space`'s temporary layout into the live setup. A refused
-  /// save writes nothing, keeps the temporary layout and says why.
+  /// One replayable edit, even when two Spaces exchanged displays.
   private func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
     let name = config.spaces.first { $0.id == space.rawValue }?.name ?? "This Space"
-    switch working.saveCheck(space, resolution: config.resolution(for: liveSetup), setup: liveSetup)
+    let resolution = config.resolution(for: liveSetup)
+    let move = displayMove(of: space)
+    let layout = working.layoutSave(space, resolution: resolution, setup: liveSetup)
+    if working.saveCheck(space, resolution: resolution, setup: liveSetup) == .needsAssignment
+      || move?.roles.keys.contains(where: { resolution.spaces[$0]?.isFallback == true }) == true
     {
-    case .nothingUnsaved:
-      configError = "Nothing to save: \(name) already shows its saved layout."
-      return
-    case .needsAssignment:
       configError =
-        "Not saved: \(name) has no display in this setup yet. "
-        + "Choose one in Settings › Spaces, then save again."
+        "Not saved: choose a display for each affected Space in Settings › Spaces first."
       return
-    case .ready: break
     }
-    guard
-      let save = working.layoutSave(
-        space, resolution: config.resolution(for: liveSetup), setup: liveSetup)
-    else { return }
+    guard move != nil || layout != nil else {
+      configError = "Nothing to save: \(name) already uses its saved display and layout."
+      return
+    }
     write(
-      { try save.apply(to: &$0) }, destinations: [:],
+      {
+        try move?.apply(to: &$0)
+        try layout?.apply(to: &$0)
+      }, destinations: [:],
       saved: { [weak self] in
-        guard let self else { return }
-        working.committed(save)
+        guard let self, let layout else { return }
+        working.committed(layout)
         observer?.setWorking(working)
       })
   }

@@ -127,10 +127,13 @@ public struct SpaceSession: Sendable {
   /// incoming windows at directly. Nil when nothing moved because it could not start.
   public mutating func switchWindows(
     hiding outgoing: [WindowID], showing incoming: [WindowID],
-    targets: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
+    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
+    committed: ActionRollback? = nil,
     desktop: some SpaceDesktop
   ) -> SwitchReport? {
-    guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
+    guard !outgoing.isEmpty || !incoming.isEmpty || !relocating.isEmpty else {
+      return SwitchReport()
+    }
     let client = desktop.client
     var originals: [WindowID: CGRect] = [:]
     var before: [WindowFrame] = []
@@ -150,7 +153,7 @@ public struct SpaceSession: Sendable {
     else { return nil }
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
-      restoreFrames: originals, targets: targets)
+      restoreFrames: originals, targets: targets, relocating: relocating)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }

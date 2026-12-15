@@ -151,6 +151,10 @@ public struct ShortcutAction: Equatable, Sendable {
         "follow-to-display-\($0)", "Send and Follow to Display \($0.title)",
         .sendToDisplay($0, follow: true))
     }
+    all += Heading.allCases.map {
+      .init(
+        "move-space-to-display-\($0)", "Move Space to Display \($0.title)", .moveSpaceToDisplay($0))
+    }
     all += [
       .init("tile", "Tile Windows", .tile),
       .init("show-all", "Show All Windows", .showAll),

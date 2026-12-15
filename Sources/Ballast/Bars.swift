@@ -478,7 +478,7 @@ private struct SpaceItems: View {
         }
       }
     }
-    if controller.unsavedLayout(of: space.id) != nil {
+    if controller.hasUnsavedChanges(of: space.id) {
       Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
     }
   }

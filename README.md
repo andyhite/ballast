@@ -33,7 +33,7 @@ Ballast is signed with a Developer ID and notarized by Apple, so it opens withou
 
 1. Open three windows on the same display. Choose **Layout → Stack** from the Ballast menu to give one window most of the screen.
 2. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>G</kbd> to give the windows equal space in a grid. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>S</kbd> to switch back.
-3. Choose **Layout → Save to This Setup** to keep a changed layout for this Space and display setup. If the option is absent, the current layout already matches the saved one.
+3. Choose **Layout → Save to This Setup** to keep a changed layout, or a temporary display from **Move Space to Display**, for this Space and display setup. If the option is absent, nothing differs from what’s saved.
 
 ## Layouts
 
@@ -83,12 +83,15 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 | Make narrower / wider / shorter / taller | ⌃⌥⇧⌘ ← / → / ↑ / ↓ (hold to repeat) |
 | Focus the display to the left / right | ⌃⌥ , / . |
 | Send to the display to the left / right | ⌃⌥⇧ , / . |
+| Move the current Space to the display to the left / right | Unbound. Set **Move Space to Display** in **Settings → Shortcuts**. |
 | Group with the previous / next track | ⌥⌘ ← / → |
 | Split out of a track | ⌃⌥ <kbd>\</kbd> |
 | Rotate tracks | ⌃⌥⇧ T |
 | Tile windows | ⌃⌥ R |
 
 </details>
+
+**Move Space to Display** (Spaces menu, or the shortcut above) puts the focused Space on the neighboring display in that direction. It is temporary: it lasts until you change displays or quit, and survives resolution changes. If that display shows another Space, the two swap displays. Otherwise the Space that was visible on the source display is replaced by the next Space there, or the previous one at the end of the list; a Space left without a display stays assigned and available in the bar. Focus, Space membership, order and layouts don’t change. **Save to This Setup** keeps the move for this setup; when it swapped with another Space, that Space’s display is saved too, but its temporary layout is not. Nothing is saved unless you choose it.
 
 ## Settings
 

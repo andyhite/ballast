@@ -38,6 +38,7 @@ struct ObserverState: Sendable, Equatable {
   var windows: [WindowSummary] = []
   var spaces: [SpaceSummary] = []
   var placement: DisplayPlacement?
+  var moves: [DisplayMove] = []
   /// App trouble the menu and the diagnostic report share.
   var trouble = TroubleState()
 }
@@ -470,6 +471,23 @@ final class WindowObserver: @unchecked Sendable {
         break
       }
       switchSpace(to: space, raise: true, rollback: rollback)
+    case .moveSpace(let target):
+      let result = session.moveSpace(
+        toDisplayOf: target, desktop: desktop(), config: config, working: working,
+        minimums: applier.learnedMinimums)
+      switch result {
+      case .failure(let refusal):
+        report { "Space stayed put: \(Self.describe(refusal, label: $0))" }
+      case .success:
+        let changed = Set(
+          setup.visible.compactMap { role, id in
+            rollback.visible[role] == id ? nil : id
+          })
+        for id in changed {
+          for tile in placedFrames[id] ?? [] { applier.cancelMotion(tile.window) }
+        }
+        tilePass(only: changed)
+      }
     case .send(let id, let from, _, let to, let follow):
       send(id, from: from, to: to, follow: follow, rollback: rollback)
     case .arrange:
@@ -1131,13 +1149,9 @@ final class WindowObserver: @unchecked Sendable {
   private func layoutInput(
     _ screen: ScreenArea, windows: [WindowID], floating: Set<WindowID>, frames: [WindowID: CGRect]
   ) -> LayoutInput {
-    var input = LayoutInput(
-      bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
-      gap: CGFloat(config.innerGap),
-      outerGap: CGFloat(config.outerGap), windows: windows, floating: floating,
-      minimums: applier.learnedMinimums, frames: frames, preferences: config.layouts)
-    (input.displayLeft, input.displayRight) = screen.neighbours(in: screens)
-    return input
+    LayoutInput(
+      screen: screen, screens: screens, config: config, windows: windows, floating: floating,
+      minimums: applier.learnedMinimums, frames: frames)
   }
 
   private func layoutState(for key: LayoutKey) -> SpaceLayoutState {
@@ -1877,6 +1891,7 @@ final class WindowObserver: @unchecked Sendable {
     onChange(
       ObserverState(
         windows: windows, spaces: spaces, placement: setup.current?.placement,
+        moves: setup.moves,
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
           stranded: session.stranded(appHidden: isAppHidden),
