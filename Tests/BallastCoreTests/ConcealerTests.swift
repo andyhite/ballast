@@ -857,7 +857,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(
       AppTrouble.notices(access: .running, trouble: now) == [
         "Not responding: Notes. Ballast leaves it alone and retries by itself.",
-        "2 windows from Notes may still be hidden. Choose Show All Windows.",
+        "2 windows from Notes may still be hidden. Quit and reopen Ballast to retry.",
       ])
     // Suspended: the stale session is not presented as current.
     #expect(AppTrouble.notices(access: .suspended, trouble: now).isEmpty)
@@ -1299,7 +1299,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(step == .resume)
     #expect(client.frameWrites.isEmpty)
     #expect(lifecycle.deferral?.contains("pid 20 #201, pid 20 #202") == true)
-    #expect(lifecycle.deferral?.contains("Show All Windows") == true)
+    #expect(lifecycle.deferral?.contains("Quit and reopen Ballast") == true)
     #expect(saved.hidden.map(\.window) == [key(notes1), key(notes2)])
     #expect(saved.hidden.allSatisfy { $0.restore == window && $0.parked != nil })
     #expect(saved.spaces[1].windows == [key(notes1), key(notes2)])

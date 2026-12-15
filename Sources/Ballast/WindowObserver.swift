@@ -380,7 +380,7 @@ final class WindowObserver: @unchecked Sendable {
   /// gets a report on the worker thread.
   func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
     perform {
-      guard self.timer == nil else { return done("Windows are managed: use Show All Windows") }
+      guard self.timer == nil else { return done("Ballast is already managing windows") }
       guard systemIdentity.isAvailable else {
         return done("Not restored: windows cannot be identified; their records are kept")
       }
@@ -438,11 +438,12 @@ final class WindowObserver: @unchecked Sendable {
   @discardableResult
   private func act(_ action: WindowAction) -> Bool {
     switch action {
-    case .tile:
-      tilePass()
-      return false
-    case .showAll:
-      revealAll()
+    case .restoreWindowLayouts:
+      cancelSlide()
+      stopMotion()
+      working = WorkingLayouts()
+      session.resetLayoutOverrides(preferences: config.layouts)
+      placementPass()
       return false
     case .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks:
       return adjustSession(action)

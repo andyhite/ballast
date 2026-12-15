@@ -10,6 +10,35 @@ import Testing
   private let monitor = DisplayDescriptor(
     id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1000, y: 0, width: 1000, height: 800))
 
+  @Test func restoreResetsAllSpacesAndReconcilesVisibilityWithoutMovingMembership() throws {
+    var (session, desktop) = try fixture.start()
+    let model = session.model
+    let original = session.setup.visible
+    let hidden = Set(session.concealer.concealed.keys)
+    _ = try session.moveSpace(toDisplayOf: fixture.three, desktop: desktop).get()
+    let key = LayoutKey(space: fixture.three, screen: monitor.id)
+    let window = try #require(model.space(fixture.three)?.windows.first)
+    let frame = try #require(desktop.client.frames[window])
+    var state = SpaceLayoutState(layout: .grid, primaryRatio: 0.8)
+    state.toggleMaximize(window, frame: frame)
+    session.layoutStates[key] = state
+    var preferences = LayoutPreferences()
+    preferences.stackWidth = 60
+    preferences.trackRows = true
+
+    session.resetLayoutOverrides(preferences: preferences)
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(session.model == model)
+    #expect(session.setup.moves.isEmpty)
+    #expect(session.setup.visible == original)
+    #expect(Set(session.concealer.concealed.keys) == hidden)
+    let restored = try #require(session.layoutStates[key])
+    #expect(restored.maximized == nil)
+    #expect(restored.hasRestoreFrame(window))
+    #expect(restored.primaryRatio == 0.6)
+    #expect(restored.trackSizing.orientation == .rows)
+  }
+
   @Test(arguments: [false, true])
   func onlyExplicitlySavedMovesSurviveReconnecting(save: Bool) throws {
     var (session, desktop) = try fixture.start()

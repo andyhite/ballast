@@ -64,6 +64,14 @@ public struct SetupTracker: Equatable, Sendable {
     return true
   }
 
+  mutating func discardMoves(model: SpaceModel) {
+    guard !moves.isEmpty, let placement = current?.placement else { return }
+    moves.removeAll()
+    let resolution = resolve(placement.setup, model, visible)
+    current = ScreenArrangement(placement: placement, resolution: resolution)
+    visible = resolution.visible
+  }
+
   /// Propose the new assignment and both visible Spaces before touching the desktop.
   mutating func moveFocused(_ model: SpaceModel, toDisplayOf target: SpaceID) -> Bool {
     let id = model.focusedSpace

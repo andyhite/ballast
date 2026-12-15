@@ -262,7 +262,7 @@ private let stackFrames = [
       .toggleFloat, .showSpace(unknownSpace), .showSpaceAt(5), .showPreviousSpace,
       .send(to: unknownSpace, follow: true), .focusDisplay(.up),
       .sendToDisplay(.down, follow: true), .setLayout(.grid, for: unknownSpace),
-      .saveLayout(unknownSpace), .tile, .showAll,
+      .saveLayout(unknownSpace), .restoreWindowLayouts,
     ]
     for action in actions {
       var (model, _, _) = twoSpaces()

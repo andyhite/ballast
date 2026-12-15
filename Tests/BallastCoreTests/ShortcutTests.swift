@@ -118,6 +118,17 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(issues[0].message.contains("conflicts with shortcuts[0] (layout-grid)"))
   }
 
+  @Test func loadingOldShortcutsFreesTheRetiredKeyAndKeepsCustomRestoreKeys() throws {
+    var config = Configuration.defaults
+    config.shortcuts = [
+      .init(action: "show-all", keys: "ctrl+opt+a"), .init(action: "tile", keys: "ctrl+opt+b"),
+    ]
+    let loaded = try Configuration.parse(JSONEncoder().encode(config))
+    #expect(loaded.shortcuts == [config.shortcuts[1]])
+    #expect(ShortcutAction.named("show-all") == nil)
+    #expect(ShortcutAction.named("tile")?.action == .restoreWindowLayouts)
+  }
+
   @Test func reloadReplacesKeysWithoutLeakingAndKeepsWorkingKeysOnConflict() {
     let os = FakeRegistrar()
     var registry = HotKeyRegistry<Int>()

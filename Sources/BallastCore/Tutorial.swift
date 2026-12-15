@@ -165,8 +165,8 @@ public struct Tutorial: Equatable, Sendable {
       if let window = model.focusTarget {
         layouts[space]?.toggleMaximize(window, frame: frames[window])
       }
-    case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout, .tile,
-      .showAll, .groupTrack, .splitTrack, .rotateTracks, .moveSpaceToDisplay:
+    case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout,
+      .restoreWindowLayouts, .groupTrack, .splitTrack, .rotateTracks, .moveSpaceToDisplay:
       return false
     default:
       let context = context

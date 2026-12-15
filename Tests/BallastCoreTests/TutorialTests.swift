@@ -221,7 +221,7 @@ import Testing
     let id = tutorial.model.spaceOrder[1]
     for action: WindowAction in [
       .showSpace(id), .send(to: id, follow: true), .setLayout(.grid, for: id),
-      .saveLayout(id), .saveFocusedLayout, .tile, .showAll,
+      .saveLayout(id), .saveFocusedLayout, .restoreWindowLayouts,
     ] {
       let changed = tutorial.perform(action)
       #expect(!changed)

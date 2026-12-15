@@ -73,14 +73,14 @@ private struct WelcomeView: View {
       Page(
         symbol: "menubar.rectangle", title: "Everything lives in the menu bar",
         text: "Ballast has no Dock icon. Look for the split rectangle in the menu bar to "
-          + "tile windows, change layouts, open Settings or quit."),
+          + "restore window layouts, change layouts, open Settings or quit."),
       Page(
         symbol: "square.grid.2x2", title: "Spaces keep work apart",
         text: "Each Space is its own group of windows with its own layout. Switch Spaces from "
           + "the Spaces menu or the Space bar. Windows on other Spaces are hidden, not minimized."),
       Page(
-        symbol: "macwindow.on.rectangle", title: "Show All Windows brings everything back",
-        text: "If a window seems missing, choose Show All Windows in the menu bar. Reopen this "
+        symbol: "macwindow.on.rectangle", title: "Quit and reopen if a window goes missing",
+        text: "If a window seems missing, choose Quit Ballast in the menu bar and reopen it. Reopen this "
           + "guide any time with Welcome Guide in the same menu, or practise on sample windows "
           + "with Interactive Tutorial.",
         note: "To start Ballast when you log in, turn on Launch at Login in Settings → General. "

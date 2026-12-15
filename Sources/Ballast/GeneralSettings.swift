@@ -65,6 +65,12 @@ struct GeneralSettings: View {
           "Off by default. When on, Ballast asks GitHub once a day whether a newer signed release exists. A new version waits in the menu until you choose to install it; nothing installs without you. Before Ballast relaunches, it brings back every window it hid. Check for Updates… in the menu works whether this is on or off."
         )
       }
+      Section("Configuration") {
+        HStack {
+          Button("Open Config File") { controller.openConfigFile() }
+          Button("Reload Config") { controller.reload() }
+        }
+      }
     }
     .onChange(of: scenePhase, initial: true) { controller.refreshLaunchAtLogin() }
   }

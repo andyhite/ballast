@@ -155,10 +155,7 @@ public struct ShortcutAction: Equatable, Sendable {
       .init(
         "move-space-to-display-\($0)", "Move Space to Display \($0.title)", .moveSpaceToDisplay($0))
     }
-    all += [
-      .init("tile", "Tile Windows", .tile),
-      .init("show-all", "Show All Windows", .showAll),
-    ]
+    all.append(.init("tile", "Restore Window Layouts", .restoreWindowLayouts))
     return all
   }()
 

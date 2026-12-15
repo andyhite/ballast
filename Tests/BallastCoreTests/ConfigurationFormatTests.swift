@@ -94,7 +94,7 @@ private func issues(_ data: Data) -> [ConfigurationIssue] {
       #expect(throws: (any Error).self) { try store.save(.defaults) }
       #expect(try Data(contentsOf: url) == bad)
       #expect(try Data(contentsOf: recovery.url) == savedRecovery)
-      // Held, Show All Windows still reads the last session's hidden windows.
+      // Held, a reopened Ballast still reads the last session's hidden windows.
       #expect(try recovery.load() == state)
     }
 

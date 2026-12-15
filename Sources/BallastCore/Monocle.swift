@@ -72,6 +72,13 @@ public struct SpaceLayoutState: Equatable, Sendable {
     self.primaryRatio = primaryRatio
   }
 
+  mutating func reset(preferences: LayoutPreferences) {
+    let frames = unmaximized
+    self = SpaceLayoutState()
+    applyPreferences(preferences, replacing: LayoutPreferences())
+    unmaximized = frames
+  }
+
   public var isMonocle: Bool { layout == .monocle }
 
   public mutating func setPrimaryRatio(_ ratio: CGFloat) { primaryRatio = ratio }

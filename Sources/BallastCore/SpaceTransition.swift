@@ -78,6 +78,14 @@ public struct SpaceSession: Sendable {
 
   public init(model: SpaceModel) { self.model = model }
 
+  public mutating func resetLayoutOverrides(preferences: LayoutPreferences) {
+    setup.discardMoves(model: model)
+    for key in layoutStates.keys {
+      layoutStates[key]?.reset(preferences: preferences)
+    }
+    followsFocus.removeAll()
+  }
+
   public func isShown(_ space: SpaceID?) -> Bool {
     space.map { setup.visible.values.contains($0) } ?? false
   }

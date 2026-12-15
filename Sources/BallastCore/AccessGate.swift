@@ -87,7 +87,7 @@ public struct AccessGate: Equatable, Sendable {
         text: "Ballast stopped moving windows and left them where they are; windows on other "
           + "Spaces stay hidden. Turn Ballast back on in Privacy & Security > Accessibility "
           + "and it resumes by itself, putting each window back in its Space. If one still "
-          + "seems missing, choose Show All Windows in the menu bar.",
+          + "seems missing, quit and reopen Ballast.",
         action: settings)
     }
   }

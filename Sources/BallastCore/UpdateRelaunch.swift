@@ -71,7 +71,7 @@ public struct UpdateRelaunch: Equatable, Sendable {
     case .hidden(let windows):
       why =
         "Ballast couldn't show \(windows.joined(separator: ", ")); their recovery records are "
-        + "kept. Bring them back with Show All Windows, then choose Install Update."
+        + "kept. Quit and reopen Ballast to retry, then choose Install Update."
     case .noAccess:
       why =
         "Ballast needs Accessibility access to show the windows it hid. Turn it back on, then "

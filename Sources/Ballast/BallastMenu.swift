@@ -30,11 +30,10 @@ struct BallastMenu: View {
       Note(message, controller.updates.status.symbol)
     }
     SettingsButton(title: "Settings…")
-    Menu {
-      Command("Open Config File", "doc.text") { controller.openConfigFile() }
-      Command("Reload Config", "arrow.clockwise") { controller.reload() }
-    } label: {
-      Label("Config File", systemImage: "doc.badge.gearshape")
+    if running {
+      Command("Restore Window Layouts", "arrow.counterclockwise") {
+        controller.perform(.restoreWindowLayouts)
+      }
     }
     Divider()
     Button {
@@ -136,9 +135,6 @@ private struct Problems: View {
     ForEach(controller.troubles, id: \.self) { Note($0) }
     if let error = controller.configError { Note(error) }
     if let notice = controller.configNotice { Note(notice, "info.circle") }
-    if controller.holdReason != nil || controller.configError != nil {
-      Command("Reload Config", "arrow.clockwise") { controller.reload() }
-    }
     ForEach(controller.shortcutConflicts, id: \.action) { conflict in
       Note("\(controller.title(of: conflict.action)): \(conflict.detail)")
     }
@@ -154,10 +150,6 @@ private struct Everyday: View {
 
   var body: some View {
     let spaces = controller.state.spaces
-    Command("Tile Windows", "square.grid.2x2") { controller.perform(.tile) }
-    Command("Show All Windows", "eye") { controller.perform(.showAll) }
-    if let report = controller.report { Note(report, "info.circle") }
-    Divider()
     SpacesMenu(controller: controller)
     if let space = spaces.first(where: \.focused) {
       LayoutMenu(controller: controller, space: space)

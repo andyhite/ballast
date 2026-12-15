@@ -87,7 +87,7 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 | Group with the previous / next track | ⌥⌘ ← / → |
 | Split out of a track | ⌃⌥ <kbd>\</kbd> |
 | Rotate tracks | ⌃⌥⇧ T |
-| Tile windows | ⌃⌥ R |
+| Restore window layouts | ⌃⌥ R |
 
 </details>
 
@@ -96,7 +96,9 @@ Choose **Spaces → Move Space to Display** and a direction, or use a shortcut y
 - **If the source display has other Spaces**, it shows the next one, or the previous one if you moved the last in the list. The Space you replaced on the destination stays assigned there. Select it in that display’s Space Bar to show it again.
 - **If you move the source display’s only Space**, the two visible Spaces swap displays.
 
-The move lasts until you change display setups or quit Ballast. Changing resolution doesn’t undo it. Choose **Save to This Setup** to keep the move. After a swap, this saves both display assignments together, but not the other Space’s temporary layout.
+The move lasts until you restore layouts, change display setups or quit Ballast. Changing resolution doesn’t undo it. Choose **Save to This Setup** to keep the move. After a swap, this saves both display assignments together, but not the other Space’s temporary layout.
+
+**Restore Window Layouts** (⌃⌥R) returns every Space to its saved display and layout. It resets temporary sizing, Track groups, scrolling positions and maximization without changing which windows belong to each Space or their order.
 
 ## Settings
 
@@ -151,7 +153,7 @@ For instant changes, enable **System Settings → Accessibility → Display → 
 <details>
 <summary>Editing the JSON configuration</summary>
 
-Ballast creates `~/.config/ballast/config.json` on first launch. Choose **Open Config File**, edit and save, then choose **Reload Config**. If the file is invalid or removes a Space that still contains windows, Ballast keeps the running configuration and explains the problem in the menu. Remove occupied Spaces in Settings so you can choose where their windows go.
+Ballast creates `~/.config/ballast/config.json` on first launch. In **Settings → General**, choose **Open Config File**, edit and save, then choose **Reload Config**. If the file is invalid or removes a Space that still contains windows, Ballast keeps the running configuration and explains the problem in the menu. Remove occupied Spaces in Settings so you can choose where their windows go.
 
 If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top.
 
@@ -165,7 +167,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 ## Troubleshooting
 
-**Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Show All Windows** to bring them back, or **Quit Ballast** to restore them and stop tiling. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
+**Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Quit Ballast** to restore them and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
 
 **Ballast stopped tiling.** Check Accessibility access. If you revoked it, grant it again before restoring hidden windows. When Ballast is running, the menu shows how many windows it’s observing.
 

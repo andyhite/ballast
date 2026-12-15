@@ -547,6 +547,10 @@ final class Controller {
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     switch action {
+    case .restoreWindowLayouts:
+      working = WorkingLayouts()
+      if let liveSetup { working.sync(setup: liveSetup) }
+      observer?.run(action)
     case .renameFocusedWindow:
       if let menu = WindowMenu(spaces: state.spaces, windows: state.windows) {
         renameWindow(menu.window)

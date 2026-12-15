@@ -75,10 +75,8 @@ public enum WindowAction: Equatable, Sendable {
   case splitTrack
   /// Track layout: switches tracks between columns and rows.
   case rotateTracks
-  /// Arranges every shown Space again.
-  case tile
-  /// Shows every window Ballast hid.
-  case showAll
+  /// Resets temporary layouts, sizes, maximize, tracks and display overrides to the saved setup.
+  case restoreWindowLayouts
 }
 
 /// What the desktop does after `WindowActions.plan` changed the model.
@@ -155,7 +153,7 @@ public enum WindowActions {
 
   /// Applies `action` to `model` and returns what the desktop must do. The model changes only
   /// in focus, window order, floating and membership: no Space is ever created or removed
-  /// and no saved setup is read or written. Layout actions, `tile` and `showAll` change no
+  /// and no saved setup is read or written. Layout actions and `restoreWindowLayouts` change no
   /// model and plan nothing here.
   public static func plan(_ action: WindowAction, model: inout SpaceModel, context: ActionContext)
     -> ActionStep
@@ -245,8 +243,8 @@ public enum WindowActions {
       guard let target = display(toward: heading, model, context) else { return .none }
       return .moveSpace(toDisplayOf: target)
     case .renameFocusedWindow, .setLayout, .saveLayout, .setFocusedLayout, .saveFocusedLayout,
-      .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks, .tile,
-      .showAll:
+      .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks,
+      .restoreWindowLayouts:
       return .none
     }
   }

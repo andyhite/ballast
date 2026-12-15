@@ -72,6 +72,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     spaces = try c.decode([SpaceEntry].self, forKey: .spaces)
     setups = try c.decode([SetupEntry].self, forKey: .setups)
     shortcuts = try c.decode([Shortcut].self, forKey: .shortcuts)
+    shortcuts.removeAll { $0.action == "show-all" }
     appRules = try c.decode([AppRule].self, forKey: .appRules)
     nextSpaceID = try c.decodeIfPresent(UInt64.self, forKey: .nextSpaceID)
     innerGap = try c.decodeIfPresent(Int.self, forKey: .innerGap) ?? Self.defaultGap
