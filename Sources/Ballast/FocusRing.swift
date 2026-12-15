@@ -104,16 +104,23 @@ final class FocusRing {
     ring.show(
       frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw)
     let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
-    tracking.withLock { state in
+    let lagging = tracking.withLock { state -> Bool in
       guard state.focus?.window == focus.window, state.focus?.frame.size == focus.frame.size
-      else { return }
+      else { return false }
       state.panel = panel
       state.outset = width + FocusOutline.clearance
-      if let current = state.focus, current.frame.origin != focus.frame.origin {
-        let rect = current.frame.insetBy(dx: -state.outset, dy: -state.outset)
-        _ = WindowGeometry.moveOverlay(panel, to: rect.origin)
+      guard let current = state.focus, current.frame.origin != focus.frame.origin else {
+        return false
       }
+      let rect = current.frame.insetBy(dx: -state.outset, dy: -state.outset)
+      // Without the SkyLight move, catch up through AppKit on the next render.
+      guard !WindowGeometry.moveOverlay(panel, to: rect.origin), !state.pending else {
+        return false
+      }
+      state.pending = true
+      return true
     }
+    if lagging { DispatchQueue.main.async { self.render(redraw: false) } }
     guard targetChanged else { return }
     guard let destination else { return highlight.orderOut(nil) }
     let target = ScreenArea.flip(destination.frame, height)

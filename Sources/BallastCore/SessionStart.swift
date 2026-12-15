@@ -53,8 +53,10 @@ public enum SessionStart: Equatable, Sendable {
     return .manage(state)
   }
 
-  /// Whether the recovery state reads; checked each time observation starts.
-  public static func resume(_ recovery: RecoveryStore) -> SessionStart {
+  /// Whether observation may start; checked each time it does. Windows must be identifiable
+  /// and the recovery state must read. Unidentifiable windows hold without reading the state.
+  public static func resume(_ recovery: RecoveryStore, identifies: Bool = true) -> SessionStart {
+    guard identifies else { return .hold(unidentifiable) }
     do {
       return .manage(try recovery.load())
     } catch {

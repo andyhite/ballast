@@ -4,10 +4,16 @@ import BallastCore
 import Synchronization
 import os
 
-/// Private but stable since 10.x; maps an AX window to its window-server number without SIP changes.
-@_silgen_name("_AXUIElementGetWindow")
-private func axWindowNumber(_ element: AXUIElement, _ number: UnsafeMutablePointer<CGWindowID>)
-  -> AXError
+private typealias GetWindow =
+  @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+
+/// `_AXUIElementGetWindow`: private, so looked up at launch (nil when gone) rather than linked,
+/// which would stop Ballast from launching on a macOS without it.
+private let systemIdentity = WindowIdentity<AXUIElement>(
+  dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { symbol in
+    let get = unsafeBitCast(symbol, to: GetWindow.self)
+    return { element, number in get(element, &number) }
+  })
 
 let windowLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windows")
 
@@ -343,6 +349,9 @@ final class WindowObserver: @unchecked Sendable {
   func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
     perform {
       guard self.timer == nil else { return done("Windows are managed: use Show All Windows") }
+      guard systemIdentity.isAvailable else {
+        return done("Not restored: windows cannot be identified; their records are kept")
+      }
       var state: RecoveryState
       do {
         state = try self.store.load()
@@ -514,7 +523,7 @@ final class WindowObserver: @unchecked Sendable {
   /// window is adopted. A recovery state that cannot be read starts nothing.
   private func begin(_ launched: [NSRunningApplication], refused: (String) -> Void) {
     guard timer == nil else { return }
-    switch SessionStart.resume(store) {
+    switch SessionStart.resume(store, identifies: systemIdentity.isAvailable) {
     case .hold(let why): return refused(why)
     case .manage(let state): recovery = Recovery(state)
     }
@@ -1683,14 +1692,9 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
-    let number = gate.ask(pid) { () -> Result<CGWindowID, FrameError> in
-      var number: CGWindowID = 0
-      let result = axWindowNumber(element, &number)
-      if result == .cannotComplete { return .failure(.unresponsive) }
-      return result == .success ? .success(number) : .failure(.rejected)
+    systemIdentity.number(of: element, owner: pid, gate: gate).map {
+      WindowID(pid: pid, number: $0)
     }
-    guard case .success(let number) = number, number != 0 else { return nil }
-    return WindowID(pid: pid, number: Int(number))
   }
 
   /// The process that answers for `element`; a local lookup, no request.
