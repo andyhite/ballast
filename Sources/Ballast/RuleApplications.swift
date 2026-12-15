@@ -5,6 +5,7 @@ struct RuleApplication: Identifiable, Sendable {
   let id: String
   let name: String
   let running: Bool
+  let path: String?
 
   /// Installed (Spotlight plus standard folders) and running apps, deduped by bundle ID, sorted by name.
   /// Disk and Spotlight work runs off the main actor.
@@ -22,7 +23,7 @@ struct RuleApplication: Identifiable, Sendable {
       let name =
         app.localizedName
         ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? id
-      apps[id] = RuleApplication(id: id, name: name, running: true)
+      apps[id] = RuleApplication(id: id, name: name, running: true, path: app.bundleURL?.path)
     }
     let installed = await Task.detached(priority: .userInitiated) { installedApplications() }.value
     for app in installed where apps[app.id] == nil && !nonWindowed.contains(app.id) {
@@ -62,7 +63,7 @@ struct RuleApplication: Identifiable, Sendable {
         ?? bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
         ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
         ?? fm.displayName(atPath: path).replacingOccurrences(of: ".app", with: "")
-      result.append(RuleApplication(id: id, name: name, running: false))
+      result.append(RuleApplication(id: id, name: name, running: false, path: path))
     }
     return result
   }

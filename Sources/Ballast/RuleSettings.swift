@@ -130,10 +130,12 @@ struct RuleSettings: View {
   }
 
   private func ruleRow(_ rule: Rule) -> some View {
-    let name = apps.first { $0.id == rule.bundleID }?.name ?? rule.bundleID
+    let app = apps.first { $0.id == rule.bundleID }
+    let name = app?.name ?? rule.bundleID
     let condition =
       rule.match.map { "\($0.field.label) \($0.comparison.label) “\($0.value)”" } ?? "All Windows"
     return HStack {
+      RuleAppIcon(path: app?.path)
       VStack(alignment: .leading) {
         Text(name).lineLimit(1).help(rule.bundleID)
         Text(condition).foregroundStyle(.secondary).lineLimit(2).help(condition)
@@ -167,6 +169,24 @@ struct RuleSettings: View {
   }
 }
 
+private struct RuleAppIcon: View {
+  let path: String?
+
+  var body: some View {
+    Group {
+      if let path {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+          .renderingMode(.original)
+          .resizable()
+      } else {
+        Image(systemName: "app.dashed")
+      }
+    }
+    .frame(width: 20, height: 20)
+    .accessibilityHidden(true)
+  }
+}
+
 private struct ApplicationPicker: View {
   let apps: [RuleApplication]
   let selection: String
@@ -183,7 +203,12 @@ private struct ApplicationPicker: View {
         showing = true
       } label: {
         HStack {
-          Text(apps.first { $0.id == selection }?.name ?? "Choose Application…").lineLimit(1)
+          if let app = apps.first(where: { $0.id == selection }) {
+            RuleAppIcon(path: app.path)
+            Text(app.name).lineLimit(1)
+          } else {
+            Text("Choose Application…")
+          }
           Spacer()
           Image(systemName: "chevron.up.chevron.down")
         }
@@ -217,15 +242,18 @@ private struct ApplicationPicker: View {
                       choose(app.id)
                       showing = false
                     } label: {
-                      Text(app.name)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
-                        .background(
-                          .primary.opacity(hoveredID == app.id ? 0.1 : 0),
-                          in: .rect(cornerRadius: 7)
-                        )
-                        .contentShape(.rect(cornerRadius: 7))
+                      HStack {
+                        RuleAppIcon(path: app.path)
+                        Text(app.name).lineLimit(1)
+                      }
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 5)
+                      .background(
+                        .primary.opacity(hoveredID == app.id ? 0.1 : 0),
+                        in: .rect(cornerRadius: 7)
+                      )
+                      .contentShape(.rect(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
                     .onHover { inside in
