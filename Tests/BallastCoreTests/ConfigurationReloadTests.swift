@@ -649,7 +649,8 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
           }
           return nil
         }())
-      let held = ConfigurationStore.HeldEdit(change: change, destinations: destinations, file: found)
+      let held = ConfigurationStore.HeldEdit(
+        change: change, destinations: destinations, file: found)
       let kept = try store.keep(held, over: running, recovery: recovery, moveSaved: false)
       #expect(kept.nextSpaceID == .max)
       #expect(kept.spaces.map(\.id) == [1, 2, 3, 4])
