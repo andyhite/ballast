@@ -585,8 +585,10 @@ final class WindowObserver: @unchecked Sendable {
         if freeMove, let screen = screens.first(where: { $0.frame.contains(pointer) }) {
           let (area, _) = LayoutGeometry.workArea(
             bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
-            outerGap: CGFloat(config.outerGap))
-          let landing = LayoutGeometry.reachable(frame, in: area, minimum: .zero)
+            outerGap: layout(of: id) == .monocle && !config.layouts.monocleUseGaps
+              ? 0 : CGFloat(config.outerGap))
+          let landing = LayoutGeometry.reachable(
+            frame, in: area, minimum: .zero, preferences: config.layouts)
           next = DropPreview(frame: landing, window: drag.window)
         } else {
           next = landingFrame(for: drag, to: id).map {
@@ -658,7 +660,9 @@ final class WindowObserver: @unchecked Sendable {
     case .none:
       return
     case .keep:
-      guard config.layouts.floatingKeepInside else { return }
+      guard config.layouts.floatingKeepInside || config.layouts.floatingCenterOnRecovery else {
+        return
+      }
     case .restore:
       break
     case .exchange(let target):

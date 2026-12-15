@@ -105,13 +105,29 @@ private func tempURL() -> URL {
     config.borderColor = "#1a2B3c"
     config.borderWidth = 8
     config.layouts.stackWidth = 80
+    config.layouts.stackPrimaryRight = true
     config.layouts.floatingKeepInside = true
+    config.layouts.floatingCenterOnRecovery = true
     config.layouts.monocleUseGaps = false
+    config.layouts.monocleWidth = 70
+    config.layouts.monocleHeight = 85
     config.layouts.bspFirstSplit = .rows
+    config.layouts.bspRatio = 60
     config.layouts.gridColumns = 8
+    config.layouts.gridStretchLastRow = false
     config.layouts.trackRows = true
+    config.layouts.trackGroupSize = 3
     config.layouts.scrollingWidth = 100
+    config.layouts.scrollingFocusFirst = true
+    config.layouts.scrollingCenter = true
     #expect(try Configuration.parse(config.encoded()) == config)
+
+    var reset = config.layouts
+    reset.reset(.monocle)
+    #expect(reset.monocleWidth == 100 && reset.monocleHeight == 100 && reset.monocleUseGaps)
+    #expect(reset.stackPrimaryRight && reset.stackWidth == 80)
+    for layout in LayoutName.all { reset.reset(layout) }
+    #expect(reset == LayoutPreferences())
   }
 
   @Test func partialLayoutPreferencesKeepDefaultsForOmittedFields() throws {
@@ -135,6 +151,11 @@ private func tempURL() -> URL {
     #expect(bad(#""borderWidth": "2""#) == ["borderWidth"])
     #expect(bad(#""layouts": {"stackWidth": 19}"#) == ["layouts.stackWidth"])
     #expect(bad(#""layouts": {"stackWidth": 81}"#) == ["layouts.stackWidth"])
+    #expect(bad(#""layouts": {"monocleWidth": 101}"#) == ["layouts.monocleWidth"])
+    #expect(bad(#""layouts": {"monocleHeight": 19}"#) == ["layouts.monocleHeight"])
+    #expect(bad(#""layouts": {"bspRatio": 81}"#) == ["layouts.bspRatio"])
+    #expect(bad(#""layouts": {"trackGroupSize": 0}"#) == ["layouts.trackGroupSize"])
+    #expect(bad(#""layouts": {"trackGroupSize": 7}"#) == ["layouts.trackGroupSize"])
     #expect(bad(#""layouts": {"gridColumns": 9}"#) == ["layouts.gridColumns"])
     #expect(bad(#""layouts": {"gridColumns": -1}"#) == ["layouts.gridColumns"])
     #expect(bad(#""layouts": {"scrollingWidth": 101}"#) == ["layouts.scrollingWidth"])
@@ -255,6 +276,8 @@ private func tempURL() -> URL {
       "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy", "innerGap",
       "outerGap", "borderColor", "borderWidth", "layouts", "stackWidth", "floatingKeepInside",
       "monocleUseGaps", "bspFirstSplit", "gridColumns", "trackRows", "scrollingWidth",
+      "stackPrimaryRight", "floatingCenterOnRecovery", "monocleWidth", "monocleHeight",
+      "bspRatio", "gridStretchLastRow", "trackGroupSize", "scrollingFocusFirst", "scrollingCenter",
     ]
     func keys(_ value: Any) -> Set<String> {
       if let dict = value as? [String: Any] {

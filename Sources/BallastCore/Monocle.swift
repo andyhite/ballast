@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// One tile at a time: the focused tiled window fills the work area and every other tiled
+/// One tile at a time: the focused tiled window is centered and every other tiled
 /// window waits in `overflow`, in Space order, until focus reaches it. Floating windows keep
 /// their own frames.
 public enum MonocleLayout {
@@ -13,7 +13,14 @@ public enum MonocleLayout {
     guard let shown = focus.flatMap({ tiled.contains($0) ? $0 : nil }) ?? tiled.first else {
       return result
     }
-    result.tiles = [WindowFrame(shown, result.workArea)]
+    let area = result.workArea
+    let minimum = input.minimum(of: shown)
+    let width = (area.width * CGFloat(input.preferences.monocleWidth) / 100).rounded()
+    let height = (area.height * CGFloat(input.preferences.monocleHeight) / 100).rounded()
+    let size = CGSize(
+      width: min(area.width, max(width, minimum.width)),
+      height: min(area.height, max(height, minimum.height)))
+    result.tiles = [WindowFrame(shown, LayoutGeometry.centered(size, in: area))]
     result.overflow = tiled.filter { $0 != shown }
     result.raised = shown
     return result
@@ -77,7 +84,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Call after the Space's windows change, whatever layout shows, so Track boundaries
   /// follow closes and moves made while another layout was in use.
   public mutating func windowsChanged(_ input: LayoutInput) {
-    trackSizing = trackSizing.matched(to: input.tiled)
+    trackSizing = trackSizing.matched(to: input.tiled, groupSize: input.preferences.trackGroupSize)
   }
 
   /// A new display setup resolved this Space. It follows the setup's layout unless Monocle
@@ -122,7 +129,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   }
 
   /// Enlarges `window` over the work area, or restores it when it is already maximized.
-  /// Monocle already shows one window full size, so it ignores this.
+  /// Monocle already shows one tile at a time, so it ignores this.
   public mutating func toggleMaximize(_ window: WindowID) {
     guard !isMonocle else { return }
     maximized = maximized == window ? nil : window
@@ -146,7 +153,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
       ).area
       let before = LayoutGeometry.reachable(
         input.frames[window], in: area, minimum: input.minimum(of: window),
-        keepInside: input.preferences.floatingKeepInside)
+        preferences: input.preferences)
       let after = LayoutGeometry.resized(
         before, axis: axis, by: delta, minimum: input.minimum(of: window), in: area)
       input.frames[window] = after

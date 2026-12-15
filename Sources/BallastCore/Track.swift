@@ -5,7 +5,7 @@ import CoreGraphics
 /// with `.rows` tracks stack and their windows sit side by side. Tracks are boundaries in
 /// the Space order, never Spaces of their own and never a list of members: swapping two
 /// windows across a boundary exchanges their places and leaves the boundary where it was.
-/// Every window starts as its own track; tracks that cannot fit overflow, and so do
+/// Each window starts in its own track by default. Tracks that cannot fit overflow, as do
 /// windows that cannot fit inside their track.
 public enum TrackLayout {
   public typealias Axis = GridLayout.Axis
@@ -17,6 +17,8 @@ public enum TrackLayout {
     public fileprivate(set) var width: CGFloat
     /// Each slot's relative length across the orientation, one per window, in order.
     public fileprivate(set) var shares: [CGFloat]
+    /// Shaped by the user (group, split, resize); automatic grouping leaves it alone.
+    fileprivate var manual = false
   }
 
   /// Track boundaries and sizes, by position in the tiled order.
@@ -26,20 +28,28 @@ public enum TrackLayout {
     /// The tiled order `tracks` describes. Only used to notice which positions left and
     /// which windows are new; the current order always decides who sits where.
     fileprivate var seen: [WindowID] = []
+    /// The automatic group size the tracks were last matched with.
+    fileprivate var groupSize = 1
 
     public init(orientation: Axis = .columns) { self.orientation = orientation }
 
     /// The same boundaries for the tiled order `tiled`. Positions of windows that left
     /// (closed, moved away, floated) are dropped, and a track whose last window left
-    /// disappears. A new window joins the track it lands inside, else becomes its own track.
-    public func matched(to tiled: [WindowID]) -> Sizing {
-      guard tiled != seen else { return self }
+    /// disappears. A new window inside a manual track joins it.
+    public func matched(to tiled: [WindowID]) -> Sizing { matched(to: tiled, groupSize: groupSize) }
+
+    /// As `matched(to:)`, and runs of tracks the user has not shaped are regrouped into
+    /// tracks of `groupSize` consecutive windows (1...6). Shaped tracks keep their windows.
+    public func matched(to tiled: [WindowID], groupSize: Int) -> Sizing {
+      let range = LayoutPreferences.trackGroupSizeRange
+      let size = min(max(groupSize, range.lowerBound), range.upperBound)
+      guard tiled != seen || size != self.groupSize else { return self }
       let present = Set(tiled)
       let old = Set(seen)
       var kept: [Track] = []
       var position = 0
       for track in tracks {
-        var survivor = Track(width: track.width, shares: [])
+        var survivor = Track(width: track.width, shares: [], manual: track.manual)
         for share in track.shares {
           if present.contains(seen[position]) { survivor.shares.append(share) }
           position += 1
@@ -48,18 +58,23 @@ public enum TrackLayout {
       }
       var result = Sizing(orientation: orientation)
       result.seen = tiled
+      result.groupSize = size
       let width = mean(kept.map(\.width))
       var (t, k) = (0, 0)
       for window in tiled {
-        if old.contains(window) {
-          if k == 0 { result.tracks.append(Track(width: kept[t].width, shares: [])) }
-          result.tracks[result.tracks.count - 1].shares.append(kept[t].shares[k])
+        let existing = old.contains(window)
+        if (existing || k > 0) && kept[t].manual {
+          if k == 0 { result.tracks.append(Track(width: kept[t].width, shares: [], manual: true)) }
+          let share = existing ? kept[t].shares[k] : mean(kept[t].shares)
+          result.tracks[result.tracks.count - 1].shares.append(share)
+        } else if let last = result.tracks.last, !last.manual, last.shares.count < size {
+          result.tracks[result.tracks.count - 1].shares.append(1)
+        } else {
+          result.tracks.append(Track(width: existing ? kept[t].width : width, shares: [1]))
+        }
+        if existing {
           k += 1
           if k == kept[t].shares.count { (t, k) = (t + 1, 0) }
-        } else if k > 0 {
-          result.tracks[result.tracks.count - 1].shares.append(mean(kept[t].shares))
-        } else {
-          result.tracks.append(Track(width: width, shares: [1]))
         }
       }
       return result
@@ -97,7 +112,7 @@ public enum TrackLayout {
   public static func group(
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, toward direction: Direction
   ) -> Change {
-    var result = sizing.matched(to: input.tiled)
+    var result = sizing.matched(to: input.tiled, groupSize: input.preferences.trackGroupSize)
     let groups = result.groups(input.tiled)
     guard let t = groups.firstIndex(where: { $0.contains(window) }) else {
       return Change(sizing: result, position: nil)
@@ -106,6 +121,8 @@ public enum TrackLayout {
     guard groups.indices.contains(target) else { return Change(sizing: result, position: nil) }
     let k = groups[t].firstIndex(of: window)!
     let share = mean(result.tracks[target].shares)
+    result.tracks[target].manual = true
+    result.tracks[t].manual = true
     if direction == .previous {
       result.tracks[target].shares.append(share)
     } else {
@@ -128,13 +145,14 @@ public enum TrackLayout {
   /// Splits `window` out of its track into a track of its own: before the track when it is
   /// the track's first window, else after it. Unchanged when it is alone already.
   public static func split(_ sizing: Sizing, _ input: LayoutInput, window: WindowID) -> Change {
-    var result = sizing.matched(to: input.tiled)
+    var result = sizing.matched(to: input.tiled, groupSize: input.preferences.trackGroupSize)
     let groups = result.groups(input.tiled)
     guard let t = groups.firstIndex(where: { $0.contains(window) }), groups[t].count > 1 else {
       return Change(sizing: result, position: nil)
     }
     let k = groups[t].firstIndex(of: window)!
-    let alone = Track(width: mean(result.tracks.map(\.width)), shares: [1])
+    let alone = Track(width: mean(result.tracks.map(\.width)), shares: [1], manual: true)
+    result.tracks[t].manual = true
     result.tracks[t].shares.remove(at: k)
     result.tracks.insert(alone, at: k == 0 ? t : t + 1)
     let position =
@@ -164,6 +182,8 @@ public enum TrackLayout {
           weights: result.tracks[..<lanes.count].map(\.width))
       else { return result }
       for (i, width) in widths.enumerated() { result.tracks[i].width = width }
+      result.tracks[t].manual = true
+      result.tracks[t + 1 < lanes.count ? t + 1 : t - 1].manual = true
     } else {
       let lane = plan.lanes[t]
       guard
@@ -172,6 +192,7 @@ public enum TrackLayout {
           weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
       else { return result }
       result.tracks[t].shares.replaceSubrange(0..<shares.count, with: shares)
+      result.tracks[t].manual = true
     }
     return result
   }
@@ -188,6 +209,7 @@ public enum TrackLayout {
     let lower = min(0, minimums[a] - lengths[a])
     let upper = max(0, lengths[b] - minimums[b])
     let move = min(max(d.rounded(), lower), upper)
+    guard move != 0 else { return nil }
     lengths[a] += move
     lengths[b] -= move
     let scale = weights.reduce(0, +) / max(lengths.reduce(0, +), 1)
@@ -224,7 +246,7 @@ public enum TrackLayout {
 
     init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
       let tiled = input.tiled
-      self.sizing = sizing.matched(to: tiled)
+      self.sizing = sizing.matched(to: tiled, groupSize: input.preferences.trackGroupSize)
       let columns = sizing.orientation == .columns
       let along = { (s: CGSize) in columns ? s.width : s.height }
       let across = { (s: CGSize) in columns ? s.height : s.width }

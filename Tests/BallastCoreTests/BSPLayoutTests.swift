@@ -219,4 +219,29 @@ private func expectBSP(
     #expect(state.layout == .bsp)
     #expect(state.arrange(input, focus: nil) == resized)
   }
+
+  @Test func ratioPreferenceSizesEveryUnresizedDividerAndManualOverridesSurvive() {
+    let w = windows(3)
+    func input(_ ratio: Int, minimums: [WindowID: CGSize] = [:]) -> LayoutInput {
+      var p = LayoutPreferences()
+      p.bspRatio = ratio
+      return LayoutInput(bounds: laptop, windows: w, minimums: minimums, preferences: p)
+    }
+    // Nested: 30% of the width, then 30% of the remaining pane's height.
+    let defaults = frames(BSPLayout.arrange(input(30)))
+    #expect(defaults[0].width == 432)
+    #expect(defaults[1].height == 270)
+    // Resizing the later divider keeps the earlier one following the preference.
+    let sizing = BSPLayout.resize(.init(), input(30), window: w[1], axis: .rows, by: 100)
+    let after = frames(BSPLayout.arrange(input(60), sizing: sizing))
+    #expect(after[0].width == 864)
+    #expect(after[1].height == 370)
+    // A manually moved divider ignores later preference changes.
+    let moved = BSPLayout.resize(.init(), input(30), window: w[0], axis: .columns, by: 100)
+    #expect(frames(BSPLayout.arrange(input(70), sizing: moved))[0].width == 532)
+    // Minimums win over the preference; out-of-range values clamp.
+    let wide = [w[0]: CGSize(width: 900, height: 0)]
+    #expect(frames(BSPLayout.arrange(input(20, minimums: wide)))[0].width == 900)
+    #expect(frames(BSPLayout.arrange(input(5)))[0].width == 288)
+  }
 }

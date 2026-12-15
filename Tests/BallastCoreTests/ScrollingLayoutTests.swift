@@ -131,6 +131,47 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       ])
   }
 
+  @Test func focusFirstScrollsFocusedColumnToLeftEdgeAndBackfillsEnd() {
+    let ids = windows(6)
+    var input = LayoutInput(bounds: laptop, windows: ids)
+    input.preferences.scrollingFocusFirst = true
+    var sizing = ScrollingLayout.Sizing()
+    sizing = sizing.scrolled(input, focus: ids[1])
+    #expect(
+      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1]).tiles.map(\.window) == [
+        ids[1], ids[2],
+      ])
+    // Focus moving within the visible run still scrolls it to the first position.
+    sizing = sizing.scrolled(input, focus: ids[2])
+    #expect(
+      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[2]).tiles.map(\.window) == [
+        ids[2], ids[3],
+      ])
+    // The last column cannot be first without leaving a gap, so the strip backfills.
+    sizing = sizing.scrolled(input, focus: ids[5])
+    #expect(
+      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[5]).tiles.map(\.window) == [
+        ids[4], ids[5],
+      ])
+    // Without a tiled focus the viewport stays put.
+    #expect(sizing.scrolled(input, focus: nil) == sizing)
+  }
+
+  @Test func centerSplitsUnusedWidthKeepingExplicitWidths() {
+    let ids = windows(2)
+    var input = LayoutInput(bounds: laptop, windows: ids)
+    input.preferences.scrollingWidth = 60
+    input.preferences.scrollingCenter = true
+    let sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), input, window: ids[1], by: -300)
+    let tiles = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[0]).tiles
+    // 864 + 564 = 1428 of 1440: the 12 spare points split evenly around the run.
+    #expect(tiles.map(\.window) == ids)
+    #expect(tiles.map(\.frame.width) == [864, 564])
+    #expect(tiles.map(\.frame.minX) == [6, 870])
+    input.preferences.scrollingCenter = false
+    #expect(ScrollingLayout.arrange(input, sizing: sizing, focus: ids[0]).tiles[0].frame.minX == 0)
+  }
+
   @Test func resizeStopsAtMinimumAndWorkArea() {
     let ids = windows(3)
     let input = LayoutInput(

@@ -20,7 +20,7 @@ struct SettingsView: View {
         WindowSettings(controller: controller)
       }
       Tab("Layouts", systemImage: "rectangle.split.3x1", value: .layouts) {
-        LayoutSettings(controller: controller)
+        LayoutSettings(config: controller.config, edit: controller.edit)
       }
       Tab("App Rules", systemImage: "app.badge", value: .rules) {
         RuleSettings(controller: controller)

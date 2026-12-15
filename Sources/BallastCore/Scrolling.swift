@@ -41,7 +41,9 @@ public enum ScrollingLayout {
       }
       var start = first.flatMap(tiled.firstIndex(of:)) ?? min(position, tiled.count - 1)
       if let focus, let f = tiled.firstIndex(of: focus) {
-        if f < start {
+        if input.preferences.scrollingFocusFirst {
+          start = f
+        } else if f < start {
           start = f
         } else if f >= start + fit(start) {
           start = f
@@ -79,6 +81,10 @@ public enum ScrollingLayout {
     let lengths = sizing.columns(input, area: area, gap: gap)
     let count = LayoutGeometry.fitCount(area.width, minimums: Array(lengths[s...]), gap: gap)
     var x = area.minX
+    if input.preferences.scrollingCenter {
+      let used = lengths[s..<(s + count)].reduce(0, +) + gap * CGFloat(count - 1)
+      x += ((area.width - used) / 2).rounded(.down)
+    }
     for i in s..<(s + count) {
       result.tiles.append(
         WindowFrame(tiled[i], CGRect(x: x, y: area.minY, width: lengths[i], height: area.height)))

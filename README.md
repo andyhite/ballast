@@ -59,12 +59,24 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 - **Settings…** (⌘,) has five tabs: **Spaces**, **Windows**, **Layouts**, **App Rules** and **Shortcuts**. Ballast checks and saves changes to the config file.
 - **Spaces** lets you choose a display and a saved layout for each Space, even for a setup that isn’t connected. Drag a handle on the left to reorder Spaces, or right-click it to move a Space up or down. Names and order apply to every setup.
 - **Windows** sets the gaps between tiles (`innerGap`) and around the layout (`outerGap`) independently. Both default to 8 points and accept 0–64. Choose an active border color (`borderColor`, `#RRGGBB`) or use the system accent. Thickness (`borderWidth`) is 1–8 points, plus 2 with Increase Contrast.
-- **Layouts** sets defaults across display setups: Stack’s primary width, Floating’s screen bounds, Monocle’s edge gap, BSP’s first split, Grid’s preferred column count, Track’s orientation and Scrolling’s default column width. Grid favors keeping windows visible over matching the preferred count. Manually resized Scrolling columns keep their widths.
+- **Layouts** lets you preview and change one layout at a time. Defaults apply to every display setup. Selecting a layout here doesn’t switch your Space. **Reset** restores only the selected layout’s defaults.
 - **Open Config File** opens the JSON file in your default editor. After you edit it, choose **Reload Config**. Ballast refuses a file that does not parse, fails validation, or removes a Space that still holds windows. The menu then shows why, and the running configuration stays as it was. To remove a Space that holds windows, use Settings, which asks where they go.
 - If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
 - A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
 
 Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. The tile highlight stays behind the window you’re dragging. Release to commit the move.
+
+### Layout defaults
+
+| Layout | What you can change |
+| --- | --- |
+| Stack | Put the primary window on the left or right and set its width. |
+| Floating | Keep windows fully on screen or just keep their title bars reachable. Move off-screen windows to the nearest edge or center them. This also applies to individual windows you float. |
+| Monocle | Set the centered window’s width and height and choose whether to use the screen edge gap. |
+| BSP | Choose the first split direction and how much of each split goes to its first pane. Dividers you move keep their proportions. |
+| Grid | Choose a preferred column count and stretch the last row or align it with the columns above. Keeping windows visible takes priority. |
+| Track | Choose rows or columns and group 1–6 consecutive windows per track. Tracks you group, split or resize by hand keep their arrangement. |
+| Scrolling | Set the default column width, scroll only when needed or bring the focused column first, and center columns in unused space. Resized columns keep their widths. |
 
 ## Shortcuts
 

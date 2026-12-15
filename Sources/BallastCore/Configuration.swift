@@ -279,7 +279,11 @@ public struct Configuration: Codable, Equatable, Sendable {
     }
     for (name, value, range) in [
       ("stackWidth", layouts.stackWidth, LayoutPreferences.stackWidthRange),
+      ("monocleWidth", layouts.monocleWidth, LayoutPreferences.monocleSizeRange),
+      ("monocleHeight", layouts.monocleHeight, LayoutPreferences.monocleSizeRange),
+      ("bspRatio", layouts.bspRatio, LayoutPreferences.bspRatioRange),
       ("gridColumns", layouts.gridColumns, LayoutPreferences.gridColumnsRange),
+      ("trackGroupSize", layouts.trackGroupSize, LayoutPreferences.trackGroupSizeRange),
       ("scrollingWidth", layouts.scrollingWidth, LayoutPreferences.scrollingWidthRange),
     ] where !range.contains(value) {
       issue("layouts.\(name)", "enter a value from \(range.lowerBound) to \(range.upperBound)")

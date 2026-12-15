@@ -9,15 +9,17 @@ public enum BSPLayout {
   public typealias Axis = GridLayout.Axis
 
   /// Each divider's share for its first side, by divider position. Positions, not windows,
-  /// own the ratios: there is no tree beyond the Space order. Missing ratios split evenly.
+  /// own the ratios. Dividers without an override follow the default split.
   public struct Sizing: Equatable, Sendable {
-    public var ratios: [CGFloat]
+    public var ratios: [CGFloat?]
 
-    public init(ratios: [CGFloat] = []) { self.ratios = ratios }
+    public init(ratios: [CGFloat?] = []) { self.ratios = ratios }
 
-    func ratio(_ divider: Int) -> CGFloat {
-      guard divider < ratios.count, ratios[divider].isFinite else { return 0.5 }
-      return min(max(ratios[divider], 0), 1)
+    func ratio(_ divider: Int, default fallback: CGFloat) -> CGFloat {
+      guard divider < ratios.count, let ratio = ratios[divider], ratio.isFinite else {
+        return fallback
+      }
+      return min(max(ratio, 0), 1)
     }
   }
 
@@ -56,8 +58,10 @@ public enum BSPLayout {
     let lower = min(node.firstMinimum, node.first)
     let upper = max(total - node.restMinimum, node.first)
     let first = min(max(node.first + move.rounded(), lower), upper)
-    var result = Sizing(ratios: tree.nodes.indices.map(sizing.ratio))
-    result.ratios[divider] = total > 0 ? first / total : 0.5
+    guard first != node.first, total > 0 else { return sizing }
+    var result = sizing
+    while result.ratios.count <= divider { result.ratios.append(nil) }
+    result.ratios[divider] = first / total
     return result
   }
 
@@ -73,6 +77,9 @@ public enum BSPLayout {
     var nodes: [Node] = []
 
     init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
+      let range = LayoutPreferences.bspRatioRange
+      let percent = min(max(input.preferences.bspRatio, range.lowerBound), range.upperBound)
+      let defaultRatio = CGFloat(percent) / 100
       let minimums = input.tiled.map(input.minimum(of:))
       guard !minimums.isEmpty else { return }
       let wide =
@@ -107,7 +114,7 @@ public enum BSPLayout {
         let columns = axis(i) == .columns
         let along = { (s: CGSize) in columns ? s.width : s.height }
         let (origin, length) = columns ? (rect.minX, rect.width) : (rect.minY, rect.height)
-        let ratio = sizing.ratio(i)
+        let ratio = sizing.ratio(i, default: defaultRatio)
         let parts = LayoutGeometry.split(
           origin: origin, length: length, minimums: [along(minimums[i]), along(subtree[i + 1])],
           weights: [ratio, 1 - ratio], gap: gap)

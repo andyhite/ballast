@@ -14,6 +14,7 @@ private struct Fixture {
   var bounds = laptop
   var gap: CGFloat = 0
   var minimums: [WindowID: CGSize] = [:]
+  var preferences = LayoutPreferences()
 
   init(_ count: Int, orientation: TrackLayout.Axis = .columns) {
     id = model.focusedSpace
@@ -26,10 +27,12 @@ private struct Fixture {
     let space = model.space(id)!
     return LayoutInput(
       bounds: bounds, gap: gap, windows: space.windows, floating: space.floating,
-      minimums: minimums)
+      minimums: minimums, preferences: preferences)
   }
 
-  var groups: [[WindowID]] { sizing.groups(input.tiled) }
+  var groups: [[WindowID]] {
+    sizing.matched(to: input.tiled, groupSize: preferences.trackGroupSize).groups(input.tiled)
+  }
 
   /// The tracks as window numbers.
   var numbers: [[Int]] { groups.map { $0.map(\.number) } }
@@ -302,5 +305,55 @@ private struct Fixture {
     expectUsable(back, f.input)
     #expect(back.tiles.map(\.window) == f.model.space(f.id)!.windows)
     #expect(!back.tiles.map(\.window).contains(f.w[1]), "a closed window stays gone")
+  }
+
+  @Test func groupSizeGroupsConsecutiveWindowsAndFollowsChanges() {
+    var f = Fixture(5)
+    f.preferences.trackGroupSize = 2
+    #expect(f.numbers == [[0, 1], [2, 3], [4]])
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 2)
+
+    f.model.adopt(WindowID(pid: 400, number: 5), into: f.id)
+    #expect(f.numbers == [[0, 1], [2, 3], [4, 5]])
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 2)
+
+    f.preferences.trackGroupSize = 3
+    #expect(f.numbers == [[0, 1, 2], [3, 4, 5]])
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 3)
+    f.preferences.trackGroupSize = 1
+    #expect(f.numbers == [[0], [1], [2], [3], [4], [5]])
+    f.preferences.trackGroupSize = 99
+    #expect(f.numbers == [[0, 1, 2, 3, 4, 5]])
+  }
+
+  @Test func manualTracksSurviveRegroupingAndNewWindows() {
+    var f = Fixture(5)
+    f.preferences.trackGroupSize = 2
+    f.split(1)
+    #expect(f.numbers == [[0], [1], [2, 3], [4]])
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 2)
+    #expect(f.numbers == [[0], [1], [2, 3], [4]], "split tracks are not regrouped")
+
+    f.model.adopt(WindowID(pid: 400, number: 5), into: f.id)
+    f.preferences.trackGroupSize = 3
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 3)
+    #expect(f.numbers == [[0], [1], [2, 3, 4], [5]], "only unshaped tracks regroup")
+
+    f.sizing = TrackLayout.Sizing()
+    f.preferences.trackGroupSize = 2
+    f.resize(2, .columns, by: 100)
+    f.preferences.trackGroupSize = 1
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 1)
+    #expect(f.numbers == [[0], [1], [2, 3], [4, 5]], "both sides of the divider stay grouped")
+    #expect(f.frame(2)!.width > f.frame(4)!.width)
+  }
+
+  @Test func rotationKeepsGroups() {
+    var f = Fixture(4)
+    f.preferences.trackGroupSize = 2
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 2)
+    f.sizing.orientation = .rows
+    f.sizing = f.sizing.matched(to: f.input.tiled, groupSize: 2)
+    #expect(f.numbers == [[0, 1], [2, 3]])
   }
 }

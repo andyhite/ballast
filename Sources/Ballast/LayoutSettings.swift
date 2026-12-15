@@ -2,84 +2,232 @@ import BallastCore
 import SwiftUI
 
 struct LayoutSettings: View {
-  let controller: Controller
+  let config: Configuration
+  let edit: (@escaping (inout Configuration) throws -> Void) -> Void
+  @State private var layout = LayoutName.stack
+  // Preview a drag locally. Retile and write the file only on release.
+  @State private var drag: (field: WritableKeyPath<LayoutPreferences, Int>, value: Int)?
+
+  private var preferences: LayoutPreferences {
+    var result = config.layouts
+    if let drag { result[keyPath: drag.field] = drag.value }
+    return result
+  }
+
+  private var isDefault: Bool {
+    var reset = config.layouts
+    reset.reset(layout)
+    return reset == config.layouts
+  }
 
   var body: some View {
-    Form {
-      Section {
-        width(
-          "Stack", "Primary window width", "rectangle.split.2x1", \.stackWidth,
-          in: LayoutPreferences.stackWidthRange)
-        Toggle(isOn: binding(\.floatingKeepInside)) {
-          label("Floating", "Keep windows fully on screen", "macwindow.on.rectangle")
-        }
-        Toggle(isOn: binding(\.monocleUseGaps)) {
-          label("Monocle", "Use the screen edge gap", "rectangle.inset.filled")
-        }
-        Picker(selection: binding(\.bspFirstSplit)) {
-          Text("Automatic").tag(LayoutPreferences.Split.automatic)
-          Text("Columns").tag(LayoutPreferences.Split.columns)
-          Text("Rows").tag(LayoutPreferences.Split.rows)
-        } label: {
-          label("BSP", "First split", "rectangle.split.2x2")
-        }
-        Picker(selection: binding(\.gridColumns)) {
-          Text("Automatic").tag(0)
-          ForEach(LayoutPreferences.gridColumnsRange.dropFirst(), id: \.self) { count in
-            Text(count, format: .number).tag(count)
+    VStack(spacing: 0) {
+      Picker("Layout to customize", selection: $layout) {
+        ForEach(LayoutName.all, id: \.self) { Text($0.title).tag($0) }
+      }
+      .labelsHidden()
+      .pickerStyle(.segmented)
+      .padding([.top, .horizontal], 20)
+
+      Form {
+        Section {
+          HStack(spacing: 24) {
+            LayoutPreview(
+              layout: layout, preferences: preferences, innerGap: config.innerGap,
+              outerGap: config.outerGap)
+            VStack(alignment: .leading, spacing: 6) {
+              Text(layout.title).font(.headline)
+              Text(summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-        } label: {
-          label("Grid", "Preferred number of columns", "square.grid.3x3")
+          .padding(.vertical, 8)
         }
-        Picker(selection: binding(\.trackRows)) {
-          Text("Columns").tag(false)
-          Text("Rows").tag(true)
-        } label: {
-          label("Track", "Default orientation", "rectangle.split.3x1")
-        }
-        width(
-          "Scrolling", "Default column width", "rectangle.3.group", \.scrollingWidth,
-          in: LayoutPreferences.scrollingWidthRange)
-      } header: {
-        Text("Layout Defaults")
-      } footer: {
-        Text(
-          "These settings apply across display setups. Choose a layout for each Space in Spaces.")
+        Section { controls }
       }
-    }
-    .toggleStyle(.switch)
-  }
+      .toggleStyle(.switch)
+      .id(layout)
 
-  private func label(_ name: String, _ detail: String, _ symbol: String) -> some View {
-    Label {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(name).fontWeight(.medium)
-        Text(detail).font(.subheadline).foregroundStyle(.secondary)
+      HStack {
+        Text("Defaults apply across display setups. Assign layouts in Spaces.")
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Reset \(layout.title)") { [layout] in edit { $0.layouts.reset(layout) } }
+          .disabled(isDefault)
       }
-    } icon: {
-      Image(systemName: symbol).foregroundStyle(.tint).frame(width: 24)
+      .padding(16)
     }
   }
 
-  private func width(
-    _ name: String, _ detail: String, _ symbol: String,
-    _ field: WritableKeyPath<LayoutPreferences, Int>, in range: ClosedRange<Int>
+  private var summary: String {
+    switch layout {
+    case .stack:
+      "The first window takes one side. The others stack on the opposite side. A single window fills the screen."
+    case .floating:
+      "Windows stay where you put them. Ballast moves a window back if you can’t reach its title bar. These rules also apply to windows you float in other layouts."
+    case .monocle:
+      "Show one window at a time. Reduce its width or height to keep it centered on a large display."
+    case .bsp:
+      "Each split gives the first pane the share you choose. The rest splits in the other direction. Dividers you move keep their positions."
+    case .grid:
+      "Windows fill rows from left to right. Ballast adjusts the grid if a window needs more room."
+    case .track:
+      "Group consecutive windows into columns or rows. Tracks you group, split or resize by hand keep their arrangement."
+    case .scrolling:
+      "Focus moves along a strip of windows. Only whole columns appear. Columns you resize keep their widths."
+    default: ""
+    }
+  }
+
+  @ViewBuilder private var controls: some View {
+    switch layout {
+    case .stack:
+      Picker("Primary window side", selection: binding(\.stackPrimaryRight)) {
+        Text("Left").tag(false)
+        Text("Right").tag(true)
+      }
+      percent("Primary window width", \.stackWidth, in: LayoutPreferences.stackWidthRange)
+    case .floating:
+      Toggle("Keep windows fully on screen", isOn: binding(\.floatingKeepInside))
+      Picker("When bringing a window back", selection: binding(\.floatingCenterOnRecovery)) {
+        Text("Move to Nearest Edge").tag(false)
+        Text("Center on Screen").tag(true)
+      }
+    case .monocle:
+      percent("Window width", \.monocleWidth, in: LayoutPreferences.monocleSizeRange)
+      percent("Window height", \.monocleHeight, in: LayoutPreferences.monocleSizeRange)
+      Toggle("Use the screen edge gap", isOn: binding(\.monocleUseGaps))
+    case .bsp:
+      Picker("First split", selection: binding(\.bspFirstSplit)) {
+        Text("Automatic").tag(LayoutPreferences.Split.automatic)
+        Text("Columns").tag(LayoutPreferences.Split.columns)
+        Text("Rows").tag(LayoutPreferences.Split.rows)
+      }
+      percent("First pane’s share of each split", \.bspRatio, in: LayoutPreferences.bspRatioRange)
+    case .grid:
+      Picker("Preferred columns", selection: binding(\.gridColumns)) {
+        Text("Automatic").tag(0)
+        ForEach(LayoutPreferences.gridColumnsRange.dropFirst(), id: \.self) { count in
+          Text(count, format: .number).tag(count)
+        }
+      }
+      Toggle("Stretch the last row to fill the width", isOn: binding(\.gridStretchLastRow))
+    case .track:
+      Picker("Orientation", selection: binding(\.trackRows)) {
+        Text("Columns").tag(false)
+        Text("Rows").tag(true)
+      }
+      Picker("Windows per track", selection: binding(\.trackGroupSize)) {
+        ForEach(LayoutPreferences.trackGroupSizeRange, id: \.self) { count in
+          Text(count, format: .number).tag(count)
+        }
+      }
+    case .scrolling:
+      percent("Default column width", \.scrollingWidth, in: LayoutPreferences.scrollingWidthRange)
+      Picker("When focus changes", selection: binding(\.scrollingFocusFirst)) {
+        Text("Scroll Only When Needed").tag(false)
+        Text("Show Focused Column First").tag(true)
+      }
+      Toggle("Center columns in unused space", isOn: binding(\.scrollingCenter))
+    default: EmptyView()
+    }
+  }
+
+  private func percent(
+    _ title: String, _ field: WritableKeyPath<LayoutPreferences, Int>, in range: ClosedRange<Int>
   ) -> some View {
     let value = binding(field)
-    return Stepper(value: value, in: range) {
-      HStack {
-        label(name, detail, symbol)
-        Spacer()
-        Text("\(value.wrappedValue)%").monospacedDigit().foregroundStyle(.secondary)
+    let slider = Binding<Double>(
+      get: { Double(preferences[keyPath: field]) },
+      set: { newValue in
+        if drag == nil { value.wrappedValue = Int(newValue) } else { drag?.value = Int(newValue) }
+      })
+    let display = "\(preferences[keyPath: field])%"
+    return LabeledContent(title) {
+      HStack(spacing: 8) {
+        Slider(value: slider, in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
+          Text(title)
+        } onEditingChanged: { editing in
+          if editing {
+            drag = (field, value.wrappedValue)
+          } else if let final = drag?.value {
+            drag = nil
+            if final != value.wrappedValue { value.wrappedValue = final }
+          }
+        }
+        .labelsHidden()
+        .accessibilityValue(display)
+        .frame(width: 200)
+        Text(display).monospacedDigit().frame(width: 44, alignment: .trailing)
+        Stepper(title, value: value, in: range)
+          .labelsHidden()
+          .accessibilityValue(display)
       }
     }
-    .accessibilityLabel("\(name): \(detail)")
-    .accessibilityValue("\(value.wrappedValue) percent")
   }
 
   private func binding<T>(_ field: WritableKeyPath<LayoutPreferences, T>) -> Binding<T> {
     Binding(
-      get: { controller.config.layouts[keyPath: field] },
-      set: { value in controller.edit { $0.layouts[keyPath: field] = value } })
+      get: { config.layouts[keyPath: field] },
+      set: { value in edit { $0.layouts[keyPath: field] = value } })
+  }
+}
+
+/// Use the placement engine so the example follows the same rules as a real Space.
+private struct LayoutPreview: View {
+  let layout: LayoutName
+  let preferences: LayoutPreferences
+  let innerGap: Int
+  let outerGap: Int
+
+  var body: some View {
+    let count =
+      switch layout {
+      case .floating: 3
+      case .grid: max(5, preferences.gridColumns + 1)
+      case .track, .scrolling: 6
+      default: 4
+      }
+    let windows = (1...count).map { WindowID(pid: 0, number: $0) }
+    let focus = windows[layout == .scrolling ? 1 : 0]
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1200, height: 720), gap: CGFloat(innerGap),
+      outerGap: CGFloat(outerGap), windows: windows, preferences: preferences)
+    if layout == .floating {
+      input.frames = [
+        windows[0]: CGRect(x: 1400, y: 310, width: 540, height: 310),
+        windows[1]: CGRect(x: 100, y: 110, width: 600, height: 340),
+        windows[2]: CGRect(x: 900, y: 90, width: 440, height: 290),
+      ]
+    }
+    var state = SpaceLayoutState(layout: layout)
+    state.applyPreferences(preferences, replacing: LayoutPreferences())
+    let arrangement = state.arrange(input, focus: focus)
+    let frames = layout == .floating ? arrangement.floats : arrangement.tiles
+    return ZStack(alignment: .topLeading) {
+      Color.clear
+      ForEach(frames, id: \.window) { tile in
+        let selected = tile.window == focus
+        let shape = RoundedRectangle(cornerRadius: 4)
+        shape.fill(.background)
+          .overlay { shape.fill(Color.accentColor.opacity(selected ? 0.2 : 0.04)) }
+          .overlay {
+            shape.strokeBorder(
+              selected ? Color.accentColor : .secondary, lineWidth: selected ? 2 : 1)
+          }
+          .overlay {
+            if tile.frame.width >= 100 && tile.frame.height >= 90 {
+              Text(tile.window.number, format: .number).font(.caption.weight(.medium))
+            }
+          }
+          .frame(width: tile.frame.width / 5, height: tile.frame.height / 5)
+          .offset(x: tile.frame.minX / 5, y: tile.frame.minY / 5)
+          .zIndex(selected ? 1 : 0)
+      }
+    }
+    .frame(width: 240, height: 144)
+    .background(.quaternary)
+    .clipShape(.rect(cornerRadius: 8))
+    .accessibilityHidden(true)
   }
 }

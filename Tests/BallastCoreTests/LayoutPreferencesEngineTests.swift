@@ -26,6 +26,20 @@ private func input(
     #expect(wide.tiles[0].frame.width > wide.tiles[1].frame.width)
   }
 
+  @Test func rightPrimaryKeepsOrderAndGrowsToTheLeft() {
+    let w = ids(3)
+    var base = input(w) { $0.stackPrimaryRight = true }
+    var state = SpaceLayoutState(layout: .stack)
+    let before = state.arrange(base, focus: nil)
+    #expect(before.tiles.map(\.window) == w)
+    #expect(before.tiles[0].frame.maxX == before.workArea.maxX)
+    #expect(before.tiles[1].frame.minX == before.workArea.minX)
+    state.resize(w[0], axis: .columns, by: 70, in: &base)
+    let after = state.arrange(base, focus: nil)
+    #expect(after.tiles[0].frame.minX == before.tiles[0].frame.minX - 70)
+    #expect(after.tiles[1].frame.maxX + base.gap == after.tiles[0].frame.minX)
+  }
+
   @Test func floatingKeepInsideMovesWholeWindowIn() {
     let w = ids(1)
     let hanging = [w[0]: CGRect(x: 900, y: 500, width: 600, height: 500)]
@@ -39,6 +53,20 @@ private func input(
         .floats[0].frame == inside[w[0]])
   }
 
+  @Test func floatingCentersOnlyWindowsThatNeedRecovery() {
+    let w = ids(2)
+    let frames = [
+      w[0]: CGRect(x: 1300, y: 80, width: 400, height: 300),
+      w[1]: CGRect(x: 900, y: 100, width: 400, height: 300),
+    ]
+    var base = input(w, frames: frames) { $0.floatingCenterOnRecovery = true }
+    let result = FloatingLayout.arrange(base)
+    #expect(result.floats[0].frame == CGRect(x: 400, y: 265, width: 400, height: 300))
+    #expect(result.floats[1].frame == frames[w[1]])
+    base.preferences.floatingKeepInside = true
+    #expect(FloatingLayout.arrange(base).floats[1].frame == result.floats[0].frame)
+  }
+
   @Test func monocleCanIgnoreOuterGapButKeepsBars() {
     let w = ids(2)
     let gapped = MonocleLayout.arrange(input(w), focus: w[0]).tiles[0].frame
@@ -46,6 +74,21 @@ private func input(
       .tiles[0].frame
     #expect(gapped == CGRect(x: 20, y: 50, width: 1160, height: 730))
     #expect(flush == CGRect(x: 0, y: 30, width: 1200, height: 770))
+  }
+
+  @Test func monocleCentersWithinGapsAndRespectsFocusedMinimums() {
+    let w = ids(2)
+    var base = input(w) {
+      $0.monocleWidth = 50
+      $0.monocleHeight = 80
+    }
+    base.minimums[w[1]] = CGSize(width: 900, height: 1000)
+    let state = SpaceLayoutState(layout: .monocle)
+    let small = state.arrange(base, focus: w[0])
+    #expect(small.tiles[0].frame == CGRect(x: 310, y: 123, width: 580, height: 584))
+    let large = state.arrange(base, focus: w[1])
+    #expect(large.tiles[0].frame == CGRect(x: 150, y: 50, width: 900, height: 730))
+    #expect(large.raised == w[1] && large.overflow == [w[0]])
   }
 
   @Test func bspFirstSplitForcesAxis() {
@@ -70,6 +113,24 @@ private func input(
       preferences: input(w) { $0.gridColumns = 5 }.preferences)
     #expect(GridLayout.shape(tight).columns <= 2, "fit beats preference")
     #expect(GridLayout.shape(tight).count == 6)
+  }
+
+  @Test func gridAlignsPartialRowsUnlessMinimumsWouldCostATile() {
+    let w = ids(5)
+    var base = input(w) {
+      $0.gridColumns = 3
+      $0.gridStretchLastRow = false
+    }
+    base.minimums[w[3]] = CGSize(width: 500, height: 100)
+    let aligned = GridLayout.arrange(base).tiles
+    #expect(aligned[0].frame.width == 500)
+    #expect(aligned[4].frame.minX == aligned[1].frame.minX)
+    #expect(aligned[4].frame.maxX == aligned[1].frame.maxX)
+    base.minimums[w[2]] = CGSize(width: 700, height: 100)
+    let stretched = GridLayout.arrange(base)
+    #expect(stretched.tiles.map(\.window) == w)
+    #expect(stretched.tiles[4].frame.maxX == stretched.workArea.maxX)
+    #expect(stretched.tiles[3].frame.width >= 500)
   }
 
   @Test func trackRowsFlipsOrientationOnlyWhenChanged() {
