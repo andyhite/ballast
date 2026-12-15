@@ -275,6 +275,10 @@ final class Controller {
     }
     var next = config
     do {
+      if let stranded, !destinations.isEmpty {
+        heldEdit = try stranded.holdRemoval(destinations)
+        return
+      }
       try change(&next)
       try store.save(next, moving: destinations, in: tracksLive ? nil : RecoveryStore())
     } catch let stale as ConfigurationStore.StaleFile {
@@ -312,8 +316,7 @@ final class Controller {
     }
     do {
       let file = try store.read()
-      if let stranded = try RecoveryStore().load().stranded(by: file.configuration, running: config)
-      {
+      if let stranded = try RecoveryStore().load().stranded(by: file, running: config) {
         self.stranded = stranded
         configError = "Not reloaded: \(stranded)"
         return false
@@ -337,7 +340,7 @@ final class Controller {
 
   /// Answers the held edit. Reload File reloads the file and drops the edit. Keep My Change
   /// applies it on top of the file it was held against, in one save; a removal resolves the
-  /// Spaces that file drops. A file that changed again asks again; any refusal applies nothing.
+  /// Spaces that file drops. A changed file requires fresh destination choices.
   func resolveHeldEdit(keep: Bool) {
     guard let held = heldEdit else { return }
     let saved = heldSaved
@@ -359,11 +362,21 @@ final class Controller {
       apply(next, destinations: held.destinations)
       saved()
     } catch let stale as ConfigurationStore.StaleFile {
+      if !held.destinations.isEmpty {
+        stranded = nil
+        configError =
+          "Not saved: config.json changed again. Reload Config and choose destinations again."
+        return
+      }
       heldEdit = .init(change: held.change, destinations: held.destinations, file: stale.found)
       heldSaved = saved
     } catch let refused as StrandedSpaces {
       stranded = refused
       configError = "Not saved: \(refused)"
+    } catch Configuration.AssignmentError.noDisplay {
+      configError =
+        "Not saved: the display assignment changed. Reload Config, then use Choose display "
+        + "in Settings › Spaces."
     } catch {
       configError = "Not saved: \(error)"
     }

@@ -103,6 +103,7 @@ public struct Configuration: Codable, Equatable, Sendable {
   public struct SpaceEntry: Codable, Equatable, Sendable {
     public var id: UInt64
     public var name: String
+    public var spaceID: SpaceID { SpaceID(rawValue: id) }
     public init(id: UInt64, name: String) {
       self.id = id
       self.name = name
@@ -209,7 +210,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     }
   }
 
-  public var spaceOrder: [SpaceID] { spaces.map { SpaceID(rawValue: $0.id) } }
+  public var spaceOrder: [SpaceID] { spaces.map(\.spaceID) }
 
   /// The layouts Cycle Layout visits, in order: `cycleLayouts`, or all when absent.
   public var cycleOrder: [LayoutName] {
@@ -569,7 +570,7 @@ public struct ConfigurationStore {
 
   /// The file as read: its configuration, the format it declared (nil for an unversioned legacy
   /// file) and the exact bytes it came from.
-  public struct File: Sendable {
+  public struct File: Equatable, Sendable {
     public let configuration: Configuration
     public let declaredVersion: Int?
     let data: Data
@@ -694,8 +695,12 @@ public struct ConfigurationStore {
     guard file.data == edit.file else { throw StaleFile(found: file.data) }
     var next = file.configuration
     try edit.change(&next)
+    if !edit.destinations.isEmpty {
+      // The external file may also have dropped empty Spaces or an earlier reservation.
+      next.nextSpaceID = max(next.reservedSpaceID, running.reservedSpaceID)
+    }
     if let stranded = try recovery.load().stranded(
-      by: next, running: running, resolved: edit.destinations)
+      by: file, running: running, after: next, resolved: edit.destinations)
     {
       throw stranded
     }

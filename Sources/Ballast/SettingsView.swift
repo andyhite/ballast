@@ -343,7 +343,8 @@ private struct SpaceRow: View {
             }
           }
           .frame(width: 200, alignment: .leading)
-          .accessibilityLabel("Display for \(name)")
+          .accessibilityLabel("Choose display for \(name)")
+          .help("Choose a display before saving a layout for \(name).")
         } else {
           Picker("Display for \(name)", selection: binding(\.role, resolved)) {
             ForEach(setup.roles, id: \.self) { Text(setup.title(of: $0)).tag($0) }
@@ -355,12 +356,13 @@ private struct SpaceRow: View {
           ForEach(LayoutName.all, id: \.self) { Text($0.title).tag($0) }
         }
         .labelsHidden()
+        .disabled(resolved.isFallback)
         .frame(width: 116, alignment: .leading)
       }
       Button("Remove", systemImage: "minus.circle", action: remove)
         .labelStyle(.iconOnly)
         .frame(width: 32)
-        .disabled(controller.config.spaces.count == 1)
+        .disabled(controller.config.spaces.count == 1 && controller.stranded == nil)
         .accessibilityLabel("Remove \(name)…")
         .help("Remove Space…")
     }
@@ -430,34 +432,17 @@ private struct RemoveSpaceSheet: View {
   @State private var picks: [SpaceID: SpaceID] = [:]
   @Environment(\.dismiss) private var dismiss
 
-  private var removing: [SpaceID] {
-    let stranded = Set(controller.stranded?.spaces.map(\.id) ?? [])
-    return controller.config.spaceOrder.filter { $0 == space || stranded.contains($0.rawValue) }
-  }
-
-  private var destinations: [SpaceID] {
-    let removing = removing
-    let kept = controller.stranded.map { Set($0.kept) }
-    return controller.config.spaceOrder.filter {
-      !removing.contains($0) && kept?.contains($0) ?? true
-    }
-  }
-
-  /// Each removed Space's destination. Only a plain removal defaults to the first other Space,
-  /// shown in its picker; resolving the file takes an explicit pick for every Space.
-  private var choices: [SpaceID: SpaceID] {
-    let fallback = controller.stranded == nil ? destinations.first : nil
-    return removing.reduce(into: [:]) { all, id in all[id] = picks[id] ?? fallback }
+  private var selection: SpaceRemovalSelection {
+    SpaceRemovalSelection(
+      removing: space, running: controller.config, stranded: controller.stranded, picks: picks)
   }
 
   var body: some View {
     let config = controller.config
     let names = Dictionary(uniqueKeysWithValues: zip(config.spaceOrder, config.spaces.map(\.name)))
-    let removing = removing
-    let choices = choices
-    let complete = choices.count == removing.count
-    var preview = config
-    let carried = complete ? try? preview.removeSpaces(choices) : nil
+    let selection = selection
+    let removing = selection.removing
+    let choices = selection.choices
     let quoted = removing.map { "“\(names[$0] ?? "")”" }.joined(separator: ", ")
     return VStack(alignment: .leading, spacing: 12) {
       Text("Remove \(quoted)?").font(.headline)
@@ -477,12 +462,14 @@ private struct RemoveSpaceSheet: View {
           selection: Binding(get: { choices[id] }, set: { picks[id] = $0 })
         ) {
           if choices[id] == nil { Text("Choose a Space").tag(SpaceID?.none) }
-          ForEach(destinations) { Text(names[$0] ?? "").tag(Optional($0)) }
+          ForEach(selection.destinations, id: \.id) { entry in
+            Text(entry.name).tag(Optional(entry.spaceID))
+          }
         }
       }
-      if let carried {
-        let to =
-          removing.count == 1 ? choices[space].flatMap { names[$0] } ?? "" : "the chosen Spaces"
+      if let carried = selection.carried {
+        let destination = selection.destinations.first { $0.spaceID == choices[space] }
+        let to = removing.count == 1 ? destination?.name ?? "" : "the chosen Spaces"
         Text(
           removing.count == 1
             ? "Its windows move to the end of \(to)."
@@ -506,12 +493,13 @@ private struct RemoveSpaceSheet: View {
           .keyboardShortcut(.cancelAction)
         Button(removing.count == 1 ? "Remove Space" : "Remove Spaces", role: .destructive) {
           // Read the choices now: the Return shortcut can fire a closure built before a pick.
-          let choices = self.choices
-          if choices.count == self.removing.count { controller.removeSpaces(choices) }
+          let current = self.selection
+          guard current.carried != nil else { return }
+          controller.removeSpaces(current.choices)
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(!complete)
+        .disabled(selection.carried == nil)
       }
     }
     .padding(20)

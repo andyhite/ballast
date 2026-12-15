@@ -103,12 +103,13 @@ extension Configuration {
 
   /// Sets one field of `space`'s assignment in `setup`, keeping the other field as this
   /// configuration resolves it, so replaying the edit over a changed file changes only that
-  /// field. Throws `spaceRemoved` when this configuration no longer lists the Space.
+  /// field. Only a display choice can turn a fallback into a saved assignment.
   public mutating func assign<T>(
     _ field: WritableKeyPath<SpaceAssignment, T>, _ value: T, to space: SpaceID,
     in setup: DisplaySetup
   ) throws(AssignmentError) {
     guard let resolved = resolution(for: setup).spaces[space] else { throw .spaceRemoved }
+    guard !resolved.isFallback || field == \SpaceAssignment.role else { throw .noDisplay }
     var next = SpaceAssignment(role: resolved.role, layout: resolved.layout)
     next[keyPath: field] = value
     assign(next, to: space, in: setup)
@@ -193,9 +194,8 @@ extension Configuration {
       removal.shortcuts += carried.shortcuts
       removal.droppedShortcuts += carried.droppedShortcuts
     }
-    let gone = destinations.keys.map(\.rawValue).filter { !ids.contains($0) }
-    if let top = gone.max() {
-      edited.nextSpaceID = max(edited.nextSpaceID ?? 0, Self.reservation(after: top))
+    if let top = destinations.keys.lazy.map(\.rawValue).max() {
+      edited.nextSpaceID = max(reservedSpaceID, Self.reservation(after: top))
     }
     self = edited
     return removal
@@ -230,5 +230,29 @@ extension DisplaySetup {
     case .external(let n) where n == externalCount: "Right External Display"
     case .external(let n): "External Display \(n) from Left"
     }
+  }
+}
+
+/// The Remove sheet names sources from the running configuration, but a refused reload
+/// supplies both the destinations and the rules and shortcuts that would actually change.
+public struct SpaceRemovalSelection {
+  public let removing: [SpaceID]
+  public let destinations: [Configuration.SpaceEntry]
+  public let choices: [SpaceID: SpaceID]
+  public let carried: Configuration.SpaceRemoval?
+
+  public init(
+    removing space: SpaceID, running: Configuration, stranded: StrandedSpaces?,
+    picks: [SpaceID: SpaceID]
+  ) {
+    var preview = stranded?.file.configuration ?? running
+    var ids = Set(stranded?.spaces.map(\.id) ?? [])
+    ids.insert(space.rawValue)
+    removing = running.spaceOrder.filter { ids.contains($0.rawValue) }
+    destinations = preview.spaces.filter { !ids.contains($0.id) }
+    // Only a plain removal defaults to the first other Space.
+    let fallback = stranded == nil ? destinations.first?.spaceID : nil
+    choices = removing.reduce(into: [:]) { $0[$1] = picks[$1] ?? fallback }
+    carried = choices.count == removing.count ? try? preview.removeSpaces(choices) : nil
   }
 }

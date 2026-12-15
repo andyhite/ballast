@@ -117,11 +117,16 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     var next = Configuration.defaults
     try next.removeSpace(space(3), into: space(1))
     try next.removeSpace(space(4), into: space(1))
-    let stranded = state.stranded(by: next, running: .defaults)
+    var store = ConfigurationStore(url: tempURL())
+    defer { try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent()) }
+    try store.load()
+    #expect(state.stranded(by: try store.read(), running: .defaults) == nil)
+    try next.encoded().write(to: store.url, options: .atomic)
+    let file = try store.read()
+    let stranded = state.stranded(by: file, running: .defaults)
     #expect(stranded?.spaces.map(\.id) == [3])
-    #expect(stranded?.kept == [space(1), space(2)])
-    #expect(state.stranded(by: next, running: .defaults, resolved: [space(3): space(1)]) == nil)
-    #expect(state.stranded(by: .defaults, running: .defaults) == nil)
+    #expect(stranded?.file.configuration.spaceOrder == [space(1), space(2)])
+    #expect(state.stranded(by: file, running: .defaults, resolved: [space(3): space(1)]) == nil)
   }
 
   @Test func removedSpaceRecoveryWindowsFollowTheDestination() throws {
@@ -277,9 +282,13 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
 
     // Reload Config refuses: both removed Spaces still hold windows.
     let file = try files.store.read()
-    let refused = try #require(files.state.stranded(by: file.configuration, running: files.running))
+    let refused = try #require(files.state.stranded(by: file, running: files.running))
     #expect(refused.spaces.map(\.name) == ["Space 3", "Space 4"])
-    #expect(refused.kept == [space(1), space(2)])
+    let sheet = SpaceRemovalSelection(
+      removing: space(3), running: files.running, stranded: refused, picks: [:])
+    #expect(sheet.destinations == edited.spaces)
+    #expect(sheet.choices.isEmpty)
+    #expect(throws: StrandedSpaces.self) { try refused.holdRemoval([space(3): space(1)]) }
 
     // Removing only one in Settings, then Keep My Change: the other still has no destination,
     // so nothing is applied anywhere.
@@ -294,7 +303,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(files.store.active == files.running)
 
     // Both, with explicit destinations: the fresh file is kept as edited, once.
-    let held = try files.removeInSettings([space(3): space(1), space(4): space(2)])
+    let held = try refused.holdRemoval([space(3): space(1), space(4): space(2)])
     let next = try files.store.keep(
       held, over: files.running, recovery: files.recovery, moveSaved: true)
     var expected = edited
@@ -359,8 +368,129 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     // Cancel (Reload File): the reload is still refused, so the running configuration and the
     // hand edit on disk both stay as they are.
     let reloaded = try files.store.read()
-    #expect(files.state.stranded(by: reloaded.configuration, running: files.running) != nil)
+    #expect(files.state.stranded(by: reloaded, running: files.running) != nil)
     #expect(try files.disk == newest)
+    #expect(files.store.active == files.running)
+  }
+
+  @Test(arguments: [2, 4] as [UInt64])
+  func heldRemovalReservesPastSurvivorsAndRemovedSpaces(_ removed: UInt64) throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let incoming = externalEdit(dropping: [removed], in: files.running)
+    try incoming.encoded().write(to: files.store.url, options: .atomic)
+    let file = try files.store.read()
+    let refused = try #require(files.state.stranded(by: file, running: files.running))
+    let sheet = SpaceRemovalSelection(
+      removing: space(removed), running: files.running, stranded: refused,
+      picks: [space(removed): space(1)])
+    #expect(sheet.destinations.first?.name == "Mail")
+    #expect(sheet.carried != nil)
+    let held = try refused.holdRemoval(sheet.choices)
+    let kept = try files.store.keep(
+      held, over: files.running, recovery: files.recovery, moveSaved: true)
+    #expect(kept.spaces == incoming.spaces)
+    #expect(kept.appRules == incoming.appRules)
+    #expect(kept.shortcuts == incoming.shortcuts)
+    var restarted = ConfigurationStore(url: files.store.url)
+    let moved = try files.saved
+    #expect(moved.spaces.first?.windows == [key(1), key(removed == 2 ? 2 : 5)])
+    #expect(SessionStart.launch(&restarted, recovery: files.recovery) == .manage(moved))
+    var next = restarted.active
+    #expect(try next.addSpace() == space(5))
+  }
+
+  @Test(arguments: [false, true])
+  func onlyOccupiedSpaceMovesToAnIncomingSpace(moveSaved: Bool) throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var store = ConfigurationStore(url: url)
+    var running = Configuration(spaces: [.init(id: 7, name: "Old")])
+    running.nextSpaceID = 42
+    try store.save(running)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var state = RecoveryState()
+    state.spaces = [.init(id: 7, windows: [key(2), key(1)], floating: [key(1)])]
+    state.shown = 7
+    try recovery.save(state)
+    let incoming = Configuration(
+      spaces: [.init(id: 9, name: "Mail"), .init(id: 10, name: "Code")], innerGap: 17)
+    try incoming.encoded().write(to: url, options: .atomic)
+    let file = try store.read()
+    let refused = try #require(state.stranded(by: file, running: running))
+    let empty = SpaceRemovalSelection(
+      removing: space(7), running: running, stranded: refused, picks: [:])
+    #expect(empty.destinations == incoming.spaces)
+    #expect(empty.choices.isEmpty)
+    #expect(empty.carried == nil)
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try refused.holdRemoval([space(7): space(8)])
+    }
+    let sheet = SpaceRemovalSelection(
+      removing: space(7), running: running, stranded: refused, picks: [space(7): space(10)])
+    #expect(sheet.carried != nil)
+    let held = try refused.holdRemoval(sheet.choices)
+    // Cancel: reloading still refuses the file and neither file has changed.
+    let reread = try store.read()
+    #expect(state.stranded(by: reread, running: running) == refused)
+    #expect(try Data(contentsOf: url) == file.data)
+    #expect(try recovery.load() == state)
+    #expect(store.active == running)
+
+    let kept = try store.keep(held, over: running, recovery: recovery, moveSaved: moveSaved)
+    #expect(kept.spaces == incoming.spaces)
+    #expect(kept.innerGap == 17)
+    #expect(kept.nextSpaceID == 42)
+    if !moveSaved {
+      #expect(try recovery.load() == state)
+      var model = SpaceModel(configuration: running)
+      var pending = Recovery(state)
+      #expect(pending.place(window(1), key: key(1), in: &model))
+      let moved = model.reconcile(with: kept, destinations: held.destinations)
+      #expect(moved == [space(7): space(10)])
+      pending.moveSpace(space(7), into: space(10))
+      #expect(pending.place(window(2), key: key(2), in: &model))
+      #expect(model.space(space(10))?.windows == [window(2), window(1)])
+      #expect(model.space(space(10))?.floating == [window(1)])
+      #expect(model.focusedSpace == space(10))
+      try recovery.save(
+        RecoveryState(model: model, shown: model.focusedSpace, concealer: Concealer()) {
+          key(Int($0.number))
+        })
+    }
+    let saved = try recovery.load()
+    let target = try #require(saved.spaces.first { $0.id == 10 })
+    #expect(target.windows == [key(2), key(1)])
+    #expect(target.floating == [key(1)])
+    #expect(saved.shown == 10)
+    var restarted = ConfigurationStore(url: url)
+    #expect(SessionStart.launch(&restarted, recovery: recovery) == .manage(saved))
+    #expect(restarted.active == kept)
+  }
+
+  @Test func incomingDestinationChangesBeforeKeep() throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    var incoming = Configuration(spaces: [.init(id: 9, name: "New")])
+    try incoming.encoded().write(to: files.store.url, options: .atomic)
+    let file = try files.store.read()
+    let refused = try #require(files.state.stranded(by: file, running: files.running))
+    let picks = Dictionary(uniqueKeysWithValues: files.running.spaceOrder.map { ($0, space(9)) })
+    let sheet = SpaceRemovalSelection(
+      removing: space(2), running: files.running, stranded: refused, picks: picks)
+    #expect(sheet.removing == files.running.spaceOrder)
+    #expect(sheet.destinations == incoming.spaces)
+    let before = try Data(contentsOf: files.recovery.url)
+    incoming.spaces = [.init(id: 10, name: "Replacement")]
+    try incoming.encoded().write(to: files.store.url, options: .atomic)
+    let held = try refused.holdRemoval(sheet.choices)
+    let latest = try files.disk
+    #expect(throws: ConfigurationStore.StaleFile.self) {
+      try files.store.keep(held, over: files.running, recovery: files.recovery, moveSaved: true)
+    }
+    #expect(try files.disk == latest)
+    #expect(try Data(contentsOf: files.recovery.url) == before)
     #expect(files.store.active == files.running)
   }
 
@@ -618,6 +748,31 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
         == SpaceAssignment(role: .external(1), layout: .scrolling))
   }
 
+  @Test func heldLayoutPickerCannotRestoreAnAssignmentRemovedOnDisk() throws {
+    var files = try LayoutFiles()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let code = files.code
+    try files.externally { config in
+      var mapping = try #require(config.mapping(for: docked))
+      mapping.assignments[code] = nil
+      config.setMapping(mapping, for: docked)
+    }
+    let bytes = try Data(contentsOf: files.store.url)
+    let held = try files.hold { try $0.assign(\.layout, .grid, to: code, in: docked) }
+    #expect(throws: Configuration.AssignmentError.noDisplay) { try files.keep(held) }
+    #expect(try Data(contentsOf: files.store.url) == bytes)
+    #expect(files.store.active == files.running)
+    try files.store.accept(try files.store.read())
+    var next = files.store.active
+    #expect(next.resolution(for: docked).spaces[code]?.isFallback == true)
+    try next.assign(\.role, .external(1), to: code, in: docked)
+    try next.assign(\.layout, .grid, to: code, in: docked)
+    try files.store.save(next)
+    #expect(
+      try files.onDisk.mapping(for: docked)?.assignments[code]
+        == SpaceAssignment(role: .external(1), layout: .grid))
+  }
+
   /// Keep My Change for a removal of a near-limit Space the file already dropped: its ID stays
   /// reserved without wrapping, and the next Add Space fails without writing.
   @Test func heldRemovalOfAnAbsentNearLimitIDKeepsItRetired() throws {
@@ -638,19 +793,12 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
 
       let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
       let destinations = [space(absent): space(1)]
-      let change: (inout Configuration) throws -> Void = { try $0.removeSpaces(destinations) }
-      var settings = running
-      try change(&settings)
-      #expect(settings.nextSpaceID == .max)
-      let found = try #require(
-        try {
-          do { try store.save(settings) } catch let stale as ConfigurationStore.StaleFile {
-            return stale.found
-          }
-          return nil
-        }())
-      let held = ConfigurationStore.HeldEdit(
-        change: change, destinations: destinations, file: found)
+      var state = RecoveryState()
+      state.spaces = [.init(id: absent, windows: [key(1)])]
+      try recovery.save(state)
+      let file = try store.read()
+      let refused = try #require(state.stranded(by: file, running: running))
+      let held = try refused.holdRemoval(destinations)
       let kept = try store.keep(held, over: running, recovery: recovery, moveSaved: false)
       #expect(kept.nextSpaceID == .max)
       #expect(kept.spaces.map(\.id) == [1, 2, 3, 4])

@@ -78,6 +78,43 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     #expect(read.mapping(for: laptop) == nil)  // a never-saved setup stays unsaved
   }
 
+  @Test(arguments: [(laptop, ScreenRole.builtIn), (docked, ScreenRole.external(1))])
+  func pickerLayoutIsRefusedUntilADisplayIsAssigned(setup: DisplaySetup, role: ScreenRole) throws {
+    var config = Configuration.defaults
+    try config.assign(\.role, role, to: config.spaceOrder[0], in: setup)
+    let added = try config.addSpace()
+    #expect(config.resolution(for: setup).spaces[added]?.isFallback == true)
+    let before = try config.encoded()
+    let beforeConfig = config
+
+    #expect(throws: Configuration.AssignmentError.noDisplay) {
+      try config.assign(\.layout, .grid, to: added, in: setup)
+    }
+    #expect(try config.encoded() == before)
+    #expect(config == beforeConfig)
+
+    try config.assign(\.role, role, to: added, in: setup)
+    try config.assign(\.layout, .grid, to: added, in: setup)
+    let read = try Configuration.parse(config.encoded())
+    #expect(
+      read.mapping(for: setup)?.assignments[added] == SpaceAssignment(role: role, layout: .grid))
+
+    // Temporary layout saves too once the display is assigned.
+    var working = WorkingLayouts()
+    working.sync(setup: setup)
+    let resolved = try #require(config.resolution(for: setup).spaces[added])
+    working.set(.bsp, for: added, resolved: resolved)
+    let assigned = config.resolution(for: setup)
+    #expect(working.save(added, resolution: assigned, setup: setup, into: &config))
+    #expect(config.mapping(for: setup)?.assignments[added]?.layout == .bsp)
+  }
+
+  @Test func layoutEditsOnANeverSavedSetupStillSeed() throws {
+    var config = Configuration.defaults
+    try config.assign(\.layout, .monocle, to: config.spaceOrder[1], in: clamshell)
+    #expect(config.mapping(for: clamshell)?.assignments[config.spaceOrder[1]]?.layout == .monocle)
+  }
+
   @Test func editingAnInactiveSetupNeverRearrangesTheLiveOne() {
     var config = Configuration.defaults
     var tracker = SetupTracker()

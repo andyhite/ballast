@@ -120,17 +120,17 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     hidden = hiding + moving + left
   }
 
-  /// Spaces `running` lists and `next` drops that still hold windows, less those `resolved`
-  /// gives a destination; nil when there are none. A file cannot say where those windows go,
-  /// so a version that strands any is refused until Settings names a destination for each.
+  /// A plain reload checks the file; Keep My Change checks the result of the edit. On
+  /// refusal, Settings must offer destinations from the file, not the uncommitted edit.
   public func stranded(
-    by next: Configuration, running: Configuration, resolved: [SpaceID: SpaceID] = [:]
+    by file: ConfigurationStore.File, running: Configuration, after edit: Configuration? = nil,
+    resolved: [SpaceID: SpaceID] = [:]
   ) -> StrandedSpaces? {
-    let occupied = Set(missingSpaces(in: next))
+    let occupied = Set(missingSpaces(in: edit ?? file.configuration))
     let spaces = running.spaces.filter {
       occupied.contains($0.id) && resolved[SpaceID(rawValue: $0.id)] == nil
     }
-    return spaces.isEmpty ? nil : StrandedSpaces(spaces: spaces, kept: next.spaceOrder)
+    return spaces.isEmpty ? nil : StrandedSpaces(spaces: spaces, file: file)
   }
 
   /// Spaces still holding saved windows that `config` does not list.
@@ -189,11 +189,23 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   }
 }
 
-/// Spaces a version of the file drops that still hold windows, and the Spaces it keeps, which
-/// are the only valid destinations for their windows.
+/// Occupied Spaces and the exact incoming file whose destinations Settings presents.
 public struct StrandedSpaces: Error, Equatable, Sendable, CustomStringConvertible {
   public let spaces: [Configuration.SpaceEntry]
-  public let kept: [SpaceID]
+  public let file: ConfigurationStore.File
+
+  /// Preflight against the file the user saw. A destination need not exist in the running
+  /// configuration, even when the file replaces its only Space.
+  public func holdRemoval(_ destinations: [SpaceID: SpaceID]) throws -> ConfigurationStore.HeldEdit
+  {
+    guard spaces.allSatisfy({ destinations[$0.spaceID] != nil }) else {
+      throw self
+    }
+    var preview = file.configuration
+    try preview.removeSpaces(destinations)
+    return .init(
+      change: { try $0.removeSpaces(destinations) }, destinations: destinations, file: file.data)
+  }
 
   public var description: String {
     let names = spaces.map { "“\($0.name)”" }.joined(separator: ", ")

@@ -93,10 +93,6 @@ public struct WorkingLayouts: Equatable, Sendable {
     /// current resolved placement for every Space first, so the rest do not move. Refuses a
     /// Space the configuration no longer lists or one that has no saved display there.
     public func apply(to configuration: inout Configuration) throws(Configuration.AssignmentError) {
-      guard let resolved = configuration.resolution(for: setup).spaces[space] else {
-        throw .spaceRemoved
-      }
-      guard !resolved.isFallback else { throw .noDisplay }
       try configuration.assign(\.layout, layout, to: space, in: setup)
     }
   }
