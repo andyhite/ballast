@@ -873,4 +873,106 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(client.minimized == [notes1, clamper] && client.minimizeCalls.isEmpty)
     #expect(concealer.concealed[clamper]?.method == .minimized)
   }
+
+  @Test func floatStateIsCarriedThroughSavesSpaceRemovalAndALaterRetryTick() {
+    var crashed = SpaceModel(names: ["One", "Two", "Three"])
+    let (one, two, three) = (crashed.spaceOrder[0], crashed.spaceOrder[1], crashed.spaceOrder[2])
+    for id in [notes1, notes2, terminal] { crashed.adopt(id, into: three) }
+    crashed.setFloating(notes1, true)
+    crashed.setFloating(terminal, true)
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var hiding = Concealer()
+    for id in [notes1, notes2, terminal] {
+      _ = hiding.conceal(id, screens: [laptop], client: client)
+    }
+    let state = RecoveryState(model: crashed, shown: one, concealer: hiding, key: { key($0) })
+    #expect(state.spaces[2].floating == [key(notes1), key(terminal)])
+    #expect(state.spaces[2].tiled == [key(notes2)])
+
+    // Space Three is removed before anything is listed; a save in between keeps the flags.
+    var first = Recovery(state)
+    first.moveSpace(three, into: two)
+    var model = SpaceModel(names: ["One", "Two", "Three"])
+    var recovery = Recovery(snapshot(model, Concealer(), first))
+    #expect(recovery.leftover.spaces[1].floating == [key(notes1), key(terminal)])
+    #expect(recovery.leftover.spaces[1].tiled == [key(notes2)])
+
+    // One app's pair, listed in reverse: the saved state beats the fallback both ways.
+    #expect(recovery.place(notes2, key: key(notes2), floating: true, in: &model))
+    #expect(recovery.place(notes1, key: key(notes1), floating: false, in: &model))
+    #expect(model.space(two)?.windows == [notes1, notes2])
+    #expect(model.space(two)?.floating == [notes1])
+    // terminal is not listed yet: a save carries its flag and its hide once each.
+    let between = snapshot(model, Concealer(), recovery)
+    #expect(between.spaces[1].windows == [key(notes1), key(notes2), key(terminal)])
+    #expect(between.spaces[1].floating == [key(notes1), key(terminal)])
+    #expect(between.spaces[1].tiled == [key(notes2)])
+    #expect(between.hidden.count == 3)
+
+    // terminal comes back but its first takeover times out; the retry tick resolves it.
+    #expect(recovery.place(terminal, key: key(terminal), in: &model))
+    var concealer = Concealer()
+    let listed = live([notes1, notes2, terminal])
+    client.unresponsive = [terminal.pid]
+    var taken = recovery.retry(
+      live: listed, now: 0, concealer: &concealer, screens: [laptop], client: client)
+    #expect(taken == [notes1: true, notes2: true])
+    client.unresponsive = []
+    taken = recovery.retry(
+      live: listed, now: Recovery.retryDelay(after: 1), concealer: &concealer,
+      screens: [laptop], client: client)
+    #expect(taken == [terminal: true])
+    // Taking hides over and showing them leaves every float flag as saved.
+    for id in [notes1, notes2, terminal] {
+      #expect(ok(concealer.reveal(id, screens: [laptop], client: client)))
+    }
+    let space = model.space(two)!
+    #expect(space.windows == [notes1, notes2, terminal])
+    #expect(space.floating == [notes1, terminal])
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: space.windows,
+      floating: space.floating)
+    #expect(StackLayout.arrange(input).tiles.map(\.window) == [notes2])
+    let saved = snapshot(model, concealer, recovery)
+    #expect(saved.spaces[1].floating == [key(notes1), key(terminal)])
+    #expect(saved.hidden.isEmpty)
+  }
+
+  @Test func staleFloatStateIsPrunedAndNeverReachesAReusedPid() {
+    var crashed = SpaceModel(names: ["One", "Two"])
+    let two = crashed.spaceOrder[1]
+    crashed.adopt(notes1, into: two, floating: true)
+    crashed.adopt(terminal, into: two, floating: true)
+    var recovery = Recovery(
+      RecoveryState(
+        model: crashed, shown: crashed.spaceOrder[0], concealer: Concealer(), key: { key($0) }))
+    var model = SpaceModel(names: ["One", "Two"])
+    // A later process with notes' pid and window number gets neither the place nor the flag.
+    let reused = key(notes1, started: 2000)
+    #expect(!recovery.place(notes1, key: reused, in: &model))
+    model.adopt(notes1, into: two)
+    #expect(model.space(two)?.floating == [])
+    recovery.prune(started: { $0 == notes1.pid ? 2000 : 1000 }, alive: [notes1, terminal])
+    #expect(recovery.leftover.spaces[1].windows == [key(terminal)])
+    #expect(recovery.leftover.spaces[1].floating == [key(terminal)])
+    let saved = RecoveryState(
+      model: model, shown: model.spaceOrder[0], concealer: Concealer(),
+      carried: recovery.leftover, key: { $0 == notes1 ? reused : key($0) })
+    #expect(saved.spaces[1].floating == [key(terminal)])
+    #expect(saved.spaces[1].tiled == [reused])
+  }
+
+  @Test func aWindowThatCannotBeResizedFloatsWhateverItsSavedStateSays() {
+    let two = SpaceModel(names: ["One", "Two"]).spaceOrder[1]
+    var state = RecoveryState()
+    state.spaces = [
+      .init(
+        id: two.rawValue, windows: [key(notes1), key(notes2)], tiled: [key(notes1), key(notes2)])
+    ]
+    var recovery = Recovery(state)
+    var model = SpaceModel(names: ["One", "Two"])
+    #expect(recovery.place(notes1, key: key(notes1), resizable: false, in: &model))
+    #expect(recovery.place(notes2, key: key(notes2), in: &model))
+    #expect(model.space(two)?.floating == [notes1])
+  }
 }

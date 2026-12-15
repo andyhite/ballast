@@ -8,6 +8,9 @@ public enum Adoption: Equatable, Sendable {
   case ignore
   /// Joins `space` (nil: the focused Space), floating or tiled.
   case place(space: SpaceID?, floating: Bool)
+
+  /// Whether the decision floats the window; false for an ignored one.
+  public var floating: Bool { if case .place(_, let floating) = self { floating } else { false } }
 }
 
 extension Configuration {

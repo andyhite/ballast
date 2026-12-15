@@ -4,6 +4,20 @@ import Foundation
 import Testing
 
 private func w(_ pid: Int32, _ number: Int) -> WindowID { WindowID(pid: pid, number: number) }
+private func key(_ id: WindowID) -> WindowKey {
+  WindowKey(pid: id.pid, started: 1000, number: id.number)
+}
+
+/// Stack tiles of `id`'s windows, as the app arranges a Space.
+private func tiles(_ model: SpaceModel, _ id: SpaceID) -> [WindowID] {
+  let space = model.space(id)!
+  let input = LayoutInput(
+    bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: space.windows,
+    floating: space.floating)
+  return StackLayout.arrange(input).tiles.map(\.window)
+}
+
+private let bundles: [Int32: String] = [1: "com.apple.mail", 2: "com.apple.calculator"]
 
 private let builtIn = DisplayDescriptor(
   id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982))
@@ -216,5 +230,85 @@ struct AdoptionRulesTests {
     #expect(config.validate().isEmpty)
     config.removeRule(bundleID: "com.apple.mail")
     #expect(config.appRules.isEmpty)
+  }
+
+  @Test func recoveryKeepsManualFloatsMovesAndOrderOverTheRules() throws {
+    let config = configured()
+    let s = config.spaceOrder
+    let (mail, mail2, fixedMail, calc, plain) = (w(1, 1), w(1, 2), w(1, 3), w(2, 1), w(3, 1))
+    func decide(_ id: WindowID) -> Adoption {
+      config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
+    }
+    var model = SpaceModel(configuration: config)
+    for id in [mail, mail2, fixedMail, calc, plain] { model.adopt(id, as: decide(id)) }
+    model.setFloating(calc, false)  // tiled by hand despite its Float rule
+    model.setFloating(plain, true)
+    model.move(plain, to: s[1], at: 1)
+    model.move(mail2, to: s[2])
+    let expected = model
+    #expect(expected.space(s[1])?.windows == [mail, plain, fixedMail])
+    #expect(expected.space(s[1])?.floating == [plain, fixedMail])
+    #expect(expected.space(s[2])?.windows == [calc, mail2])
+    #expect(expected.space(s[2])?.floating == [])
+
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try store.save(RecoveryState(model: model, shown: s[0], concealer: Concealer(), key: key))
+
+    // Relaunch or regrant: the same live windows are listed again, in reverse.
+    var recovery = Recovery(try store.load())
+    var relaunched = SpaceModel(configuration: config)
+    for id in [plain, calc, fixedMail, mail2, mail] {
+      #expect(
+        recovery.place(
+          id, key: key(id), floating: decide(id).floating, resizable: id != fixedMail,
+          in: &relaunched))
+    }
+    for space in [s[1], s[2]] {
+      #expect(relaunched.space(space)?.windows == expected.space(space)?.windows)
+      #expect(relaunched.space(space)?.floating == expected.space(space)?.floating)
+    }
+    #expect(tiles(relaunched, s[1]) == [mail])
+    #expect(tiles(relaunched, s[2]) == [calc, mail2])
+  }
+
+  @Test func olderRecoveryFilesFallBackToTheRuleFloatButKeepTheSavedSpace() throws {
+    let config = configured()
+    let s = config.spaceOrder
+    let (mail, fixedMail, calc, plain, newcomer) = (w(1, 1), w(1, 3), w(2, 1), w(3, 1), w(3, 2))
+    func entry(_ id: WindowID) -> String {
+      #"{"number":\#(id.number),"pid":\#(id.pid),"started":1000}"#
+    }
+    // As ballast#hctz wrote it: order and hides, no float lists. Every window sits on Space
+    // One, though Mail's and Calculator's rules name other Spaces.
+    let json = """
+      {"hidden":[{"minimized":false,"parked":[[1500,0],[800,600]],\
+      "restore":[[100,100],[800,600]],"window":\(entry(calc))}],"shown":\(s[0].rawValue),\
+      "spaces":[{"id":\(s[0].rawValue),"windows":[\(entry(mail)),\(entry(calc)),\
+      \(entry(fixedMail)),\(entry(plain))]}]}
+      """
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try Data(json.utf8).write(to: store.url)
+
+    var recovery = Recovery(try store.load())
+    #expect(recovery.leftover.hidden.map(\.window) == [key(calc)])
+    var model = SpaceModel(configuration: config)
+    model.adopt(newcomer, into: s[3], floating: true)
+    for id in [plain, fixedMail, calc, mail] {
+      let decision = config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
+      #expect(
+        recovery.place(
+          id, key: key(id), floating: decision.floating, resizable: id != fixedMail, in: &model))
+    }
+    #expect(model.space(s[0])?.windows == [mail, calc, fixedMail, plain])
+    #expect(model.space(s[0])?.floating == [calc, fixedMail])
+    #expect(model.space(s[3])?.windows == [newcomer])
+    #expect(model.space(s[3])?.floating == [newcomer])
+    #expect(tiles(model, s[0]) == [mail, plain])
+    #expect(recovery.leftover.hidden.map(\.window) == [key(calc)])
   }
 }

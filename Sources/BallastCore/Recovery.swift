@@ -39,13 +39,37 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
 /// each Space's window order, the shown Space and every window Ballast hid. Kept apart from
 /// the editable configuration; not a backup of anything else.
 public struct RecoveryState: Codable, Equatable, Sendable {
+  /// A Space's saved windows in order, and which of them float or tile on their own. A window
+  /// in neither list (a file from before these lists, or one carried from such a file) has no
+  /// known float state; see `Recovery.place` for what it gets. A Space's layout is not a
+  /// window's float state, so a Floating layout puts nothing in `floating`.
   public struct SavedSpace: Codable, Equatable, Sendable {
     public var id: UInt64
     public var windows: [WindowKey]
+    public var floating: [WindowKey]
+    public var tiled: [WindowKey]
 
-    public init(id: UInt64, windows: [WindowKey]) {
+    public init(
+      id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = []
+    ) {
       self.id = id
       self.windows = windows
+      self.floating = floating
+      self.tiled = tiled
+    }
+
+    public init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      id = try c.decode(UInt64.self, forKey: .id)
+      windows = try c.decode([WindowKey].self, forKey: .windows)
+      floating = try c.decodeIfPresent([WindowKey].self, forKey: .floating) ?? []
+      tiled = try c.decodeIfPresent([WindowKey].self, forKey: .tiled) ?? []
+    }
+
+    mutating func forget(where gone: (WindowKey) -> Bool) {
+      windows.removeAll(where: gone)
+      floating.removeAll(where: gone)
+      tiled.removeAll(where: gone)
     }
   }
 
@@ -64,10 +88,14 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     carried: RecoveryState = RecoveryState(), key: (WindowID) -> WindowKey?
   ) {
     spaces = model.spaces.map { space in
-      SavedSpace(
+      let carried = carried.spaces.first { $0.id == space.id.rawValue }
+      let live = space.windows.compactMap { id in key(id).map { (id, $0) } }
+      return SavedSpace(
         id: space.id.rawValue,
-        windows: space.windows.compactMap(key)
-          + (carried.spaces.first { $0.id == space.id.rawValue }?.windows ?? []))
+        windows: live.map(\.1) + (carried?.windows ?? []),
+        floating: live.filter { space.floating.contains($0.0) }.map(\.1)
+          + (carried?.floating ?? []),
+        tiled: live.filter { !space.floating.contains($0.0) }.map(\.1) + (carried?.tiled ?? []))
     }
     self.shown = shown.rawValue
     let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
@@ -140,11 +168,15 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   public mutating func moveSpace(_ id: UInt64, into destination: UInt64) {
     if shown == id { shown = destination }
     guard let i = spaces.firstIndex(where: { $0.id == id }) else { return }
-    let moved = spaces.remove(at: i).windows
+    let moved = spaces.remove(at: i)
     if let d = spaces.firstIndex(where: { $0.id == destination }) {
-      spaces[d].windows += moved
+      spaces[d].windows += moved.windows
+      spaces[d].floating += moved.floating
+      spaces[d].tiled += moved.tiled
     } else {
-      spaces.append(SavedSpace(id: destination, windows: moved))
+      spaces.append(
+        SavedSpace(
+          id: destination, windows: moved.windows, floating: moved.floating, tiled: moved.tiled))
     }
   }
 
@@ -177,6 +209,8 @@ public struct StrandedSpaces: Error, Equatable, Sendable, CustomStringConvertibl
 /// time); titles play no part, so a reused pid or window number never matches.
 public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)]
+  /// Saved float state per window; absent when the state did not record one.
+  private var floats: [WindowKey: Bool]
   /// Each placed window's saved key; its rank follows `placement`, so moves keep it in order.
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
@@ -190,31 +224,40 @@ public struct Recovery: Sendable {
     var seen = Set<WindowKey>()
     leftover.hidden.removeAll { !seen.insert($0.window).inserted }
     var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
+    var floats: [WindowKey: Bool] = [:]
     for space in state.spaces {
       for (rank, key) in space.windows.enumerated() {
         placement[key] = (SpaceID(rawValue: space.id), rank)
       }
+      for key in space.floating { floats[key] = true }
+      for key in space.tiled { floats[key] = false }
     }
     self.placement = placement
+    self.floats = floats
   }
 
   /// The Space shown when the state was saved.
   public var shown: SpaceID? { leftover.shown.map(SpaceID.init(rawValue:)) }
 
   /// Puts a newly seen window back in its saved Space, ahead of windows adopted since and
-  /// behind the saved windows that preceded it. False for a window the state does not know.
-  public mutating func place(_ window: WindowID, key: WindowKey, in model: inout SpaceModel)
-    -> Bool
-  {
+  /// behind the saved windows that preceded it, floating or tiled as saved. A window that
+  /// cannot be resized always floats. With no saved float state (an older file) it takes
+  /// `fallback`, its adoption rule's float decision; the rule's Space is never applied.
+  /// Only this window moves. False for a window the state does not know.
+  public mutating func place(
+    _ window: WindowID, key: WindowKey, floating fallback: Bool = false, resizable: Bool = true,
+    in model: inout SpaceModel
+  ) -> Bool {
+    let floating = !resizable || (floats[key] ?? fallback)
     guard let (space, rank) = placement[key], model.space(space) != nil,
-      model.adopt(window, into: space)
+      model.adopt(window, into: space, floating: floating)
     else { return false }
     let ahead = model.space(space)!.windows.filter {
       placed[$0].flatMap { placement[$0] }.map { $0.rank < rank } ?? false
     }
     model.reorder(window, to: ahead.count)
     placed[window] = key
-    for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll { $0 == key } }
+    for i in leftover.spaces.indices { leftover.spaces[i].forget { $0 == key } }
     return true
   }
 
@@ -307,7 +350,7 @@ public struct Recovery: Sendable {
       started(key.pid) != key.started || !alive.contains(key.id)
     }
     leftover.hidden.removeAll { gone($0.window) }
-    for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll(where: gone) }
+    for i in leftover.spaces.indices { leftover.spaces[i].forget(where: gone) }
     schedule = schedule.filter { !gone($0.key) }
   }
 }

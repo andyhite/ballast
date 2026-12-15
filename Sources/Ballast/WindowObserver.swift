@@ -826,6 +826,7 @@ final class WindowObserver: @unchecked Sendable {
   private func reconcile(_ app: App, alive: Set<WindowID>?) {
     if let alive, !app.ignored.isEmpty { app.ignored.formIntersection(alive) }
     var decisions: [WindowID: Adoption] = [:]
+    var fixed: Set<WindowID> = []
     let listed = standardWindows(app)?.compactMap { id, element -> WindowID? in
       if app.windows[id] != nil { return id }
       guard !app.ignored.contains(id) else { return nil }
@@ -835,8 +836,10 @@ final class WindowObserver: @unchecked Sendable {
         $0.bundleID == bundleID && $0.match?.field == .identifier
       }
       let identifier: String? = needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+      let resizable = isResizable(element)
+      if !resizable { fixed.insert(id) }
       let decision = config.adoption(
-        of: bundleID, resizable: isResizable(element), title: title, identifier: identifier)
+        of: bundleID, resizable: resizable, title: title, identifier: identifier)
       // A title change must not bring an ignored window under management.
       if decision == .ignore, model.spaceID(containing: id) == nil, !hiddenByEarlierSession(id) {
         app.ignored.insert(id)
@@ -851,18 +854,25 @@ final class WindowObserver: @unchecked Sendable {
       return id
     }
     let delta = tracker.reconcile(pid: app.info.pid, listed: listed, alive: alive)
-    apply(delta, reason: app.info.name, decisions: decisions)
+    apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
   }
 
   private func apply(
-    _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:]
+    _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:],
+    fixed: Set<WindowID> = []
   ) {
     guard !delta.isEmpty else { return }
     var placed = false
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
       let key = key(id)
-      if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true {
+      // Saved float state wins; the rule's float decision is the fallback for older files.
+      let fallback = decisions[id]?.floating ?? false
+      let recovered = key.map {
+        recovery.place(
+          id, key: $0, floating: fallback, resizable: !fixed.contains(id), in: &model)
+      }
+      if !(recovered ?? false) {
         // An ignored window can reach here to recover a previous session's hide.
         if let decision = decisions[id], model.adopt(id, as: decision) {
           placed = true
