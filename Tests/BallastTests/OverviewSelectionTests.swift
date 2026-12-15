@@ -1,5 +1,6 @@
 import AppKit
 import BallastCore
+import SwiftUI
 import Testing
 
 @testable import Ballast
@@ -132,7 +133,7 @@ private final class Desktop: SpaceDesktop, ConcealClient {
             id: $0.id, name: $0.name, screen: session.setup.current?.display(of: $0.id),
             shown: session.isShown($0.id), focused: session.model.focusedSpace == $0.id,
             layout: layout)
-        })
+        }, placement: session.setup.current?.placement)
     }
 
     func layoutPass(_ space: Space, _ screen: ScreenArea) -> LayoutPass {
@@ -175,6 +176,55 @@ private final class Desktop: SpaceDesktop, ConcealClient {
         keyCode: 36))
     panel.sendEvent(enter)
     try #require(host.panel == nil && scene.desk.selection?.id == target)
+  }
+
+  @Test func rowChoiceRevealsRemoteOverflowWithoutScreenRecording() throws {
+    _ = NSApplication.shared
+    let scene = try Scene(overflow: true)
+    let desk = scene.desk
+    let name = try #require(desk.tracker.name(of: draft))
+    desk.tracker.rename(name, to: "Manuscript")
+    let before = scene.session
+    let host = OverviewHost(
+      frontmost: { .init(pid: desk.frontmost, restore: { Issue.record("App never lost focus") }) },
+      present: { $0.contentView?.layoutSubtreeIfNeeded() })
+    let previews = WindowPreviews(
+      enabled: { true }, currentName: desk.tracker.name, preflight: { false },
+      capture: { _ in
+        Issue.record("Captured without permission")
+        return nil
+      })
+    func open() throws -> OverviewView {
+      host.toggle(
+        state: scene.state, screens: desk.screens, previews: previews, focusedWindow: desk.focused
+      ) { desk.selection = $0 }
+      let panel = try #require(host.panel)
+      let view = try #require(panel.contentView as? NSHostingView<OverviewView>)
+      return view.rootView
+    }
+
+    let first = try open()
+    #expect(first.picker.rows.map(\.id) == [local, remote, other, draft])
+    first.picker.query = "MANUSCRIPT"
+    #expect(first.picker.rows.map(\.id) == [draft])
+    first.cancel()
+    #expect(host.panel == nil && desk.selection == nil)
+    #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+    #expect(desk.moves.isEmpty && desk.activated.isEmpty)
+
+    let reopened = try open()
+    reopened.picker.query = "space 3"
+    let picker = reopened.picker
+    try #require(picker.rows.map(\.id) == [other, draft])
+    #expect(picker.selection?.id == other)
+    reopened.choose(picker.rows[1])
+    try #require(host.panel == nil && desk.selection?.id == draft)
+    _ = try scene.commit().get()
+    #expect(desk.activated == [draft] && scene.session.model.focusTarget == draft)
+    #expect(
+      scene.session.setup.visible == [.builtIn: scene.spaces[0], .external(1): scene.spaces[2]])
+    #expect(scene.session.model.spaces.map(\.windows) == before.model.spaces.map(\.windows))
+    #expect(scene.session.overflowed == [other] && !desk.moves.contains(local))
   }
 
   @Test(arguments: [false, true])
