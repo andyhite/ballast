@@ -199,7 +199,7 @@ security find-identity -p codesigning
 BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
 ```
 
-Replace the example with your identity. The ZIP is for local testing, not notarized distribution.
+Replace the example with your identity. Local ad-hoc and Apple Development packages don’t need a timestamp server or notarization. `scripts/verify` checks that Sparkle’s nested components have valid signatures from the same signer and team as the app. It requires hardened runtime on those components for Developer ID Application builds, even without `--distribution`. The ZIP is for local testing only.
 
 For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. The credentials stay in your keychain; never put them in the repository, environment, logs or issues. Use `--local` to skip submission to Apple.
 

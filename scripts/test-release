@@ -312,4 +312,72 @@ check '[ "$(git rev-parse v2.2.0)" = "$(git rev-parse HEAD)" ]'
 check '[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = 49 ]'
 check '[ "$(releases ".[-1].assets[].name" | grep -cF Ballast-2.2.0-49.dmg)" = 1 ]'
 refuse 'already tagged' --rebuild
+
+# Replace the release doubles with the real package and verifier. Only the bundle
+# inputs and macOS tool output are fixtures; ditto performs the ZIP round trip.
+cp "$root/scripts/verify" "$root/scripts/package" "$root/scripts/output.sh" scripts/
+cp "$root/Resources/Info.plist" "$root/Resources/Ballast.icns" Resources/
+export TMPDIR=$PWD
+stub scripts/build 'set -eu
+app=build/Ballast.app/Contents
+sparkle=$app/Frameworks/Sparkle.framework
+mkdir -p "$app/MacOS" "$app/Resources" "$sparkle/Versions/B" "$sparkle/Resources"
+cp Resources/Info.plist "$app/"
+cp Resources/Ballast.icns "$app/Resources/"
+cp /usr/bin/true "$app/MacOS/Ballast"
+cp Resources/Info.plist "$sparkle/Resources/"
+touch "$sparkle/Versions/B/Sparkle"'
+stub "$stubs/otool" 'echo "@rpath/Sparkle.framework/Versions/B/Sparkle (compatibility version 2.0.0)"
+echo "path @executable_path/../Frameworks (offset 12)"'
+stub "$stubs/codesign" 'set -eu
+for code; do :; done
+case "$1" in
+  --verify) [ "${code##*/}" != "${BAD_SIGNATURE-}" ]; exit ;;
+  --display) ;;
+  *) exit 1 ;;
+esac
+team=TEAMID
+signer=$IDENTITY
+case "$code" in
+  */Ballast.app) echo "Identifier=io.github.andyhite.ballast" ;;
+  */Updater.app) team=${NESTED_TEAM:-$team}; signer=${NESTED_SIGNER:-$signer} ;;
+esac
+case "$signer" in
+  -) echo "Signature=adhoc"; team="not set" ;;
+  *) echo "Authority=$signer"; echo "Authority=Apple Root CA" ;;
+esac
+echo "TeamIdentifier=$team"
+case "$signer" in
+  "Developer ID Application:"*)
+    if [ "${code##*/}" != "${NO_RUNTIME-}" ]; then echo "CodeDirectory v=20500 size=400 flags=0x10000(runtime) hashes=1+5"; fi
+    if [ -z "${NO_TIMESTAMP-}" ]; then echo "Timestamp=Jan 1, 2026 at 12:00:00 PM"; fi ;;
+  *) echo "CodeDirectory v=20400 size=400 flags=0x0(none) hashes=1+5" ;;
+esac'
+
+export IDENTITY=-
+passes scripts/package
+fails 'not a Developer ID' scripts/verify --distribution
+export IDENTITY='Apple Development: Test (TEAMID)'
+passes scripts/package
+fails 'not a Developer ID' scripts/verify --distribution
+fails "not signed by the app's team" env NESTED_TEAM=OTHER scripts/verify
+fails 'signature does not verify' env BAD_SIGNATURE=Updater.app scripts/verify
+fails 'not signed like the app' env NESTED_SIGNER='Local Code Signing' scripts/verify
+passes env IDENTITY='Local Code Signing' scripts/package
+export IDENTITY='Developer ID Application: Test (TEAMID)'
+passes scripts/package
+passes scripts/verify --distribution
+fails 'not signed like the app' env NESTED_SIGNER='Apple Development: Test (TEAMID)' scripts/verify --distribution
+fails 'lacks the hardened runtime' env NO_RUNTIME=Autoupdate scripts/verify
+fails 'lacks the hardened runtime' env NO_RUNTIME=Sparkle.framework scripts/verify --distribution
+fails 'hardened runtime is off' env NO_RUNTIME=Ballast.app scripts/verify --distribution
+fails 'no secure timestamp' env NO_TIMESTAMP=1 scripts/verify --distribution
+fails 'signature does not verify' env BAD_SIGNATURE=Ballast.app scripts/verify --distribution
+plist=build/Ballast.app/Contents/Info.plist
+plutil -replace SUPublicEDKey -string invalid "$plist"
+fails 'not a base64 EdDSA public key' scripts/verify --distribution
+plutil -remove SUPublicEDKey "$plist"
+fails 'signed builds need SUPublicEDKey' scripts/verify --distribution
+fails 'signed builds need SUPublicEDKey' env IDENTITY='Apple Development: Test (TEAMID)' scripts/verify
+passes env IDENTITY=- scripts/verify
 ok 'Release checks passed.'

@@ -14,6 +14,8 @@ app=${1:-build/Ballast.app}
 plist="$app/Contents/Info.plist"
 expected_id=io.github.andyhite.ballast
 key() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || fail "$1 has no $2"; }
+signature() { printf '%s\n' "$1" | awk '/^Authority=.+|^Signature=adhoc$/ { print; exit }'; }
+has_runtime() { printf '%s\n' "$1" | grep -q '^CodeDirectory .*flags=[^ ]*runtime'; }
 
 [ -d "$app" ] || fail "no app at $app (run scripts/build)"
 plutil -lint "$plist" >/dev/null || fail "$plist is not a valid property list"
@@ -38,9 +40,19 @@ codesign --verify --strict --deep "$app" || fail "signature does not verify"
 info=$(codesign --display --verbose=2 "$app" 2>&1)
 signed_id=$(printf '%s\n' "$info" | sed -n 's/^Identifier=//p')
 [ "$signed_id" = "$expected_id" ] || fail "signed identifier is $signed_id, expected $expected_id"
-signer=$(printf '%s\n' "$info" | sed -n 's/^Authority=//p' | head -n 1)
-case "$info" in *Signature=adhoc*) signer="ad-hoc (local only)" ;; esac
+leaf=$(signature "$info")
+case "$leaf" in
+  Signature=adhoc) signer="ad-hoc (local only)" ;;
+  Authority=*) signer=${leaf#Authority=} ;;
+  *) fail "no signing authority for $app" ;;
+esac
 team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')
+case "$signer" in
+  "Developer ID Application:"*)
+    developer_id=yes
+    [ -n "$team" ] && [ "$team" != "not set" ] || fail "missing Developer ID team" ;;
+  *) developer_id=no ;;
+esac
 
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 [ -f "$sparkle/Versions/B/Sparkle" ] || fail "Sparkle.framework is not bundled"
@@ -53,12 +65,10 @@ for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "
   nested=$(codesign --display --verbose=2 "$code" 2>&1)
   [ "$(printf '%s\n' "$nested" | sed -n 's/^TeamIdentifier=//p')" = "$team" ] \
     || fail "$code is not signed by the app's team ($team)"
-  case "$signer:$nested" in
-    ad-hoc*:*Signature=adhoc*) ;;
-    ad-hoc*) fail "$code is not ad-hoc signed like the app" ;;
-    *:*'flags='*'runtime'*) ;;
-    *) fail "$code lacks the hardened runtime" ;;
-  esac
+  [ "$(signature "$nested")" = "$leaf" ] || fail "$code is not signed like the app ($signer)"
+  if [ "$developer_id" = yes ]; then
+    has_runtime "$nested" || fail "$code lacks the hardened runtime"
+  fi
 done
 
 # Local ad-hoc builds may omit the update key; a signed build without one could never update.
@@ -67,25 +77,25 @@ if [ -n "$edkey" ]; then
   [ "$(printf '%s' "$edkey" | base64 -D 2>/dev/null | wc -c | tr -d ' ')" = 32 ] \
     || fail "SUPublicEDKey is not a base64 EdDSA public key"
 else
-  case "$signer" in ad-hoc*) ;; *) fail "signed builds need SUPublicEDKey in Resources/Info.plist" ;; esac
+  [ "$leaf" = Signature=adhoc ] || fail "signed builds need SUPublicEDKey in Resources/Info.plist"
 fi
 
 if [ "$distribution" = yes ]; then
-  case "$signer" in "Developer ID Application:"*) ;; *) fail "signed by ${signer:-unknown}, not a Developer ID Application certificate" ;; esac
-  printf '%s\n' "$info" | grep -q '^CodeDirectory .*flags=[^ ]*runtime' || fail "hardened runtime is off"
-  printf '%s\n' "$info" | grep -q '^Timestamp=' || fail "signature has no secure timestamp"
+  [ "$developer_id" = yes ] || fail "signed by $signer, not a Developer ID Application certificate"
+  has_runtime "$info" || fail "hardened runtime is off"
+  printf '%s\n' "$info" | grep -q '^Timestamp=.' || fail "signature has no secure timestamp"
 fi
 
 sparkle_version=$(key "$sparkle/Resources/Info.plist" CFBundleShortVersionString)
 if [ -n "${BALLAST_NESTED-}" ]; then
-  ok "Verified Ballast $version (build $build) · ${signer:-unknown}"
+  ok "Verified Ballast $version (build $build) · $signer"
   exit 0
 fi
 ok "Verified $app"
 detail identifier "$id"
 detail version "$version ($build)"
 detail executable "$(file -b "$exe")"
-detail signature "${signer:-unknown}"
+detail signature "$signer"
 detail sparkle "$sparkle_version, update key $([ -n "$edkey" ] && echo present || echo missing)"
 [ "$distribution" = no ] || detail hardening 'hardened runtime, secure timestamp'
 detail notarized 'not checked (signature checks only)'
