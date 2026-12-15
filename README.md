@@ -66,6 +66,11 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 - If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
 - A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
 
+Each display has two floating bars below the menu bar. They use Liquid Glass on macOS 26 or later and a blurred background on earlier versions. In **Settings → Spaces → Bar placement**, choose **Centered** (the default) to keep the gap between them at the center of the display, or **Edges** to move them to opposite ends.
+
+- **Space Bar:** Click a miniature or name to switch Spaces. The accent marks the focused display; a dashed outline means the Space is empty. Right-click for its windows and layout.
+- **App Bar:** Each icon represents one window in Space order. The selected window shows its title when space permits. Hover for the full title, click to focus, or drag to reorder. Drop an icon on another Space to send that window there.
+
 Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. The tile highlight stays behind the window you’re dragging. Release to commit the move.
 
 Ballast animates tile moves and resizes. Scrolling columns and Spaces slide in the direction of travel: go forward to bring windows in from the right, or back to bring them in from the left. Turn on **System Settings → Accessibility → Display → Reduce motion** for instant changes.

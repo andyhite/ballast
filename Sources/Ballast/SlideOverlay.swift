@@ -8,6 +8,9 @@ import os
 /// server animates the strip while AX parks and restores the real windows underneath.
 @MainActor
 final class SlideOverlay {
+  static let duration = 0.2
+  var onSpaceSlide: ((SpaceID) -> Void)?
+
   private var panel: NSPanel?
   private var snapshots: WindowSnapshots?
   private var displayed = 0
@@ -31,7 +34,10 @@ final class SlideOverlay {
     panel = nil
   }
 
-  func show(_ screen: ScreenArea, proxies: [WindowSlide.Proxy], images: WindowSnapshots?) {
+  func show(
+    _ screen: ScreenArea, proxies: [WindowSlide.Proxy], images: WindowSnapshots?,
+    destination: SpaceID?
+  ) {
     cancel()
     guard !proxies.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
       let height = NSScreen.screens.first?.frame.height
@@ -66,7 +72,6 @@ final class SlideOverlay {
     snapshots = captureEnabled ? images : nil
     displayed = 0
     requested = proxies.count
-    let duration = 0.2
     let timing = CAMediaTimingFunction(name: .easeOut)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -102,16 +107,17 @@ final class SlideOverlay {
       layer.position.x += proxy.end.x - frame.minX
       layer.position.y -= proxy.end.y - frame.minY
       motion.toValue = layer.position
-      motion.duration = duration
+      motion.duration = Self.duration
       motion.timingFunction = timing
       layer.add(motion, forKey: "slide")
     }
+    if let destination { onSpaceSlide?(destination) }
     panel.orderFrontRegardless()
     panel.displayIfNeeded()
     CATransaction.commit()
     CATransaction.flush()
     // A late dismissal must never take down the next switch's panel.
-    DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak panel] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self, weak panel] in
       if self?.panel === panel { self?.cancel() }
     }
   }

@@ -105,6 +105,20 @@ private struct SpaceSettings: View {
             : "Ballast will use these displays and layouts the next time you connect this setup.")
       }
       Section {
+        Picker(
+          "Bar placement",
+          selection: Binding(
+            get: { controller.config.barPlacement },
+            set: { new in controller.edit { $0.barPlacement = new } })
+        ) {
+          Text("Centered").tag(Configuration.BarPlacement.centered)
+          Text("Edges").tag(Configuration.BarPlacement.edges)
+        }
+        .pickerStyle(.segmented)
+      } footer: {
+        Text("Where the Space Bar and App Bar sit on every display. Applies to all display setups.")
+      }
+      Section {
         HStack(spacing: 12) {
           Text("Name").padding(.leading, 38).frame(maxWidth: .infinity, alignment: .leading)
           Text("Display").frame(width: 200, alignment: .leading)
@@ -334,7 +348,8 @@ private struct ShortcutSettings: View {
       case .focus, .focusNext, .focusPrevious, .focusWindow, .reorder, .swap, .resize,
         .toggleFloat, .toggleMaximize, .tile, .showAll:
         self = .windows
-      case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send:
+      case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
+        .sendWindow:
         self = .spaces
       case .focusDisplay, .sendToDisplay:
         self = .displays

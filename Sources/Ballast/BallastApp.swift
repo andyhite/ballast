@@ -172,6 +172,8 @@ private struct SettingsButton: View {
 final class Controller {
   private(set) var gate = AccessGate()
   private(set) var state = ObserverState()
+  /// Move the highlight with the overlay, before AX finishes moving the real windows.
+  private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
   private(set) var report: String?
   @ObservationIgnored private var observer: WindowObserver?
@@ -200,7 +202,7 @@ final class Controller {
   @ObservationIgnored private var recorder: Any?
   /// The resize key being held, repeating until it is released or a constraint stops it.
   @ObservationIgnored private var held: String?
-  /// Each Space Bar name's frame in its bar, per screen, for window drops.
+  /// Each Space button's frame in its bar, per screen, for window drops.
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
 
   init() {
@@ -209,6 +211,7 @@ final class Controller {
     ring.configure(config)
     refreshTrust()
     refreshDisplays()
+    slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
     hotKeys.onRelease = { [weak self] in if self?.held == $0 { self?.held = nil } }
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -521,6 +524,7 @@ final class Controller {
         onChange: { state in
           DispatchQueue.main.async {
             if self.state != state { self.state = state }
+            self.slidingTo = nil
           }
         },
         onReport: { report in DispatchQueue.main.async { self.report = report } },
@@ -544,15 +548,18 @@ final class Controller {
     pushSpaceBar()
   }
 
-  /// Where a Space Bar name is in its screen's bar (top-left origin), or nil once it is gone.
+  func spaceBarTarget(on screen: UInt32, at point: CGPoint) -> SpaceID? {
+    spaceBarItems[screen]?.first { $0.value.contains(point) }?.key
+  }
+
+  /// Where a Space button is in its screen's bar (top-left origin), or nil once it is gone.
   func placeSpaceBarItem(_ space: SpaceID, on screen: UInt32, at frame: CGRect?) {
     guard spaceBarItems[screen]?[space] != frame else { return }
     spaceBarItems[screen, default: [:]][space] = frame
     pushSpaceBar()
   }
 
-  /// Gives the observer every Space Bar name as a drop destination, in Accessibility
-  /// coordinates: the bar strip's origin plus the name's place in the bar.
+  /// Convert button frames to Accessibility coordinates using the bar strip's origin.
   private func pushSpaceBar() {
     var origins: [UInt32: CGPoint] = [:]
     for screen in Self.screens() { origins[screen.id] = screen.bar?.origin }

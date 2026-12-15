@@ -1135,7 +1135,10 @@ final class WindowObserver: @unchecked Sendable {
     }
     let outgoing = plan.conceal.filter(isConcealable)
     let incoming = plan.reveal.filter { !overflowed.contains($0) && isRevealable($0) }
-    guard let result = switchWindows(hiding: outgoing, showing: incoming, slide: slide) else {
+    guard
+      let result = switchWindows(
+        hiding: outgoing, showing: incoming, slide: slide, destination: model.focusedSpace)
+    else {
       report("\(prefix): could not prepare the window switch")
       return nil
     }
@@ -1174,7 +1177,9 @@ final class WindowObserver: @unchecked Sendable {
       return
     }
     if isShown(target) || isShown(from) { tilePass() }
-    if isShown(from), let back = model.space(from)?.lastFocus { raise(back) }
+    if model.focusedSpace == from, isShown(from), let back = model.space(from)?.lastFocus {
+      raise(back)
+    }
   }
 
   private var settling: Bool { settleTimer != nil || asleep }
@@ -1275,7 +1280,7 @@ final class WindowObserver: @unchecked Sendable {
   /// owner of parking, verification and rollback, including for scrolling overflow.
   private func switchWindows(
     hiding outgoing: [WindowID], showing incoming: [WindowID], slide: WindowSlide? = nil,
-    tiles: [WindowFrame] = [], current: [WindowID: CGRect] = [:]
+    destination: SpaceID? = nil, tiles: [WindowFrame] = [], current: [WindowID: CGRect] = [:]
   ) -> SwitchReport? {
     guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
     let client = AXFrameClient(apps: apps)
@@ -1313,7 +1318,7 @@ final class WindowObserver: @unchecked Sendable {
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
       DispatchQueue.main.sync { [slides] in
-        slides.show(slide.screen, proxies: proxies, images: images)
+        slides.show(slide.screen, proxies: proxies, images: images, destination: destination)
       }
     }
     guard !stale(since: start) else {
@@ -1527,10 +1532,43 @@ final class WindowObserver: @unchecked Sendable {
     let spaces = model.spaces.map {
       SpaceSummary(
         id: $0.id, name: $0.name, screen: setup.current?.display(of: $0.id),
-        shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id))
+        shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id),
+        preview: preview(of: $0))
     }
     onChange(ObserverState(windows: windows, spaces: spaces))
     refreshOutline()
+  }
+
+  /// Reuse the tile pass for shown Spaces. Project hidden ones from their restore frames
+  /// so sending a window or changing layouts updates the miniature without any AX reads.
+  private func preview(of space: Space) -> [WindowFrame] {
+    guard !space.windows.isEmpty, let display = setup.current?.display(of: space.id),
+      let screen = screens.first(where: { $0.id == display })
+    else { return [] }
+    if isShown(space.id) {
+      guard let placed = placedFrames[space.id] else { return [] }
+      let work = LayoutGeometry.workArea(
+        bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+        outerGap: CGFloat(config.outerGap))
+      var arrangement = Arrangement(workArea: work.area)
+      arrangement.tiles = placed
+      arrangement.raised = space.lastFocus
+      return SpaceSummary.preview(arrangement, focus: space.lastFocus)
+    }
+    var frames: [WindowID: CGRect] = [:]
+    let members = space.windows.filter { id in
+      guard let frame = concealer.concealed[id]?.restore else { return false }
+      frames[id] = frame
+      return true
+    }
+    guard !members.isEmpty else { return [] }
+    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    var state = layoutState(for: LayoutKey(space: space.id, screen: screen.id))
+    state.select(layout(of: space.id))
+    state.windowsChanged(input)
+    state.focusChanged(to: space.lastFocus)
+    let arrangement = state.arrange(input, focus: space.lastFocus)
+    return SpaceSummary.preview(arrangement, focus: space.lastFocus)
   }
 
   /// Frames through Accessibility. Position, then size, then position again when the size

@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// One tracked window, for the menu and the bars.
 public struct WindowSummary: Sendable, Identifiable, Equatable {
   public let id: WindowID
@@ -35,9 +37,13 @@ public struct SpaceSummary: Sendable, Identifiable, Equatable {
   /// The focused Space: where new windows go and the Layout menu applies.
   public let focused: Bool
   public let layout: LayoutName
+  /// Where the layout puts the Space's windows, back to front, in 0...1 of its work area
+  /// from the top-left. Empty when the Space has nothing placed.
+  public let preview: [WindowFrame]
 
   public init(
-    id: SpaceID, name: String, screen: UInt32?, shown: Bool, focused: Bool, layout: LayoutName
+    id: SpaceID, name: String, screen: UInt32?, shown: Bool, focused: Bool, layout: LayoutName,
+    preview: [WindowFrame] = []
   ) {
     self.id = id
     self.name = name
@@ -45,6 +51,32 @@ public struct SpaceSummary: Sendable, Identifiable, Equatable {
     self.shown = shown
     self.focused = focused
     self.layout = layout
+    self.preview = preview
+  }
+
+  /// The arrangement as a miniature. Overflow windows are off screen and left out, except
+  /// `focus`, which shows over the work area as it does on the display. Floats and the
+  /// raised window go last (in front). Frames are clipped to the work area; windows that
+  /// end up with no area are dropped.
+  public static func preview(_ arrangement: Arrangement, focus: WindowID?) -> [WindowFrame] {
+    let area = arrangement.workArea
+    guard area.width > 0, area.height > 0 else { return [] }
+    var placed = arrangement.tiles + arrangement.floats
+    if let focus, arrangement.overflow.contains(focus) {
+      placed.append(WindowFrame(focus, area))
+    }
+    if let raised = arrangement.raised, let i = placed.firstIndex(where: { $0.window == raised }) {
+      placed.append(placed.remove(at: i))
+    }
+    return placed.compactMap { tile in
+      let r = tile.frame.intersection(area)
+      guard !r.isNull, r.width > 0, r.height > 0 else { return nil }
+      return WindowFrame(
+        tile.window,
+        CGRect(
+          x: (r.minX - area.minX) / area.width, y: (r.minY - area.minY) / area.height,
+          width: r.width / area.width, height: r.height / area.height))
+    }
   }
 }
 

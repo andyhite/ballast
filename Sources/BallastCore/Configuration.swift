@@ -24,6 +24,8 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var borderWidth: Int = defaultBorderWidth
   /// Opt in to in-memory window snapshots for Space animations; off (app-icon plates) otherwise.
   public var windowSnapshots = false
+  /// Where the Space Bar and App Bar sit on each display; global across setups.
+  public var barPlacement = BarPlacement.centered
   public var layouts = LayoutPreferences()
 
   public static let gapRange = 0...64
@@ -57,6 +59,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     borderColor = try c.decodeIfPresent(String.self, forKey: .borderColor)
     borderWidth = try c.decodeIfPresent(Int.self, forKey: .borderWidth) ?? Self.defaultBorderWidth
     windowSnapshots = try c.decodeIfPresent(Bool.self, forKey: .windowSnapshots) ?? false
+    barPlacement = try c.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .centered
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
   }
 
@@ -66,6 +69,8 @@ public struct Configuration: Codable, Equatable, Sendable {
     let spaces = (1...4).map { SpaceEntry(id: UInt64($0), name: "Space \($0)") }
     return Configuration(spaces: spaces, shortcuts: ShortcutAction.defaults(spaces: spaces))
   }()
+
+  public enum BarPlacement: String, Codable, CaseIterable, Sendable { case centered, edges }
 
   public struct SpaceEntry: Codable, Equatable, Sendable {
     public var id: UInt64

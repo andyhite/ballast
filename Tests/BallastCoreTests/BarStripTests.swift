@@ -29,7 +29,7 @@ private func tile(on screen: ScreenArea) -> CGRect? {
   @Test func sitsBelowTheMenuBarAndTilesStartBelowIt() throws {
     let bar = try #require(Self.laptop.bar)
     #expect(bar == CGRect(x: 0, y: 33, width: 1512, height: ScreenArea.barHeight))
-    #expect(Self.laptop.reserved == EdgeInsets(top: 28))
+    #expect(Self.laptop.reserved == EdgeInsets(top: ScreenArea.barHeight))
     let frame = try #require(tile(on: Self.laptop))
     #expect(frame.minY >= bar.maxY)
     #expect(frame.maxY <= Self.laptop.visible.maxY)
@@ -40,8 +40,8 @@ private func tile(on screen: ScreenArea) -> CGRect? {
       frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
       visible: CGRect(x: 0, y: 70, width: 1512, height: 912), primaryHeight: 982, cutoutTop: 32)
     let bar = try #require(hidden.bar)
+    #expect(hidden.reserved == EdgeInsets(top: 32 + ScreenArea.barHeight))
     #expect(bar.minY == 32)
-    #expect(hidden.reserved == EdgeInsets(top: 60))
     #expect(try #require(tile(on: hidden)).minY >= bar.maxY)
   }
 
@@ -49,7 +49,8 @@ private func tile(on screen: ScreenArea) -> CGRect? {
     let docked = screen(
       frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
       visible: CGRect(x: 70, y: 0, width: 1442, height: 949), primaryHeight: 982)
-    #expect(docked.bar == CGRect(x: 70, y: 33, width: 1442, height: 28))
+    #expect(
+      docked.bar == CGRect(x: 70, y: 33, width: 1442, height: ScreenArea.barHeight))
   }
 
   @Test func sitsOnASecondaryDisplayWithANegativeOrigin() {
@@ -57,7 +58,8 @@ private func tile(on screen: ScreenArea) -> CGRect? {
     let left = screen(
       frame: CGRect(x: -2560, y: -200, width: 2560, height: 1440),
       visible: CGRect(x: -2560, y: -200, width: 2560, height: 1415), primaryHeight: 982)
-    #expect(left.bar == CGRect(x: -2560, y: -233, width: 2560, height: 28))
+    #expect(
+      left.bar == CGRect(x: -2560, y: -233, width: 2560, height: ScreenArea.barHeight))
   }
 
   @Test func landsOnWholePoints() {
@@ -71,13 +73,16 @@ private func tile(on screen: ScreenArea) -> CGRect? {
     let minimum = LayoutGeometry.minimumWorkArea.height
     let tight = screen(
       frame: CGRect(x: 0, y: 0, width: 800, height: 300),
-      visible: CGRect(x: 0, y: 0, width: 800, height: minimum + 27), primaryHeight: 300)
+      visible: CGRect(x: 0, y: 0, width: 800, height: minimum + ScreenArea.barHeight - 1),
+      primaryHeight: 300)
     #expect(tight.bar == nil)
     #expect(tight.reserved == EdgeInsets())
     let fits = screen(
       frame: CGRect(x: 0, y: 0, width: 800, height: 300),
-      visible: CGRect(x: 0, y: 0, width: 800, height: minimum + 28), primaryHeight: 300)
+      visible: CGRect(x: 0, y: 0, width: 800, height: minimum + ScreenArea.barHeight),
+      primaryHeight: 300)
     let bar = try #require(fits.bar)
+    #expect(fits.reserved == EdgeInsets(top: ScreenArea.barHeight))
     #expect(try #require(tile(on: fits)).minY >= bar.maxY)
   }
 

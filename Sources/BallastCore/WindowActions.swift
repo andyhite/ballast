@@ -33,6 +33,8 @@ public enum WindowAction: Equatable, Sendable {
   case showPreviousSpace
   /// Moves the focused window to a Space. Without `follow`, focus stays at the source.
   case send(to: SpaceID, follow: Bool)
+  /// Drops an App Bar item onto a Space without first raising the dragged window.
+  case sendWindow(WindowID, to: SpaceID)
   /// Focuses the Space shown on the display toward a heading.
   case focusDisplay(Heading)
   /// Sends the focused window to the Space shown on the display toward a heading.
@@ -168,6 +170,8 @@ public enum WindowActions {
       return model.previousSpace.flatMap(model.space).map { ActionStep.show($0.id) } ?? .none
     case .send(let target, let follow):
       return send(window, to: target, follow: follow, &model)
+    case .sendWindow(let id, let target):
+      return send(id, to: target, follow: false, &model)
     case .focusDisplay(let heading):
       return display(toward: heading, model, context).map(ActionStep.show) ?? .none
     case .sendToDisplay(let heading, let follow):

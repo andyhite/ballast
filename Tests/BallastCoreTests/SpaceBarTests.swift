@@ -1,4 +1,5 @@
 import BallastCore
+import CoreGraphics
 import Testing
 
 private let laptop: UInt32 = 1
@@ -101,5 +102,38 @@ private let windows = [
     #expect(
       entries.flatMap { $0.apps.flatMap(\.windows).map(\.id) }
         == [0, 2, 1, 3, 4, 5].map { windows[$0].id })
+  }
+
+  private let a = WindowID(pid: 1, number: 1)
+  private let b = WindowID(pid: 1, number: 2)
+  private let c = WindowID(pid: 1, number: 3)
+  private let area = CGRect(x: 100, y: 50, width: 200, height: 100)
+
+  @Test func previewNormalizesToTheWorkAreaFromTheTopLeft() {
+    var arrangement = Arrangement(workArea: area)
+    arrangement.tiles = [WindowFrame(a, CGRect(x: 100, y: 50, width: 100, height: 100))]
+    #expect(
+      SpaceSummary.preview(arrangement, focus: nil)
+        == [WindowFrame(a, CGRect(x: 0, y: 0, width: 0.5, height: 1))])
+  }
+
+  @Test func previewPutsFloatsAndTheRaisedWindowInFrontAndClipsToTheWorkArea() {
+    var arrangement = Arrangement(workArea: area)
+    arrangement.tiles = [WindowFrame(a, area), WindowFrame(b, area)]
+    arrangement.raised = a
+    arrangement.floats = [WindowFrame(c, CGRect(x: 250, y: 0, width: 200, height: 100))]
+    let preview = SpaceSummary.preview(arrangement, focus: nil)
+    #expect(preview.map(\.window) == [b, c, a])
+    #expect(preview[1].frame == CGRect(x: 0.75, y: 0, width: 0.25, height: 0.5))
+  }
+
+  @Test func previewShowsOnlyTheFocusedOverflowWindowAndDropsOffScreenFloats() {
+    var arrangement = Arrangement(workArea: area)
+    arrangement.tiles = [WindowFrame(a, area)]
+    arrangement.overflow = [b, c]
+    arrangement.floats = [WindowFrame(c, CGRect(x: 900, y: 900, width: 50, height: 50))]
+    #expect(SpaceSummary.preview(arrangement, focus: b).map(\.window) == [a, b])
+    #expect(SpaceSummary.preview(arrangement, focus: nil).map(\.window) == [a])
+    #expect(SpaceSummary.preview(Arrangement(workArea: .zero), focus: a).isEmpty)
   }
 }

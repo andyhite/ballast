@@ -40,6 +40,16 @@ private let stackFrames = [
     #expect(model.space(two)?.lastFocus == finder1)
   }
 
+  @Test func droppingAnInactiveWindowMovesOnlyThatWindow() {
+    var (model, one, two) = twoSpaces()
+    let step = WindowActions.plan(
+      .sendWindow(finder2, to: two), model: &model, context: .init())
+    #expect(step == .send(finder2, from: one, at: 2, to: two, follow: false))
+    #expect(model.focusTarget == finder1)
+    #expect(model.space(one)?.windows == [finder1, safari])
+    #expect(model.space(two)?.windows == [finder2])
+  }
+
   @Test func sendAndFollowShowsTheWindowAtItsDestination() {
     var (model, one, two) = twoSpaces()
     let step = WindowActions.plan(

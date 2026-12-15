@@ -13,8 +13,8 @@ public struct ScreenArea: Equatable, Sendable {
   /// housing. Nil without bars, or when reserving it would leave too small a work area.
   public let bar: CGRect?
 
-  /// Height of the bar strip: a compact toolbar.
-  public static let barHeight: CGFloat = 28
+  /// A 34-point island with three points of breathing room above and below.
+  public static let barHeight: CGFloat = 40
 
   /// - Parameters:
   ///   - frame, visible: `NSScreen.frame` and `visibleFrame` (Cocoa: y up from the primary's
