@@ -160,6 +160,32 @@ private func miniature(
     }
   }
 
+  @Test func emptyGridCellAppendsAfterTrailingHiddenMember() throws {
+    var model = SpaceModel(names: ["Source", "Destination"])
+    let destination = model.spaceOrder[1]
+    let tiles = (1...5).map { WindowID(pid: 71, number: $0) }
+    let absent = WindowID(pid: 71, number: 9)
+    let incoming = WindowID(pid: 71, number: 10)
+    model.adopt(incoming)
+    for id in tiles + [absent] { model.adopt(id, into: destination) }
+    var layout = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), gap: 16, outerGap: 0, windows: tiles)
+    layout.preferences.gridColumns = 3
+    layout.preferences.gridStretchLastRow = false
+    let original = try #require(
+      SpaceMiniature(
+        model: model, dragging: incoming, to: destination, state: .init(layout: .grid),
+        input: layout))
+    let panel = CGRect(x: 0, y: 0, width: 320, height: 200)
+    // Tile 5 spans 108..<212. Dropping after it is distinct from appending after 9.
+    for x in 211...213 {
+      let target = try #require(original.target(at: CGPoint(x: x, y: 150), in: panel))
+      #expect(target == (x == 211 ? .after(tiles[4]) : .append))
+      let tail = x == 211 ? [incoming, absent] : [absent, incoming]
+      #expect(original.project(target)?.destination.windows == tiles + tail)
+    }
+  }
+
   @Test func zeroGapBoundariesAreHalfOpen() throws {
     let (model, _, b) = makeModel()
     let original = try #require(miniature(model, b, windows: [first, safari]))

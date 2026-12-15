@@ -3,6 +3,10 @@ import CoreGraphics
 extension SpaceLayoutState {
   /// The same layout for a hidden Space and a proposed drop, without consuming live state.
   public func preview(of space: Space, input: LayoutInput) -> [WindowFrame] {
+    previewGeometry(of: space, input: input).normalized
+  }
+
+  fileprivate func previewGeometry(of space: Space, input: LayoutInput) -> SpacePreview {
     var state = self
     var input = input
     input.floating = space.floating
@@ -10,7 +14,7 @@ extension SpaceLayoutState {
     state.focusChanged(to: space.lastFocus)
     state.restoreFrames(in: &input, members: space.windows)
     let arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
-    return SpaceSummary.preview(arrangement, focus: space.lastFocus)
+    return SpacePreview(arrangement, focus: space.lastFocus)
   }
 }
 
@@ -29,7 +33,8 @@ public struct SpaceMiniature: Sendable {
     public let preview: [WindowFrame]
   }
 
-  public let preview: [WindowFrame]
+  public var preview: [WindowFrame] { geometry.normalized }
+  private let geometry: SpacePreview
   private let model: SpaceModel
   private let window: WindowID
   private let source, destination: Space
@@ -58,7 +63,7 @@ public struct SpaceMiniature: Sendable {
     self.state = state
     self.input = input
     self.eligible = eligible
-    preview = state.preview(of: destination, input: input)
+    geometry = state.previewGeometry(of: destination, input: input)
   }
 
   private var appendOnly: Bool { state.layout == .floating || source.floating.contains(window) }
@@ -68,28 +73,36 @@ public struct SpaceMiniature: Sendable {
   public func target(at point: CGPoint, in bounds: CGRect) -> Target? {
     guard !bounds.isInfinite, bounds.contains(point) else { return nil }
     if appendOnly { return .append }
-    let p = CGPoint(
-      x: (point.x - bounds.minX) / bounds.width, y: (point.y - bounds.minY) / bounds.height)
-    if let hit = preview.last(where: { $0.frame.contains(p) }) {
+    let area = geometry.area
+    guard !area.isEmpty else { return .append }
+    // Project each edge independently: normalized origin + width can overshoot an open end.
+    func x(_ edge: CGFloat) -> CGFloat {
+      bounds.minX + (edge - area.minX) * bounds.width / area.width
+    }
+    func y(_ edge: CGFloat) -> CGFloat {
+      bounds.minY + (edge - area.minY) * bounds.height / area.height
+    }
+    func contains(_ frame: CGRect) -> Bool {
+      x(frame.minX) <= point.x && point.x < x(frame.maxX)
+        && y(frame.minY) <= point.y && point.y < y(frame.maxY)
+    }
+    if let hit = geometry.frames.last(where: { contains($0.frame) }) {
       guard !destination.floating.contains(hit.window) else { return .append }
-      let x = (p.x - hit.frame.minX) / hit.frame.width
-      let y = (p.y - hit.frame.minY) / hit.frame.height
-      let along = abs(x - 0.5) >= abs(y - 0.5) ? x : y
+      let left = x(hit.frame.minX)
+      let top = y(hit.frame.minY)
+      let horizontal = (point.x - left) / (x(hit.frame.maxX) - left)
+      let vertical = (point.y - top) / (y(hit.frame.maxY) - top)
+      let along = abs(horizontal - 0.5) >= abs(vertical - 0.5) ? horizontal : vertical
       if along < 0.25 { return .before(hit.window) }
       if along >= 0.75 { return .after(hit.window) }
       return .exchange(hit.window)
     }
 
     // A gutter must have tiles on both sides. Empty cells and outer margins are background.
-    let work = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
-    guard work.gap > 0, !work.area.isEmpty else { return .append }
-    // Offset whole-point edges before normalizing so the far end stays exclusive.
-    func near(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, length: CGFloat) -> Bool {
-      let start = ((low * length).rounded() - work.gap) / length
-      let end = ((high * length).rounded() + work.gap) / length
-      return start <= value && value < end
-    }
+    let gap = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap
+    ).gap
+    guard gap > 0 else { return .append }
 
     // At a junction, accept facing edges but never a diagonal pair across an empty cell.
     func between(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -97,15 +110,13 @@ public struct SpaceMiniature: Sendable {
       let right = max(a.minX, b.minX)
       let top = min(a.maxY, b.maxY)
       let bottom = max(a.minY, b.minY)
-      return (left <= p.x && p.x < right && top > bottom)
-        || (top <= p.y && p.y < bottom && left > right)
+      return (x(left) <= point.x && point.x < x(right) && top > bottom)
+        || (y(top) <= point.y && point.y < y(bottom) && left > right)
     }
 
     var neighbor: WindowFrame?
-    for tile in preview where !destination.floating.contains(tile.window) {
-      guard near(p.x, tile.frame.minX, tile.frame.maxX, length: work.area.width),
-        near(p.y, tile.frame.minY, tile.frame.maxY, length: work.area.height)
-      else { continue }
+    for tile in geometry.frames where !destination.floating.contains(tile.window) {
+      guard contains(tile.frame.insetBy(dx: -gap, dy: -gap)) else { continue }
       // Visual order can differ from Space order (right-hand primary, raised column).
       if let neighbor, between(neighbor.frame, tile.frame),
         let earlier = input.windows.first(where: { $0 == neighbor.window || $0 == tile.window })
@@ -126,7 +137,7 @@ public struct SpaceMiniature: Sendable {
       position = destination.windows.count
     case .before(let anchor), .after(let anchor), .exchange(let anchor):
       guard !appendOnly, !destination.floating.contains(anchor),
-        preview.contains(where: { $0.window == anchor }),
+        geometry.frames.contains(where: { $0.window == anchor }),
         let index = destination.windows.firstIndex(of: anchor)
       else { return nil }
       position = target == .after(anchor) ? index + 1 : index

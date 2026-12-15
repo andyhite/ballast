@@ -85,8 +85,17 @@ public struct SpaceSummary: Sendable, Identifiable, Equatable {
   /// raised window go last (in front). Frames are clipped to the work area; windows that
   /// end up with no area are dropped.
   public static func preview(_ arrangement: Arrangement, focus: WindowID?) -> [WindowFrame] {
-    let area = arrangement.workArea
-    guard area.width > 0, area.height > 0 else { return [] }
+    SpacePreview(arrangement, focus: focus).normalized
+  }
+}
+
+/// Keep the clipped layout edges intact for hit testing. Normalize only for drawing.
+struct SpacePreview: Sendable {
+  let area: CGRect
+  let frames: [WindowFrame]
+
+  init(_ arrangement: Arrangement, focus: WindowID?) {
+    area = arrangement.workArea
     var placed = arrangement.tiles + arrangement.floats
     if let focus, arrangement.overflow.contains(focus) {
       placed.append(WindowFrame(focus, area))
@@ -94,9 +103,16 @@ public struct SpaceSummary: Sendable, Identifiable, Equatable {
     if let raised = arrangement.raised, let i = placed.firstIndex(where: { $0.window == raised }) {
       placed.append(placed.remove(at: i))
     }
-    return placed.compactMap { tile in
-      let r = tile.frame.intersection(area)
-      guard !r.isNull, r.width > 0, r.height > 0 else { return nil }
+    for i in placed.indices where !area.contains(placed[i].frame) {
+      placed[i] = WindowFrame(placed[i].window, placed[i].frame.intersection(area))
+    }
+    placed.removeAll { $0.frame.isEmpty }
+    frames = placed
+  }
+
+  var normalized: [WindowFrame] {
+    frames.map { tile in
+      let r = tile.frame
       return WindowFrame(
         tile.window,
         CGRect(
