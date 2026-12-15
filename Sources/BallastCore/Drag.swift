@@ -52,7 +52,6 @@ public struct WindowDrag: Equatable, Sendable {
     displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
   ) -> DragOutcome {
     if FrameApplier.same(start, end) { return .none }
-    let tolerance = FrameApplier.tolerance
     let width = end.width - start.width
     let height = end.height - start.height
     let resizesWidth = Self.dragsEdge(
