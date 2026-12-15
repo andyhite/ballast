@@ -80,6 +80,11 @@ public enum TrackLayout {
       return result
     }
 
+    /// Keep the slot instead of treating an exchange as a close followed by an insertion.
+    mutating func replace(_ old: WindowID, with window: WindowID) {
+      if let i = seen.firstIndex(of: old) { seen[i] = window }
+    }
+
     /// The windows of each track, for the tiled order `tiled`.
     public func groups(_ tiled: [WindowID]) -> [[WindowID]] {
       var rest = tiled[...]

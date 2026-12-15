@@ -154,6 +154,12 @@ public struct SpaceLayoutState: Equatable, Sendable {
 
   public func hasRestoreFrame(_ window: WindowID) -> Bool { unmaximized[window] != nil }
 
+  /// An exchange puts `window` in the slot `old` held, so Track sizing and groups stay put
+  /// instead of being rebuilt as if `old` closed and `window` were new.
+  mutating func exchange(_ old: WindowID, for window: WindowID) {
+    trackSizing.replace(old, with: window)
+  }
+
   /// A confirmed close can precede reuse of the same window number without a layout pass.
   mutating func forget(_ window: WindowID) {
     if maximized == window { maximized = nil }

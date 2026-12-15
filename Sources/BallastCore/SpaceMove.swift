@@ -14,10 +14,11 @@ struct PreparedMove {
     passes.append(pass)
     hide += pass.overflow.filter { concealed[$0] == nil }
     for tile in pass.placed {
-      targets[tile.window] = tile.frame.integral
+      let target = tile.frame.integral
+      targets[tile.window] = target
       if concealed[tile.window] != nil {
         reveal.append(tile.window)
-      } else if let frame = frames[tile.window] {
+      } else if let frame = frames[tile.window], !FrameApplier.same(frame, target) {
         relocating.append(WindowFrame(tile.window, frame))
       }
     }

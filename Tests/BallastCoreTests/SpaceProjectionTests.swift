@@ -211,6 +211,25 @@ private func miniature(
     #expect(floating.project(.append)?.destination.windows == model.space(b)!.windows + [drag])
   }
 
+  @Test func exchangeProjectionKeepsTheAnchorsTrackSizing() throws {
+    let (model, _, b) = makeModel()
+    let members = [first, safari, notes]
+    let layout = input(members)
+    var state = SpaceLayoutState(layout: .track)
+    let grouped = TrackLayout.group(state.trackSizing, layout, window: safari, toward: .previous)
+    state.setTrackSizing(
+      TrackLayout.resize(grouped.sizing, layout, window: first, axis: .rows, by: 80))
+    let original = try #require(
+      SpaceMiniature(model: model, dragging: drag, to: b, state: state, input: layout))
+    let result = try #require(original.project(.exchange(first)))
+    // `first` leaves its place at track position 0 and `drag` inherits the resized slot.
+    func frame(_ id: WindowID, _ frames: [WindowFrame]) -> CGRect? {
+      frames.first { $0.window == id }?.frame
+    }
+    #expect(frame(drag, result.preview) == frame(first, original.preview))
+    #expect(frame(safari, result.preview) == frame(safari, original.preview))
+  }
+
   @Test func everyOperationProjectsFullOrdersAndReflowsOnlyEligibleMembers() throws {
     let (model, a, b) = makeModel()
     let snapshot = model

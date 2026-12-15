@@ -201,6 +201,8 @@ public struct SpaceMiniature: Sendable {
     else { return nil }
     var input = input
     input.windows = to.windows.filter { $0 == window || eligible.contains($0) }
+    var state = state
+    if case .exchange(let anchor) = target { state.exchange(anchor, for: window) }
     return Projection(source: from, destination: to, preview: state.preview(of: to, input: input))
   }
 }

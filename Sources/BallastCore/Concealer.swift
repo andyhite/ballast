@@ -209,15 +209,22 @@ public struct Concealer: Sendable {
       case .success(let readback): current = readback
       }
     }
-    let landed = start.map { FrameApplier.same(current, $0) } ?? false
-    let rightDisplay =
-      start == nil
-      || ScreenArea.index(of: current, in: screens) == ScreenArea.index(of: target, in: screens)
-    guard landed || (rightDisplay && Self.isReachable(current, on: screens)) else {
+    guard Self.restored(current, at: start, on: screens) else {
       return .failure(.notRestored(current))
     }
     concealed[window] = nil
     return .success(())
+  }
+
+  /// Only the requested Scrolling strip may land mostly offscreen. A clamped frame
+  /// must still be reachable, not just nearer the intended display than any other.
+  private static func restored(_ frame: CGRect, at target: CGRect?, on screens: [ScreenArea])
+    -> Bool
+  {
+    guard let target else { return isReachable(frame, on: screens) }
+    if FrameApplier.same(frame, target) { return !isParked(frame, on: screens) }
+    return isReachable(frame, on: screens)
+      && ScreenArea.index(of: frame, in: screens) == ScreenArea.index(of: target, in: screens)
   }
 
   /// Conceals `outgoing`, then reveals `incoming`. Any failure rolls the whole switch back.
@@ -283,7 +290,7 @@ public struct Concealer: Sendable {
     return client.setFrame(target, current: frame, of: id).flatMap { client.frame(of: id) }
       .mapError(ConcealError.frame)
       .flatMap { actual in
-        ScreenArea.index(of: actual, in: screens) == ScreenArea.index(of: target, in: screens)
+        Self.restored(actual, at: target, on: screens)
           ? .success(()) : .failure(.notRestored(actual))
       }
   }
@@ -350,6 +357,7 @@ public struct Concealer: Sendable {
       guard case .success(let now) = client.frame(of: id),
         case .success = move(id, from: now, to: old.frame, screens: screens, client: client)
       else {
+        concealed[id] = Concealment(method: .unverified, restore: old.frame)
         stranded.append(id)
         continue
       }

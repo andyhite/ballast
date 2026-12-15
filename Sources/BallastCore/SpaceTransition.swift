@@ -175,8 +175,8 @@ public struct SpaceSession: Sendable {
     }
   }
 
-  /// Writes the session's recovery state. `pending` windows are about to be hidden, with
-  /// their restore frames; while they move the file keeps `committed`'s model, so a crash
+  /// Writes the session's recovery state. `pending` windows are about to move, with their
+  /// restore frames; while they move the file keeps `committed`'s model, so a crash
   /// mid-transition comes back to the state before it. False when it was not written or a
   /// pending window cannot be named.
   @discardableResult
@@ -224,14 +224,15 @@ public struct SpaceSession: Sendable {
       originals[id] = desktop.destination(of: id) ?? frame
       before.append(WindowFrame(id, frame))
     }
+    // Even a visible relocation can strand a window offscreen before rollback or a crash.
+    for old in relocating { originals[old.window] = old.frame }
     guard originals.isEmpty || save(pending: originals, committed: committed, to: desktop)
     else { return nil }
     let after = incoming.compactMap { id in
       concealer.concealed[id].map { WindowFrame(id, $0.restore) }
     }
     // A user minimize skipped above has no pending record, even if it ends mid-switch.
-    let hiding =
-      originals.count == outgoing.count ? outgoing : outgoing.filter { originals[$0] != nil }
+    let hiding = before.count == outgoing.count ? outgoing : before.map(\.window)
     guard desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
     else { return nil }
     let result = concealer.switchSpaces(

@@ -7,6 +7,7 @@ import Testing
 // as they were, except windows a refused rollback strands, which stay recoverable.
 
 private let a1 = WindowID(pid: 10, number: 1)
+private let a2 = WindowID(pid: 10, number: 2)
 private let b1 = WindowID(pid: 20, number: 1)
 private let b2 = WindowID(pid: 20, number: 2)
 private let c1 = WindowID(pid: 30, number: 1)
@@ -88,6 +89,69 @@ private let c1 = WindowID(pid: 30, number: 1)
     try expectUnchanged(rig, before)
   }
 
+  @Test func anOffscreenReadbackOnTheNearestDisplayUndoesBothMoves() throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: rig.three, .exchange(c1))
+    let offscreen = CGRect(x: -1000, y: 799, width: 500, height: 700)
+    rig.desktop.client.redirectNext[c1] = offscreen
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.error == .notRestored(offscreen) && failure.stranded.isEmpty)
+    #expect(rig.desktop.client.moved.contains(a1))
+    #expect(rig.desktop.client.frames == frames)
+    #expect(rig.session.concealer.concealed == before.concealer.concealed)
+    try expectUnchanged(rig, before)
+  }
+
+  @Test(arguments: [false, true])
+  func aStrandedRelocationCanBeRecoveredAfterRestart(refuseRollbackSave: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: rig.three, .exchange(c1))
+    rig.desktop.client.redirectNext[c1] = CGRect(x: 2000, y: 799, width: 500, height: 700)
+    rig.desktop.client.writes[c1] = 1
+    if refuseRollbackSave { rig.desktop.failSaveAt = rig.desktop.written.count + 1 }
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.stranded == [c1] && rig.isParked(c1))
+    #expect(rig.frame(a1) == frames[a1])
+    #expect(rig.session.stranded(desktop: rig.desktop) == [c1])
+    try expectUnchanged(rig, before)
+
+    let saved = try rig.desktop.store.load()
+    let record = try #require(saved.hidden.first { $0.window.id == c1 })
+    #expect(record.restore == frames[c1])
+    var restarted = Concealer()
+    let client = rig.desktop.client
+    client.writes = [:]
+    let adopted = try restarted.adopt(record, screens: rig.desktop.screens, client: client).get()
+    #expect(adopted)
+    try restarted.reveal(c1, screens: rig.desktop.screens, client: client).get()
+    #expect(client.frames == frames)
+  }
+
+  @Test func aVisibleRelocationCanLandAtItsScrollingStrip() throws {
+    var rig = try DropRig()
+    let frame = try #require(rig.frame(c1))
+    let strip = CGRect(x: -480, y: 8, width: 500, height: 784)
+    let report = rig.session.switchWindows(
+      hiding: [], showing: [], targets: [c1: strip], relocating: [WindowFrame(c1, frame)],
+      desktop: rig.desktop)
+    #expect(report == SwitchReport())
+    #expect(rig.frame(c1) == strip)
+  }
+
   @Test(arguments: [true, false])
   func refusedPreparationMovesNothingAndKeepsTheFile(failsSave: Bool) throws {
     var rig = try DropRig()
@@ -135,13 +199,15 @@ private let c1 = WindowID(pid: 30, number: 1)
     try expectUnchanged(rig, before)
     #expect(rig.session.placedFrames == before.placedFrames)
     let pending = try rig.desktop.store.load()
-    #expect(Set(pending.hidden.map(\.window.id)) == [a1, b1, b2])
+    // The visible neighbor also moved during reflow, but rollback put it back.
+    #expect(Set(pending.hidden.map(\.window.id)) == [a1, a2, b1, b2])
+    #expect(rig.frame(a2) == frames[a2])
     var restarted = Concealer()
     for record in pending.hidden {
       let hidden = try restarted.adopt(
         record, screens: rig.desktop.screens, client: rig.desktop.client
       ).get()
-      #expect(hidden)
+      #expect(hidden == (record.window.id != a2))
     }
     rig.desktop.client.writes = [:]
     try restarted.reveal(a1, screens: rig.desktop.screens, client: rig.desktop.client).get()

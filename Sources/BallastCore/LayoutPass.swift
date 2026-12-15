@@ -86,6 +86,13 @@ extension SpaceSession {
     placedFrames[space]?.removeAll { $0.window == window }
   }
 
+  /// Every display's state for `space`, hidden or shown.
+  mutating func exchangeLayout(_ old: WindowID, for window: WindowID, in space: SpaceID) {
+    for key in layoutStates.keys where key.space == space {
+      layoutStates[key]?.exchange(old, for: window)
+    }
+  }
+
   public mutating func remove(_ window: WindowID) {
     if let space = model.spaceID(containing: window) { forgetLayout(window, in: space) }
     overflowed.remove(window)

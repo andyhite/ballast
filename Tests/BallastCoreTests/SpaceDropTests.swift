@@ -182,6 +182,25 @@ struct DropRig {
     #expect(saved.spaces.first?.floating.map(\.id) == [a2])
   }
 
+  @Test func anExchangeKeepsTrackGroupsInShownAndHiddenSlots() throws {
+    var rig = try DropRig()
+    let laptop = LayoutKey(space: rig.one, screen: 1)
+    let hiddenKey = LayoutKey(space: rig.two, screen: 1)
+    func grouped(_ members: [WindowID]) -> SpaceLayoutState {
+      var state = SpaceLayoutState(layout: .track)
+      let input = LayoutInput(bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), windows: members)
+      let change = TrackLayout.group(state.trackSizing, input, window: members[1], toward: .previous)
+      state.setTrackSizing(change.sizing)
+      return state
+    }
+    rig.session.layoutStates[laptop] = grouped([a1, a2])
+    rig.session.layoutStates[hiddenKey] = grouped([b1, b2])
+    _ = try rig.commit(a1, to: rig.two, .exchange(b1))
+    #expect(rig.windows(rig.one) == [b1, a2] && rig.windows(rig.two) == [a1, b2])
+    #expect(rig.session.layoutStates[laptop]?.trackSizing.groups([b1, a2]) == [[b1, a2]])
+    #expect(rig.session.layoutStates[hiddenKey]?.trackSizing.groups([a1, b2]) == [[a1, b2]])
+  }
+
   // MARK: Floats
 
   @Test func aFloatingWindowOnlyAppends() throws {

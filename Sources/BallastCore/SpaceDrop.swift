@@ -74,6 +74,10 @@ extension SpaceSession {
         return .failure(.notPrepared)
       }
       let key = LayoutKey(space: id, screen: screen.id)
+      var state = moveState(key, config: config)
+      if case .exchange(let other) = drop.target {
+        if id == drop.to { state.exchange(other, for: window) } else { state.exchange(window, for: other) }
+      }
       var input = LayoutInput(
         screen: screen, screens: desktop.screens, config: config,
         windows: space.windows.filter { frames[$0] != nil }, floating: space.floating,
@@ -82,11 +86,11 @@ extension SpaceSession {
         if let goal = desktop.destination(of: member) { input.frames[member] = goal }
       }
       let pass = LayoutPass(
-        space: space, screen: screen.id, layout: layout, state: moveState(key, config: config),
+        space: space, screen: screen.id, layout: layout, state: state,
         input: input)
       move.add(pass, frames: frames, concealed: prior)
     }
-    guard !move.hide.isEmpty || save(to: desktop),
+    guard !move.hide.isEmpty || !move.relocating.isEmpty || save(to: desktop),
       let report = switchWindows(
         hiding: move.hide, showing: move.reveal, targets: move.targets, relocating: move.relocating,
         desktop: desktop)
@@ -100,6 +104,10 @@ extension SpaceSession {
         report, desktop.screens, desktop.client, prior: prior, relocating: move.relocating[...])
       desktop.moveFailed()
       return refuse(.notSaved(stranded: stranded), rollback, desktop)
+    }
+    if case .exchange(let other) = drop.target {
+      exchangeLayout(other, for: window, in: drop.to)
+      exchangeLayout(window, for: other, in: drop.from)
     }
     forgetLayout(window, in: drop.from)
     overflowed.remove(window)
