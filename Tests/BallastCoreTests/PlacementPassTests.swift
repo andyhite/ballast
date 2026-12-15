@@ -280,20 +280,23 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     #expect(Concealer.isReachable(client.frames[window]!, on: [laptopScreen]))
   }
 
-  @Test func aWindowThatWillNotMoveKeepsItsRecord() {
+  @Test func anUnreadableWindowKeepsItsOriginalButNeedsFreshParkingProof() throws {
     let laptopScreen = screens[1]!
     let window = w(5, 1)
     let restore = CGRect(x: 100, y: 100, width: 600, height: 400)
     let client = Server([window: restore])
     var concealer = Concealer()
     _ = concealer.conceal(window, screens: [laptopScreen], client: client)
-    let record = concealer.concealed[window]
     client.frames[window] = restore
     client.unresponsive = true
     #expect(throws: ConcealError.self) {
       try concealer.repark(window, screens: [laptopScreen], client: client).get()
     }
-    #expect(concealer.concealed[window] == record)
+    #expect(concealer.concealed[window]?.restore == restore)
+    #expect(concealer.uncertain == [window])
+    client.unresponsive = false
+    #expect(try concealer.conceal(window, screens: [laptopScreen], client: client).get())
+    #expect(Concealer.exposure(client.frames[window]!, on: [laptopScreen]) == 0)
   }
 
   /// Spaces 1 and 3 share one display, 2 and 4 the other. Every switch from 1 to 3 hides all of

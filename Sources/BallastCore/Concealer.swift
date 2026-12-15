@@ -141,9 +141,10 @@ public struct Concealer: Sendable {
 
   /// `intended` is the frame to give back when there is no record yet, else the live frame.
   /// Without `prepared` a window with no record is only skipped (minimized) or refused.
+  /// A failed repair must not put a previously hidden window back on screen.
   mutating func conceal(
-    _ window: WindowID, restore intended: CGRect?, prepared: Bool = true, screens: [ScreenArea],
-    client: some ConcealClient
+    _ window: WindowID, restore intended: CGRect?, prepared: Bool = true, wasHidden: Bool = false,
+    screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
     let record = concealed[window]
     if let record, record.method != .unverified { return .success(true) }
@@ -169,7 +170,7 @@ public struct Concealer: Sendable {
         client.frame(of: window)
       }) {
       case .failure(let error):
-        putBack(window, original, restore: restore, screens, client)
+        if !wasHidden { putBack(window, original, restore: restore, screens, client) }
         return .failure(.frame(error))
       case .success(let readback):
         if Self.isParked(readback, on: screens) {
@@ -179,7 +180,7 @@ public struct Concealer: Sendable {
         current = readback  // clamped: try the next spot
       }
     }
-    if !FrameApplier.same(current, original) {
+    if !wasHidden && !FrameApplier.same(current, original) {
       putBack(window, original, restore: restore, screens, client)
     }
     return .failure(.noSafeSpot)
@@ -272,7 +273,7 @@ public struct Concealer: Sendable {
     for window in outgoing {
       switch conceal(
         window, restore: restoreFrames[window], prepared: !unprepared.contains(window),
-        screens: screens, client: client)
+        wasHidden: repairs.contains(window), screens: screens, client: client)
       {
       case .success(true): report.concealed.append(window)
       case .success(false): continue
@@ -284,7 +285,9 @@ public struct Concealer: Sendable {
       }
     }
     for window in incoming where concealed[window] != nil {
-      if targets[window] != nil { prior[window] = concealed[window] }
+      if !repairs.contains(window) || targets[window] != nil {
+        prior[window] = concealed[window]
+      }
       if case .failure(let error) = reveal(
         window, at: targets[window], screens: screens, client: client)
       {
@@ -336,23 +339,10 @@ public struct Concealer: Sendable {
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window], case .parked = record.method else { return .success(()) }
-    let frame: CGRect
-    switch client.frame(of: window) {
-    case .failure(let error): return .failure(.frame(error))
-    case .success(let now): frame = now
-    }
-    if Self.isParked(frame, on: screens) {
-      concealed[window] = Concealment(method: .parked(frame), restore: record.restore)
-      return .success(())
-    }
-    concealed[window] = nil
-    let result = conceal(window, screens: screens, client: client)
-    guard case .success(true) = result, let method = concealed[window]?.method else {
-      concealed[window] = Concealment(method: .unverified, restore: record.restore)
-      return result.map { _ in () }
-    }
-    concealed[window] = Concealment(method: method, restore: record.restore)
-    return .success(())
+    concealed[window] = Concealment(method: .unverified, restore: record.restore)
+    return conceal(
+      window, restore: nil, prepared: true, wasHidden: true, screens: screens, client: client
+    ).map { _ in () }
   }
 
   /// Drops the record of a closed window.
@@ -398,18 +388,17 @@ public struct Concealer: Sendable {
       }
     }
     for window in report.revealed.reversed() {
+      guard let restore = prior[window]?.restore else { continue }
+      concealed[window] = Concealment(method: .unverified, restore: restore)
       if repairs.contains(window) {
         // A new tile may have moved a previously shown window to another display.
-        guard let record = prior[window] else { continue }
-        concealed[window] = Concealment(method: .unverified, restore: record.restore)
         if case .failure = restoreShown(window, screens, client) {
           stranded.append(window)
         }
         continue
       }
       if case .failure = conceal(
-        window, restore: prior[window]?.restore, prepared: true, screens: screens,
-        client: client)
+        window, restore: nil, prepared: true, wasHidden: true, screens: screens, client: client)
       {
         stranded.append(window)
       }

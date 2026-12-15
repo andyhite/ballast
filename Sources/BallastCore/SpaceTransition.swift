@@ -272,9 +272,16 @@ public struct SpaceSession: Sendable {
     guard let plan = plan(screens: desktop.screens) else {
       return refuse(.noScreens, rollback, desktop)
     }
-    let outgoing = plan.conceal.filter { !isComparing($0) && desktop.isConcealable($0) }
-    let incoming = plan.reveal.filter {
-      !isComparing($0) && !overflowed.contains($0) && isRevealable($0, desktop: desktop)
+    var outgoing = plan.conceal.filter { !isComparing($0) && desktop.isConcealable($0) }
+    var incoming: [WindowID] = []
+    for id in plan.reveal where !isComparing(id) {
+      if overflowed.contains(id) {
+        if concealer.concealed[id]?.method == .unverified && desktop.isConcealable(id) {
+          outgoing.append(id)
+        }
+      } else if isRevealable(id, desktop: desktop) {
+        incoming.append(id)
+      }
     }
     guard
       let result = switchWindows(

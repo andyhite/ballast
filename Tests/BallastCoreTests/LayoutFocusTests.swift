@@ -174,6 +174,48 @@ import Testing
     #expect(!desktop.client.moved.contains { $0.pid == 30 })
   }
 
+  @Test func refusedOverflowRepairKeepsTheFirstFrameUntilReveal() throws {
+    var scene = try Scene(.monocle)
+    let old = scene.session
+    let desktop = scene.desktop
+    let client = desktop.client
+    let target = scene.target
+    let fixture = SpaceTransitionTests()
+    client.blindAfterMove = [target]
+    guard case .failure(.failed(let selection)) = scene.select(.focusWindow(target)) else {
+      Issue.record("committed an unverified reveal")
+      return
+    }
+    #expect(selection.window == target && selection.step == .reveal)
+    #expect(client.frames[target] == scene.screen.visible)
+    fixture.expectUncertainA1(scene.session, desktop)
+
+    fixture.heal(desktop)
+    client.writes[target] = 0
+    for reflow in [true, false] {
+      let result = reflow ? scene.place() : scene.session.showShown(desktop: desktop)
+      guard case .failure(.failed(let failure)) = result else {
+        Issue.record("accepted exposed overflow: \(result)")
+        return
+      }
+      #expect(failure.window == target && failure.stranded == [target])
+      #expect(scene.session.model == old.model && scene.session.setup == old.setup)
+      #expect(scene.session.overflowed == [target])
+      #expect(scene.session.placedFrames == old.placedFrames)
+      #expect(desktop.activated.isEmpty && client.frames[target] == scene.screen.visible)
+      fixture.expectUncertainA1(scene.session, desktop)
+    }
+
+    client.writes[target] = nil
+    #expect(try scene.place().get().concealed == [target])
+    let parked = try #require(client.frames[target])
+    #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
+    let records = try desktop.store.load().hidden.filter { $0.window == desktop.key(target) }
+    #expect(records.count == 1 && records.first?.parked == parked)
+    #expect(!client.moved.contains { $0.pid == 30 })
+    try fixture.expectRevealAfterReload(target, desktop)
+  }
+
   @Test func failedRollbackKeepsThePhysicalRecoveryRecord() throws {
     var scene = try Scene(.monocle)
     let old = scene.session.model

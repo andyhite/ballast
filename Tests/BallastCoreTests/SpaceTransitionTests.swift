@@ -1063,6 +1063,43 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(b1, desktop)
   }
 
+  @Test func aRejectedRollbackHideKeepsTheIncomingWindowsOriginal() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    desktop.client.writes = [b1: 1, b2: 0]
+    let result = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      throw RefusalMissing(result: "\(result)")
+    }
+    #expect(failure.window == b2 && failure.stranded == [b1])
+    #expect(session.model == original && desktop.client.frames[b1] == home[b1])
+    #expect(session.concealer.uncertain == [b1])
+    let records = try desktop.store.load().hidden.filter { $0.window == desktop.key(b1) }
+    #expect(records.count == 1 && records.first?.restore == home[b1])
+    #expect(records.first?.parked == nil)
+
+    desktop.client.writes = [:]
+    #expect(try session.showShown(desktop: desktop).get().concealed == [b1])
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+    try expectRevealAfterReload(b1, desktop)
+  }
+
+  @Test func aRejectedHideOfAShownWindowClearsItsVerifiedPutBack() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    desktop.client.writes[a1] = 0
+    let result = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      throw RefusalMissing(result: "\(result)")
+    }
+    #expect(failure.window == a1 && failure.stranded.isEmpty)
+    try expectDesktop(
+      session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+  }
+
   @Test(arguments: [false, true])
   func aRefusedRetryRestoresAReverifiedWindowOfTheShownSpace(readTimesOut: Bool) throws {
     var (session, desktop) = try start()
