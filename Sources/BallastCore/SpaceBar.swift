@@ -6,6 +6,19 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   public let app: String
   /// The window's title; empty when it has none.
   public let title: String
+  public let name: WindowName?
+
+  public var originalLabel: String { title.isEmpty ? app : "\(app) — \(title)" }
+  public var label: String { name?.nickname.map { "\($0) — \(originalLabel)" } ?? originalLabel }
+
+  /// Bound native menu widths without losing the end of a title or a duplicate suffix.
+  public static func menuText(_ text: String) -> String {
+    guard text.dropFirst(64).isEmpty else {
+      return "\(text.prefix(42))…\(text.suffix(21))"
+    }
+    return text
+  }
+
   public let space: SpaceID
   /// Its Space's focus target.
   public let active: Bool
@@ -20,13 +33,15 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   public let overflowed: Bool
 
   public init(
-    id: WindowID, app: String, title: String = "", space: SpaceID, active: Bool = false,
+    id: WindowID, app: String, title: String = "", name: WindowName? = nil,
+    space: SpaceID, active: Bool = false,
     listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false,
     overflowed: Bool = false
   ) {
     self.id = id
     self.app = app
     self.title = title
+    self.name = name
     self.space = space
     self.active = active
     self.listed = listed
@@ -119,8 +134,12 @@ public struct SpaceBarEntry: Sendable, Identifiable, Equatable {
   /// What VoiceOver reads after the name: the apps and their window counts, or that it is empty.
   public var contents: String {
     guard !apps.isEmpty else { return "No windows" }
-    return apps.map { $0.windows.count == 1 ? $0.app : "\($0.app), \($0.windows.count) windows" }
-      .joined(separator: "; ")
+    return apps.map { group in
+      let count = group.windows.count
+      let summary = count == 1 ? group.app : "\(group.app), \(count) windows"
+      let named = group.windows.compactMap { $0.window.name?.nickname == nil ? nil : $0.label }
+      return named.isEmpty ? summary : "\(summary): \(named.joined(separator: ", "))"
+    }.joined(separator: "; ")
   }
 }
 
@@ -154,10 +173,9 @@ public enum SpaceBar {
     }
   }
 
-  /// "App — Title", or the app alone for an untitled window; labels that would repeat get
-  /// their position among the repeats, so every window of an app reads differently.
+  /// Include the app and original title even when the window has a nickname.
   static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
-    let bases = windows.map { $0.title.isEmpty ? $0.app : "\($0.app) — \($0.title)" }
+    let bases = windows.map(\.label)
     var seen: [String: Int] = [:]
     return zip(windows, bases).map { window, base in
       guard bases.filter({ $0 == base }).count > 1 else {

@@ -26,7 +26,10 @@ public struct WindowMenu: Equatable, Sendable {
     Set(spaces.compactMap(\.screen)).count > 1
   }
 
-  public var title: String { "Focused Window (\(window.app))" }
+  public var title: String {
+    let label = window.name?.nickname == nil ? window.app : window.label
+    return "Focused Window (\(WindowSummary.menuText(label)))"
+  }
   public var floatTitle: String { window.floating ? "Tile Window" : "Float Window" }
   public var maximizeTitle: String { window.maximized ? "Restore Window Size" : "Maximize Window" }
   /// Swapping places moves tiles only; floats and the Floating layout have none to exchange.

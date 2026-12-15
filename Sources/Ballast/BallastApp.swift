@@ -490,12 +490,39 @@ final class Controller {
     return working.layout(of: space, resolved: resolved)
   }
 
+  func renameWindow(_ window: WindowSummary) {
+    guard let name = window.name, NSApp.modalWindow == nil else { return }
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+    field.stringValue = name.nickname ?? ""
+    field.placeholderString = "Nickname"
+    field.setAccessibilityLabel("Window nickname")
+    field.usesSingleLineMode = true
+    let alert = NSAlert()
+    alert.messageText = "Rename Window"
+    alert.informativeText = WindowSummary.menuText(window.originalLabel)
+    alert.accessoryView = field
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = field
+    NSApp.activate()
+    let saved = alert.runModal() == .alertFirstButtonReturn
+    observer?.rename(name, to: saved ? field.stringValue : nil)
+  }
+
+  func clearNickname(_ window: WindowSummary) {
+    if let name = window.name { observer?.rename(name, to: "") }
+  }
+
   private var focusedSpace: SpaceID? { state.spaces.first(where: \.focused)?.id }
 
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     switch action {
+    case .renameFocusedWindow:
+      if let menu = WindowMenu(spaces: state.spaces, windows: state.windows) {
+        renameWindow(menu.window)
+      }
     case .setLayout(let layout, let space):
       changeLayout(of: space) { $0.set(layout, for: space, resolved: $1) }
     case .setFocusedLayout(let layout):

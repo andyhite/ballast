@@ -257,7 +257,7 @@ public struct Tutorial: Equatable, Sendable {
     switch action {
     case .showSpace(let id):
       return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
-    case .send, .sendWindow, .setLayout, .saveLayout: return nil
+    case .renameFocusedWindow, .send, .sendWindow, .setLayout, .saveLayout: return nil
     default: return action
     }
   }

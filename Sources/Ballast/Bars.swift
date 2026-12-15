@@ -343,7 +343,7 @@ struct BarView: View {
           AppBar(
             windows: windows, target: $target,
             destination: { controller.spaceBarTarget(on: screen, at: $0) },
-            perform: controller.perform
+            controller: controller
           )
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
           .modifier(BarMotion(presentation: presentation, region: \.apps))
@@ -517,10 +517,25 @@ private struct WindowItem: View {
       focus(item.id)
     } label: {
       Label {
-        Text("\(item.window.active ? "✓ " : "")\(item.label)")
+        Text("\(item.window.active ? "✓ " : "")\(WindowSummary.menuText(item.label))")
       } icon: {
         AppIcon(pid: item.window.id.pid)
       }
+    }
+    .help(item.label)
+    .accessibilityLabel(item.label)
+    .accessibilityAddTraits(item.window.active ? .isSelected : [])
+  }
+}
+
+struct WindowNameCommands: View {
+  let window: WindowSummary
+  let controller: Controller
+
+  var body: some View {
+    Button("Rename Window…", systemImage: "pencil") { controller.renameWindow(window) }
+    if window.name?.nickname != nil {
+      Button("Clear Nickname", systemImage: "xmark.circle") { controller.clearNickname(window) }
     }
   }
 }
@@ -531,30 +546,39 @@ private struct AppBar: View {
   let windows: [WindowSummary]
   let target: GestureState<SpaceID?>
   let destination: (CGPoint) -> SpaceID?
-  let perform: (WindowAction) -> Void
+  let controller: Controller
   @State private var centers: [WindowID: CGFloat] = [:]
   @GestureState private var drag: (id: WindowID, offset: CGFloat)?
   @Environment(\.self) private var environment
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let labels = BallastCore.AppBar.labels(windows.map { ($0.app, $0.title) })
+    let labels = BallastCore.AppBar.labels(windows)
     ViewThatFits(in: .horizontal) {
       items(labels, named: true)
       items(labels, named: false)
       Menu("Windows") {
         ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+          let detail = BallastCore.AppBar.detail(window, label: labels[i])
           Button {
-            perform(.focusWindow(window.id))
+            controller.perform(.focusWindow(window.id))
           } label: {
             Label {
-              Text(
-                "\(window.active ? "✓ " : "")\(labels[i])"
-                  + (BallastCore.AppBar.overflowNote(window).map { " — \($0)" } ?? ""))
+              Text("\(window.active ? "✓ " : "")\(WindowSummary.menuText(detail))")
             } icon: {
               AppIcon(pid: window.id.pid)
             }
           }
+          .help(detail)
+          .accessibilityLabel(detail)
+          .accessibilityAddTraits(window.active ? .isSelected : [])
+        }
+        Divider()
+        Menu("Rename Window…") {
+          nameTargets(labels, clear: false)
+        }
+        if windows.contains(where: { $0.name?.nickname != nil }) {
+          Menu("Clear Nickname") { nameTargets(labels, clear: true) }
         }
       }
       .fixedSize()
@@ -562,12 +586,26 @@ private struct AppBar: View {
     }
   }
 
+  private func nameTargets(_ labels: [String], clear: Bool) -> some View {
+    ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+      if !clear || window.name?.nickname != nil {
+        let detail = BallastCore.AppBar.detail(window, label: labels[i])
+        Button(WindowSummary.menuText(detail)) {
+          if clear { controller.clearNickname(window) } else { controller.renameWindow(window) }
+        }
+        .help(detail)
+        .accessibilityLabel(detail)
+      }
+    }
+  }
+
   private func items(_ labels: [String], named: Bool) -> some View {
     let colors = BarSelection(accented: false, in: environment)
     return HStack(spacing: 2) {
       ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+        let detail = BallastCore.AppBar.detail(window, label: labels[i])
         Button {
-          perform(.focusWindow(window.id))
+          controller.perform(.focusWindow(window.id))
         } label: {
           HStack(spacing: 6) {
             AppIcon(pid: window.id.pid)
@@ -597,17 +635,17 @@ private struct AppBar: View {
             .strokeBorder(colors.border.opacity(window.active ? 1 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.active)
         }
-        .help(
-          "\(window.app): \(labels[i])"
-            + (BallastCore.AppBar.overflowNote(window).map { " (\($0))" } ?? "")
-        )
-        .accessibilityLabel(
-          "\(window.app), \(labels[i])"
-            + (BallastCore.AppBar.overflowNote(window).map { ", \($0)" } ?? "")
-        )
+        .contextMenu { WindowNameCommands(window: window, controller: controller) }
+        .help(detail)
+        .accessibilityLabel(detail)
+        .accessibilityAction(named: "Rename Window…") { controller.renameWindow(window) }
         .accessibilityAddTraits(window.active ? .isSelected : [])
-        .accessibilityAction(named: "Move Earlier") { perform(.reorder(window.id, to: i - 1)) }
-        .accessibilityAction(named: "Move Later") { perform(.reorder(window.id, to: i + 1)) }
+        .accessibilityAction(named: "Move Earlier") {
+          controller.perform(.reorder(window.id, to: i - 1))
+        }
+        .accessibilityAction(named: "Move Later") {
+          controller.perform(.reorder(window.id, to: i + 1))
+        }
         .offset(x: drag?.id == window.id ? drag?.offset ?? 0 : 0)
         .opacity(drag?.id == window.id && target.wrappedValue != nil ? 0.35 : 1)
         .zIndex(drag?.id == window.id ? 1 : 0)
@@ -631,8 +669,8 @@ private struct AppBar: View {
                 at: centers[window.id].map { $0 + value.translation.width },
                 centers: windows.map { centers[$0.id] ?? 0 })
               switch drop {
-              case .send(let space): perform(.sendWindow(window.id, to: space))
-              case .reorder(let position): perform(.reorder(window.id, to: position))
+              case .send(let space): controller.perform(.sendWindow(window.id, to: space))
+              case .reorder(let position): controller.perform(.reorder(window.id, to: position))
               case .none: break
               }
             })

@@ -64,12 +64,22 @@ private func snapshot(
 }
 
 @Suite struct DiagnosticReportTests {
-  @Test func containsNoSeededSensitiveValue() {
+  @Test func containsNoSeededSensitiveValue() throws {
     let trouble = TroubleState(
       unresponsive: [42: "SecretApp", 99: "jdoe"],
       unresolved: [WindowID(pid: 42, number: 1): "SecretApp", WindowID(pid: 99, number: 7): "jdoe"])
-    let text = DiagnosticReport.text(
-      for: snapshot(issues: DiagnosticIssue.allCases, trouble: trouble))
+    var data = snapshot(issues: DiagnosticIssue.allCases, trouble: trouble)
+    var tracker = WindowTracker()
+    let id = data.windows[0].id
+    tracker.reconcile(pid: id.pid, listed: [id], alive: nil)
+    let name = try #require(tracker.name(of: id))
+    tracker.rename(name, to: "Private nickname")
+    let before = DiagnosticReport.text(for: data)
+    data.windows[0] = WindowSummary(
+      id: id, app: "SecretApp", title: "Quarterly Taxes.xlsx", name: tracker.name(of: id),
+      space: ids[0], floating: true)
+    let text = DiagnosticReport.text(for: data)
+    #expect(text == before)
     for secret in secrets { #expect(!text.contains(secret), "leaked \(secret)") }
     #expect(!text.contains("#123456"))
     #expect(!text.contains("pid") && !text.contains("42") && !text.contains("99"))

@@ -30,17 +30,26 @@ public enum AppBar {
     return .reorder(dropPosition(of: index, at: x, centers: centers))
   }
 
-  /// One label per window, in order: its title, else its app's name. A label already used
-  /// earlier gets " (2)", " (3)"…, so two windows of one app never read the same.
-  public static func labels(_ windows: [(app: String, title: String)]) -> [String] {
+  /// Nickname, then title, then app name. Number repeats in Space order.
+  public static func labels(_ windows: [WindowSummary]) -> [String] {
     var seen: [String: Int] = [:]
     return windows.map { window in
-      let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      let title =
+        window.name?.nickname ?? window.title.trimmingCharacters(in: .whitespacesAndNewlines)
       let label = title.isEmpty ? window.app : title
       let count = seen[label, default: 0] + 1
       seen[label] = count
       return count == 1 ? label : "\(label) (\(count))"
     }
+  }
+
+  /// Full text for help, VoiceOver and the compact Windows menu.
+  public static func detail(_ window: WindowSummary, label: String) -> String {
+    let note = overflowNote(window).map { " — \($0)" } ?? ""
+    guard let nickname = window.name?.nickname else { return "\(window.app): \(label)\(note)" }
+    // Keep the repeat number at the end so middle truncation can't hide it.
+    let suffix = label == nickname ? "" : label.dropFirst(nickname.count)
+    return "\(window.label)\(note)\(suffix)"
   }
 
   /// The note an App Bar item carries for a window the layout pushed off screen: nil when

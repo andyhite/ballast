@@ -120,6 +120,7 @@ public struct ShortcutAction: Equatable, Sendable {
       .init("focus-next", "Focus Next", .focusNext),
       .init("focus-previous", "Focus Previous", .focusPrevious),
       .init("focus-last", "Last Focused Window", .focusLast),
+      .init("rename-window", "Rename Window…", .renameFocusedWindow),
     ]
     all += Heading.allCases.map { .init("swap-\($0)", "Swap \($0.title)", .swap($0)) }
     all.append(.init("swap-main", "Swap with Main", .swapMain))

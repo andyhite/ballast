@@ -29,6 +29,7 @@ private struct ObservedApp {
 struct RuleWindow: Identifiable, Sendable {
   let id: WindowID
   let title: String
+  let nickname: String?
   let identifier: String?
 }
 
@@ -202,14 +203,24 @@ final class WindowObserver: @unchecked Sendable {
           var windows = app.windows
           for (id, element) in self.standardWindows(app) ?? [] { windows[id] = element }
           for (id, element) in windows {
+            let tracked = app.windows[id].map { CFEqual($0, element) } == true
+            let fallback = tracked ? self.titles[id] ?? "" : ""
             results.append(
               RuleWindow(
-                id: id, title: self.attribute(element, kAXTitleAttribute) ?? self.titles[id] ?? "",
+                id: id, title: self.attribute(element, kAXTitleAttribute) ?? fallback,
+                nickname: tracked ? self.tracker.name(of: id)?.nickname : nil,
                 identifier: self.attribute(element, kAXIdentifierAttribute)))
           }
         }
         continuation.resume(returning: results.sorted { $0.id.number < $1.id.number })
       }
+    }
+  }
+
+  func rename(_ name: WindowName, to input: String?) {
+    perform {
+      guard self.timer != nil, self.tracker.rename(name, to: input) else { return }
+      self.publish()
     }
   }
 
@@ -356,7 +367,7 @@ final class WindowObserver: @unchecked Sendable {
         live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
         concealer: &self.concealer, unminimizable: { !self.isAppHidden($0.pid) },
         screens: self.screens, client: self.axClient)
-      let labels = held.map(self.label)
+      let labels = held.map(self.displayLabel)
       self.end()
       done(labels)
     }
@@ -527,14 +538,16 @@ final class WindowObserver: @unchecked Sendable {
       return false
     }
     var report = FrameReport()
-    var failures: [String] = []
+    var failures: [WindowMessage] = []
     var changed = false
     let raised = tile(target.space, on: target.screen, report: &report, failures: &failures) {
       state, input in
       changed = adjust(&state, &input)
     }
     restack(raised.map { [$0] } ?? [])
-    if !failures.isEmpty { self.report(failures.joined(separator: "; ")) }
+    if !failures.isEmpty {
+      self.report { label in failures.map { $0(label) }.joined(separator: "; ") }
+    }
     publish()
     return changed
   }
@@ -656,7 +669,9 @@ final class WindowObserver: @unchecked Sendable {
       logWindow(app, element, notification)
       refreshOutline()
     case kAXTitleChangedNotification:
-      guard let id = windowID(element, pid: app.info.pid), app.windows[id] != nil else { return }
+      guard let id = windowID(element, pid: app.info.pid), let current = app.windows[id],
+        CFEqual(current, element)
+      else { return }
       let read: Result<String?, FrameError> = self.read(element, kAXTitleAttribute)
       guard case .success(let value) = read else { return }
       let title = value ?? ""
@@ -902,10 +917,14 @@ final class WindowObserver: @unchecked Sendable {
     var decisions: [WindowID: Adoption] = [:]
     var fixed: Set<WindowID> = []
     var ignored: Set<WindowID> = []
+    var replaced: Set<WindowID> = []
     var found: [WindowID: (element: AXUIElement, title: String)] = [:]
     let listed = gate.complete(app.info.pid) {
       standardWindows(app)?.compactMap { id, element -> WindowID? in
-        if app.windows[id] != nil { return id }
+        if let previous = app.windows[id] {
+          if CFEqual(previous, element) { return id }
+          replaced.insert(id)
+        }
         guard !app.ignored.contains(id) else { return nil }
         let title: String? = attribute(element, kAXTitleAttribute)
         let bundleID = app.info.bundleID
@@ -940,7 +959,9 @@ final class WindowObserver: @unchecked Sendable {
         titles[id] = window.title
       }
     }
-    let delta = tracker.reconcile(pid: app.info.pid, listed: listed, alive: alive)
+    let delta = tracker.reconcile(
+      pid: app.info.pid, listed: listed, alive: alive, replaced: replaced)
+    if listed != nil, !replaced.isEmpty, delta.isEmpty { publish() }
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
   }
 
@@ -1086,11 +1107,11 @@ final class WindowObserver: @unchecked Sendable {
     }
     let start = epoch.load(ordering: .relaxed)
     var report = FrameReport()
-    var failures: [String] = []
+    var failures: [WindowMessage] = []
     var raised: [WindowID] = []
     for target in plan.targets where spaces?.contains(target.space) ?? true {
       guard !stale(since: start) else {
-        failures.append("displays changed, stopped")
+        failures.append { _ in "displays changed, stopped" }
         break
       }
       if let id = tile(target.space, on: target.screen, report: &report, failures: &failures) {
@@ -1098,9 +1119,11 @@ final class WindowObserver: @unchecked Sendable {
       }
     }
     if raising { restack(raised) }
-    let summary = ([report.summary] + failures).joined(separator: "; ")
-    windowLog.info("tile pass: \(summary, privacy: .public)")
-    onReport("Last pass: \(summary)")
+    func summary(_ label: (WindowID) -> String) -> String {
+      ([report.summary] + failures.map { $0(label) }).joined(separator: "; ")
+    }
+    windowLog.info("tile pass: \(summary(self.label), privacy: .public)")
+    onReport("Last pass: \(summary(displayLabel))")
     publish()
   }
 
@@ -1141,11 +1164,13 @@ final class WindowObserver: @unchecked Sendable {
       return report("Kept focus: no screen to place the window on")
     }
     var frames = FrameReport()
-    var failures: [String] = []
+    var failures: [WindowMessage] = []
     let raised = tile(
       space, on: screen, report: &frames, failures: &failures, rollback: rollback,
       activate: activate)
-    if !failures.isEmpty { return report("Kept focus: " + failures.joined(separator: "; ")) }
+    if !failures.isEmpty {
+      return report { label in "Kept focus: " + failures.map { $0(label) }.joined(separator: "; ") }
+    }
     if !activate, let raised { restack([raised]) }
     publish()
   }
@@ -1154,8 +1179,8 @@ final class WindowObserver: @unchecked Sendable {
   /// `adjust` changes the sizing or a floating frame before arranging (a resize). Returns the
   /// window that must be in front on that display, for `restack`.
   private func tile(
-    _ id: SpaceID, on screen: ScreenArea, report: inout FrameReport, failures: inout [String],
-    rollback: ActionRollback? = nil, activate: Bool = false,
+    _ id: SpaceID, on screen: ScreenArea, report: inout FrameReport,
+    failures: inout [WindowMessage], rollback: ActionRollback? = nil, activate: Bool = false,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard let space = model.space(id) else { return nil }
@@ -1166,7 +1191,7 @@ final class WindowObserver: @unchecked Sendable {
     var current = applier.read(candidates, client: client, report: &report)
     if let rollback, current.count != candidates.count {
       session.model = rollback.model
-      failures.append(describe(.notPrepared))
+      failures.append { Self.describe(.notPrepared, label: $0) }
       return nil
     }
     current = current.filter { id, _ in isTileable(id) }
@@ -1215,7 +1240,7 @@ final class WindowObserver: @unchecked Sendable {
       startMotion()
     }
     if case .failure(let refusal) = result {
-      failures.append(describe(refusal))
+      failures.append { Self.describe(refusal, label: $0) }
       return nil
     }
     return pass.raised
@@ -1289,7 +1314,8 @@ final class WindowObserver: @unchecked Sendable {
     switch result {
     case .failure(.settling): report("Displays are changing: stayed")
     case .failure(.noDisplay): report("Stayed on \(from): no display to show \(name) on")
-    case .failure(let refusal): report("Stayed on \(from): \(describe(refusal))")
+    case .failure(let refusal):
+      report { "Stayed on \(from): \(Self.describe(refusal, label: $0))" }
     case .success(let result):
       report("Showing \(name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
       tilePass()
@@ -1310,7 +1336,7 @@ final class WindowObserver: @unchecked Sendable {
   /// reported after `prefix`.
   private func showShownSpaces(failure prefix: String) -> Bool {
     guard case .failure(let refusal) = session.showShown(desktop: desktop()) else { return true }
-    report("\(prefix): \(describe(refusal))")
+    report { "\(prefix): \(Self.describe(refusal, label: $0))" }
     return false
   }
 
@@ -1328,11 +1354,11 @@ final class WindowObserver: @unchecked Sendable {
       following: following)
     switch sent {
     case .failure(.notPrepared):
-      return report("Kept \(label(id)) where it was: could not save recovery state")
+      return report { "Kept \($0(id)) where it was: could not save recovery state" }
     case .failure(let refusal):
-      return report("Kept \(label(id)) where it was: \(describe(refusal))")
+      return report { "Kept \($0(id)) where it was: \(Self.describe(refusal, label: $0))" }
     case .success:
-      report("Sent \(label(id)) to \(name)")
+      report { "Sent \($0(id)) to \(name)" }
     }
     if let followed {
       finishSwitch(followed, to: name, from: source)
@@ -1457,10 +1483,11 @@ final class WindowObserver: @unchecked Sendable {
       client: axClient)
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
-    report(
+    report { label in
       kept.isEmpty
         ? "Showing all windows"
-        : "Showing all windows except " + kept.map(label).joined(separator: ", "))
+        : "Showing all windows except " + kept.map(label).joined(separator: ", ")
+    }
   }
 
   /// The desktop a Space transition drives from this thread. `slide` plays when the switch
@@ -1580,23 +1607,30 @@ final class WindowObserver: @unchecked Sendable {
     return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
   }
 
-  private func report(_ text: String) {
+  /// Render window references separately: only the menu may contain nicknames.
+  private typealias WindowMessage = (_ label: (WindowID) -> String) -> String
+
+  private func report(_ text: String) { report { _ in text } }
+
+  private func report(_ message: WindowMessage) {
+    let text = message(label)
     windowLog.info("\(text, privacy: .public)")
-    onReport(text)
+    onReport(message(displayLabel))
     publish()
   }
 
-  private func describe(_ refusal: TransitionRefusal) -> String {
+  private static func describe(_ refusal: TransitionRefusal, label: (WindowID) -> String) -> String
+  {
     switch refusal {
     case .settling: "displays are changing"
     case .noDisplay: "no display shows that Space"
     case .noScreens: "no screens to place windows on"
     case .notPrepared: "could not prepare the window switch"
-    case .failed(let failure): describe(failure)
+    case .failed(let failure): describe(failure, label: label)
     }
   }
 
-  private func describe(_ failure: SwitchFailure) -> String {
+  private static func describe(_ failure: SwitchFailure, label: (WindowID) -> String) -> String {
     let reason =
       switch failure.error {
       case .frame(.unresponsive): "the app is not responding"
@@ -1610,6 +1644,11 @@ final class WindowObserver: @unchecked Sendable {
       text += "; not put back: " + failure.stranded.map(label).joined(separator: ", ")
     }
     return text
+  }
+
+  private func displayLabel(_ id: WindowID) -> String {
+    guard let nickname = tracker.name(of: id)?.nickname else { return label(id) }
+    return "\(nickname) — \(label(id))"
   }
 
   private func label(_ id: WindowID) -> String {
@@ -1820,6 +1859,7 @@ final class WindowObserver: @unchecked Sendable {
       return space.windows.map { id in
         WindowSummary(
           id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", title: titles[id] ?? "",
+          name: tracker.name(of: id),
           space: space.id, active: id == space.lastFocus, listed: tracker.listed.contains(id),
           concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
           maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id },

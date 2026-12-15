@@ -242,6 +242,7 @@ private struct WindowMenuItems: View {
         menu.window.maximized
           ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
       ) { controller.perform(.toggleMaximize) }
+      WindowNameCommands(window: menu.window, controller: controller)
       Divider()
       resize
       if menu.showsSwap { swap }
@@ -259,6 +260,8 @@ private struct WindowMenuItems: View {
     } label: {
       Label(menu.title, systemImage: "macwindow")
     }
+    .help(menu.window.label)
+    .accessibilityLabel("Focused Window, \(menu.window.label)")
   }
 
   private var resize: some View {

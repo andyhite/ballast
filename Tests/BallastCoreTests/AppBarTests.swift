@@ -32,10 +32,11 @@ private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
 
 @Suite struct AppBarTests {
   @Test func sameAppWindowsReadByTitleAndNeverTheSame() {
-    let labels = AppBar.labels([
-      ("Safari", "Apple"), ("Safari", "Apple"), ("Safari", " "), ("Safari", ""),
-      ("Notes", "Apple"),
-    ])
+    let (_, ids, one, _) = space(5)
+    let labels = AppBar.labels(
+      zip(ids, ["Apple", "Apple", " ", "", "Apple"]).map { id, title in
+        WindowSummary(id: id, app: id == ids.last ? "Notes" : "Safari", title: title, space: one)
+      })
     #expect(labels == ["Apple", "Apple (2)", "Safari", "Safari (2)", "Apple (3)"])
   }
 

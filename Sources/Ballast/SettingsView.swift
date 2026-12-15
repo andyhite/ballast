@@ -536,7 +536,7 @@ private struct ShortcutSettings: View {
         .saveLayout:
         self = .layouts
       case .focus, .focusNext, .focusPrevious, .focusWindow, .focusLast, .reorder, .swap,
-        .swapMain, .resize, .toggleFloat, .toggleMaximize, .tile, .showAll:
+        .renameFocusedWindow, .swapMain, .resize, .toggleFloat, .toggleMaximize, .tile, .showAll:
         self = .windows
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
         .sendWindow:

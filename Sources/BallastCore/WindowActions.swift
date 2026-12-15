@@ -25,6 +25,8 @@ public enum WindowAction: Equatable, Sendable {
   /// Focuses the window focused before the current one, wherever it is, as `focusWindow`
   /// does; repeating toggles between the two.
   case focusLast
+  /// Opens the nickname editor for the focused Space's focus target.
+  case renameFocusedWindow
   /// Moves a window to a position (clamped) in its Space's order, which every layout reads.
   case reorder(WindowID, to: Int)
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
@@ -235,8 +237,9 @@ public enum WindowActions {
     case .sendToDisplay(let heading, let follow):
       guard let target = display(toward: heading, model, context) else { return .none }
       return send(window, to: target, follow: follow, &model)
-    case .setLayout, .saveLayout, .setFocusedLayout, .saveFocusedLayout, .cycleLayout,
-      .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks, .tile, .showAll:
+    case .renameFocusedWindow, .setLayout, .saveLayout, .setFocusedLayout, .saveFocusedLayout,
+      .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks, .tile,
+      .showAll:
       return .none
     }
   }

@@ -1,3 +1,5 @@
+import Foundation
+
 /// What Accessibility reports for one window, reduced to what management decisions need.
 public struct WindowCandidate: Equatable, Sendable {
   public let id: WindowID
@@ -36,6 +38,13 @@ public struct WindowDelta: Equatable, Sendable {
   public var isEmpty: Bool { added.isEmpty && removed.isEmpty && !listingChanged }
 }
 
+/// A snapshot for the rename field. A recycled window number must reject an old editor's save.
+public struct WindowName: Equatable, Sendable {
+  public let window: WindowID
+  fileprivate let lifetime = UUID()
+  public fileprivate(set) var nickname: String?
+}
+
 /// Tracks live window identities across missed, duplicated and transient notifications.
 ///
 /// A window that drops out of its app's Accessibility list (a background Finder tab, a window on
@@ -45,19 +54,36 @@ public struct WindowDelta: Equatable, Sendable {
 public struct WindowTracker: Equatable, Sendable {
   public static let closureMisses = 2
 
-  /// Tracked windows and their consecutive reconciles gone from the window server.
-  private var misses: [WindowID: Int] = [:]
+  private struct Tracked: Equatable, Sendable {
+    var name: WindowName
+    var misses = 0
+  }
+
+  private var tracked: [WindowID: Tracked] = [:]
   /// Tracked windows the app's Accessibility list currently includes.
   public private(set) var listed: Set<WindowID> = []
 
   public init() {}
 
-  public var windows: Set<WindowID> { Set(misses.keys) }
+  public var windows: Set<WindowID> { Set(tracked.keys) }
+
+  public func name(of window: WindowID) -> WindowName? { tracked[window]?.name }
+
+  /// Nil cancels. A blank submission clears the nickname without touching the app's title.
+  @discardableResult
+  public mutating func rename(_ original: WindowName, to input: String?) -> Bool {
+    guard let input, name(of: original.window) == original else { return false }
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nickname = trimmed.isEmpty ? nil : trimmed
+    guard nickname != original.nickname else { return false }
+    tracked[original.window]?.name.nickname = nickname
+    return true
+  }
 
   /// The tracked window with WindowServer `number`, else one owned by `reported`. Numbers are
   /// unique across processes, while Accessibility can report a pid other than the owner's.
   public func window(numbered number: Int, reported: Int32) -> WindowID {
-    misses.keys.first { $0.number == number } ?? WindowID(pid: reported, number: number)
+    tracked.keys.first { $0.number == number } ?? WindowID(pid: reported, number: number)
   }
 
   /// A regular app can report -1 even when WindowServer knows its process. Match the
@@ -80,26 +106,32 @@ public struct WindowTracker: Equatable, Sendable {
   ///     when the app did not answer, which never counts against its windows.
   ///   - alive: every window the window server still has, any app; `nil` when it could not
   ///     be read, which never counts against a window.
+  ///   - replaced: a different AX element now owns a number before the old one aged out.
   @discardableResult
-  public mutating func reconcile(pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?)
-    -> WindowDelta
-  {
+  public mutating func reconcile(
+    pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = []
+  ) -> WindowDelta {
     guard let now else { return WindowDelta() }
     var delta = WindowDelta()
     let present = Set(now)
     for window in now {
       if listed.insert(window).inserted { delta.listingChanged = true }
-      if misses.updateValue(0, forKey: window) == nil { delta.added.append(window) }
+      if tracked[window] == nil || replaced.contains(window) {
+        if tracked[window] == nil { delta.added.append(window) }
+        tracked[window] = Tracked(name: WindowName(window: window))
+      } else {
+        tracked[window]?.misses = 0
+      }
     }
-    for window in misses.keys.sorted(by: order) where window.pid == pid && !present.contains(window)
-    {
+    for window in tracked.keys.sorted(by: order)
+    where window.pid == pid && !present.contains(window) {
       if listed.remove(window) != nil { delta.listingChanged = true }
-      let missed = alive?.contains(window) ?? true ? 0 : misses[window, default: 0] + 1
+      let missed = alive?.contains(window) ?? true ? 0 : (tracked[window]?.misses ?? 0) + 1
       if missed >= Self.closureMisses {
-        misses[window] = nil
+        tracked[window] = nil
         delta.removed.append(window)
       } else {
-        misses[window] = missed
+        tracked[window]?.misses = missed
       }
     }
     return delta
@@ -108,10 +140,10 @@ public struct WindowTracker: Equatable, Sendable {
   /// Drops every window of apps no longer running. Quitting or crashing is definitive closure.
   @discardableResult
   public mutating func retainApps(_ running: Set<Int32>) -> WindowDelta {
-    let gone = misses.keys.filter { !running.contains($0.pid) }.sorted(by: order)
+    let gone = tracked.keys.filter { !running.contains($0.pid) }.sorted(by: order)
     var delta = WindowDelta(removed: gone)
     for window in gone {
-      misses[window] = nil
+      tracked[window] = nil
       if listed.remove(window) != nil { delta.listingChanged = true }
     }
     return delta

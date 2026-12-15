@@ -140,12 +140,14 @@ struct RuleSettings: View {
         Section("Known Windows") {
           if windows.isEmpty { Text("No known windows") }
           ForEach(windows) { window in
-            Button(window.label) {
+            Button(WindowSummary.menuText(window.label)) {
               example = window
               draft.match = .init(
                 field: window.title.isEmpty ? .identifier : .title, comparison: .equals,
                 value: window.title.isEmpty ? window.identifier ?? "" : window.title)
             }
+            .help(window.label)
+            .accessibilityLabel(window.label)
             .disabled(window.title.isEmpty && (window.identifier ?? "").isEmpty)
           }
         }
@@ -157,6 +159,7 @@ struct RuleSettings: View {
       .menuStyle(.button)
       .menuIndicator(.visible)
       .accessibilityLabel("Windows")
+      .accessibilityValue(example?.label ?? "")
       Button("Refresh Windows", systemImage: "arrow.clockwise") { refresh += 1 }
         .labelStyle(.iconOnly)
         .help("Refresh known windows")
@@ -408,7 +411,8 @@ private struct RuleMatchPreview: View {
 
 extension RuleWindow {
   fileprivate var label: String {
-    title.isEmpty ? identifier ?? "Untitled Window \(id.number)" : title
+    let original = title.isEmpty ? identifier ?? "Untitled Window \(id.number)" : title
+    return nickname.map { "\($0) — \(original)" } ?? original
   }
 }
 
