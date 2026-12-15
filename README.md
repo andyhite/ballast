@@ -64,7 +64,7 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 - If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
 - A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
 
-Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. Release to commit the move.
+Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. The tile highlight stays behind the window you’re dragging. Release to commit the move.
 
 ## Shortcuts
 

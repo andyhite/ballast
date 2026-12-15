@@ -3,7 +3,8 @@ import BallastCore
 import SwiftUI
 import Synchronization
 
-/// A nil window denotes a Space Bar button rather than a tile.
+/// The window supplies the corner shape: the hovered tile, the dragged window for a
+/// projected landing on another display, or nil for a Space Bar button.
 struct DropPreview: Equatable, Sendable {
   let frame: CGRect
   let window: WindowID?
@@ -12,7 +13,7 @@ struct DropPreview: Equatable, Sendable {
 @MainActor
 final class FocusRing {
   private let ring = RingPanel()
-  private let highlight = RingPanel()
+  private let highlight = RingPanel(preview: true)
   private var focus: WindowFrame?
   private var destination: DropPreview?
   private var borderColor: String?
@@ -100,7 +101,8 @@ final class FocusRing {
     let dropWidth: CGFloat = contrast ? 4 : 2
     let width = contrast ? thickness + 2 : thickness
     let frame = FocusOutline.ring(around: focus.frame, width: width, primaryHeight: height)
-    ring.show(frame, height: height, width: width, below: focus.window.number, redraw: redraw)
+    ring.show(
+      frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw)
     let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
     tracking.withLock { state in
       guard state.focus?.window == focus.window, state.focus?.frame.size == focus.frame.size
@@ -115,17 +117,30 @@ final class FocusRing {
     guard targetChanged else { return }
     guard let destination else { return highlight.orderOut(nil) }
     let target = ScreenArea.flip(destination.frame, height)
-    highlight.show(target, height: height, width: dropWidth, below: nil, redraw: true)
+    let placement: RingPanel.Placement
+    if let window = destination.window {
+      // A projected landing has no destination window yet. Stay behind the dragged outline.
+      placement = window == focus.window ? .below(ring.windowNumber) : .above(window.number)
+    } else {
+      placement = .spaceBar
+    }
+    highlight.show(target, height: height, width: dropWidth, placement: placement, redraw: true)
   }
 }
 
 /// The solid outline sits immediately behind its window, including during a move. The
 /// dashed drop indicator sits above the destination. Neither panel can take a click or focus.
 private final class RingPanel: NSWindow {
-  let drawing = RingView()
-  private var owner: Int?
+  enum Placement: Equatable {
+    case below(Int)
+    case above(Int)
+    case spaceBar
+  }
 
-  init() {
+  let drawing = RingView()
+  private var placement: Placement?
+
+  init(preview: Bool = false) {
     super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
     isOpaque = false
     backgroundColor = .clear
@@ -136,12 +151,12 @@ private final class RingPanel: NSWindow {
     isExcludedFromWindowsMenu = true
     animationBehavior = .none
     setAccessibilityElement(false)
+    drawing.isPreview = preview
     contentView = drawing
   }
 
-  func show(_ target: CGRect, height: CGFloat, width: CGFloat, below number: Int?, redraw: Bool) {
+  func show(_ target: CGRect, height: CGFloat, width: CGFloat, placement: Placement, redraw: Bool) {
     drawing.width = width
-    drawing.isPreview = number == nil
     let origin = CGPoint(x: target.minX, y: height - target.maxY)
     if frame.size != target.size {
       setFrame(target, display: false)
@@ -150,12 +165,15 @@ private final class RingPanel: NSWindow {
       setFrameOrigin(target.origin)
     }
     if redraw { drawing.needsDisplay = true }
-    guard !isVisible || owner != number else { return }
-    owner = number
-    if let number {
+    guard !isVisible || self.placement != placement else { return }
+    self.placement = placement
+    level = placement == .spaceBar ? .floating : .normal
+    switch placement {
+    case .below(let number):
       order(.below, relativeTo: number)
-    } else {
-      level = .floating
+    case .above(let number):
+      order(.above, relativeTo: number)
+    case .spaceBar:
       orderFrontRegardless()
     }
   }
