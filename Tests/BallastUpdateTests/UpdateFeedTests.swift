@@ -11,28 +11,30 @@ import Testing
 struct UpdateFeedTests {
   @Test func signedFeedOffersNewerBuild() async throws {
     let fixture = try Fixture()
-    let outcome = try await fixture.check(fixture.signedFeed(items: [fixture.item(build: 21)]))
-    #expect(outcome == .found(build: "21"))
+    let feed = try fixture.signedFeed(items: [fixture.item(build: fixture.current + 1)])
+    #expect(try await fixture.check(feed) == .found(build: "\(fixture.current + 1)"))
   }
 
   @Test func feedWithoutSignatureIsRejected() async throws {
     let fixture = try Fixture()
-    let outcome = try await fixture.check(fixture.feed(items: [fixture.item(build: 21)]))
+    let outcome = try await fixture.check(
+      fixture.feed(items: [fixture.item(build: fixture.current + 1)]))
     #expect(outcome.isFeedRejection)
   }
 
   @Test func feedSignedWithAnotherKeyIsRejected() async throws {
     let fixture = try Fixture()
     let feed = try fixture.signedFeed(
-      items: [fixture.item(build: 21)], key: Curve25519.Signing.PrivateKey())
+      items: [fixture.item(build: fixture.current + 1)], key: Curve25519.Signing.PrivateKey())
     #expect(try await fixture.check(feed).isFeedRejection)
   }
 
   @Test func feedTamperedAfterSigningIsRejected() async throws {
     let fixture = try Fixture()
-    let feed = try fixture.signedFeed(items: [fixture.item(build: 21)])
+    let newer = fixture.current + 1
+    let feed = try fixture.signedFeed(items: [fixture.item(build: newer)])
     let signed = try String(contentsOf: feed, encoding: .utf8)
-    try signed.replacingOccurrences(of: "Ballast-21.zip", with: "Ballast-evil.zip")
+    try signed.replacingOccurrences(of: "Ballast-\(newer).zip", with: "Ballast-evil.zip")
       .write(to: feed, atomically: true, encoding: .utf8)
     #expect(try await fixture.check(feed).isFeedRejection)
   }
@@ -40,13 +42,15 @@ struct UpdateFeedTests {
   @Test func signedFeedForAnotherAppIsRejected() async throws {
     let fixture = try Fixture()
     let feed = try fixture.signedFeed(
-      items: [fixture.item(build: 21)], bundleIdentifier: "com.example.other")
+      items: [fixture.item(build: fixture.current + 1)], bundleIdentifier: "com.example.other")
     #expect(try await fixture.check(feed).isFeedRejection)
   }
 
   @Test func staleFeedOffersNothing() async throws {
     let fixture = try Fixture()
-    let feed = try fixture.signedFeed(items: [fixture.item(build: 19), fixture.item(build: 20)])
+    let feed = try fixture.signedFeed(items: [
+      fixture.item(build: fixture.current - 1), fixture.item(build: fixture.current),
+    ])
     #expect(try await fixture.check(feed) == .upToDate)
   }
 
@@ -121,6 +125,8 @@ final class Fixture {
   let root: URL
   let key: Curve25519.Signing.PrivateKey
   let host: Bundle
+  /// The shipped CFBundleVersion, so newer and stale fixtures follow every release bump.
+  let current: Int
   private let defaultsDomain: String
 
   static func shippedInfo() throws -> [String: Any] {
@@ -137,6 +143,7 @@ final class Fixture {
     let contents = root.appending(path: "Ballast.app/Contents")
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
     var info = try Self.shippedInfo()
+    current = try #require(Int(info["CFBundleVersion"] as? String ?? ""))
     let fixtureKey = Curve25519.Signing.PrivateKey()
     key = fixtureKey
     info["SUPublicEDKey"] =
