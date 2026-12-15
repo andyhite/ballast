@@ -793,7 +793,9 @@ final class WindowObserver: @unchecked Sendable {
       return
     case .keep:
       guard config.layouts.floatingKeepInside || config.layouts.floatingCenterOnRecovery else {
-        return
+        // No policy moves it, so record where it landed instead of running a pass.
+        if let frames = placedFrames[space.id] { placedFrames[space.id] = drag.kept(in: frames) }
+        return publish()
       }
     case .restore:
       break

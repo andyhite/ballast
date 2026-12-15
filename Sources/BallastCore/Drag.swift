@@ -111,6 +111,13 @@ public struct WindowDrag: Equatable, Sendable {
       spaceBar: spaceBar)
   }
 
+  /// `frames` with the dragged window where the drop left it, for a float that stays put: hit
+  /// tests, keys and the miniature then see it without a pass. A window absent from `frames`
+  /// (closed or moved away) stays absent.
+  public func kept(in frames: [WindowFrame]) -> [WindowFrame] {
+    frames.map { $0.window == window ? WindowFrame(window, end) : $0 }
+  }
+
   private func resizedEdges() -> (width: ResizeEdge?, height: ResizeEdge?) {
     (
       Self.draggedEdge(

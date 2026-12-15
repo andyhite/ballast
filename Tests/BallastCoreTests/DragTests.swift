@@ -425,3 +425,107 @@ private struct EdgeDrag {
     #expect(outer.frames == start)
   }
 }
+
+/// A float the drop keeps in place: the observer records its new frame instead of running a
+/// pass, so later drops, keys and the miniature must see it there.
+@Suite struct KeptFloatTests {
+  let model: SpaceModel
+  let one: SpaceID
+  let displays: [(SpaceID, CGRect)]
+
+  init() {
+    let (model, one, two, _) = spaces()
+    self.model = model
+    self.one = one
+    displays = [
+      (one, CGRect(x: 0, y: 0, width: 1000, height: 800)),
+      (two, CGRect(x: 1000, y: 0, width: 1000, height: 800)),
+    ]
+  }
+
+  /// Drops `window` from its frame in `frames` at `end`, the pointer at `pointer`, and returns
+  /// the outcome with the frames the observer keeps afterwards.
+  func drop(
+    _ window: WindowID, to end: CGRect, at pointer: CGPoint, floats: Set<WindowID>,
+    in frames: [WindowFrame] = frames
+  ) -> (DragOutcome, [WindowFrame]) {
+    let start = frames.first { $0.window == window }!.frame
+    let drag = WindowDrag(window: window, start: start, end: end, pointer: pointer)
+    let outcome = drag.resolve(
+      space: one, frames: frames, floats: floats, floating: true, displays: displays,
+      spaceBar: [])
+    return (outcome, drag.kept(in: frames))
+  }
+
+  /// Where a title-bar drag of `top` dropped at `pointer` would land.
+  func probe(_ pointer: CGPoint, _ frames: [WindowFrame]) -> DropTarget? {
+    let start = frames.first { $0.window == top }!.frame
+    let end = start.offsetBy(dx: pointer.x - start.midX, dy: pointer.y - start.midY)
+    return WindowDrag(window: top, start: start, end: end, pointer: pointer).dropTarget(
+      space: one, frames: frames, floats: [float], floating: false, displays: displays,
+      spaceBar: [])
+  }
+
+  func focusLeft(from window: WindowID, _ frames: [WindowFrame], floatingLayout: Bool = false)
+    -> ActionStep
+  {
+    var model = model
+    model.focus(window)
+    let context = ActionContext(
+      frames: frames, displays: Dictionary(uniqueKeysWithValues: displays.map { ($0.0, $0.1) }),
+      floatingLayout: floatingLayout)
+    return WindowActions.plan(.focus(.left), model: &model, context: context)
+  }
+
+  func preview(_ frames: [WindowFrame]) -> CGRect? {
+    var arrangement = Arrangement(workArea: CGRect(x: 0, y: 0, width: 1000, height: 800))
+    arrangement.tiles = frames
+    return SpaceSummary.preview(arrangement, focus: nil).first { $0.window == float }?.frame
+  }
+
+  @Test func aFloatMovedBetweenTilesUpdatesHitsKeysAndPreview() {
+    // From over the primary on the left to over the bottom tile on the right.
+    let moved = CGRect(x: 600, y: 600, width: 200, height: 150)
+    let (outcome, kept) = drop(float, to: moved, at: CGPoint(x: 700, y: 610), floats: [float])
+    #expect(outcome == .keep)
+    #expect(kept.first { $0.window == float }?.frame == moved)
+    #expect(kept.filter { $0.window != float } == frames.filter { $0.window != float })
+    let old = CGPoint(x: 200, y: 650)
+    let new = CGPoint(x: 700, y: 650)
+    // The stale cache blocks the old spot and ignores the new one.
+    #expect(probe(old, frames) == nil)
+    #expect(probe(new, frames) == .tile(bottom))
+    #expect(probe(old, kept) == .tile(primary))
+    #expect(probe(new, kept) == nil)
+    #expect(focusLeft(from: float, kept) == .focus(primary))
+    #expect(focusLeft(from: float, frames) != .focus(primary))
+    #expect(preview(kept) == CGRect(x: 0.6, y: 0.75, width: 0.2, height: 0.1875))
+  }
+
+  @Test func aWindowMovedInAFloatingSpaceUpdatesKeysAndPreview() {
+    let moved = CGRect(x: 600, y: 600, width: 200, height: 150)
+    let (outcome, kept) = drop(float, to: moved, at: CGPoint(x: 700, y: 610), floats: [])
+    #expect(outcome == .keep)
+    #expect(focusLeft(from: float, kept, floatingLayout: true) == .focus(primary))
+    #expect(focusLeft(from: float, frames, floatingLayout: true) != .focus(primary))
+    #expect(preview(kept) == CGRect(x: 0.6, y: 0.75, width: 0.2, height: 0.1875))
+  }
+
+  @Test func aResizedFloatUpdatesHitsAndPreview() {
+    // The trailing edge pulled 200pt right, out over the bottom tile.
+    let resized = CGRect(x: 100, y: 600, width: 400, height: 150)
+    let (outcome, kept) = drop(float, to: resized, at: CGPoint(x: 500, y: 675), floats: [float])
+    #expect(outcome == .keep)
+    #expect(probe(CGPoint(x: 400, y: 650), frames) == .tile(primary))
+    #expect(probe(CGPoint(x: 400, y: 650), kept) == nil)
+    #expect(preview(kept) == CGRect(x: 0.1, y: 0.75, width: 0.4, height: 0.1875))
+  }
+
+  @Test func aWindowNoLongerCachedGainsNoFrame() {
+    let others = frames.filter { $0.window != float }
+    let drag = WindowDrag(
+      window: float, start: frames[3].frame, end: CGRect(x: 600, y: 600, width: 200, height: 150),
+      pointer: CGPoint(x: 700, y: 610))
+    #expect(drag.kept(in: others) == others)
+  }
+}
