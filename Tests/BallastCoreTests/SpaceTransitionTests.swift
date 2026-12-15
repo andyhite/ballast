@@ -106,7 +106,9 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
         key: desktop.key)
     }
     desktop.screens = [screens[0]]
-    session.resume(focused: b2, displays: [displays[0]], saved: config.mappings)
+    let failed = session.resume(
+      focused: b2, displays: [displays[0]], saved: config.mappings, desktop: desktop)
+    #expect(failed == [])
     #expect(desktop.client.moved == moves)
     #expect(session.model.spaces.map(\.windows) == [[a2, newcomer], [b2, b1], []])
     #expect(session.model.space(one)?.floating == [newcomer])
@@ -119,6 +121,64 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(desktop.activated.isEmpty)
     let saved = try desktop.store.load()
     #expect(saved.spaces.map { $0.windows.map(\.id) } == [[a2, newcomer], [b2, b1], []])
+  }
+
+  @Test(arguments: [true, false])
+  func resumeReparksAnUnrestoredWindowExposedByDocking(acceptsMove: Bool) throws {
+    var model = SpaceModel(configuration: config)
+    model.adopt(a1, into: one)
+    model.adopt(b1, into: two)
+    model.adopt(c1, into: two)
+    model.adopt(b2, into: two)
+    model.focus(a1)
+    var session = SpaceSession(model: model)
+    let laptop = DisplayDescriptor(
+      id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1440, height: 900))
+    let monitor = DisplayDescriptor(
+      id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1440, y: -540, width: 2560, height: 1440))
+    func area(_ display: DisplayDescriptor) -> ScreenArea {
+      let f = display.frame
+      let frame = CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
+      return ScreenArea(id: display.id, frame: frame, visible: frame, primaryHeight: 900)
+    }
+    let client = ScriptedClient(home)
+    let desktop = ScriptedDesktop(client, screens: [area(laptop)])
+    session.setup.displaysChanged([laptop], model: model, saved: config.mappings)
+    _ = try session.showShown(desktop: desktop).get()
+    var recovery = Recovery()
+    client.minimized = [b1]
+    desktop.hiddenApps = [c1.pid]
+    client.writes[b2] = 0
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer,
+      appHidden: { desktop.isAppHidden($0.pid) }, screens: desktop.screens, client: client)
+    #expect(kept == [b1, b2, c1])
+    if acceptsMove { client.writes[b2] = nil }
+    let moves = client.moved.count
+    desktop.screens.append(area(monitor))
+    let old = try #require(client.frames[b2])
+    #expect(Concealer.exposure(old, on: desktop.screens) == old.width * old.height)
+
+    let failed = session.resume(
+      focused: a1, displays: [laptop, monitor], saved: config.mappings, desktop: desktop)
+    #expect(failed == (acceptsMove ? [] : [b2]))
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(session.setup.visible == [.builtIn: one, .external(1): three])
+    #expect(session.model == model)
+    #expect(desktop.activated.isEmpty)
+    let parked = try #require(client.frames[b2])
+    #expect(client.moved.dropFirst(moves) == (acceptsMove ? [b2] : []))
+    if acceptsMove {
+      #expect(parked != old)
+      #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
+    } else {
+      #expect(parked == old)
+    }
+    let saved = try desktop.store.load()
+    #expect(saved.hidden.map(\.window.id) == [b1, b2, c1])
+    let record = try #require(saved.hidden.first { $0.window.id == b2 })
+    #expect(record.parked == parked)
+    #expect(record.restore == home[b2])
   }
 
   @Test func pausedQuitKeepsFailedHidesAndRetryLeavesCleanRecovery() throws {
@@ -146,7 +206,9 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(try desktop.store.load().hidden.isEmpty)
     #expect(desktop.client.frames == home)
     #expect(desktop.activated.isEmpty)
-    session.resume(focused: nil, displays: displays, saved: config.mappings)
+    let failed = session.resume(
+      focused: nil, displays: displays, saved: config.mappings, desktop: desktop)
+    #expect(failed == [])
     _ = try session.showShown(desktop: desktop).get()
     try expectDesktop(session, desktop, model: model, shows: one, hidden: [b1, b2], activated: [])
   }

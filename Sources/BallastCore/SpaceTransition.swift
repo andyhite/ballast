@@ -108,12 +108,32 @@ public struct SpaceSession: Sendable {
 
   /// Resolve the actual displays before the first resumed placement. A window the user
   /// focused while paused may belong to a Space that wasn't visible on the old setup.
+  /// Returns windows that refused to park again, or nil until screens match the displays.
   public mutating func resume(
-    focused: WindowID?, displays: [DisplayDescriptor], saved: [DisplaySetup: SetupMapping]
-  ) {
+    focused: WindowID?, displays: [DisplayDescriptor], saved: [DisplaySetup: SetupMapping],
+    desktop: some SpaceDesktop
+  ) -> [WindowID]? {
     if let focused { model.focus(focused) }
     setup.displaysChanged(displays, model: model, saved: saved)
     setup.show(model.focusedSpace)
+    guard case .recognized = SetupRecognizer.recognize(displays),
+      let plan = plan(screens: desktop.screens)
+    else { return nil }
+
+    // A failed pause restore can leave a parking spot inside a newly attached display.
+    // The placement plan skips recorded hides, except those it is about to reveal.
+    let revealing = Set(plan.reveal)
+    var failed: [WindowID] = []
+    for id in concealer.concealed.keys {
+      guard overflowed.contains(id) || !revealing.contains(id), desktop.isConcealable(id)
+      else { continue }
+      if case .failure = concealer.repark(
+        id, screens: desktop.screens, client: desktop.client)
+      {
+        failed.append(id)
+      }
+    }
+    return failed.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
   public func isShown(_ space: SpaceID?) -> Bool {

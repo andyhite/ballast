@@ -9,6 +9,7 @@ final class ScriptedClient: ConcealClient {
   var frames: [WindowID: CGRect]
   var writes: [WindowID: Int] = [:]
   var unreadable: Set<WindowID> = []
+  var minimized: Set<WindowID> = []
   private(set) var moved: [WindowID] = []
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
@@ -30,12 +31,12 @@ final class ScriptedClient: ConcealClient {
   }
 
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
-    unreadable.contains(window) ? .failure(.unresponsive) : .success(false)
+    unreadable.contains(window) ? .failure(.unresponsive) : .success(minimized.contains(window))
   }
   func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
 }
 
-/// `SpaceDesktop` for tests: every window is concealable and named by pid and number, the
+/// `SpaceDesktop` for tests: windows are named by pid and number, the
 /// recovery state goes to a `RecoveryStore` in a fresh temporary directory, and activations
 /// and starts are recorded. `failSaves` refuses writes; `displaysChange` stops a switch
 /// before its first move, as a display change does.
@@ -43,6 +44,7 @@ final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   let client: Client
   var screens: [ScreenArea]
   var carried = Recovery()
+  var hiddenApps: Set<Int32> = []
   let store: RecoveryStore
   private let directory: URL
   var failSaves = false
@@ -66,8 +68,10 @@ final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   }
   /// Fullscreen windows and windows of apps the user hid: never hidden by Ballast.
   var unconcealable: Set<WindowID> = []
-  func isConcealable(_ window: WindowID) -> Bool { !unconcealable.contains(window) }
-  func isAppHidden(_ pid: Int32) -> Bool { false }
+  func isConcealable(_ window: WindowID) -> Bool {
+    !unconcealable.contains(window) && !isAppHidden(window.pid)
+  }
+  func isAppHidden(_ pid: Int32) -> Bool { hiddenApps.contains(pid) }
   func destination(of window: WindowID) -> CGRect? { nil }
 
   func persist(_ state: RecoveryState) -> Bool {

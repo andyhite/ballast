@@ -684,14 +684,16 @@ final class WindowObserver: @unchecked Sendable {
     for app in apps.values { reconcile(app, alive: alive) }
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
     recovery.prune(started: Self.processStart, alive: alive)
-    session.resume(focused: focusedWindow(), displays: displays, saved: config.mappings)
+    let failed = session.resume(
+      focused: focusedWindow(), displays: displays, saved: config.mappings, desktop: desktop())
     paused = false
     startTimer()
-    guard case .recognized = SetupRecognizer.recognize(displays), plan() != nil else {
-      return publish()
-    }
+    guard let failed else { return publish() }
     _ = retryRecovery()
     applyPlacement()
+    if !failed.isEmpty {
+      report { "Resumed tiling. Could not hide: " + failed.map($0).joined(separator: ", ") }
+    }
   }
 
   /// Stops observing. The recovery state is saved first, so the next observation session
