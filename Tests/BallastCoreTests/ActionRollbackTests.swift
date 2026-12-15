@@ -17,7 +17,8 @@ private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
 }
 
 private let displays = [
-  DisplayDescriptor(id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1000, height: 800)),
+  DisplayDescriptor(
+    id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1000, height: 800)),
   DisplayDescriptor(
     id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1000, y: 0, width: 1000, height: 800)),
 ]
