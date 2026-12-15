@@ -30,11 +30,6 @@ struct BallastMenu: View {
       Note(message, controller.updates.status.symbol)
     }
     SettingsButton(title: "Settings…")
-    if running {
-      Command("Restore Window Layouts", "arrow.counterclockwise") {
-        controller.perform(.restoreWindowLayouts)
-      }
-    }
     Divider()
     Button {
       NSApp.terminate(nil)
@@ -156,6 +151,9 @@ private struct Everyday: View {
     }
     if let menu = WindowMenu(spaces: spaces, windows: controller.state.windows) {
       WindowMenuItems(controller: controller, menu: menu)
+    }
+    Command("Restore Window Layouts", "arrow.counterclockwise") {
+      controller.perform(.restoreWindowLayouts)
     }
   }
 }
