@@ -145,4 +145,56 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       #expect(!state.resize(w[0], axis: .columns, by: WindowActions.resizeStep, in: &input))
     }
   }
+
+  /// The supervised report: Stack on a 3360 pt display, two resizable tiles, primary at 1970
+  /// or 2020 after a divider drag. The default chords reach the width actions, and each step
+  /// moves the shared divider exactly 50 pt from either tile, in both directions.
+  @Test func widthKeysStepTheStackDividerBothWays() throws {
+    let defaults = Dictionary(
+      uniqueKeysWithValues: Configuration.defaults.shortcuts.map { ($0.action, $0.keys) })
+    let arrows: [(String, String, UInt32, CGFloat)] = [
+      ("grow-width", "ctrl+opt+cmd+right", 0x7C, WindowActions.resizeStep),
+      ("shrink-width", "ctrl+opt+cmd+left", 0x7B, -WindowActions.resizeStep),
+    ]
+    for (name, keys, code, delta) in arrows {
+      let key = try #require(defaults[name].flatMap(KeyCombo.init))
+      #expect(key == combo(keys) && key.keyCode == code)
+      #expect(key.modifiers.rawValue == 0x1900, "Carbon controlKey | optionKey | cmdKey")
+      #expect(ShortcutAction.named(name)?.action == .resize(.columns, by: delta))
+    }
+
+    let (primary, column) = (WindowID(pid: 5, number: 1), WindowID(pid: 6, number: 1))
+    var model = SpaceModel(names: ["One"])
+    for window in [primary, column] { model.adopt(window, into: model.spaceOrder[0]) }
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 25, width: 3360, height: 1865), windows: [primary, column])
+    func widths(_ state: SpaceLayoutState) -> [CGFloat] {
+      state.arrange(input, focus: nil).tiles.map(\.frame.width)
+    }
+    func press(_ name: String, on window: WindowID, _ state: inout SpaceLayoutState) -> Bool {
+      model.focus(window)
+      let action = ShortcutAction.named(name)!.action
+      guard
+        case .resize(let id, let axis, let delta) = WindowActions.plan(
+          action, model: &model, context: ActionContext())
+      else { return false }
+      #expect(id == window)
+      return state.resize(id, axis: axis, by: delta, in: &input)
+    }
+    for start: CGFloat in [1970, 2020] {
+      var state = SpaceLayoutState(layout: .stack, primaryRatio: start / 3360)
+      #expect(widths(state) == [start, 3360 - start])
+      #expect(press("shrink-width", on: primary, &state))
+      #expect(widths(state) == [start - 50, 3410 - start])
+      #expect(press("grow-width", on: primary, &state))
+      #expect(widths(state) == [start, 3360 - start])
+      #expect(press("grow-width", on: primary, &state))
+      #expect(widths(state) == [start + 50, 3310 - start])
+      // From the column the same keys move the same divider the other way.
+      #expect(press("grow-width", on: column, &state))
+      #expect(widths(state) == [start, 3360 - start])
+      #expect(press("shrink-width", on: column, &state))
+      #expect(widths(state) == [start + 50, 3310 - start])
+    }
+  }
 }
