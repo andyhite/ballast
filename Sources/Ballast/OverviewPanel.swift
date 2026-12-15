@@ -34,6 +34,7 @@ final class OverviewHost {
     if let panel { return panel.dismiss() }
     guard let primary = screens.first else { return }
     let app = frontmost()
+    let previousName = focusedWindow.flatMap { id in state.windows.first { $0.id == id }?.name }
     let space = state.spaces.first(where: \.focused)
     let screen = screens.first(where: { $0.id == space?.screen }) ?? primary
     let visible = ScreenArea.flip(screen.visible, primary.frame.height)
@@ -47,7 +48,9 @@ final class OverviewHost {
       guard let self else { return }
       self.panel = nil
       if let window {
-        choose(OverviewSelection(window: window, previous: focusedWindow, app: app?.pid))
+        choose(
+          OverviewSelection(
+            window: window, previous: focusedWindow, previousName: previousName, app: app?.pid))
       } else if restore, let app, app.pid != NSRunningApplication.current.processIdentifier {
         // A nonactivating panel normally leaves the original application in front.
         let current = self.frontmost()?.pid

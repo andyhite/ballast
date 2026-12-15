@@ -2005,10 +2005,15 @@ final class WindowObserver: @unchecked Sendable {
       let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
       windows.contains(where: { CFEqual($0, element) })
     else { return false }
-    let focused = focusedElement().map { $0?.0 }
+    let focused = focusedElement()
+    if case .success(let (window, live)?) = focused,
+      let tracked = apps[window.pid]?.windows[window], !CFEqual(tracked, live)
+    {
+      return false
+    }
     return selection.isCurrent(
       tracker: tracker, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-      focused: focused)
+      focused: focused.map { $0?.0 })
   }
 
   /// Raises `id`, makes it its app's main window and activates the app, so a window of an app

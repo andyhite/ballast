@@ -6,7 +6,7 @@ import Testing
 
 private let local = WindowID(pid: 987_654, number: 1)
 private let remote = WindowID(pid: local.pid, number: 2)
-private let draft = WindowID(pid: local.pid, number: 3)
+private let draft = WindowID(pid: local.pid, number: 5)
 private let other = WindowID(pid: local.pid, number: 4)
 
 /// The same app has windows on both displays and two in the inactive Space.
@@ -120,7 +120,8 @@ private final class Desktop: SpaceDesktop, ConcealClient {
         windows: session.model.spaces.flatMap { space in
           space.windows.map { id in
             WindowSummary(
-              id: id, app: "Editor", title: "Draft \(id.number)", name: desk.tracker.name(of: id),
+              id: id, app: id.pid == local.pid ? "Editor" : "Notes", title: "Draft \(id.number)",
+              name: desk.tracker.name(of: id),
               space: space.id, active: space.lastFocus == id,
               concealed: session.concealer.concealed[id] != nil,
               overflowed: session.overflowed.contains(id))
@@ -259,20 +260,25 @@ private final class Desktop: SpaceDesktop, ConcealClient {
   }
 
   enum FocusRead: CaseIterable {
-    case unchanged, windowless, newer, lostWindow, timeout, unknownTimeout
+    case unchanged, renamed, windowless, newer, replacedOrigin, lostWindow, timeout, unknownTimeout
   }
 
   @Test(arguments: FocusRead.allCases)
   func crossAppReturnRequiresConfirmedFocus(_ read: FocusRead) throws {
     let scene = try Scene(overflow: false)
     let desk = scene.desk
-    let target = WindowID(pid: local.pid + 1, number: 5)
+    let target = WindowID(pid: local.pid + 1, number: 3)
     desk.tracker.reconcile(pid: target.pid, listed: [target], alive: nil)
     scene.session.model.adopt(target, into: scene.spaces[0])
     scene.session.model.focus(local)
     if read == .windowless || read == .unknownTimeout { desk.focused = nil }
+    let original = try #require(desk.tracker.name(of: local))
     try choose(target, in: scene)
-    if read == .unchanged || read == .windowless {
+    if read == .renamed {
+      let renamed = desk.tracker.rename(original, to: "Project")
+      try #require(renamed)
+    }
+    if read == .unchanged || read == .renamed || read == .windowless {
       _ = try scene.commit().get()
       #expect(desk.activated == [target] && scene.session.model.focusTarget == target)
       return
@@ -280,6 +286,14 @@ private final class Desktop: SpaceDesktop, ConcealClient {
 
     desk.focused = read == .lostWindow ? nil : remote
     try #require(scene.session.focus(remote, desktop: desk) == .focused)
+    if read == .replacedOrigin {
+      desk.tracker.reconcile(
+        pid: local.pid, listed: [local, remote, other, draft], alive: nil, replaced: [local])
+      try #require(desk.tracker.name(of: local) != original)
+      try #require(desk.tracker.name(of: target) == desk.selection?.window.name)
+      desk.focused = local
+      try #require(scene.session.focus(local, desktop: desk) == .focused)
+    }
     let before = scene.session.model
     if read == .timeout || read == .unknownTimeout {
       let _: Result<Void, FrameError> = desk.gate.ask(local.pid) { .failure(.unresponsive) }
@@ -289,7 +303,8 @@ private final class Desktop: SpaceDesktop, ConcealClient {
       Issue.record("Overview displaced a newer choice in the frontmost app")
       return
     }
-    #expect(scene.session.model == before && scene.session.model.focusTarget == remote)
+    #expect(scene.session.model == before)
+    #expect(scene.session.model.focusTarget == (read == .replacedOrigin ? local : remote))
     #expect(desk.activated.isEmpty && desk.moves.isEmpty)
   }
 

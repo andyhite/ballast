@@ -4,6 +4,7 @@ import BallastCore
 struct OverviewSelection: Sendable {
   let window: WindowSummary
   let previous: WindowID?
+  let previousName: WindowName?
   let app: Int32?
   var id: WindowID { window.id }
 
@@ -13,6 +14,9 @@ struct OverviewSelection: Sendable {
     guard case .success(let focused) = focused,
       let name = window.name, tracker.name(of: id) == name, tracker.listed.contains(id)
     else { return false }
+    if let previousName, tracker.name(of: previousName.window)?.lifetime != previousName.lifetime {
+      return false
+    }
     if focused == id { return frontmost == id.pid }
     return frontmost == app && focused == previous
   }
