@@ -98,6 +98,95 @@ private func pass(
 @Suite struct FrameApplierTests {
   let screens = [ScreenAreaTests.laptop, ScreenAreaTests.left, ScreenAreaTests.above]
 
+  @Test func tilesMoveAndResizeTogetherAndRetargetFromTheVerifiedFrame() throws {
+    let start = CGRect(x: 40, y: 80, width: 600, height: 400)
+    let goal = CGRect(x: 400, y: 20, width: 800, height: 700)
+    let client = FakeClient([editor: start, terminal: goal])
+    var applier = FrameApplier()
+    var report = FrameReport()
+    applier.apply(
+      [WindowFrame(editor, goal), WindowFrame(terminal, start)], current: client.frames,
+      now: 0, client: client, report: &report, animated: true)
+    #expect(client.writes == 0)
+    applier.advance(now: 0.04, client: client, report: &report)
+    let middle = try #require(client.frames[editor])
+    #expect(middle.minX > start.minX && middle.minX < goal.minX)
+    #expect(middle.minY < start.minY && middle.minY > goal.minY)
+    #expect(middle.width > start.width && middle.width < goal.width)
+    #expect(middle.height > start.height && middle.height < goal.height)
+    #expect(applier.note(editor, frame: middle) == .own)
+    #expect(applier.destination(editor) == goal)
+    applier.apply(
+      [WindowFrame(editor, start)], current: client.frames, now: 0.04,
+      client: client, report: &report, animated: true)
+    applier.advance(now: 0.05, client: client, report: &report)
+    let reversed = try #require(client.frames[editor])
+    #expect(reversed.minX < middle.minX && reversed.minX > start.minX)
+    let writes = client.writes
+    applier.advance(now: 0.21, client: client, report: &report)
+    #expect(client.writes == writes + 2)
+    #expect(client.frames == [editor: start, terminal: start])
+    #expect(!applier.isAnimating)
+  }
+
+  @Test func interruptionLeavesHandDragsAndHiddenWindowsAlone() {
+    let start = CGRect(x: 200, y: 100, width: 600, height: 400)
+    let client = FakeClient([editor: start, terminal: start, browser: start])
+    var applier = FrameApplier()
+    var report = FrameReport()
+    applier.apply(
+      [editor, terminal, browser].map { WindowFrame($0, ScreenAreaTests.laptop.visible) },
+      current: client.frames, now: 0, client: client, report: &report, animated: true)
+    applier.advance(now: 0.02, client: client, report: &report)
+    let moved = start.offsetBy(dx: 75, dy: 0)
+    client.frames[editor] = moved
+    #expect(applier.note(editor, frame: moved) == .user)
+    applier.forget(browser)
+    let writes = client.writes
+    applier.advance(now: 0.3, client: client, report: &report) { $0 != terminal }
+    #expect(client.writes == writes)
+    #expect(client.frames[editor] == moved)
+    #expect(!applier.isAnimating)
+  }
+
+  @Test func reduceMotionSettlesExistingMovesAndSkipsNewOnes() {
+    let start = CGRect(x: 200, y: 100, width: 600, height: 400)
+    let goal = ScreenAreaTests.laptop.visible
+    let client = FakeClient([editor: start])
+    var applier = FrameApplier()
+    var report = FrameReport()
+    applier.apply(
+      [WindowFrame(editor, goal)], current: client.frames, now: 0, client: client, report: &report,
+      animated: true)
+    applier.advance(now: 0.01, client: client, report: &report, finish: true)
+    #expect(client.frames[editor] == goal && !applier.isAnimating)
+    applier.apply(
+      [WindowFrame(editor, start)], current: client.frames, now: 0.02, client: client,
+      report: &report, animated: false)
+    #expect(client.frames[editor] == start && client.writes == 2)
+  }
+
+  @Test func animatedClampsAndTimeoutsSettleWithoutRepeatedWrites() {
+    let start = CGRect(x: 0, y: 0, width: 1000, height: 700)
+    let goal = CGRect(x: 20, y: 0, width: 300, height: 700)
+    let client = FakeClient([editor: start, terminal: start])
+    client.minimums[editor] = CGSize(width: 900, height: 0)
+    client.unresponsive = [terminal.pid]
+    var applier = FrameApplier()
+    var report = FrameReport()
+    let tiles = [editor, terminal].map { WindowFrame($0, goal) }
+    applier.apply(
+      tiles, current: client.frames, now: 0, client: client, report: &report, animated: true)
+    applier.advance(now: 0.08, client: client, report: &report)
+    #expect(!applier.isAnimating)
+    #expect(applier.learnedMinimums[editor]?.width == 900)
+    #expect(report.outcomes[terminal] == .failed(.unresponsive))
+    let calls = client.calls
+    applier.apply(
+      tiles, current: client.frames, now: 1, client: client, report: &report, animated: true)
+    #expect(!applier.isAnimating && client.calls == calls)
+  }
+
   @Test func tilesAcrossNegativeAndStackedDisplaysThenWritesNothing() {
     let client = FakeClient([
       editor: CGRect(x: 100, y: 100, width: 500, height: 400),

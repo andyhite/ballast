@@ -34,6 +34,7 @@ private final class FakeClient: ConcealClient {
   var unresponsive: Set<Int32> = []
   var minimizeCalls: [WindowID] = []
   var frameWrites: [WindowID] = []
+  var resizeCount = 0
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
@@ -47,6 +48,7 @@ private final class FakeClient: ConcealClient {
   {
     if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
     var frame = target
+    if target.size != current.size { resizeCount += 1 }
     if clamping.contains(window.pid) {
       frame.origin.x = min(max(frame.minX, bounds.minX), bounds.maxX - frame.width)
       frame.origin.y = min(max(frame.minY, bounds.minY), bounds.maxY - frame.height)
@@ -229,6 +231,52 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     #expect(client.frames[notes1] == window)
     #expect(hidden(client.frames[notes2]!, [laptop]))
     #expect(Set(concealer.concealed.keys) == [notes2, terminal])
+  }
+
+  @Test func interruptedMoveKeepsItsGoalAndRevealsDirectlyAtTheFinalTile() {
+    let shifted = window.offsetBy(dx: -40, dy: 0)
+    let start = window.offsetBy(dx: 40, dy: 0)
+    let client = FakeClient([notes1: shifted, notes2: window])
+    var concealer = Concealer()
+    _ = concealer.conceal(notes2, screens: [laptop], client: client)
+    let report = concealer.switchSpaces(
+      conceal: [notes1], reveal: [notes2], screens: [laptop], client: client,
+      restoreFrames: [notes1: window], targets: [notes2: start])
+    #expect(report.failure == nil)
+    #expect(client.frames[notes2] == start)
+    #expect(concealer.concealed[notes1]?.restore == window)
+    #expect(concealer.concealed[notes2] == nil)
+  }
+
+  @Test func switchingAtASharedEdgeNeverAsksTheAppToResize() {
+    let edge = CGRect(x: 1512, y: 40, width: 1200, height: 880)
+    let client = FakeClient([notes1: edge, notes2: edge])
+    var concealer = Concealer()
+    for (outgoing, incoming) in [(notes1, notes2), (notes2, notes1)] {
+      _ = concealer.conceal(incoming, screens: [laptop, right], client: client)
+      let report = concealer.switchSpaces(
+        conceal: [outgoing], reveal: [incoming], screens: [laptop, right], client: client)
+      #expect(report.failure == nil)
+      #expect(client.frames[incoming] == edge)
+      #expect(client.frames[outgoing]?.size == edge.size)
+      #expect(client.resizeCount == 0)
+    }
+  }
+
+  @Test func slideRevealFailureRestoresOriginalRecordOfArrivals() {
+    let shifted = window.offsetBy(dx: -40, dy: 0)
+    let client = FakeClient([notes1: shifted, notes2: window, terminal: window])
+    var concealer = Concealer()
+    _ = concealer.conceal(notes2, screens: [laptop], client: client)
+    _ = concealer.conceal(terminal, screens: [laptop], client: client)
+    client.unresponsive = [terminal.pid]
+    let report = concealer.switchSpaces(
+      conceal: [notes1], reveal: [notes2, terminal], screens: [laptop], client: client,
+      restoreFrames: [notes1: window], targets: [notes2: window.offsetBy(dx: 40, dy: 0)])
+    #expect(report.failure?.window == terminal)
+    #expect(client.frames[notes1] == window)
+    #expect(concealer.concealed[notes2]?.restore == window)
+    #expect(hidden(client.frames[notes2]!, [laptop]))
   }
 
   @Test func revealAfterItsDisplayIsGoneLandsOnARemainingScreen() {

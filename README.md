@@ -66,6 +66,10 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 
 Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. The tile highlight stays behind the window you’re dragging. Release to commit the move.
 
+Ballast animates tile moves and resizes. Scrolling columns and Spaces slide in the direction of travel: go forward to bring windows in from the right, or back to bring them in from the left. Turn on **System Settings → Accessibility → Display → Reduce motion** for instant changes.
+
+Space switches and scrolling move temporary panels instead of resizing windows at the edge of a display. By default, each panel shows its app icon. To see window contents instead, turn on **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only for the transition. If permission is off or a snapshot isn’t ready, Ballast uses the app icon.
+
 ### Layout defaults
 
 | Layout | What you can change |

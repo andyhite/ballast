@@ -17,6 +17,8 @@ struct WindowSettings: View {
   let controller: Controller
   /// Held locally so dragging in the color panel writes the file once, after it settles.
   @State private var picked: Color?
+  @State private var screenAccess = false
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     let config = controller.config
@@ -63,6 +65,42 @@ struct WindowSettings: View {
       } footer: {
         Text("Drop targets keep the system accent color. Increase Contrast widens the border.")
       }
+      Section {
+        Toggle(
+          "Use Window Snapshots",
+          isOn: Binding(
+            get: { config.windowSnapshots },
+            set: { on in
+              controller.edit { $0.windowSnapshots = on }
+              if on && controller.config.windowSnapshots {
+                screenAccess = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+              }
+            }))
+        if config.windowSnapshots {
+          if screenAccess {
+            Label("Screen Recording is allowed.", systemImage: "checkmark.circle")
+              .foregroundStyle(.secondary)
+          } else {
+            Label(
+              "Ballast is using app icons. Allow Screen Recording and reopen Ballast if prompted.",
+              systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.secondary)
+            Button("Open Screen Recording Settings") {
+              if let url = URL(
+                string:
+                  "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+              {
+                NSWorkspace.shared.open(url)
+              }
+            }
+          }
+        }
+      } header: {
+        Text("Space and Scrolling Animations")
+      } footer: {
+        Text("Snapshots need Screen Recording and stay in memory. Otherwise you’ll see app icons.")
+      }
     }
     .task(id: picked) {
       guard picked != nil else { return }
@@ -71,6 +109,9 @@ struct WindowSettings: View {
       saveColor()
     }
     .onDisappear(perform: saveColor)
+    .onChange(of: scenePhase, initial: true) {
+      screenAccess = config.windowSnapshots && CGPreflightScreenCaptureAccess()
+    }
   }
 
   private func saveColor() {

@@ -56,7 +56,7 @@ private let monitor = DisplayDescriptor(
     let keys = try JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
     let allowed = [
       "version", "spaces", "setups", "shortcuts", "appRules", "innerGap", "outerGap",
-      "borderColor", "borderWidth", "layouts",
+      "borderColor", "borderWidth", "windowSnapshots", "layouts",
     ]
     #expect(Set(keys.keys).isSubset(of: allowed))
     #expect(recovery.load() == state)

@@ -1,0 +1,74 @@
+import CoreGraphics
+import Foundation
+
+/// One short, critically damped move. Sample elapsed time, not tick count: a slow app
+/// drops intermediate frames rather than stretching the transition.
+struct WindowMotion: Sendable {
+  static let duration = 0.16
+  let start: CGRect
+  let goal: CGRect
+  let began: Double
+
+  func frame(at now: Double) -> CGRect {
+    let t = (now - began) / Self.duration
+    if t <= 0 { return start }
+    if t >= 1 { return goal }
+    // Normalize the spring's tail so even a display-wide move lands exactly on time.
+    let x = 8 * t
+    return Self.interpolate(start, goal, by: (1 - (1 + x) * exp(-x)) / (1 - 9 * exp(-8)))
+  }
+
+  static func interpolate(_ from: CGRect, _ to: CGRect, by progress: Double) -> CGRect {
+    func edge(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * progress).rounded() }
+    let x = edge(from.minX, to.minX)
+    let y = edge(from.minY, to.minY)
+    return CGRect(
+      x: x, y: y, width: edge(from.maxX, to.maxX) - x, height: edge(from.maxY, to.maxY) - y)
+  }
+}
+
+/// Only the presentation layer travels beyond the viewport. These frames are never AX targets.
+public struct WindowSlide: Sendable {
+  public struct Proxy: Sendable {
+    public let start: WindowFrame
+    public let end: CGPoint
+  }
+
+  public let screen: ScreenArea
+  private let direction: CGFloat
+
+  public init?<ID: Equatable>(from: ID?, to: ID?, order: [ID], screen: ScreenArea) {
+    guard let from, let to, from != to, let a = order.firstIndex(of: from),
+      let b = order.firstIndex(of: to)
+    else { return nil }
+    direction = a < b ? 1 : -1
+    self.screen = screen
+  }
+
+  /// Shared columns move just once. Their displacement sets the stride for the rest
+  /// of the strip; two distinct Spaces travel the full width of the display.
+  public func proxies(from before: [WindowFrame], to after: [WindowFrame]) -> [Proxy] {
+    let old = Dictionary(uniqueKeysWithValues: before.map { ($0.window, $0.frame) })
+    let new = Dictionary(uniqueKeysWithValues: after.map { ($0.window, $0.frame) })
+    var dx = -direction * screen.frame.width
+    for tile in after {
+      if let start = old[tile.window] {
+        let delta = tile.frame.minX - start.minX
+        if delta * direction < 0 {
+          dx = delta
+          break
+        }
+      }
+    }
+    var result: [Proxy] = []
+    for tile in before where tile.frame.intersects(screen.frame) {
+      let end = new[tile.window]?.origin ?? tile.frame.offsetBy(dx: dx, dy: 0).origin
+      result.append(Proxy(start: tile, end: end))
+    }
+    for tile in after where old[tile.window] == nil && tile.frame.intersects(screen.frame) {
+      let start = WindowFrame(tile.window, tile.frame.offsetBy(dx: -dx, dy: 0))
+      result.append(Proxy(start: start, end: tile.frame.origin))
+    }
+    return result
+  }
+}

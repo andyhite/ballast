@@ -58,6 +58,41 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
 }
 
 @Suite struct ScrollingLayoutTests {
+  @Test func proxiesTravelBothWaysWithoutSquashingAtTheDisplaySeam() throws {
+    let ids = windows(4)
+    let display = screen(2, external)
+    let first = WindowFrame(ids[0], external)
+    let last = WindowFrame(ids[3], external)
+    for (a, b, sign) in [(first, last, -1.0), (last, first, 1.0)] {
+      let slide = try #require(
+        WindowSlide(from: a.window, to: b.window, order: ids, screen: display))
+      let proxies = slide.proxies(from: [a], to: [b])
+      let leaving = try #require(proxies.first { $0.start.window == a.window })
+      let arriving = try #require(proxies.first { $0.start.window == b.window })
+      #expect(leaving.start.frame == external)
+      #expect(leaving.end == external.offsetBy(dx: sign * external.width, dy: 0).origin)
+      #expect(arriving.start.frame == external.offsetBy(dx: -sign * external.width, dy: 0))
+      #expect(arriving.end == external.origin)
+    }
+    #expect(WindowSlide(from: ids[0], to: ids[0], order: ids, screen: display) == nil)
+  }
+
+  @Test func sharedColumnsMoveOnceAndKeepTheirSpacing() throws {
+    let ids = windows(3)
+    let display = screen(1, laptop)
+    let left = CGRect(x: 4, y: 8, width: 712, height: 884)
+    let right = left.offsetBy(dx: 720, dy: 0)
+    let slide = try #require(WindowSlide(from: ids[0], to: ids[1], order: ids, screen: display))
+    let strip = slide.proxies(
+      from: [WindowFrame(ids[0], left), WindowFrame(ids[1], right)],
+      to: [WindowFrame(ids[1], left), WindowFrame(ids[2], right)])
+    #expect(strip.map(\.start.window) == ids)
+    for proxy in strip {
+      #expect(proxy.end.x == proxy.start.frame.minX - 720)
+      #expect(proxy.start.frame.size == left.size)
+    }
+  }
+
   /// Mixed widths (shares 0.3 to 0.9) and one window whose minimum exceeds its share.
   private func mixed() -> (LayoutInput, ScrollingLayout.Sizing) {
     let ids = windows(7)

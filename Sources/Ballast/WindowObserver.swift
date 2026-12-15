@@ -73,6 +73,10 @@ final class WindowObserver: @unchecked Sendable {
   private var model = SpaceModel(configuration: .defaults)
   private var timer: CFRunLoopTimer?
   private var applier = FrameApplier()
+  private var motionTimer: CFRunLoopTimer?
+  private var motionEpoch: UInt64 = 0
+  private var reduceMotion = false
+  private let slides: SlideOverlay
   private var concealer = Concealer()
   /// The configuration's Spaces (followed by ID) and saved setups (read every pass).
   private var config = Configuration.defaults
@@ -118,10 +122,12 @@ final class WindowObserver: @unchecked Sendable {
   private var spaceBar: [(SpaceID, CGRect)] = []
 
   init(
+    slides: SlideOverlay,
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
     onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void
   ) {
+    self.slides = slides
     self.onChange = onChange
     self.onReport = onReport
     self.onOutline = onOutline
@@ -142,6 +148,15 @@ final class WindowObserver: @unchecked Sendable {
 
   func start(apps launched: [NSRunningApplication]) { perform { self.begin(launched) } }
   func stop() { perform { self.end() } }
+  func setReduceMotion(_ reduce: Bool) {
+    perform {
+      self.reduceMotion = reduce
+      if reduce {
+        self.cancelSlide()
+        self.advanceMotion(finish: true)
+      }
+    }
+  }
   func appLaunched(_ app: NSRunningApplication) {
     perform {
       if self.timer != nil, app.activationPolicy == .regular {
@@ -205,6 +220,8 @@ final class WindowObserver: @unchecked Sendable {
   func displaysChanged(_ displays: [DisplayDescriptor], screens: [ScreenArea]) {
     epoch.add(1, ordering: .relaxed)
     perform {
+      self.cancelSlide()
+      self.stopMotion()
       self.displays = displays
       self.screens = screens
       if self.timer != nil { self.settle() }
@@ -216,6 +233,8 @@ final class WindowObserver: @unchecked Sendable {
     epoch.add(1, ordering: .relaxed)
     perform {
       guard self.timer != nil else { return }
+      self.cancelSlide()
+      self.stopMotion()
       self.noteFocusBefore()
       self.asleep = true
       self.refreshOutline()
@@ -226,6 +245,7 @@ final class WindowObserver: @unchecked Sendable {
   func didWake(_ displays: [DisplayDescriptor], screens: [ScreenArea]) {
     epoch.add(1, ordering: .relaxed)
     perform {
+      self.stopMotion()
       self.displays = displays
       self.screens = screens
       if self.timer != nil { self.settle() }
@@ -414,6 +434,8 @@ final class WindowObserver: @unchecked Sendable {
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
     guard let timer else { return }
+    cancelSlide()
+    stopMotion()
     save()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
@@ -482,6 +504,7 @@ final class WindowObserver: @unchecked Sendable {
       focus(app)
       refreshOutline()
     case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
+      if let id = windowID(element, pid: app.info.pid) { applier.cancelMotion(id) }
       logWindow(app, element, notification)
       refreshOutline()
     case kAXTitleChangedNotification:
@@ -492,6 +515,9 @@ final class WindowObserver: @unchecked Sendable {
       publish()
     case kAXMovedNotification, kAXResizedNotification:
       guard let id = windowID(element, pid: app.info.pid) else { return }
+      // The motion tick already verified the frame and moved the outline. A hand drag
+      // still gets the usual readback and takes over from the live frame.
+      if applier.destination(id) != nil && !Self.buttonDown { return }
       if drag?.window == id, let frame = WindowGeometry.frame(of: id.number) {
         updateDrag(frame)
         return
@@ -798,6 +824,59 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
+  // MARK: Window motion
+
+  private func cancelSlide() {
+    DispatchQueue.main.async { [slides] in slides.cancel() }
+  }
+
+  private var animate: Bool { !reduceMotion && drag == nil && !settling }
+
+  /// A repeating run-loop timer coalesces missed ticks on the AX thread. No main-thread
+  /// window calls or queued frames when the owner of a window is slow to answer.
+  private func startMotion() {
+    guard applier.isAnimating, motionTimer == nil else { return }
+    motionEpoch = epoch.load(ordering: .relaxed)
+    let interval = 1.0 / 120
+    let tick = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + interval, interval, 0, 0
+    ) { [unowned self] _ in advanceMotion() }
+    motionTimer = tick
+    CFRunLoopAddTimer(runLoop, tick, .defaultMode)
+  }
+
+  private func stopMotion() {
+    if let motionTimer { CFRunLoopTimerInvalidate(motionTimer) }
+    motionTimer = nil
+    applier.cancelAllMotion()
+  }
+
+  private func advanceMotion(finish: Bool = false) {
+    guard motionTimer != nil else { return }
+    guard timer != nil, !settling, !stale(since: motionEpoch) else { return stopMotion() }
+    var report = FrameReport()
+    let focused = outline?.window
+    applier.advance(
+      now: ProcessInfo.processInfo.systemUptime, client: AXFrameClient(apps: apps),
+      report: &report, finish: finish
+    ) { id in
+      !self.stale(since: self.motionEpoch) && self.drag?.window != id
+        && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
+        && self.isTileable(id)
+    }
+    if !applier.isAnimating {
+      stopMotion()
+      refreshOutline()
+    } else if let focused, drag == nil, let frame = applier.applied(focused),
+      applier.destination(focused) != nil || report.outcomes[focused] != nil
+    {
+      setOutline(WindowFrame(focused, frame))
+    }
+    if report.outcomes.values.contains(where: { if case .failed = $0 { true } else { false } }) {
+      onReport("Window animation: \(report.summary)")
+    }
+  }
+
   /// Tiles every shown Space with its layout on its own display. Writes nothing while the
   /// displays settle or have no screens, and stops when they change again mid-pass.
   private func tilePass(raising: Bool = true) {
@@ -865,8 +944,16 @@ final class WindowObserver: @unchecked Sendable {
     }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
+    // Floating windows and repeated keyboard resizes start with the intended size,
+    // while the animation below retargets from the actual frame on screen.
+    if applier.isAnimating {
+      for id in members {
+        if let goal = applier.destination(id) { input.frames[id] = goal }
+      }
+    }
     let key = LayoutKey(space: space.id, screen: screen.id)
     var state = layoutState(for: key)
+    let first = state.layout == .scrolling ? state.scrollSizing.first : nil
     state.select(layout)
     state.windowsChanged(input)
     // Focusing a different window ends a maximize; the pass after a focus change sees it.
@@ -886,14 +973,24 @@ final class WindowObserver: @unchecked Sendable {
     let placed = arrangement.tiles + arrangement.floats
     placedFrames[space.id] = placed
     let hide = arrangement.overflow.filter { concealer.concealed[$0] == nil }
-    guard savePending(hide) else { return failures.append("could not save recovery state") }
-    let switched = concealer.switchSpaces(
-      conceal: hide, reveal: placed.map(\.window).filter(overflowed.contains),
-      screens: screens, client: client)
+    let reveal = placed.map(\.window).filter(overflowed.contains)
+    let slide =
+      animate && layout == .scrolling && (!hide.isEmpty || !reveal.isEmpty)
+      ? WindowSlide(
+        from: first, to: state.scrollSizing.first, order: members, screen: screen)
+      : nil
+    guard
+      let switched = switchWindows(
+        hiding: hide, showing: reveal, slide: slide, tiles: placed, current: current)
+    else { return failures.append("could not prepare the window switch") }
     if let failure = switched.failure { return failures.append(describe(failure)) }
     overflowed.subtract(switched.revealed)
     overflowed.formUnion(switched.concealed)
-    applier.apply(placed, current: current, now: now, client: client, report: &report)
+    for id in switched.revealed { current[id] = try? client.frame(of: id).get() }
+    applier.apply(
+      placed, current: current, now: ProcessInfo.processInfo.systemUptime, client: client,
+      report: &report, animated: animate && slide == nil)
+    startMotion()
     if raising, let raised = arrangement.raised { raise(raised) }
   }
 
@@ -967,8 +1064,16 @@ final class WindowObserver: @unchecked Sendable {
     guard setup.show(target) else {
       return report("Stayed on \(from): no display to show \(to.name) on")
     }
+    var slide: WindowSlide?
+    if animate, let arrangement = setup.current,
+      let role = arrangement.resolution.spaces[target]?.role,
+      let screen = screens.first(where: { $0.id == arrangement.display(of: target) })
+    {
+      slide = WindowSlide(
+        from: visible[role], to: target, order: model.spaceOrder, screen: screen)
+    }
     model.focusSpace(target)
-    guard let result = showShownSpaces(failure: "Stayed on \(from)") else {
+    guard let result = showShownSpaces(failure: "Stayed on \(from)", slide: slide) else {
       for space in visible.values { setup.show(space) }
       model = before
       return publish()
@@ -978,25 +1083,23 @@ final class WindowObserver: @unchecked Sendable {
     followsFocus = false
     if raise, let id = to.lastFocus { self.raise(id) }
     report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
-    if !result.revealed.isEmpty || layout(of: target) != .stack { tilePass() }
+    tilePass()
   }
 
   /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,
   /// all or nothing. The windows about to be hidden are saved first; with no saved record
   /// nothing is hidden. Nil when nothing changed; the reason is reported after `failure`.
-  private func showShownSpaces(failure prefix: String) -> SwitchReport? {
+  private func showShownSpaces(failure prefix: String, slide: WindowSlide? = nil) -> SwitchReport? {
     guard let plan = plan() else {
       report("\(prefix): no screens to place windows on")
       return nil
     }
     let outgoing = plan.conceal.filter(isConcealable)
-    guard savePending(outgoing) else {
-      report("\(prefix): could not save recovery state")
+    let incoming = plan.reveal.filter { !overflowed.contains($0) && isRevealable($0) }
+    guard let result = switchWindows(hiding: outgoing, showing: incoming, slide: slide) else {
+      report("\(prefix): could not prepare the window switch")
       return nil
     }
-    let result = concealer.switchSpaces(
-      conceal: outgoing, reveal: plan.reveal.filter(isRevealable), screens: screens,
-      client: AXFrameClient(apps: apps))
     save()
     if let failure = result.failure {
       report("\(prefix): \(describe(failure))")
@@ -1014,13 +1117,10 @@ final class WindowObserver: @unchecked Sendable {
   ) {
     let name = model.space(target)?.name ?? ""
     let outgoing = !isShown(target) && isConcealable(id) ? [id] : []
-    guard savePending(outgoing) else {
+    guard let result = switchWindows(hiding: outgoing, showing: isShown(target) ? [id] : []) else {
       model.move(id, to: from, at: position)
       return report("Kept \(label(id)) where it was: could not save recovery state")
     }
-    let result = concealer.switchSpaces(
-      conceal: outgoing, reveal: isShown(target) ? [id] : [], screens: screens,
-      client: AXFrameClient(apps: apps))
     if let failure = result.failure {
       model.move(id, to: from, at: position)
       save()
@@ -1114,6 +1214,8 @@ final class WindowObserver: @unchecked Sendable {
   /// minimized, since showing it would unhide the app; its record is kept, as is the record
   /// of any window that did not verifiably come back.
   private func revealAll() {
+    cancelSlide()
+    advanceMotion(finish: true)
     let client = AXFrameClient(apps: apps)
     var kept: [WindowID] = []
     for id in concealer.concealed.keys.sorted(by: { ($0.pid, $0.number) < ($1.pid, $1.number) }) {
@@ -1130,19 +1232,61 @@ final class WindowObserver: @unchecked Sendable {
         : "Showing all windows except " + kept.map(label).joined(separator: ", "))
   }
 
-  /// Records the frames of windows about to be hidden before anything moves. Minimized
-  /// windows are skipped: the concealer leaves them alone.
-  private func savePending(_ windows: [WindowID]) -> Bool {
-    guard !windows.isEmpty else { return true }
+  /// Save the unshifted frames before moving anything. The concealer remains the only
+  /// owner of parking, verification and rollback, including for scrolling overflow.
+  private func switchWindows(
+    hiding outgoing: [WindowID], showing incoming: [WindowID], slide: WindowSlide? = nil,
+    tiles: [WindowFrame] = [], current: [WindowID: CGRect] = [:]
+  ) -> SwitchReport? {
+    guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
     let client = AXFrameClient(apps: apps)
-    var pending: [WindowID: CGRect] = [:]
-    for id in windows {
-      guard case .success(false) = client.isMinimized(id),
-        case .success(let frame) = client.frame(of: id)
-      else { continue }
-      pending[id] = frame
+    let start = epoch.load(ordering: .relaxed)
+    var originals: [WindowID: CGRect] = [:]
+    var before: [WindowFrame] = []
+    for id in outgoing where concealer.concealed[id] == nil {
+      guard case .success(let minimized) = client.isMinimized(id) else { return nil }
+      if minimized { continue }
+      guard case .success(let frame) = client.frame(of: id) else { return nil }
+      originals[id] = applier.destination(id) ?? frame
+      if slide != nil { before.append(WindowFrame(id, frame)) }
     }
-    return save(pending: pending)
+    guard originals.isEmpty || save(pending: originals) else { return nil }
+    var targets: [WindowID: CGRect] = [:]
+    if !tiles.isEmpty {
+      for tile in tiles where incoming.contains(tile.window) { targets[tile.window] = tile.frame }
+    }
+    if let slide {
+      let after: [WindowFrame]
+      if tiles.isEmpty {
+        after = incoming.compactMap { id in
+          concealer.concealed[id].map { WindowFrame(id, $0.restore) }
+        }
+      } else {
+        for tile in tiles where targets[tile.window] == nil {
+          if let frame = current[tile.window] { before.append(WindowFrame(tile.window, frame)) }
+        }
+        after = tiles
+      }
+      let proxies = slide.proxies(from: before, to: after)
+      let images: [WindowID: CGImage] =
+        config.windowSnapshots
+        ? WindowSnapshots.capture(proxies.map(\.start), enabled: slides.captureEnabled)
+        : [:]
+      // Install the mask before the first AX write. AppKit never waits for this worker.
+      DispatchQueue.main.sync { [slides] in
+        slides.show(slide.screen, proxies: proxies, images: images)
+      }
+    }
+    guard !stale(since: start) else {
+      cancelSlide()
+      return nil
+    }
+    for id in outgoing { applier.cancelMotion(id) }
+    let result = concealer.switchSpaces(
+      conceal: outgoing, reveal: incoming, screens: screens, client: client,
+      restoreFrames: originals, targets: targets)
+    if result.failure != nil { cancelSlide() }
+    return result
   }
 
   /// Writes the recovery state when it changed. False when it could not be written.

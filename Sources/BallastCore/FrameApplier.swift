@@ -84,6 +84,7 @@ public protocol FrameClient {
 
 public enum FrameOutcome: Equatable, Sendable {
   case unchanged
+  case animating
   /// Written and verified by readback.
   case moved
   /// The app kept a different frame after every attempt; Ballast accepts it until the target
@@ -107,6 +108,7 @@ public struct FrameReport: Equatable, Sendable {
     let failed = count { if case .failed = $0 { true } else { false } }
     return
       "\(count { $0 == .moved }) moved, \(count { $0 == .unchanged }) unchanged, "
+      + "\(count { $0 == .animating }) animating, "
       + "\(clamped) clamped, \(failed) failed, \(writes) writes"
   }
 }
@@ -137,6 +139,7 @@ public struct FrameApplier: Sendable {
   private var settled: [WindowID: Settled] = [:]
   /// The last frame Ballast verified per window; a notification at that frame is its own.
   private var applied: [WindowID: CGRect] = [:]
+  private var motion: [WindowID: WindowMotion] = [:]
   private var unresponsiveUntil: [Int32: Double] = [:]
   /// Sizes apps refused to go below, for `LayoutInput.minimums`.
   public private(set) var learnedMinimums: [WindowID: CGSize] = [:]
@@ -170,52 +173,111 @@ public struct FrameApplier: Sendable {
   /// Writes every target that differs from `current`. Windows missing from `current` are skipped.
   public mutating func apply(
     _ targets: [WindowFrame], current: [WindowID: CGRect], now: Double,
-    client: some FrameClient, report: inout FrameReport
+    client: some FrameClient, report: inout FrameReport, animated: Bool = false
   ) {
     for target in targets {
-      guard var frame = current[target.window] else { continue }
+      guard let frame = current[target.window] else { continue }
       let window = target.window
       let goal = target.frame.integral
-      // A one-point gap edit is a new target, not rounding noise from the previous write.
-      if frame == goal {
-        settle(window, at: frame, &report, .unchanged)
-        continue
-      }
-      if let s = settled[window], s.target == goal, Self.same(s.actual, frame) {
-        settle(window, at: frame, &report, .unchanged)
-        continue
-      }
-      var outcome: FrameOutcome?
-      for _ in 0..<Self.maxAttempts {
-        if isCoolingDown(window.pid, now) {
-          outcome = .failed(.unresponsive)
-          break
+      if animated, !Self.same(frame, goal), !isCoolingDown(window.pid, now),
+        !isSettled(window, goal: goal, frame: frame)
+      {
+        if motion[window]?.goal != goal || applied[window] != frame {
+          motion[window] = WindowMotion(start: frame, goal: goal, began: now)
+          applied[window] = frame
+          settled[window] = nil
         }
-        report.writes += 1
-        let written = client.setFrame(goal, current: frame, of: window).flatMap {
-          client.frame(of: window)
-        }
-        switch written {
-        case .failure(let error):
-          fail(window, error, now, &report)
-          outcome = .failed(error)
-        case .success(let readback):
-          frame = readback
-          if Self.same(frame, goal) { outcome = .moved }
-        }
-        if outcome != nil { break }
-      }
-      guard let outcome else {
-        clamp(window, goal: goal, actual: frame, &report)
-        continue
-      }
-      if outcome == .moved {
-        settled[window] = frame == goal ? nil : Settled(target: goal, actual: frame)
-        settle(window, at: frame, &report, .moved)
+        report.outcomes[window] = .animating
       } else {
-        report.outcomes[window] = outcome
+        motion[window] = nil
+        apply(window, goal: goal, from: frame, now: now, client: client, report: &report)
       }
     }
+  }
+
+  public var isAnimating: Bool { !motion.isEmpty }
+
+  /// The logical frame for a resize, floating layout or recovery record, never a slide offset.
+  public func destination(_ window: WindowID) -> CGRect? { motion[window]?.goal }
+
+  public mutating func cancelMotion(_ window: WindowID) { motion[window] = nil }
+
+  public mutating func cancelAllMotion() { motion.removeAll() }
+
+  /// At most one verified intermediate write per window. Only a final target may teach
+  /// a minimum or trigger retries. A clamp skips straight to that final target.
+  public mutating func advance(
+    now: Double, client: some FrameClient, report: inout FrameReport,
+    finish: Bool = false, canMove: (WindowID) -> Bool = { _ in true }
+  ) {
+    for (window, move) in motion {
+      guard let frame = applied[window], canMove(window), !isCoolingDown(window.pid, now) else {
+        motion[window] = nil
+        continue
+      }
+      let next = finish ? move.goal : move.frame(at: now)
+      if next == frame && next != move.goal { continue }
+      if next == move.goal {
+        motion[window] = nil
+        apply(window, goal: next, from: frame, now: now, client: client, report: &report)
+        continue
+      }
+      report.writes += 1
+      let written = client.setFrame(next, current: frame, of: window).flatMap {
+        client.frame(of: window)
+      }
+      switch written {
+      case .failure(let error):
+        motion[window] = nil
+        fail(window, error, now, &report)
+      case .success(let actual):
+        applied[window] = actual
+        if !Self.same(actual, next) {
+          motion[window] = nil
+          apply(window, goal: move.goal, from: actual, now: now, client: client, report: &report)
+        }
+      }
+    }
+  }
+
+  private func isSettled(_ window: WindowID, goal: CGRect, frame: CGRect) -> Bool {
+    guard let s = settled[window] else { return false }
+    return s.target == goal && Self.same(s.actual, frame)
+  }
+
+  private mutating func apply(
+    _ window: WindowID, goal: CGRect, from initial: CGRect, now: Double, client: some FrameClient,
+    report: inout FrameReport
+  ) {
+    var frame = initial
+    // A one-point gap edit is a new target, not rounding noise from the previous write.
+    if frame == goal || isSettled(window, goal: goal, frame: frame) {
+      settle(window, at: frame, &report, .unchanged)
+      return
+    }
+    guard !isCoolingDown(window.pid, now) else {
+      report.outcomes[window] = .failed(.unresponsive)
+      return
+    }
+    for _ in 0..<Self.maxAttempts {
+      report.writes += 1
+      let written = client.setFrame(goal, current: frame, of: window).flatMap {
+        client.frame(of: window)
+      }
+      switch written {
+      case .failure(let error):
+        fail(window, error, now, &report)
+        return
+      case .success(let readback):
+        frame = readback
+        if Self.same(frame, goal) {
+          settled[window] = frame == goal ? nil : Settled(target: goal, actual: frame)
+          settle(window, at: frame, &report, .moved)
+          return
+        }
+      }
+    }
+    clamp(window, goal: goal, actual: frame, &report)
   }
 
   /// The frame Ballast last verified for `window`, cleared once the user moves it.
@@ -225,6 +287,7 @@ public struct FrameApplier: Sendable {
   /// about the window, so the next pass judges it afresh.
   public mutating func note(_ window: WindowID, frame: CGRect) -> FrameChange {
     if let mine = applied[window], Self.same(mine, frame) { return .own }
+    motion[window] = nil
     applied[window] = nil
     settled[window] = nil
     return .user
@@ -232,6 +295,7 @@ public struct FrameApplier: Sendable {
 
   /// Drops everything known about a closed window.
   public mutating func forget(_ window: WindowID) {
+    motion[window] = nil
     settled[window] = nil
     applied[window] = nil
     learnedMinimums[window] = nil

@@ -22,6 +22,8 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var borderColor: String?
   /// Active window border thickness in points, `borderWidthRange`.
   public var borderWidth: Int = defaultBorderWidth
+  /// Opt in to in-memory window snapshots for Space animations; off (app-icon plates) otherwise.
+  public var windowSnapshots = false
   public var layouts = LayoutPreferences()
 
   public static let gapRange = 0...64
@@ -54,6 +56,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     outerGap = try c.decodeIfPresent(Int.self, forKey: .outerGap) ?? Self.defaultGap
     borderColor = try c.decodeIfPresent(String.self, forKey: .borderColor)
     borderWidth = try c.decodeIfPresent(Int.self, forKey: .borderWidth) ?? Self.defaultBorderWidth
+    windowSnapshots = try c.decodeIfPresent(Bool.self, forKey: .windowSnapshots) ?? false
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
   }
 

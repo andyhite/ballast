@@ -99,11 +99,13 @@ private func tempURL() -> URL {
     let old = try Configuration.parse(data(fixture))
     #expect(old.borderColor == nil && old.borderWidth == 2)
     #expect(old.layouts == LayoutPreferences())
+    #expect(old.windowSnapshots == false)
     #expect(Configuration.borderWidthRange == 1...8)
 
     var config = old
     config.borderColor = "#1a2B3c"
     config.borderWidth = 8
+    config.windowSnapshots = true
     config.layouts.stackWidth = 80
     config.layouts.stackPrimaryRight = true
     config.layouts.floatingKeepInside = true
@@ -274,7 +276,8 @@ private func tempURL() -> URL {
     let allowed: Set<String> = [
       "version", "spaces", "id", "name", "setups", "builtIn", "externals", "space", "display",
       "layout", "shortcuts", "action", "keys", "appRules", "bundleID", "policy", "innerGap",
-      "outerGap", "borderColor", "borderWidth", "layouts", "stackWidth", "floatingKeepInside",
+      "outerGap", "borderColor", "borderWidth", "windowSnapshots", "layouts", "stackWidth",
+      "floatingKeepInside",
       "monocleUseGaps", "bspFirstSplit", "gridColumns", "trackRows", "scrollingWidth",
       "stackPrimaryRight", "floatingCenterOnRecovery", "monocleWidth", "monocleHeight",
       "bspRatio", "gridStretchLastRow", "trackGroupSize", "scrollingFocusFirst", "scrollingCenter",

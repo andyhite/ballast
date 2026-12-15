@@ -156,8 +156,15 @@ public struct Concealer: Sendable {
   public mutating func reveal(
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
+    reveal(window, at: nil, screens: screens, client: client)
+  }
+
+  /// A scrolling column can reveal directly at its new tile, without an intermediate resize.
+  private mutating func reveal(
+    _ window: WindowID, at start: CGRect?, screens: [ScreenArea], client: some ConcealClient
+  ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
-    let target = Self.reachable(record.restore, on: screens)
+    let target = Self.reachable(start ?? record.restore, on: screens)
     var current: CGRect
     switch record.method {
     case .parked(let parked):
@@ -184,25 +191,39 @@ public struct Concealer: Sendable {
   }
 
   /// Conceals `outgoing`, then reveals `incoming`. Any failure rolls the whole switch back.
+  /// A move interrupted by a switch keeps its intended restore frame. `targets` are
+  /// actual destination tiles, never intermediate animation frames.
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
-    client: some ConcealClient
+    client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
+    targets: [WindowID: CGRect] = [:]
   ) -> SwitchReport {
     var report = SwitchReport()
+    var prior: [WindowID: Concealment] = [:]
     for window in outgoing {
+      let already = concealed[window] != nil
       switch conceal(window, screens: screens, client: client) {
-      case .success(true): report.concealed.append(window)
+      case .success(true):
+        report.concealed.append(window)
+        if !already, let original = restoreFrames[window], let c = concealed[window] {
+          concealed[window] = Concealment(method: c.method, restore: original)
+        }
       case .success(false): continue
       case .failure(let error):
         rollback(
-          &report, SwitchFailure(window: window, step: .conceal, error: error), screens, client)
+          &report, SwitchFailure(window: window, step: .conceal, error: error), screens, client,
+          prior: prior)
         return report
       }
     }
     for window in incoming where concealed[window] != nil {
-      if case .failure(let error) = reveal(window, screens: screens, client: client) {
+      if targets[window] != nil { prior[window] = concealed[window] }
+      if case .failure(let error) = reveal(
+        window, at: targets[window], screens: screens, client: client)
+      {
         rollback(
-          &report, SwitchFailure(window: window, step: .reveal, error: error), screens, client)
+          &report, SwitchFailure(window: window, step: .reveal, error: error), screens, client,
+          prior: prior)
         return report
       }
       report.revealed.append(window)
@@ -246,12 +267,14 @@ public struct Concealer: Sendable {
 
   private mutating func rollback(
     _ report: inout SwitchReport, _ failure: SwitchFailure, _ screens: [ScreenArea],
-    _ client: some ConcealClient
+    _ client: some ConcealClient, prior: [WindowID: Concealment]
   ) {
     var failure = failure
     for window in report.revealed.reversed() {
       if case .failure = conceal(window, screens: screens, client: client) {
         failure.stranded.append(window)
+      } else if let old = prior[window], let c = concealed[window] {
+        concealed[window] = Concealment(method: c.method, restore: old.restore)
       }
     }
     for window in report.concealed.reversed() {

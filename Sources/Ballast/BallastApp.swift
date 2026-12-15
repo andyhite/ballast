@@ -179,6 +179,7 @@ final class Controller {
   @ObservationIgnored private var screenToken: NSObjectProtocol?
   @ObservationIgnored private let bars = BarHost()
   @ObservationIgnored private let ring = FocusRing()
+  @ObservationIgnored private let slides = SlideOverlay()
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
@@ -301,6 +302,7 @@ final class Controller {
   }
 
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
+    slides.setCaptureEnabled(next.windowSnapshots && gate.state == .running)
     config = next
     ring.configure(next)
     if let observer {
@@ -507,9 +509,11 @@ final class Controller {
 
   func start() {
     guard gate.start() else { return }
+    slides.setCaptureEnabled(config.windowSnapshots)
     let observer =
       observer
       ?? WindowObserver(
+        slides: slides,
         onChange: { state in
           DispatchQueue.main.async {
             if self.state != state { self.state = state }
@@ -600,6 +604,7 @@ final class Controller {
 
   /// Also drops every global key: pause, quit and lost permission leave none registered.
   private func stopWatching() {
+    slides.setCaptureEnabled(false)
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
@@ -617,6 +622,16 @@ final class Controller {
       }
     }
     let center = NSWorkspace.shared.notificationCenter
+    observer.setReduceMotion(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    workspaceTokens.append(
+      center.addObserver(
+        forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil,
+        queue: .main
+      ) { _ in
+        MainActor.assumeIsolated {
+          observer.setReduceMotion(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+      })
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
       workspaceTokens.append(
         center.addObserver(forName: name, object: nil, queue: .main) { _ in observer.willSleep() })
