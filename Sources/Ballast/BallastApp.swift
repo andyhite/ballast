@@ -243,6 +243,11 @@ final class Controller {
   @ObservationIgnored private let held = HeldResize()
   /// Each Space button's frame in its bar, per screen, for window drops.
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
+  /// Registered only when the user turns it on in Settings.
+  private(set) var launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
+
+  func setLaunchAtLogin(_ on: Bool) { launchAtLogin.set(on) }
+  func refreshLaunchAtLogin() { launchAtLogin.refresh() }
 
   @ObservationIgnored private let welcome = WelcomeWindow(introduction: Introduction())
   /// Decided in `init`, before the configuration loads, because loading writes the defaults.

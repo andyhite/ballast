@@ -25,6 +25,7 @@ Keep your editor beside a browser at your desk. Unplug your monitor and switch t
 1. Open **Ballast.dmg** and drag **Ballast** to **Applications**.
 2. Open Ballast from Applications. Look for the split rectangle in the menu bar. Ballast has no Dock icon.
 3. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
+4. Optional: to start Ballast when you log in, turn on **Settings → General → Launch at Login**. It’s off until you turn it on. If macOS asks for approval, choose **Open Login Items Settings** and allow Ballast.
 
 ### Try it with three windows
 
@@ -89,6 +90,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 
 | Tab | What you can change |
 | :--- | :--- |
+| **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. |
 | **Spaces** | Name and reorder Spaces. Assign each a display and layout for each setup, even when disconnected. Center the two bars or move them to opposite edges. |
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
 | **Layouts** | Tune each layout’s defaults across all display setups. Reset one layout without touching the others. |
@@ -143,9 +145,9 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 ## Updates and removal
 
-**Update:** Choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again.
+**Update:** Choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
 
-**Uninstall:** Choose **Quit Ballast** first to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no login items, background services, or updaters.
+**Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. If Ballast still appears in **System Settings → General → Login Items**, remove it there. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no background services or updaters.
 
 <details>
 <summary>Developer reference: signing and packaging</summary>

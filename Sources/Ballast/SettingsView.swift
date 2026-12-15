@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
   let controller: Controller
   private enum Pane: String {
-    case spaces
+    case general, spaces
     case windows = "gaps"
     case layouts, rules, shortcuts
   }
@@ -13,6 +13,9 @@ struct SettingsView: View {
 
   var body: some View {
     TabView(selection: $pane) {
+      Tab("General", systemImage: "gearshape", value: .general) {
+        GeneralSettings(controller: controller)
+      }
       Tab("Spaces", systemImage: "square.grid.2x2", value: .spaces) {
         SpaceSettings(controller: controller)
       }
