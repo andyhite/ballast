@@ -11,7 +11,7 @@ mkdir -p .build
 sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/scripts" "$sandbox/Resources"
-cp scripts/release scripts/release-notes.awk scripts/output.sh "$sandbox/scripts/"
+cp scripts/release scripts/release-notes.awk scripts/output.sh scripts/github-release.py "$sandbox/scripts/"
 cp Resources/Info.plist "$sandbox/Resources/"
 cd "$sandbox"
 git init -q -b main
@@ -20,7 +20,7 @@ git config user.email test@example.invalid
 git remote add origin .
 plist=Resources/Info.plist
 record() {
-  git update-index --add "$plist" scripts/release scripts/release-notes.awk scripts/output.sh
+  git update-index --add "$plist" scripts/release scripts/release-notes.awk scripts/output.sh scripts/github-release.py
   tree=$(git write-tree)
   if parent=$(git rev-parse --verify -q HEAD); then set -- "$1" -p "$parent"; fi
   git update-ref HEAD "$(git commit-tree "$tree" -m "$@")"
@@ -185,41 +185,52 @@ case "$1 $2" in
   "eject "*) test -d "$2/Ballast.app" ;;
   *) exit 1 ;;
 esac'
-# GitHub releases as JSON. GH_INTERRUPT stops before uploading the named asset; GH_CORRUPT
-# reports the named asset one byte short.
+# GitHub releases as JSON, spoken through the REST calls scripts/github-release.py makes.
+# GH_INTERRUPT fails the named upload for good; GH_CORRUPT reports it one byte short. The
+# one-time faults fire once per marker: GH_TRANSIENT fails with a 502 before storing, GH_STALL
+# hangs, GH_LOST stores the asset then fails with a 502. GH_LIST_FAIL fails the release list.
 stub "$stubs/gh" 'set -eu
 db=.git/github/releases.json
 save() { jq "$@" "$db" >"$db.new"; mv "$db.new" "$db"; }
+once() { [ ! -e ".git/github/once-$1-$2" ] && : >".git/github/once-$1-$2"; }
+bad() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
 case "$1 $2" in
   "api repos/andyhite/ballast/commits/main") git rev-parse HEAD ;;
-  "api repos/andyhite/ballast/releases") jq -r "$5" "$db" ;;
-  "api repos/andyhite/ballast/releases/"*/assets)
-    id=${2%/assets}; jq -r --argjson id "${id##*/}" "(.[] | select(.id == \$id) | .assets) | $5" "$db" ;;
-  "api -X") echo "delete ${4##*/}" >>.git/github/log; save --argjson id "${4##*/}" "map(select(.id != \$id))" ;;
-  "release create")
-    tag=$3; shift 3
+  "api repos/andyhite/ballast/releases?per_page=100")
+    [ -z "${GH_LIST_FAIL-}" ] || bad
+    jq "[.]" "$db" ;;
+  "api repos/andyhite/ballast/releases")
+    body=$(cat)
     id=$(($(cat .git/github/next 2>/dev/null || echo 0) + 1)); echo "$id" >.git/github/next
-    target=; for a; do [ "$a" != --target ] || target=next; [ "$target" != next ] || [ "$a" = --target ] || target=$a; done
-    save --argjson id "$id" --arg tag "$tag" --arg target "$target" \
-      ". + [{id: \$id, tag_name: \$tag, target: \$target, draft: true, prerelease: false, latest: false, assets: []}]"
+    save --argjson id "$id" --argjson body "$body" \
+      ". + [{id: \$id, tag_name: \$body.tag_name, target: \$body.target_commitish, draft: \$body.draft, prerelease: false, latest: false, assets: []}]"
     mkdir -p ".git/github/assets/$id"
-    for file; do
-      case "$file" in --*) break ;; esac
-      name=${file##*/}
-      [ "${GH_INTERRUPT-}" != "$name" ] || exit 1
-      cp "$file" ".git/github/assets/$id/"
-      size=$(stat -f %z "$file"); [ "${GH_CORRUPT-}" != "$name" ] || size=$((size - 1))
-      save --argjson id "$id" --arg name "$name" --argjson size "$size" --arg digest "sha256:$(shasum -a 256 "$file" | cut -d" " -f1)" \
-        "map(if .id == \$id then .assets += [{name: \$name, state: \"uploaded\", size: \$size, digest: \$digest}] else . end)"
-    done ;;
-  "release edit")
-    tag=$3; pre=false; latest=false
-    for a; do case "$a" in --prerelease) pre=true ;; --latest) latest=true ;; esac; done
-    git tag "$tag" "$(jq -r --arg tag "$tag" ".[] | select(.draft and .tag_name == \$tag) | .target" "$db")"
-    save --arg tag "$tag" --argjson pre "$pre" --argjson latest "$latest" \
-      "map(if .draft and .tag_name == \$tag then .draft = false | .prerelease = \$pre | .latest = \$latest
-        elif \$latest then .latest = false else . end)"
-    ;;
+    echo "{\"id\":$id}" ;;
+  "api https://uploads.github.com/"*)
+    id=${2#*/releases/}; id=${id%%/*}; name=${2##*name=}; file=$4
+    [ "${GH_INTERRUPT-}" != "$name" ] || { echo "gh: Validation Failed (HTTP 422)" >&2; exit 1; }
+    if [ "${GH_TRANSIENT-}" = "$name" ] && once transient "$name"; then bad; fi
+    if [ "${GH_STALL-}" = "$name" ] && once stall "$name"; then exec sleep 30; fi
+    cp "$file" ".git/github/assets/$id/$name"
+    size=$(stat -f %z "$file"); [ "${GH_CORRUPT-}" != "$name" ] || size=$((size - 1))
+    save --argjson id "$id" --arg name "$name" --argjson size "$size" --arg digest "sha256:$(shasum -a 256 "$file" | cut -d" " -f1)" \
+      "map(if .id == \$id then .assets += [{name: \$name, state: \"uploaded\", size: \$size, digest: \$digest}] else . end)"
+    if [ "${GH_LOST-}" = "$name" ] && once lost "$name"; then bad; fi
+    echo "{}" ;;
+  "api repos/andyhite/ballast/releases/"*/assets)
+    id=${2%/assets}; jq --argjson id "${id##*/}" "[.[] | select(.id == \$id) | .assets]" "$db" ;;
+  "api repos/andyhite/ballast/releases/"*)
+    id=${2##*/}
+    case "$4" in
+      DELETE) echo "delete $id" >>.git/github/log; save --argjson id "$id" "map(select(.id != \$id))" ;;
+      PATCH)
+        body=$(cat)
+        tag=$(jq -r --argjson id "$id" ".[] | select(.id == \$id) | .tag_name" "$db")
+        git tag "$tag" "$(jq -r --argjson id "$id" ".[] | select(.id == \$id) | .target" "$db")"
+        save --argjson id "$id" --argjson body "$body" \
+          "map(if .id == \$id then .draft = \$body.draft | .prerelease = \$body.prerelease | .latest = (\$body.make_latest == \"true\")
+            elif \$body.make_latest == \"true\" then .latest = false else . end)" ;;
+    esac ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac'
 PATH=$stubs:$PATH
@@ -303,11 +314,22 @@ expect 'preserve selection after wake' --rebuild
 plutil -replace CFBundleVersion -string 50 "$plist"
 refuse 'Unexpected pending build number' --rebuild
 plutil -replace CFBundleVersion -string 48 "$plist"
+# A failed release list stops before any draft exists, and gh's error reaches the log.
+fails 'gh: Bad Gateway (HTTP 502)' env GH_LIST_FAIL=1 scripts/release --publish --rebuild
+check '[ "$(releases length)" = 2 ]'
 export GH_INTERRUPT=appcast.xml
 fails 'Uploading v2.2.0 stopped' scripts/release --publish --rebuild
 unset GH_INTERRUPT
 expect '2.2.0 (build 49)' --rebuild
-passes scripts/release --publish --rebuild
+# One run survives a 502, a stalled upload (timeout shortened to 1s) and a lost response.
+sed -i '' 's/^UPLOAD_TIMEOUT = 300/UPLOAD_TIMEOUT = 1/' scripts/github-release.py
+git update-index --assume-unchanged scripts/github-release.py
+rm -f .git/github/once-*
+passes env GH_TRANSIENT=Ballast-2.2.0-49.dmg GH_STALL=Ballast.dmg GH_LOST=appcast.xml scripts/release --publish --rebuild
+git update-index --no-assume-unchanged scripts/github-release.py
+git checkout -q -- scripts/github-release.py
+check 'grep -q "timed out" .git/run.log'
+check '[ "$(releases ".[-1].assets | map(.name) | sort | join(\" \")")" = "Ballast-2.2.0-49.dmg Ballast.dmg appcast.xml" ]'
 check '[ "$(git rev-parse v2.2.0)" = "$(git rev-parse HEAD)" ]'
 check '[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = 49 ]'
 check '[ "$(releases ".[-1].assets[].name" | grep -cF Ballast-2.2.0-49.dmg)" = 1 ]'

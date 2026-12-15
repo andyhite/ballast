@@ -140,6 +140,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     "git@github.com:$repo.git"|"https://github.com/$repo"|"https://github.com/$repo.git") ;;
     *) fail "Expected origin to be $repo." ;;
   esac
+  command -v python3 >/dev/null || fail 'Publishing requires Python 3.'
   remote=$(gh api "repos/$repo/commits/main" --jq .sha)
   if [ "$remote" != "$revision" ]; then
     [ "$resume" = yes ] && [ "$rebuild" = no ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
@@ -262,28 +263,10 @@ if [ "$mode" = --publish ]; then
     scripts/appcast build/Ballast.app "build/$name" "$work/notes.md" "$work/appcast.xml"
     set -- "$@" "$work/$asset" "$work/appcast.xml"
   fi
-  step "Uploading $tag to a private GitHub draft"
-  drafts() { gh api "repos/$repo/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id"; }
-  # Drafts stay private. One left by a stopped attempt is replaced, never published beside a new one.
-  for id in $(drafts); do
-    warn "Replacing incomplete draft $id for $tag."
-    gh api -X DELETE "repos/$repo/releases/$id" >/dev/null
-  done
-  gh release create "$tag" "$@" --draft --repo "$repo" --target "$revision" \
-    --title "Ballast $version (build $build)" --notes "$intro
+  step "Staging and publishing $tag on GitHub"
+  python3 scripts/github-release.py "$repo" "$tag" "$revision" "Ballast $version (build $build)" "$intro
 
-$notes" >/dev/null || fail "Uploading $tag stopped. No public release created. Rerun the same command."
-  id=$(drafts)
-  case "$id" in '' | *[!0-9]*) fail "Expected one draft release for $tag." ;; esac
-  step 'Checking uploaded file sizes and SHA-256 hashes'
-  expected=$(for file; do
-    printf '%s uploaded %s sha256:%s\n' "$(basename "$file")" "$(stat -f %z "$file")" "$(shasum -a 256 "$file" | cut -d' ' -f1)"
-  done | sort)
-  uploaded=$(gh api "repos/$repo/releases/$id/assets" --paginate --jq '.[] | "\(.name) \(.state) \(.size) \(.digest)"' | sort)
-  [ "$uploaded" = "$expected" ] || fail "The $tag draft does not hold the verified files. It stays private; rerun the same command."
-  # Publishing makes the DMGs and the stable feed public at once. $flags holds several options.
-  step "Publishing $tag on GitHub"
-  gh release edit "$tag" --repo "$repo" --draft=false $flags
+$notes" "$rc" "$@"
   ok "Published Ballast $version (build $build) on GitHub"
   detail Release "https://github.com/$repo/releases/tag/$tag"
   detail Download "https://github.com/$repo/releases/download/$tag/$asset"
