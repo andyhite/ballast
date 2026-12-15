@@ -1,0 +1,228 @@
+import AppKit
+import BallastCore
+import Testing
+
+@testable import Ballast
+
+@MainActor
+private final class Picker {
+  var enabled = true
+  var permission = true
+  var checks = 0
+  var tracker = WindowTracker()
+  let ids = (1...4).map { WindowID(pid: 987_654, number: $0) }
+  let space = SpaceModel(names: ["Work"]).spaceOrder[0]
+  var requests: [WindowID] = []
+  var reply: @MainActor (WindowID) async -> CGImage? = { _ in nil }
+  lazy var source = makeSource()
+
+  private func makeSource() -> WindowPreviews {
+    WindowPreviews(
+      enabled: { [unowned self] in enabled },
+      currentName: { [unowned self] in tracker.name(of: $0) },
+      preflight: { [unowned self] in
+        checks += 1
+        return permission
+      },
+      capture: { [unowned self] id in
+        requests.append(id)
+        return await reply(id)
+      })
+  }
+
+  init() {
+    tracker.reconcile(pid: ids[0].pid, listed: ids, alive: nil)
+  }
+
+  func window(_ index: Int) -> WindowSummary {
+    let id = ids[index]
+    return WindowSummary(
+      id: id, app: "Editor", title: "Document", name: tracker.name(of: id), space: space,
+      listed: false, concealed: true, overflowed: true)
+  }
+}
+
+@Suite @MainActor struct WindowPreviewsTests {
+  private func image(width: Int = 32, solid: Bool = false, transparent: Bool = false) throws
+    -> CGImage
+  {
+    let context = try #require(
+      CGContext(
+        data: nil, width: width, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    if !transparent {
+      context.setFillColor(gray: 0, alpha: 1)
+      context.fill(CGRect(x: 0, y: 0, width: width, height: 32))
+      if !solid {
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 32))
+      }
+    }
+    return try #require(context.makeImage())
+  }
+
+  @Test func optOutSkipsEvenPreflightAndDenialNeverCaptures() throws {
+    let picker = Picker()
+    let name = try #require(picker.window(0).name)
+    picker.tracker.rename(name, to: "Draft")
+    picker.enabled = false
+    let off = picker.source.preview(for: picker.window(0))
+    #expect(off.icon != nil && off.thumbnail == nil && off.task == nil)
+    #expect(off.label == "Draft — Editor — Document")
+    #expect(picker.checks == 0)
+    picker.enabled = true
+    picker.permission = false
+    let denied = picker.source.preview(for: picker.window(0))
+    #expect(denied.icon != nil && denied.thumbnail == nil && denied.task == nil)
+    #expect(picker.checks == 1 && picker.requests.isEmpty)
+  }
+
+  @Test func onlyRequestedWindowsCaptureAndFailuresStayLocal() async throws {
+    let picker = Picker()
+    let good = try image()
+    let first = picker.ids[0]
+    picker.reply = { $0 == first ? nil : good }
+    let failed = picker.source.preview(for: picker.window(0))
+    let other = picker.source.preview(for: picker.window(1))
+    #expect(failed.icon != nil && other.icon != nil && other.thumbnail == nil)
+    #expect(picker.source.preview(for: picker.window(1)) === other)
+    let jobs = [failed.task, other.task]
+    for job in jobs { await job?.value }
+    #expect(failed.thumbnail == nil && failed.icon != nil)
+    #expect(other.thumbnail === good)
+    #expect(picker.requests.count == 2 && Set(picker.requests) == Set(picker.ids.prefix(2)))
+    picker.source.dismiss()
+    #expect(other.thumbnail == nil)
+  }
+
+  @Test func emptyAndOversizedCapturesKeepTheIcon() async throws {
+    let picker = Picker()
+    for result in [try image(solid: true), try image(transparent: true), try image(width: 385)] {
+      picker.reply = { _ in result }
+      let row = picker.source.preview(for: picker.window(0))
+      let job = try #require(row.task)
+      await job.value
+      #expect(row.icon != nil && row.thumbnail == nil)
+      picker.source.discard(row)
+    }
+    #expect(picker.requests.count == 3)
+  }
+
+  @Test(arguments: [true, false])
+  func permissionOrSettingLossClearsReadyAndLateImages(permission: Bool) async throws {
+    let picker = Picker()
+    let good = try image()
+    picker.reply = { _ in good }
+    let ready = picker.source.preview(for: picker.window(0))
+    await ready.task?.value
+    #expect(ready.thumbnail === good)
+    picker.reply = { [unowned picker] _ in
+      if permission { picker.permission = false } else { picker.enabled = false }
+      return good
+    }
+    let late = picker.source.preview(for: picker.window(1))
+    await late.task?.value
+    #expect(ready.thumbnail == nil && late.thumbnail == nil)
+    #expect(late.icon != nil && ready.icon != nil)
+  }
+
+  @Test func refreshRevokesAlreadyDisplayedPixelsWithoutAnotherRequest() async throws {
+    let picker = Picker()
+    weak var released: CGImage?
+    picker.reply = { _ in
+      let result = try? image()
+      released = result
+      return result
+    }
+    let row = picker.source.preview(for: picker.window(0))
+    await row.task?.value
+    #expect(row.thumbnail != nil)
+    picker.permission = false
+    picker.source.refresh()
+    #expect(row.thumbnail == nil && released == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func closedOrRecycledWindowsRejectLateReplies(replace: Bool) async throws {
+    let picker = Picker()
+    let good = try image()
+    let old = picker.window(0)
+    picker.reply = { [unowned picker] id in
+      if replace {
+        picker.tracker.reconcile(pid: id.pid, listed: picker.ids, alive: nil, replaced: [id])
+      } else {
+        picker.tracker.retainApps([])
+      }
+      return good
+    }
+    let row = picker.source.preview(for: old)
+    await row.task?.value
+    #expect(row.thumbnail == nil && row.icon != nil)
+    #expect(picker.source.preview(for: old).task == nil)
+    if replace {
+      picker.reply = { _ in good }
+      let fresh = picker.source.preview(for: picker.window(0))
+      picker.source.discard(row)
+      await fresh.task?.value
+      #expect(fresh.thumbnail === good && row.thumbnail == nil)
+    }
+  }
+
+  @Test func rapidDismissAndReopenKeepsCancelledWorkWithinTheLimit() async throws {
+    let picker = Picker()
+    let stale = try image()
+    let good = try image(width: 48)
+    let (starts, notify) = AsyncStream<Void>.makeStream()
+    var replies: [CheckedContinuation<CGImage?, Never>] = []
+    picker.reply = { _ in
+      await withCheckedContinuation { continuation in
+        replies.append(continuation)
+        notify.yield(())
+      }
+    }
+    let old = picker.ids.indices.map { picker.source.preview(for: picker.window($0)) }
+    let jobs = old.compactMap(\.task)
+    try #require(jobs.count == 2)
+    for await _ in starts.prefix(2) {}
+    picker.source.dismiss()
+    #expect(jobs.allSatisfy { $0.isCancelled })
+    let reopened = picker.source.preview(for: picker.window(0))
+    #expect(reopened !== old[0] && reopened.task == nil)
+    picker.reply = { _ in good }
+    for reply in replies { reply.resume(returning: stale) }
+    for job in jobs { await job.value }
+    await reopened.task?.value
+    #expect(old.allSatisfy { $0.thumbnail == nil })
+    #expect(reopened.thumbnail === good)
+    #expect(picker.requests.count == 3 && picker.requests.last == picker.ids[0])
+  }
+
+  @Test func sharingRequiresMatchingOwnerNumberAndExplicitAccess() {
+    let id = WindowID(pid: 23, number: 50)
+    var entry: [String: Any] = [
+      kCGWindowOwnerPID as String: NSNumber(value: id.pid),
+      kCGWindowNumber as String: NSNumber(value: id.number),
+    ]
+    #expect(!WindowSnapshots.shareable(id, entry: entry))
+    entry[kCGWindowSharingState as String] = CGWindowSharingType.none.rawValue
+    #expect(!WindowSnapshots.shareable(id, entry: entry))
+    entry[kCGWindowSharingState as String] = CGWindowSharingType.readOnly.rawValue
+    #expect(WindowSnapshots.shareable(id, entry: entry))
+    #expect(!WindowSnapshots.shareable(WindowID(pid: 24, number: 50), entry: entry))
+    #expect(!WindowSnapshots.shareable(WindowID(pid: 23, number: 51), entry: entry))
+  }
+
+  @Test func captureSizePreservesAspectAndRejectsInvalidGeometry() {
+    func size(_ width: CGFloat, _ height: CGFloat) -> CGSize {
+      WindowSnapshots.pixelSize(
+        CGSize(width: width, height: height), limit: WindowSnapshots.thumbnailSide)
+    }
+    #expect(size(4096, 2048) == CGSize(width: 384, height: 192))
+    #expect(size(600, 1200) == CGSize(width: 192, height: 384))
+    #expect(size(30, 90) == CGSize(width: 30, height: 90))
+    for invalid in [0, -1, CGFloat.infinity, .nan] {
+      #expect(size(invalid, 80) == .zero && size(80, invalid) == .zero)
+    }
+  }
+}

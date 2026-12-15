@@ -28,7 +28,7 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var borderColor: String?
   /// Active window border thickness in points, `borderWidthRange`.
   public var borderWidth: Int = defaultBorderWidth
-  /// Opt in to in-memory window snapshots for Space animations; off (app-icon plates) otherwise.
+  /// Opt in to in-memory window snapshots for Space animations and picker previews.
   public var windowSnapshots = false
   /// Where the Space Bar and App Bar sit on each display; global across setups.
   public var barPlacement = BarPlacement.centered

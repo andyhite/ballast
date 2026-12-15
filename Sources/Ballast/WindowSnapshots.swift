@@ -47,7 +47,7 @@ final class WindowSnapshots {
     var wanted: [(WindowFrame, CGSize)] = []
     var bytes = 0
     for window in windows.prefix(maxWindows) {
-      let size = pixelSize(window.frame.size)
+      let size = pixelSize(window.frame.size, limit: maxSide)
       let cost = Int(size.width) * Int(size.height) * 4
       guard cost > 0, bytes + cost <= maxBytes else { continue }
       bytes += cost
@@ -66,16 +66,8 @@ final class WindowSnapshots {
       for (frame, size) in wanted {
         guard batch != nil else { return }
         let id = frame.window
-        guard
-          let window = content.windows.first(where: {
-            Int($0.windowID) == id.number && $0.owningApplication?.processID == id.pid
-          })
-        else { continue }
-        let config = SCStreamConfiguration()
-        config.width = Int(size.width)
-        config.height = Int(size.height)
-        config.showsCursor = false
-        config.ignoreShadowsSingleWindow = true
+        guard let window = match(id, in: content) else { continue }
+        let config = configuration(size)
         let filter = SCContentFilter(desktopIndependentWindow: window)
         group.enter()
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
@@ -95,12 +87,86 @@ final class WindowSnapshots {
     return batch
   }
 
-  private nonisolated static func pixelSize(_ size: CGSize) -> CGSize {
+  private nonisolated static func match(_ id: WindowID, in content: SCShareableContent) -> SCWindow?
+  {
+    content.windows.first {
+      Int($0.windowID) == id.number && $0.owningApplication?.processID == id.pid
+    }
+  }
+
+  private nonisolated static func configuration(_ size: CGSize) -> SCStreamConfiguration {
+    let config = SCStreamConfiguration()
+    config.width = Int(size.width)
+    config.height = Int(size.height)
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = true
+    return config
+  }
+
+  nonisolated static func pixelSize(_ size: CGSize, limit: CGFloat) -> CGSize {
     guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else {
       return .zero
     }
-    let scale = min(1, maxSide / max(size.width, size.height))
+    let scale = min(1, limit / max(size.width, size.height))
     return CGSize(
-      width: (size.width * scale).rounded(.up), height: (size.height * scale).rounded(.up))
+      width: min(limit, (size.width * scale).rounded(.up)),
+      height: min(limit, (size.height * scale).rounded(.up)))
+  }
+}
+
+extension WindowSnapshots {
+  nonisolated static let thumbnailSide: CGFloat = 384
+
+  /// Look up even parked windows in place. ScreenCaptureKit can return pixels for a
+  /// window that opted out of sharing, so also check WindowServer's sharing policy.
+  nonisolated static func thumbnail(for id: WindowID) async -> CGImage? {
+    guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), shareable(id),
+      let content = try? await SCShareableContent.excludingDesktopWindows(
+        true, onScreenWindowsOnly: false),
+      !Task.isCancelled, let window = match(id, in: content)
+    else { return nil }
+    let size = pixelSize(window.frame.size, limit: thumbnailSide)
+    guard size != .zero, CGPreflightScreenCaptureAccess(), shareable(id),
+      let image = try? await SCScreenshotManager.captureImage(
+        contentFilter: SCContentFilter(desktopIndependentWindow: window),
+        configuration: configuration(size)),
+      !Task.isCancelled, shareable(id)
+    else { return nil }
+    return image
+  }
+
+  private nonisolated static func shareable(_ id: WindowID) -> Bool {
+    guard let number = CGWindowID(exactly: id.number),
+      let entries = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
+      let entry = entries.first
+    else { return false }
+    return shareable(id, entry: entry)
+  }
+
+  nonisolated static func shareable(_ id: WindowID, entry: [String: Any]) -> Bool {
+    guard entry[kCGWindowNumber as String] as? Int == id.number,
+      entry[kCGWindowOwnerPID as String] as? Int32 == id.pid,
+      let sharing = entry[kCGWindowSharingState as String] as? UInt32
+    else { return false }
+    return sharing == CGWindowSharingType.readOnly.rawValue
+      || sharing == CGWindowSharingType.readWrite.rawValue
+  }
+
+  /// A successful screenshot can still be a transparent or solid privacy plate.
+  nonisolated static func usable(_ image: CGImage) -> Bool {
+    guard image.width <= Int(thumbnailSide), image.height <= Int(thumbnailSide),
+      let sample = CGContext(
+        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      let pixels = sample.data?.assumingMemoryBound(to: UInt32.self)
+    else { return false }
+    let bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+    sample.setFillColor(gray: 0, alpha: 1)
+    sample.fill(bounds)
+    sample.draw(image, in: bounds)
+    return withExtendedLifetime(sample) {
+      (1..<256).contains { pixels[$0] != pixels[0] }
+    }
   }
 }

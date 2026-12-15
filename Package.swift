@@ -14,6 +14,7 @@ let package = Package(
     .target(name: "BallastCore"),
     .target(name: "BallastUpdates", dependencies: [.product(name: "Sparkle", package: "Sparkle")]),
     .executableTarget(name: "Ballast", dependencies: ["BallastCore", "BallastUpdates"]),
+    .testTarget(name: "BallastTests", dependencies: ["Ballast"]),
     .testTarget(
       name: "BallastCoreTests", dependencies: ["BallastCore"], resources: [.copy("Fixtures")]),
     .testTarget(

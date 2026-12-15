@@ -134,7 +134,7 @@ Ballast checks window rules in order, ignoring case. The first match wins; other
 <details>
 <summary>Motion and optional Screen Recording access</summary>
 
-Ballast shows app icons during Space switches and scrolling. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition. If a snapshot isn’t available, Ballast uses the icon.
+Ballast shows app icons during Space switches and scrolling. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition or while the window picker is open. The picker never asks for permission. If a snapshot isn’t available, Ballast uses the icon.
 
 For instant changes, enable **System Settings → Accessibility → Display → Reduce motion**.
 

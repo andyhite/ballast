@@ -94,6 +94,9 @@ final class Controller {
   @ObservationIgnored private let bars = BarHost()
   @ObservationIgnored private let ring = FocusRing()
   @ObservationIgnored private let slides = SlideOverlay()
+  @ObservationIgnored lazy var windowPreviews = WindowPreviews(
+    enabled: { [weak self] in self?.slides.captureEnabled == true },
+    currentName: { [weak self] id in self?.state.windows.first { $0.id == id }?.name })
   @ObservationIgnored private var store = ConfigurationStore()
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
@@ -392,6 +395,7 @@ final class Controller {
   /// moved them in the recovery state.
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
     slides.setCaptureEnabled(next.windowSnapshots && gate.state == .running)
+    windowPreviews.refresh()
     let updateBars =
       config.barAutoHide != next.barAutoHide || config.barAnimation != next.barAnimation
     config = next
@@ -635,7 +639,10 @@ final class Controller {
       slides: slides,
       onChange: { state in
         DispatchQueue.main.async {
-          if self.state != state { self.state = state }
+          if self.state != state {
+            self.state = state
+            self.windowPreviews.refresh()
+          }
           self.slidingTo = nil
         }
       },
@@ -778,6 +785,7 @@ final class Controller {
   }
 
   private func refreshTrust() {
+    windowPreviews.refresh()
     guard gate.update(trusted: AXIsProcessTrusted()) else { return }
     if gate.isObserving {
       startObserving()
@@ -795,6 +803,7 @@ final class Controller {
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
     slides.setCaptureEnabled(false)
+    windowPreviews.dismiss()
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }

@@ -24,8 +24,8 @@ public struct AccessGuidance: Equatable, Sendable {
   public let action: String?
 
   public static let screenRecording =
-    "Screen Recording is optional. Ballast uses it only for window snapshots in Space "
-    + "animations, which are off unless you turn them on in Settings."
+    "Screen Recording is optional. Ballast uses it only for window snapshots. "
+    + "Snapshots are off unless you turn them on in Settings."
 }
 
 /// The one place deciding when observation may run. Nothing here prompts: the system
