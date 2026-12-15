@@ -124,7 +124,7 @@ private struct SpaceSettings: View {
             set: { new in controller.edit { $0.barAutoHide = new } })
         ) {
           Text("Automatically hide and show bars")
-          Text("Move the pointer just below the menu bar to show the bars over your windows.")
+          Text("Move the pointer over the center of the menu bar to show the bars.")
         }
         if controller.config.barAutoHide {
           Picker(

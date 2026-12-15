@@ -7,6 +7,7 @@ final class BarPresentation {
   enum Phase { case hidden, shown, dismissing }
   var phase: Phase
   var style: Configuration.BarAnimation
+  var slideDistance = ScreenArea.barHeight
   @ObservationIgnored var spaces = CGRect.null
   @ObservationIgnored var apps = CGRect.null
   @ObservationIgnored var updateHitTesting: () -> Void = {}
@@ -60,7 +61,7 @@ struct BarMotion: ViewModifier {
         presentation.updateHitTesting()
       }
       .scaleEffect(style == .pop && !shown ? scale : 1)
-      .offset(y: style == .slide && !shown ? -ScreenArea.barHeight : 0)
+      .offset(y: style == .slide && !shown ? -presentation.slideDistance : 0)
       .opacity(shown || style == .slide ? 1 : 0)
       .accessibilityHidden(!shown)
   }

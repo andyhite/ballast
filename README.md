@@ -112,7 +112,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 
 In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%) and its **Tint color**: Automatic (black in Dark Mode, white in Light Mode), Accent, or a custom color (`barTintColor` in `config.json`: `"accent"` or `"#RRGGBB"`). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
 
-Turn on **Automatically hide and show bars** to hide both bars until the pointer reaches their screen edge (`barAutoHide`, off by default). Choose **Slide** (default), **Pop**, or **Fade** for the animation (`barAnimation`: `"slide"`, `"pop"`, `"fade"`).
+Turn on **Automatically hide and show bars** to reveal both bars over your windows by hovering over the center of the menu bar or directly above either bar (`barAutoHide`, off by default). Choose **Slide** (default), **Pop**, or **Fade** for the animation (`barAnimation`: `"slide"`, `"pop"`, `"fade"`).
 
 </details>
 

@@ -645,11 +645,11 @@ final class Controller {
     pushSpaceBar()
   }
 
-  /// Convert button frames to Accessibility coordinates using the bar strip's origin.
+  /// Button frames are relative to the hosting panel, including any slide travel.
   func pushSpaceBar() {
     var origins: [UInt32: CGPoint] = [:]
     for screen in Self.screens() where bars.isShown(on: screen.id) {
-      origins[screen.id] = screen.bar?.origin
+      origins[screen.id] = screen.barPanel(autoHide: config.barAutoHide)?.origin
     }
     observer?.setSpaceBar(
       spaceBarItems.flatMap { screen, items in

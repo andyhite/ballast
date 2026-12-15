@@ -15,22 +15,26 @@ final class BarHost {
   }
 
   func update(_ screens: [ScreenArea], primaryHeight: CGFloat, controller: Controller) {
+    let config = controller.config
     var frames: [UInt32: CGRect] = [:]
     for screen in screens {
-      if let bar = screen.bar { frames[screen.id] = ScreenArea.flip(bar, primaryHeight) }
+      if let panel = screen.barPanel(autoHide: config.barAutoHide) {
+        frames[screen.id] = ScreenArea.flip(panel, primaryHeight)
+      }
     }
     for (id, panel) in panels where frames[id] == nil {
       panel.cancelPending()
       panel.close()
       panels[id] = nil
     }
-    let config = controller.config
     for (id, frame) in frames {
       if let panel = panels[id] {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        panel.presentation.slideDistance = frame.height
         panel.configure(config)
       } else {
         let presentation = BarPresentation(config: config)
+        presentation.slideDistance = frame.height
         let panel = BarPanel(
           frame: frame, presentation: presentation,
           content: BarView(controller: controller, screen: id, presentation: presentation))
@@ -116,7 +120,7 @@ private final class BarPanel: NSPanel {
     isOpaque = false
     backgroundColor = .clear
     let host = FirstClickHostingView(rootView: content)
-    // The panel's frame comes only from its screen's strip, never from the content.
+    // The panel's frame comes from display geometry, never from the content.
     host.sizingOptions = []
     contentView = host
     presentation.updateHitTesting = { [weak self] in self?.updateHitTesting(NSEvent.mouseLocation) }
@@ -128,6 +132,7 @@ private final class BarPanel: NSPanel {
     if autoHide != config.barAutoHide {
       cancelPending()
       autoHide = config.barAutoHide
+      level = autoHide ? NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) : .floating
       pressed = false
       presentation.phase = autoHide ? .hidden : .shown
       ignoresMouseEvents = autoHide
@@ -163,7 +168,8 @@ private final class BarPanel: NSPanel {
     guard !previewing else { return }
     let dismissing = presentation.phase == .dismissing
     let action = BarHover.action(
-      at: point, strip: frame, visible: presentation.phase == .shown,
+      at: point, panel: frame, spaces: presentation.spaces, apps: presentation.apps,
+      visible: presentation.phase == .shown,
       dismissing: dismissing, engaged: pressed || menuOpen)
     guard action != pending else { return }
     cancelPending()
@@ -189,8 +195,14 @@ private final class BarPanel: NSPanel {
     guard autoHide else { return }
     let local = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
     let hit = presentation.spaces.contains(local) || presentation.apps.contains(local)
-    let ignore = !pressed && (presentation.phase != .shown || !hit)
+    let inStrip = point.y <= frame.minY + ScreenArea.barHeight
+    let ignore = !pressed && (presentation.phase != .shown || !hit || !inStrip)
     if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
+  }
+
+  // AppKit otherwise constrains the slide's canvas to the bottom of the menu bar.
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
   }
 
   override var canBecomeKey: Bool { false }
@@ -338,6 +350,8 @@ struct BarView: View {
         }
       }
     }
+    .frame(height: ScreenArea.barHeight)
+    .frame(maxHeight: .infinity, alignment: .bottom)
     .padding(.horizontal, 8)
     .font(.system(size: 12, weight: .medium))
     .buttonStyle(BarButtonStyle())
