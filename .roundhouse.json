@@ -1,4 +1,9 @@
 {
 	"check": "scripts/check",
-	"push": true
+	"push": true,
+	"route": {
+		"tiers": {
+			"light": "anthropic/claude-sonnet-5-5:medium"
+		}
+	}
 }
