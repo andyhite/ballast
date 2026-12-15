@@ -91,7 +91,12 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 
 </details>
 
-**Move Space to Display** (Spaces menu, or the shortcut above) puts the focused Space on the neighboring display in that direction. It is temporary: it lasts until you change displays or quit, and survives resolution changes. If that display shows another Space, the two swap displays. Otherwise the Space that was visible on the source display is replaced by the next Space there, or the previous one at the end of the list; a Space left without a display stays assigned and available in the bar. Focus, Space membership, order and layouts don’t change. **Save to This Setup** keeps the move for this setup; when it swapped with another Space, that Space’s display is saved too, but its temporary layout is not. Nothing is saved unless you choose it.
+Choose **Spaces → Move Space to Display** and a direction, or use a shortcut you’ve assigned. The focused Space moves to the same neighboring display that **Go to Display** would select. Focus, window membership, order, and layouts stay intact.
+
+- **If the source display has other Spaces**, it shows the next one, or the previous one if you moved the last in the list. The Space you replaced on the destination stays assigned there. Select it in that display’s Space Bar to show it again.
+- **If you move the source display’s only Space**, the two visible Spaces swap displays.
+
+The move lasts until you change display setups or quit Ballast. Changing resolution doesn’t undo it. Choose **Save to This Setup** to keep the move. After a swap, this saves both display assignments together, but not the other Space’s temporary layout.
 
 ## Settings
 
