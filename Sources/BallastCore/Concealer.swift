@@ -236,8 +236,9 @@ public struct Concealer: Sendable {
       }
     }
     // A rollback or repair must restore the committed position, not just some visible one.
+    let mustMatch = exact || (start == nil && record.method == .unverified)
     guard Self.restored(current, at: start, on: screens),
-      !exact || FrameApplier.same(current, target)
+      !mustMatch || FrameApplier.same(current, target)
     else {
       let method: Concealment.Method =
         Self.isParked(current, on: screens) ? .parked(current) : .unverified
@@ -335,13 +336,12 @@ public struct Concealer: Sendable {
       }
   }
 
-  /// Hides again a parked window that a display change left showing, keeping the frame it
-  /// comes back to. One still hidden on the new screens only has its parked frame updated.
-  /// Minimized windows need nothing. A failed re-hide keeps the original restore frame.
+  /// Verify or repeat a hide after a display change or user restore. A failed re-hide
+  /// keeps the original restore frame, never the newly exposed one.
   public mutating func repark(
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
-    guard let record = concealed[window], case .parked = record.method else { return .success(()) }
+    guard let record = concealed[window], record.method != .minimized else { return .success(()) }
     concealed[window] = Concealment(method: .unverified, restore: record.restore)
     // A still-parked window needs no move, even when its minimize state is unreadable.
     switch client.frame(of: window) {

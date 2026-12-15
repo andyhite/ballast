@@ -1222,6 +1222,61 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(a1, desktop)
   }
 
+  @Test(arguments: [false, true])
+  func aRestartBetweenClampedHideAndRetryKeepsTheFloatingWindowOriginal(send: Bool) throws {
+    var model = SpaceModel(configuration: config)
+    model.adopt(a1, into: one, floating: true)
+    model.focus(a1)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+    let client = ScriptedClient(home)
+    let desktop = ScriptedDesktop(client, screens: screens)
+    func attempt() -> TransitionResult {
+      if !send { return session.show(two, raise: true, desktop: desktop) }
+      let (_, rollback) = begin(.send(to: two, follow: false), &session)
+      return session.send(
+        a1, from: one, to: two, follow: false, rollback: rollback, desktop: desktop
+      ).sent
+    }
+
+    let clamped = CGRect(x: 400, y: 400, width: 600, height: 400)
+    client.clamped[a1] = clamped
+    client.blindAfterMove = [a1]
+    let first = attempt()
+    guard case .failure(.failed(let failure)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(failure.stranded == [a1] && client.frames[a1] == clamped)
+    expectUncertainA1(session, desktop)
+    heal(desktop)
+
+    var recovery = Recovery(try desktop.store.load())
+    var fresh = SpaceModel(configuration: config)
+    let key = try #require(desktop.key(a1))
+    try #require(recovery.place(a1, key: key, in: &fresh))
+    fresh.focus(a1)
+    session = SpaceSession(model: fresh)
+    session.setup.displaysChanged(displays, model: fresh, saved: config.mappings)
+    let taken = recovery.retry(
+      live: { $0 == key }, now: 0, concealer: &session.concealer, screens: screens, client: client)
+    desktop.carried = recovery
+    #expect(taken == [a1: true] && recovery.leftover.hidden.isEmpty)
+    // The observer tries a shown window directly before the next placement pass.
+    #expect(throws: ConcealError.notRestored(clamped)) {
+      try session.concealer.reveal(a1, screens: screens, client: client).get()
+    }
+    #expect(session.save(to: desktop))
+    expectUncertainA1(session, desktop)
+
+    client.clamped[a1] = nil
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(client.frames[a1] == home[a1] && session.concealer.concealed.isEmpty)
+    #expect(try desktop.store.load().hidden.isEmpty)
+    #expect(try attempt().get().concealed == [a1])
+    #expect(Concealer.exposure(client.frames[a1]!, on: screens) == 0)
+    try expectRevealAfterReload(a1, desktop)
+  }
+
   @Test func aClampedRollbackOfAReverifiedParkKeepsTheOriginal() throws {
     var (session, desktop) = try start()
     let client = desktop.client
@@ -1283,6 +1338,35 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     expected.focusSpace(two)
     try expectDesktop(
       session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
+    try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test func restoringAUserMinimizedWindowRetriesItsUncertainHide() throws {
+    var (session, desktop) = try start()
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    let client = desktop.client
+    client.minimized = [a1]
+    _ = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(client.minimized == [a1] && !client.moved.contains(a1))
+    #expect(!session.isShown(one) && session.concealer.uncertain == [a1])
+
+    client.minimized = []
+    try #require(session.isRevealable(a1, desktop: desktop))
+    client.writes[a1] = 0
+    #expect(throws: ConcealError.frame(.rejected)) {
+      try session.concealer.repark(a1, screens: screens, client: client).get()
+    }
+    #expect(session.save(to: desktop))
+    let saved = try desktop.store.load().hidden.filter { $0.window.id == a1 }
+    #expect(saved == [RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!)])
+    #expect(session.concealer.uncertain == [a1] && client.frames[a1] == home[a1])
+
+    client.writes[a1] = nil
+    try session.concealer.repark(a1, screens: screens, client: client).get()
+    #expect(session.save(to: desktop))
+    #expect(session.isShown(two) && session.concealer.uncertain.isEmpty)
+    #expect(Concealer.exposure(client.frames[a1]!, on: screens) == 0)
     try expectRevealAfterReload(a1, desktop)
   }
 

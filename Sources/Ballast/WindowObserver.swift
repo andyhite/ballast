@@ -1552,6 +1552,8 @@ final class WindowObserver: @unchecked Sendable {
     let client = axClient
     for id in concealer.concealed.keys.sorted(by: byNumber) where isConcealable(id) {
       guard !stale(since: start) else { return }
+      // showShownSpaces decides whether an uncertain window needs hiding or restoring.
+      guard case .parked = concealer.concealed[id]?.method else { continue }
       if case .failure = concealer.repark(id, screens: screens, client: client) {
         windowLog.info("could not hide \(self.label(id), privacy: .public) again")
       }

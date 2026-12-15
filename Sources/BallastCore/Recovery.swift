@@ -30,7 +30,7 @@ public struct WindowKey: Codable, Hashable, Sendable {
 public struct RecoveryRecord: Codable, Equatable, Sendable {
   public let window: WindowKey
   public let restore: CGRect
-  /// Where Ballast parked it; `nil` when minimized, or written before the hide happened.
+  /// The verified park; nil for a pending or unverified move, or a legacy minimize.
   public let parked: CGRect?
   /// True only for a confirmed minimize by an earlier build.
   public internal(set) var minimized: Bool
@@ -435,7 +435,7 @@ public struct Recovery: Sendable {
   /// Takes over the hides left for windows that are live again (`live`: listed by the same
   /// process, by start time, with the same number) and due at `now`, or every live one with
   /// `force`. Space membership and order are left alone. Returns the windows taken over: true
-  /// for one still hidden, now held by `concealer` alone; false for one verifiably on a screen.
+  /// if `concealer` now holds the record, false if no further action is needed.
   /// A rejected window backs off alone. Only a timeout delays its owner's other records.
   /// Skipping an owner still cooling down in `OwnerGate` does not count as a failure.
   public mutating func retry(
@@ -606,9 +606,8 @@ public struct RecoveryStore: Sendable {
 }
 
 extension Concealer {
-  /// Takes over a hide an earlier session recorded. True: the window is still hidden (parked
-  /// off every screen, or minimized) and now recorded here. False: it is verifiably reachable,
-  /// put back if needed, and nothing is recorded. On failure the caller keeps the record.
+  /// Takes over an earlier hide. True transfers the record (including uncertain moves) to
+  /// this concealer. False means the window is back and needs no record.
   public mutating func adopt(
     _ record: RecoveryRecord, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
@@ -619,17 +618,13 @@ extension Concealer {
     case .failure(let error): return .failure(.frame(error))
     case .success(let state): (minimized, frame) = state
     }
-    if minimized {
-      // A failed legacy reveal can leave the original hide intact. Never claim a new minimize.
-      guard record.compareVisible == nil || record.minimized else {
-        return .failure(.frame(.rejected))
-      }
-      let method: Concealment.Method = record.minimized ? .minimized : .parked(frame)
-      insert(window, Concealment(method: method, restore: record.restore))
+    if minimized && record.minimized {
+      insert(window, Concealment(method: .minimized, restore: record.restore))
       return .success(true)
     }
     if let visible = record.compareVisible {
-      guard !screens.isEmpty else { return .failure(.frame(.rejected)) }
+      // A new minimize belongs to the user. Defer the comparison return until restored.
+      guard !minimized, !screens.isEmpty else { return .failure(.frame(.rejected)) }
       if !visible {
         if let parked = record.parked, Self.isParked(parked, on: screens) {
           return client.moveExactly(window, from: frame, to: parked).flatMap { actual in
@@ -647,6 +642,14 @@ extension Concealer {
     }
     if Self.isParked(frame, on: screens) {
       insert(window, Concealment(method: .parked(frame), restore: record.restore))
+      return .success(true)
+    }
+    // A pending move may have been clamped somewhere reachable. Let placement decide
+    // whether to restore or re-hide it. A user minimize proves neither.
+    if minimized
+      || (record.parked == nil && !record.minimized && !FrameApplier.same(frame, record.restore))
+    {
+      insert(window, Concealment(method: .unverified, restore: record.restore))
       return .success(true)
     }
     if Self.isReachable(frame, on: screens) { return .success(false) }
