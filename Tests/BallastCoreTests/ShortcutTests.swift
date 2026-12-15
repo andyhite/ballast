@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 /// A registrar standing in for macOS: refuses `taken`, records what is live.
@@ -222,5 +223,129 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       #expect(press("shrink-width", on: column, &state))
       #expect(widths(state) == [start + 50, 3310 - start])
     }
+  }
+
+  /// Stands in for the window worker and the run loop: steps and timers wait until the test
+  /// delivers them, in any order.
+  @MainActor private final class RepeatRig {
+    let held = HeldResize()
+    var steps: [String] = []
+    var completions: [@MainActor @Sendable (Bool) -> Void] = []
+    struct Pending {
+      let delay: TimeInterval
+      let work: @MainActor () -> Void
+    }
+    var timers: [Pending] = []
+
+    init() {
+      held.step = { [self] name, done in
+        steps.append(name)
+        completions.append(done)
+      }
+      held.schedule = { [self] delay, work in timers.append(Pending(delay: delay, work: work)) }
+    }
+
+    /// The worker finishes the step it was asked for at `index`.
+    func complete(_ index: Int, changed: Bool = true) { completions[index](changed) }
+    func fire(_ index: Int) { timers[index].work() }
+  }
+
+  @MainActor @Test func aLateCompletionFromAnEarlierTapCannotRepeatTheNextPress() {
+    let rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.held.release("grow-width")
+    rig.held.press("grow-width")
+    #expect(rig.steps.count == 2)
+    // The first tap's worker answers after the second press: nothing is scheduled for it.
+    rig.complete(0)
+    #expect(rig.timers.isEmpty)
+    // The second press's own completion starts its single chain at the initial delay.
+    rig.complete(1)
+    #expect(rig.timers.map(\.delay) == [HeldResize.initialDelay])
+    rig.held.release("grow-width")
+    rig.fire(0)
+    #expect(rig.steps.count == 2)
+  }
+
+  @MainActor @Test func anObsoleteTimerCannotStepWhileTheSameKeyIsHeldAgain() {
+    let rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.complete(0)
+    rig.held.release("grow-width")
+    rig.held.press("grow-width")
+    // The first tap's 300 ms timer fires during the second press.
+    rig.fire(0)
+    #expect(rig.steps.count == 2, "an obsolete timer ran a step")
+    rig.complete(1)
+    rig.fire(1)
+    #expect(rig.steps.count == 3)
+    #expect(rig.timers.map(\.delay) == [HeldResize.initialDelay, HeldResize.initialDelay])
+  }
+
+  @MainActor @Test func twoQuickTapsStepTwiceThenAHoldMakesOneChain() {
+    let rig = RepeatRig()
+    for _ in 0..<2 {
+      rig.held.press("grow-width")
+      rig.complete(rig.steps.count - 1)
+      rig.held.release("grow-width")
+    }
+    for index in rig.timers.indices { rig.fire(index) }
+    #expect(rig.steps.count == 2)
+
+    rig.held.press("grow-width")
+    #expect(rig.steps.count == 3)
+    // Hold through five repeats: one step per timer, at the repeat cadence after the first.
+    for round in 0..<5 {
+      rig.complete(rig.steps.count - 1)
+      rig.fire(rig.timers.count - 1)
+      #expect(rig.steps.count == 4 + round)
+    }
+    #expect(
+      rig.timers.suffix(5).map(\.delay)
+        == [HeldResize.initialDelay] + Array(repeating: HeldResize.repeatInterval, count: 4))
+    // The two taps' timers fire again during the hold and stay inert.
+    for index in 0..<2 { rig.fire(index) }
+    #expect(rig.steps.count == 8)
+  }
+
+  @MainActor @Test func theChainStopsOnReleaseAConstraintSwitchingKeysAndStop() {
+    // Release.
+    var rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.complete(0)
+    rig.held.release("grow-width")
+    rig.fire(0)
+    #expect(rig.steps.count == 1)
+
+    // A constraint: the step changed nothing, so nothing is scheduled.
+    rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.complete(0, changed: false)
+    #expect(rig.timers.isEmpty)
+
+    // Releasing another key leaves the chain; pressing another key replaces it.
+    rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.complete(0)
+    rig.held.release("shrink-width")
+    rig.fire(0)
+    #expect(rig.steps == ["grow-width", "grow-width"])
+    rig.held.press("shrink-width")
+    rig.complete(1)  // the old key's second step finishes late: no timer for it
+    #expect(rig.timers.count == 1)
+    rig.fire(0)
+    #expect(rig.steps == ["grow-width", "grow-width", "shrink-width"])
+    rig.complete(2)
+    rig.held.release("grow-width")  // the old key's release no longer matters
+    rig.fire(1)
+    #expect(rig.steps.last == "shrink-width" && rig.steps.count == 4)
+
+    // Unregistration, recording, permission loss and quit all call stop.
+    rig = RepeatRig()
+    rig.held.press("grow-width")
+    rig.complete(0)
+    rig.held.stop()
+    rig.fire(0)
+    #expect(rig.steps.count == 1)
   }
 }

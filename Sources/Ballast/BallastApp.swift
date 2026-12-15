@@ -238,8 +238,8 @@ final class Controller {
   private(set) var recordingError: String?
   @ObservationIgnored private let hotKeys = HotKeys()
   @ObservationIgnored private var recorder: Any?
-  /// The resize key being held, repeating until it is released or a constraint stops it.
-  @ObservationIgnored private var held: String?
+  /// The held resize key's repeat chain; every press has its own lifetime.
+  @ObservationIgnored private let held = HeldResize()
   /// Each Space button's frame in its bar, per screen, for window drops.
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
 
@@ -251,7 +251,13 @@ final class Controller {
     ring.configure(config)
     slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
-    hotKeys.onRelease = { [weak self] in if self?.held == $0 { self?.held = nil } }
+    hotKeys.onRelease = { [weak self] in self?.held.release($0) }
+    held.step = { [weak self] name, done in
+      guard let self, let action = ShortcutAction.named(name)?.action, let observer else {
+        return done(false)
+      }
+      observer.run(action) { changed in DispatchQueue.main.async { done(changed) } }
+    }
   }
 
   func observePermissions() {
@@ -416,10 +422,14 @@ final class Controller {
   /// otherwise registers none. Working keys stay until their replacements register.
   private func registerShortcuts() {
     guard gate.state == .running, holdReason == nil, recording == nil else {
+      held.stop()
       hotKeys.removeAll()
       return
     }
+    let before = hotKeys.bindings
     let refused = hotKeys.update(config.shortcuts)
+    // A key that was unbound or moved never sends its release.
+    for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
     shortcutError =
       refused.isEmpty
       ? nil
@@ -435,28 +445,7 @@ final class Controller {
   private func pressed(_ name: String) {
     guard let action = ShortcutAction.named(name)?.action else { return }
     guard case .resize = action else { return perform(action) }
-    held = name
-    repeatResize(action, name: name, after: Self.repeatDelay)
-  }
-
-  /// Delay before a held resize key repeats, and between repeats.
-  private static let repeatDelay: TimeInterval = 0.3
-  private static let repeatInterval: TimeInterval = 0.05
-
-  /// One resize step; while the key is held and the step changed something, the next one
-  /// follows. A step that changes nothing (a minimum or the display edge) ends the repeat.
-  private func repeatResize(_ action: WindowAction, name: String, after delay: TimeInterval) {
-    observer?.run(action) { changed in
-      DispatchQueue.main.async {
-        guard changed, self.held == name else { return }
-        Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
-          MainActor.assumeIsolated {
-            guard self.held == name else { return }
-            self.repeatResize(action, name: name, after: Self.repeatInterval)
-          }
-        }
-      }
-    }
+    held.press(name)
   }
 
   /// Starts recording a key for `action` in Settings, or stops with nil. Ballast's own keys
@@ -745,7 +734,7 @@ final class Controller {
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
     screenToken = nil
-    held = nil
+    held.stop()
     hotKeys.removeAll()
   }
 
