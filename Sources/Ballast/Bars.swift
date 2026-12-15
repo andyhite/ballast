@@ -14,7 +14,20 @@ final class BarHost {
     panels[screen]?.presentation.phase == .shown
   }
 
+  func cancelDrags() {
+    for panel in panels.values { panel.presentation.drag?.cancel() }
+  }
+
+  func validateDrags(_ state: ObserverState) {
+    for panel in panels.values { panel.presentation.drag?.validate(state) }
+  }
+
+  func buttonChanged(on screen: UInt32) {
+    panels[screen]?.presentation.drag?.cancel()
+  }
+
   func update(_ screens: [ScreenArea], primaryHeight: CGFloat, controller: Controller) {
+    cancelDrags()
     let config = controller.config
     var frames: [UInt32: CGRect] = [:]
     for screen in screens {
@@ -121,6 +134,7 @@ private final class BarPanel: NSPanel {
     // The panel's frame comes from display geometry, never from the content.
     host.sizingOptions = []
     contentView = host
+    presentation.panel = self
     presentation.updateHitTesting = { [weak self] in self?.updateHitTesting(NSEvent.mouseLocation) }
   }
 
@@ -291,7 +305,6 @@ struct BarView: View {
   let controller: Controller
   let screen: UInt32
   let presentation: BarPresentation
-  @GestureState private var target: SpaceID?
 
   var body: some View {
     if #available(macOS 26, *) {
@@ -310,16 +323,18 @@ struct BarView: View {
     return HStack(spacing: BarHover.islandSpacing) {
       Color.clear.overlay(alignment: centered ? .trailing : .leading) {
         if !entries.isEmpty {
-          SpaceBarRow(entries: entries, screen: screen, controller: controller, target: target)
-            .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
-            .modifier(BarMotion(presentation: presentation, region: \.spaces))
+          SpaceBarRow(
+            entries: entries, screen: screen, controller: controller,
+            target: presentation.drag?.destination
+          )
+          .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
+          .modifier(BarMotion(presentation: presentation, region: \.spaces))
         }
       }
       Color.clear.overlay(alignment: centered ? .leading : .trailing) {
         if !windows.isEmpty {
           AppBar(
-            windows: windows, target: $target,
-            destination: { controller.spaceBarTarget(on: screen, at: $0) },
+            windows: windows, screen: screen, presentation: presentation,
             controller: controller
           )
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
@@ -521,8 +536,8 @@ struct WindowNameCommands: View {
 /// discard the fixed title slot first, then fall back to a menu.
 private struct AppBar: View {
   let windows: [WindowSummary]
-  let target: GestureState<SpaceID?>
-  let destination: (CGPoint) -> SpaceID?
+  let screen: UInt32
+  let presentation: BarPresentation
   let controller: Controller
   @State private var centers: [WindowID: CGFloat] = [:]
   @GestureState private var drag: (id: WindowID, offset: CGFloat)?
@@ -551,6 +566,13 @@ private struct AppBar: View {
           .accessibilityAddTraits(window.active ? .isSelected : [])
         }
         Divider()
+        Menu("Place in Space") {
+          ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+            Menu(WindowSummary.menuText(labels[i])) {
+              BarPlacementMenu(window: window, state: controller.state, controller: controller)
+            }
+          }
+        }
         Menu("Rename Window…") {
           nameTargets(labels, clear: false)
         }
@@ -561,6 +583,10 @@ private struct AppBar: View {
       .fixedSize()
       .accessibilityLabel("Windows")
     }
+    .onChange(of: drag?.id) {
+      if drag == nil { presentation.endDrag() }
+    }
+    .onDisappear { presentation.endDrag() }
   }
 
   private func nameTargets(_ labels: [String], clear: Bool) -> some View {
@@ -612,7 +638,12 @@ private struct AppBar: View {
             .strokeBorder(colors.border.opacity(window.active ? 1 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.active)
         }
-        .contextMenu { WindowNameCommands(window: window, controller: controller) }
+        .contextMenu {
+          Menu("Place in Space") {
+            BarPlacementMenu(window: window, state: controller.state, controller: controller)
+          }
+          WindowNameCommands(window: window, controller: controller)
+        }
         .help(detail)
         .accessibilityLabel(detail)
         .accessibilityAction(named: "Rename Window…") { controller.renameWindow(window) }
@@ -623,8 +654,10 @@ private struct AppBar: View {
         .accessibilityAction(named: "Move Later") {
           controller.perform(.reorder(window.id, to: i + 1))
         }
-        .offset(x: drag?.id == window.id ? drag?.offset ?? 0 : 0)
-        .opacity(drag?.id == window.id && target.wrappedValue != nil ? 0.35 : 1)
+        .offset(
+          x: drag?.id == window.id && presentation.drag?.cancelled != true ? drag?.offset ?? 0 : 0
+        )
+        .opacity(drag?.id == window.id && presentation.drag?.destination != nil ? 0.35 : 1)
         .zIndex(drag?.id == window.id ? 1 : 0)
         .onGeometryChange(for: CGFloat.self) {
           $0.frame(in: .global).midX
@@ -636,20 +669,25 @@ private struct AppBar: View {
             .updating($drag) { value, state, _ in
               state = (window.id, value.translation.width)
             }
-            .updating(target) { value, state, _ in
-              state = BallastCore.AppBar.sendTarget(
-                over: destination(value.location), from: window.space)
+            .onChanged { value in
+              if presentation.drag == nil, let panel = presentation.panel,
+                let display = panel.screen
+              {
+                presentation.drag = BarDrag(
+                  window: window, state: controller.state,
+                  buttons: controller.spaceBarItems[screen] ?? [:],
+                  bar: panel.frame, visible: display.visibleFrame,
+                  scale: display.backingScaleFactor,
+                  load: controller.miniature)
+              }
+              presentation.drag?.move(to: value.location)
             }
             .onEnded { value in
-              let drop = BallastCore.AppBar.drop(
-                of: i, from: window.space, over: destination(value.location),
-                at: centers[window.id].map { $0 + value.translation.width },
+              let action = presentation.drag?.release(
+                at: value.location, center: centers[window.id].map { $0 + value.translation.width },
                 centers: windows.map { centers[$0.id] ?? 0 })
-              switch drop {
-              case .send(let space): controller.perform(.sendWindow(window.id, to: space))
-              case .reorder(let position): controller.perform(.reorder(window.id, to: position))
-              case .none: break
-              }
+              presentation.endDrag()
+              if let action { controller.perform(action) }
             })
       }
     }

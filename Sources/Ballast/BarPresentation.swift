@@ -7,6 +7,14 @@ final class BarPresentation {
   enum Phase { case hidden, shown, dismissing }
   var phase: Phase
   var slideDistance = ScreenArea.barHeight
+  @ObservationIgnored weak var panel: NSPanel?
+  var drag: BarDrag?
+
+  func endDrag() {
+    drag?.cancel()
+    drag = nil
+  }
+
   @ObservationIgnored var spaces = CGRect.null
   @ObservationIgnored var apps = CGRect.null
   @ObservationIgnored var updateHitTesting: () -> Void = {}

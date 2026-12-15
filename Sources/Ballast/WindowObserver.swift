@@ -407,6 +407,26 @@ final class WindowObserver: @unchecked Sendable {
   }
   /// Takes where each Space Bar destination is, for drops.
   func setSpaceBar(_ targets: [(SpaceID, CGRect)]) { perform { self.spaceBar = targets } }
+
+  func miniature(_ placement: BarPlacement) async -> SpaceMiniature? {
+    let start = epoch.load(ordering: .relaxed)
+    return await withCheckedContinuation { continuation in
+      perform {
+        let to = placement.space.id
+        guard self.timer != nil, !self.settling, !self.stale(since: start),
+          self.isShown(placement.window.space), placement.matches(self.model),
+          self.layout(of: to) == placement.space.layout,
+          self.setup.current?.display(of: to) == placement.space.screen,
+          self.tracker.name(of: placement.window.id) == placement.window.name
+        else { return continuation.resume(returning: nil) }
+        let miniature = self.session.miniature(
+          dragging: placement.window.id, to: to, desktop: self.desktop(), config: self.config,
+          working: self.working, minimums: self.applier.learnedMinimums)
+        continuation.resume(returning: self.stale(since: start) ? nil : miniature)
+      }
+    }
+  }
+
   /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
   /// gets, on the worker thread, whether a resize changed anything (false for other actions
   /// and when nothing ran), so a held key stops at the constraint.

@@ -135,6 +135,10 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 - **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. An arrow badge marks a window that didn’t fit. Click it to bring the window into view. Drop an icon on a Space to move the window there.
 - **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it.
 
+For precise placement, drag an App Bar icon onto another Space and pause until its preview opens. Move into the large map. Use a tile’s top or left edge to insert before it, its bottom or right edge to insert after it, or its center to swap windows. **Add to end** appends the window. The small map shows the result. Release to apply the labelled action without switching Spaces. Press Escape or drag away from the bars and preview to cancel.
+
+Without dragging, right-click the icon and choose **Place in Space**. In the compact **Windows** menu, choose **Place in Space** and pick a window first. Choose a Space, then append or pick a tile and an action. Floating windows and Floating destinations offer only append.
+
 To tell similar windows apart, right-click an App Bar icon and choose **Rename Window…**. In the compact **Windows** menu, choose **Rename Window…** and pick a window. For the focused window, use **Focused Window → Rename Window…** in the menu bar or assign a key in **Settings → Shortcuts → Windows**.
 
 **Save** trims surrounding spaces. Save a blank name or choose **Clear Nickname** to remove it. **Cancel** keeps the old name. Hover to see the app and its current title. Nicknames follow windows across Spaces, displays and title changes until the window closes or Ballast stops tracking it. They aren’t saved across restarts and don’t change app titles or rules.

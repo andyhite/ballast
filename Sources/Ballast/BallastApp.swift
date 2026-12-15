@@ -182,7 +182,7 @@ final class Controller {
   /// The held resize key's repeat chain; every press has its own lifetime.
   @ObservationIgnored private let held = HeldResize()
   /// Each Space button's frame in its bar, per screen, for window drops.
-  @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
+  @ObservationIgnored private(set) var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
   /// Registered only when the user turns it on in Settings.
   private(set) var launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
   /// Checks only when asked, or daily once the user turns automatic checks on. An update that
@@ -758,6 +758,7 @@ final class Controller {
       onChange: { state in
         DispatchQueue.main.async {
           if self.state != state {
+            self.bars.validateDrags(state)
             self.state = state
             self.windowPreviews.refresh()
             self.overview.panel?.picker.update(state)
@@ -801,13 +802,15 @@ final class Controller {
     pushSpaceBar()
   }
 
-  func spaceBarTarget(on screen: UInt32, at point: CGPoint) -> SpaceID? {
-    spaceBarItems[screen]?.first { $0.value.contains(point) }?.key
+  func miniature(_ placement: BarPlacement) async -> SpaceMiniature? {
+    guard managing, let observer else { return nil }
+    return await observer.miniature(placement)
   }
 
   /// Where a Space button is in its screen's bar (top-left origin), or nil once it is gone.
   func placeSpaceBarItem(_ space: SpaceID, on screen: UInt32, at frame: CGRect?) {
     guard spaceBarItems[screen]?[space] != frame else { return }
+    bars.buttonChanged(on: screen)
     spaceBarItems[screen, default: [:]][space] = frame
     pushSpaceBar()
   }
@@ -942,6 +945,7 @@ final class Controller {
 
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
+    bars.cancelDrags()
     slides.setCaptureEnabled(false)
     overview.panel?.dismiss(restore: false)
     windowPreviews.dismiss()
@@ -975,6 +979,7 @@ final class Controller {
       workspaceTokens.append(
         center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
           MainActor.assumeIsolated {
+            self?.bars.cancelDrags()
             self?.overview.panel?.dismiss(restore: false)
             observer.willSleep()
           }
