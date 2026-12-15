@@ -9,7 +9,7 @@ case "$#:${1-}" in
   *) echo 'usage: scripts/build [--dev]' >&2; exit 1 ;;
 esac
 
-for tool in swift codesign plutil; do
+for tool in swift codesign plutil install_name_tool; do
   command -v "$tool" >/dev/null || { echo "scripts/build: missing $tool (install Xcode and run xcode-select)" >&2; exit 1; }
 done
 
@@ -17,19 +17,29 @@ swift build -c release --product Ballast
 bin="$(swift build -c release --show-bin-path)/Ballast"
 
 app=build/Ballast.app
+frameworks="$app/Contents/Frameworks"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$frameworks"
 cp Resources/Ballast.icns "$app/Contents/Resources/"
 cp "$bin" "$app/Contents/MacOS/Ballast"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
+# Sparkle's XPC services exist only for sandboxed apps; Ballast is not sandboxed.
+ditto "$(dirname "$bin")/Sparkle.framework" "$frameworks/Sparkle.framework"
+rm -rf "$frameworks/Sparkle.framework/XPCServices" "$frameworks/Sparkle.framework/Versions/B/XPCServices"
+install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/Ballast"
 case "$identity" in
   "Developer ID Application:"*) set -- --options runtime --timestamp ;;
   *) set -- ;;
 esac
+# Inside out, so every nested Sparkle component carries the app's own signature.
+sparkle="$frameworks/Sparkle.framework"
+for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle"; do
+  codesign --force --sign "$identity" "$@" "$code"
+done
 codesign --force --sign "$identity" "$@" \
   --identifier io.github.andyhite.ballast "$app"
-codesign --verify --strict "$app"
+codesign --verify --strict --deep "$app"
 
 echo "Built $(pwd)/$app"

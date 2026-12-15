@@ -1,6 +1,7 @@
 #!/bin/sh
-# Checks a built Ballast.app without launching it: bundle identifier, version, executable and
-# code signature. Usage: scripts/verify [--distribution] [path/to/Ballast.app] (default build/Ballast.app).
+# Checks a built Ballast.app without launching it: bundle identifier, version, executable,
+# bundled Sparkle and code signatures. Usage: scripts/verify [--distribution] [path/to/Ballast.app]
+# (default build/Ballast.app).
 # --distribution also requires a Developer ID signature, hardened runtime and a secure timestamp.
 # Neither mode checks notarization; scripts/release does that on the final DMG.
 set -eu
@@ -39,6 +40,36 @@ signed_id=$(printf '%s\n' "$info" | sed -n 's/^Identifier=//p')
 [ "$signed_id" = "$expected_id" ] || fail "signed identifier is $signed_id, expected $expected_id"
 signer=$(printf '%s\n' "$info" | sed -n 's/^Authority=//p' | head -n 1)
 case "$info" in *Signature=adhoc*) signer="ad-hoc (local only)" ;; esac
+team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')
+
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+[ -f "$sparkle/Versions/B/Sparkle" ] || fail "Sparkle.framework is not bundled"
+[ ! -e "$sparkle/Versions/B/XPCServices" ] || fail "Sparkle XPC services are bundled; Ballast is not sandboxed"
+otool -L "$exe" | grep -q '@rpath/Sparkle.framework/Versions/B/Sparkle ' || fail "$exe does not link Sparkle"
+otool -l "$exe" | grep -q 'path @executable_path/../Frameworks ' || fail "$exe cannot find bundled frameworks"
+# Every nested component must carry the app's own signature, not Sparkle's.
+for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle"; do
+  codesign --verify --strict "$code" || fail "$code signature does not verify"
+  nested=$(codesign --display --verbose=2 "$code" 2>&1)
+  [ "$(printf '%s\n' "$nested" | sed -n 's/^TeamIdentifier=//p')" = "$team" ] \
+    || fail "$code is not signed by the app's team ($team)"
+  case "$signer:$nested" in
+    ad-hoc*:*Signature=adhoc*) ;;
+    ad-hoc*) fail "$code is not ad-hoc signed like the app" ;;
+    *:*'flags='*'runtime'*) ;;
+    *) fail "$code lacks the hardened runtime" ;;
+  esac
+done
+
+# Local ad-hoc builds may omit the update key; a signed build without one could never update.
+edkey=$(plutil -extract SUPublicEDKey raw -o - "$plist" 2>/dev/null || true)
+if [ -n "$edkey" ]; then
+  [ "$(printf '%s' "$edkey" | base64 -D 2>/dev/null | wc -c | tr -d ' ')" = 32 ] \
+    || fail "SUPublicEDKey is not a base64 EdDSA public key"
+else
+  case "$signer" in ad-hoc*) ;; *) fail "signed builds need SUPublicEDKey in Resources/Info.plist" ;; esac
+fi
+
 if [ "$distribution" = yes ]; then
   case "$signer" in "Developer ID Application:"*) ;; *) fail "signed by ${signer:-unknown}, not a Developer ID Application certificate" ;; esac
   printf '%s\n' "$info" | grep -q '^CodeDirectory .*flags=[^ ]*runtime' || fail "hardened runtime is off"
@@ -50,5 +81,6 @@ echo "  identifier  $id"
 echo "  version     $version ($build)"
 echo "  executable  $(file -b "$exe")"
 echo "  signature   ${signer:-unknown}"
+echo "  sparkle     $(key "$sparkle/Resources/Info.plist" CFBundleShortVersionString), update key $([ -n "$edkey" ] && echo present || echo missing)"
 [ "$distribution" = no ] || echo "  hardening   hardened runtime, secure timestamp"
 echo "  notarized   not checked (signature checks only)"

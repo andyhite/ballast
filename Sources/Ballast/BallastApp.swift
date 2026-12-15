@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import BallastCore
+import Sparkle
 import SwiftUI
 
 @main
@@ -64,6 +65,10 @@ private enum MenuBarIcon {
 @MainActor
 private final class BallastDelegate: NSObject, NSApplicationDelegate {
   lazy var controller = Controller()
+  /// Bundled updater, created stopped: it never checks, downloads or installs until updates are
+  /// tied to the quit path that restores hidden windows.
+  let updater = SPUStandardUpdaterController(
+    startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     controller.observePermissions()

@@ -7,10 +7,17 @@ let package = Package(
   products: [
     .executable(name: "Ballast", targets: ["Ballast"])
   ],
+  dependencies: [
+    .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0")
+  ],
   targets: [
     .target(name: "BallastCore"),
-    .executableTarget(name: "Ballast", dependencies: ["BallastCore"]),
+    .executableTarget(
+      name: "Ballast",
+      dependencies: ["BallastCore", .product(name: "Sparkle", package: "Sparkle")]),
     .testTarget(
       name: "BallastCoreTests", dependencies: ["BallastCore"], resources: [.copy("Fixtures")]),
+    .testTarget(
+      name: "BallastUpdateTests", dependencies: [.product(name: "Sparkle", package: "Sparkle")]),
   ]
 )
