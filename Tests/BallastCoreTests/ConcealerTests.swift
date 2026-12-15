@@ -32,6 +32,8 @@ private final class FakeClient: ConcealClient {
   var bounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
   var keepTitleBar = false
   var unresponsive: Set<Int32> = []
+  var rejectedState: WindowID?
+  var rejectedFrame: WindowID?
   var minimizeCalls: [WindowID] = []
   /// Every window whose state was asked for: each takeover try starts with one.
   var stateReads: [WindowID] = []
@@ -53,7 +55,7 @@ private final class FakeClient: ConcealClient {
 
   func frame(of window: WindowID) -> Result<CGRect, FrameError> {
     if fails(.read, window) { return .failure(.unresponsive) }
-    guard let frame = frames[window] else { return .failure(.rejected) }
+    guard window != rejectedFrame, let frame = frames[window] else { return .failure(.rejected) }
     return .success(frame)
   }
 
@@ -77,6 +79,7 @@ private final class FakeClient: ConcealClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     stateReads.append(window)
     if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
+    if window == rejectedState { return .failure(.rejected) }
     return .success(minimized.contains(window))
   }
 
@@ -722,6 +725,69 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(taken.isEmpty && client.stateReads.count == resolved)
   }
 
+  @Test(arguments: [false, true])
+  func rejectedStateBacksOffOnlyThatWindow(reversed: Bool) {
+    let client = FakeClient([notes1: window, notes2: window.offsetBy(dx: 100, dy: 0)])
+    var state = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    if reversed { state.hidden.reverse() }
+    var recovery = Recovery(state)
+    var concealer = Concealer()
+    let listed = live([notes1, notes2])
+    var now = 0.0
+    let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
+    client.rejectedState = notes1
+    client.stateReads = []
+    client.frameWrites = []
+    func retry() -> [WindowID: Bool] {
+      recovery.retry(
+        live: listed, now: now, concealer: &concealer, screens: [laptop], client: gated)
+    }
+
+    #expect(retry() == [notes2: true])
+    #expect(client.stateReads == state.hidden.map(\.window.id))
+    #expect(recovery.pending(live: listed) == [notes1])
+    client.stateReads = []
+    for t in [1.0, 4, 5, 11] {
+      now = t
+      #expect(retry().isEmpty)
+    }
+    #expect(client.stateReads == [notes1])
+    client.rejectedState = nil
+    now = 12
+    #expect(retry() == [notes1: true])
+    #expect(recovery.leftover.hidden.isEmpty && client.frameWrites.isEmpty)
+    #expect(concealer.concealed[notes1]?.restore == window)
+  }
+
+  @Test(arguments: [false, true])
+  func showAllAndQuitKeepOnlyTheRejectedFrame(reversed: Bool) throws {
+    let other = window.offsetBy(dx: 100, dy: 0)
+    let client = FakeClient([notes1: window, notes2: other])
+    var state = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    let unresolved = state.hidden.filter { $0.window == key(notes1) }
+    if reversed { state.hidden.reverse() }
+    var recovery = Recovery(state)
+    var concealer = Concealer()
+    let model = SpaceModel(names: ["One", "Two"])
+    let gated = GatedClient(client, gate: OwnerGate(clock: { 0 }))
+    client.rejectedFrame = notes1
+    client.frameWrites = []
+    // Show All, then quit before the rejected window's normal retry is due.
+    for now in [0.0, 1] {
+      let kept = recovery.revealAll(
+        live: live([notes1, notes2]), now: now, concealer: &concealer,
+        unminimizable: { _ in true }, screens: [laptop], client: gated)
+      #expect(kept == [notes1])
+      #expect(client.frameWrites == [notes2] && client.frames[notes2] == other)
+      #expect(concealer.concealed.isEmpty)
+    }
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try store.save(snapshot(model, concealer, recovery))
+    #expect(try store.load().hidden == unresolved)
+  }
+
   @Test func unavailableOwnerWaitsLongerEachTime() {
     #expect((0...7).map(Recovery.retryDelay(after:)) == [2, 4, 8, 16, 32, 64, 64, 64])
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
@@ -1150,6 +1216,69 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(relaunched.focusedSpace == one)
     #expect(relaunched.space(one)?.windows == [terminal])
     #expect(relaunched.space(two)?.windows == [notes1, notes2])
+  }
+
+  @Test(arguments: [false, true])
+  func rejectedWindowAloneDefersUpdate(reversed: Bool) {
+    let other = window.offsetBy(dx: 100, dy: 0)
+    let client = FakeClient([notes1: window, notes2: other])
+    var state = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    if reversed { state.hidden.reverse() }
+    var (recovery, model) = resume(state)
+    var concealer = Concealer()
+    var lifecycle = UpdateRelaunch()
+    let gated = GatedClient(client, gate: OwnerGate(clock: { 0 }))
+    client.rejectedState = notes1
+    client.frameWrites = []
+    #expect(lifecycle.requested() == .restore)
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: gated)
+    #expect(step == .resume)
+    #expect(lifecycle.deferral?.contains("#201") == true)
+    #expect(lifecycle.deferral?.contains("#202") == false)
+    #expect(saved.hidden == state.hidden.filter { $0.window == key(notes1) })
+    #expect(client.frameWrites == [notes2] && client.frames[notes2] == other)
+
+    client.rejectedState = nil
+    (recovery, model) = resume(saved)
+    #expect(lifecycle.requested() == .restore)
+    let (retry, after) = restore(&lifecycle, model, &concealer, &recovery, client: gated)
+    #expect(retry == .install && after.hidden.isEmpty)
+    #expect(client.frameWrites == [notes2, notes1] && client.frames[notes1] == window)
+  }
+
+  @Test(arguments: [false, true])
+  func repeatedUpdateRequestsRespectOwnerCooldown(reversed: Bool) {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var state = crashedSession([notes1, notes2, terminal], screens: [laptop], client: client)
+    if reversed { state.hidden.swapAt(0, 1) }
+    let stalled = state.hidden.filter { $0.window.pid == notes1.pid }
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var lifecycle = UpdateRelaunch()
+    client.unresponsive = [notes1.pid]
+    client.stateReads = []
+    client.frameWrites = []
+    func request() -> UpdateRelaunch.Step {
+      var (recovery, model) = resume(state)
+      var concealer = Concealer()
+      #expect(lifecycle.requested() == .restore)
+      let (step, saved) = restore(
+        &lifecycle, model, &concealer, &recovery, client: GatedClient(client, gate: gate))
+      state = saved
+      return step
+    }
+
+    for t in [0.0, 1, OwnerGate.cooldown - 0.1] {
+      now = t
+      #expect(request() == .resume)
+      #expect(state.hidden == stalled)
+      #expect(client.stateReads == [stalled[0].window.id, terminal])
+      #expect(client.frameWrites == [terminal] && client.frames[terminal] == window)
+    }
+    now += 1
+    client.unresponsive = []
+    #expect(request() == .install && state.hidden.isEmpty)
+    #expect(client.frames[notes1] == window && client.frames[notes2] == window)
   }
 
   @Test func unavailableOwnerDefersTheUpdateAndKeepsItsRecords() {

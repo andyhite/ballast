@@ -285,10 +285,8 @@ public struct Recovery: Sendable {
   /// process, by start time, with the same number) and due at `now`, or every live one with
   /// `force`. Space membership and order are left alone. Returns the windows taken over: true
   /// for one still hidden, now held by `concealer` alone; false for one verifiably on a screen.
-  /// A record that cannot be checked stays here and waits longer each time; the rest of its
-  /// owner's records wait with it, so an unresponsive app costs one timeout per try. Records
-  /// of an owner the client reports unavailable (`OwnerGate`) are left for later, untried
-  /// and without counting a failure.
+  /// A rejected window backs off alone. Only a timeout delays its owner's other records.
+  /// Skipping an owner still cooling down in `OwnerGate` does not count as a failure.
   public mutating func retry(
     live: (WindowKey) -> Bool, now: Double, force: Bool = false, concealer: inout Concealer,
     screens: [ScreenArea], client: some ConcealClient
@@ -313,11 +311,11 @@ public struct Recovery: Sendable {
       }
       let result = concealer.adopt(record, screens: screens, client: client)
       // A reveal that failed after adopting leaves the window with the concealer.
-      if case .failure = result, concealer.concealed[key.id] == nil {
+      if case .failure(let error) = result, concealer.concealed[key.id] == nil {
         let failures = (schedule[key]?.failures ?? 0) + 1
         let due = now + Self.retryDelay(after: failures)
         schedule[key] = (failures, due)
-        stalled[key.pid] = due
+        if error == .frame(.unresponsive) { stalled[key.pid] = due }
         kept.append(record)
         continue
       }

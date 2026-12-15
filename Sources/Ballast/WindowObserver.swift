@@ -233,6 +233,7 @@ final class WindowObserver: @unchecked Sendable {
     perform {
       self.awaitingOwner.remove(running)
       guard self.timer != nil, let pid = self.observedPID(running) else { return }
+      self.gate.forget(pid)
       self.forget(pid)
       self.apply(self.tracker.retainApps(Set(self.apps.keys)), reason: "app quit")
     }
@@ -597,9 +598,10 @@ final class WindowObserver: @unchecked Sendable {
     guard
       let pid = WindowTracker.ownerPID(
         reported: running.processIdentifier, windows: alive,
-        matches: { NSRunningApplication(processIdentifier: $0) == running })
+        matches: { NSRunningApplication(processIdentifier: $0) == running }),
+      gate.isAvailable(pid)
     else {
-      // Launch can precede the first window. Reuse the normal reconciliation snapshot.
+      // Retry discovery and notification registration after launch or a cooldown.
       awaitingOwner.insert(running)
       return
     }
@@ -624,7 +626,7 @@ final class WindowObserver: @unchecked Sendable {
 
   private func forget(_ pid: pid_t) {
     guard let app = apps.removeValue(forKey: pid) else { return }
-    gate.forget(pid)
+    // Suspending observation for an update does not end the owner's cooldown.
     CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(app.observer), .defaultMode)
   }
 
