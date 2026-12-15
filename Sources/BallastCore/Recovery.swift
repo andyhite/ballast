@@ -297,9 +297,16 @@ public struct Recovery: Sendable {
 
   /// Follow a proven tab switch even while a failed takeover is backing off.
   public mutating func retarget(_ tile: WindowID, from old: WindowKey, to new: WindowKey) {
-    guard old != new, old.pid == new.pid, old.started == new.started,
-      let index = leftover.hidden.firstIndex(where: { $0.window == old })
-    else { return }
+    guard old != new, old.pid == new.pid, old.started == new.started, tile.pid == new.pid else {
+      return
+    }
+    // A pending hide already under `new` (from an earlier session) keeps its record; only
+    // the tile that now proves it changes. Never create a second record for one key.
+    if leftover.hidden.contains(where: { $0.window == new }) {
+      owners[new] = tile
+      return
+    }
+    guard let index = leftover.hidden.firstIndex(where: { $0.window == old }) else { return }
     let record = leftover.hidden[index]
     leftover.hidden[index] = RecoveryRecord(
       window: new, restore: record.restore, parked: record.parked, minimized: record.minimized)
@@ -370,6 +377,10 @@ public struct Recovery: Sendable {
     _ window: WindowID, key: WindowKey?, as decision: Adoption?, resizable: Bool = true,
     in model: inout SpaceModel
   ) -> Bool {
+    // A tile whose proven host differs owns that host's pending hide.
+    if let key, key.id != window, leftover.hidden.contains(where: { $0.window == key }) {
+      owners[key] = window
+    }
     // Saved float state wins; the rule's float decision is the fallback for older files.
     if let key,
       place(

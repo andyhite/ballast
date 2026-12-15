@@ -207,7 +207,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.
 
-The bar must belong to the listed window and expose at least two distinct native tab buttons. If macOS temporarily stops reporting the bar or the selected window, Ballast keeps the tile and its recovery record. It waits to act until it can confirm the selection or only one known tab remains listed and the others have closed. Matching titles, frames, or process IDs never establish membership.
+The bar must belong to the listed window and expose at least two distinct native tab buttons. If macOS temporarily stops reporting the bar or the selected window, Ballast keeps the tile and its recovery record. Before acting, it checks that the bar still belongs to the window or that macOS still lists the window without a tab bar. Matching titles, frames, or process IDs never establish membership.
 
 This rule can’t identify tabs that haven’t shown their bar, bars that macOS hides or rebuilds (including some full-screen transitions), or tabs inside app content. Ambiguous windows stay independent. The rule uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
 

@@ -28,7 +28,8 @@ public struct NativeTabGroups<Bar: Hashable> {
 
   func canAct(on host: WindowID, in id: UUID, owns: (WindowID, Bar) -> Bool) -> Bool {
     guard let (bar, group) = groups.first(where: { $0.value.id == id }) else { return false }
-    return group.standalone == host || (group.active == host && owns(host, bar))
+    // A bar can still have tabs that have never been selected and have no tracked lifetime.
+    return (group.active == host || group.standalone == host) && owns(host, bar)
   }
 
   /// Use the same listing just reconciled by the tracker. A nil listing leaves its last

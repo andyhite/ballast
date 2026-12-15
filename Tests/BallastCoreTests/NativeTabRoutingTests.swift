@@ -18,6 +18,7 @@ private final class TabDesktop: SpaceDesktop {
   var routes = NativeTabRouting<String>(pid: a.pid)
   let physical = ScriptedClient([a: home, b: home, c: home, other: home])
   var owner: WindowID? = a
+  var listedWithoutBar: WindowID?
   let screens = [screen]
   let carried = Recovery()
   var saved = RecoveryState()
@@ -25,7 +26,9 @@ private final class TabDesktop: SpaceDesktop {
   var client: RoutedClient<ScriptedClient> { RoutedClient(physical, target: target) }
 
   func target(_ id: WindowID) -> WindowID? {
-    routes.target(of: id) { host, bar in bar == "bar" && host == self.owner }
+    routes.target(of: id) { host, bar in
+      bar == "bar" && host == (self.owner ?? self.listedWithoutBar)
+    }
   }
 
   func key(_ window: WindowID) -> WindowKey? {
@@ -232,6 +235,7 @@ private final class TabDesktop: SpaceDesktop {
     session.model.focusSpace(session.model.spaceOrder[1])
     let hidden = session.model
     desk.owner = nil
+    desk.listedWithoutBar = a
     if gap {
       let empty = desk.routes.reconcile(listed: [], alive: [a]) { _ in nil }
       #expect(empty.delta.isEmpty && desk.target(a) == nil && desk.key(a) == key(b))
@@ -275,6 +279,28 @@ private final class TabDesktop: SpaceDesktop {
     }
   }
 
+  @Test func missingBarAfterClosureStillChecksForAnUnseenTabBeforeWriting() throws {
+    let desk = TabDesktop()
+    desk.select(a, alive: [a, b, c])
+    desk.select(b, alive: [a, b, c])
+    for _ in 0..<WindowTracker.closureMisses {
+      desk.select(b, alive: [b, c])
+    }
+    let missing = desk.routes.reconcile(listed: [b], alive: [b, c]) { _ in nil }
+    #expect(missing.delta.isEmpty && desk.key(a) == key(b))
+    desk.owner = nil
+    #expect(desk.target(a) == nil)
+    desk.owner = c
+    #expect(throws: FrameError.rejected) {
+      try desk.client.setFrame(bounds, current: home, of: a).get()
+    }
+    desk.activate(a)
+    #expect(desk.physical.moved.isEmpty && desk.raised.isEmpty)
+    #expect(desk.select(c, alive: [b, c]).isEmpty)
+    try desk.client.setFrame(bounds, current: home, of: a).get()
+    #expect(desk.physical.moved == [c] && desk.physical.frames[b] == home)
+  }
+
   @Test func closingTheFirstHostAndLosingTheBarDoNotRetireTheTile() throws {
     let desk = TabDesktop()
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
@@ -310,6 +336,8 @@ private final class TabDesktop: SpaceDesktop {
     #expect(desk.target(a) == nil && desk.routes.tile(for: a) == nil)
     desk.activate(a)
     #expect(desk.raised.isEmpty)
+    desk.owner = nil
+    desk.listedWithoutBar = a
     let back = desk.routes.reconcile(listed: [a], alive: [a]) { _ in nil }
     #expect(back.delta.isEmpty && desk.target(a) == a)
   }

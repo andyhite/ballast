@@ -1,0 +1,88 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let a = WindowID(pid: 10, number: 41)
+private let b = WindowID(pid: 10, number: 42)
+private let home = CGRect(x: 20, y: 30, width: 480, height: 350)
+private let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+private let screens = [ScreenArea(id: 1, frame: bounds, visible: bounds, primaryHeight: 800)]
+
+private func key(_ id: WindowID) -> WindowKey {
+  WindowKey(pid: id.pid, started: 1, number: id.number)
+}
+
+@Suite struct NativeTabRecoveryTests {
+  /// An earlier session parked 42. This one lists 41 first, so tile 41 must own 42's hide
+  /// once the bar proves 42 is 41's tab, whether or not 42 was briefly seen without a bar.
+  @Test(arguments: [false, true])
+  func tileOwnsEarlierHideUnderNewHostAfterFailedTakeover(late: Bool) throws {
+    let physical = ScriptedClient([a: home, b: home])
+    var old = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    old.model.adopt(b, floating: true)
+    _ = try old.concealer.conceal(b, screens: screens, client: physical).get()
+    old.model.focusSpace(old.model.spaceOrder[1])
+    var recovery = Recovery(
+      RecoveryState(
+        model: old.model, shown: old.model.focusedSpace, concealer: old.concealer, key: key))
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    session.model.focusSpace(session.model.spaceOrder[1])
+
+    var routes = NativeTabRouting<String>(pid: 10)
+    var owner = a
+    let client = RoutedClient(physical) { id in
+      routes.target(of: id) { host, _ in host == owner }
+    }
+    func live(_ k: WindowKey) -> Bool { k.started == 1 && routes.tile(for: k.id) != nil }
+    func step(_ host: WindowID, bar: Bool) {
+      owner = host
+      var next = routes
+      let change = next.reconcile(listed: [host], alive: [a, b]) { _ in bar ? "shared" : nil }
+      for tile in change.retargeted {
+        if let from = routes.recoveryTarget(of: tile), let to = next.recoveryTarget(of: tile) {
+          recovery.retarget(tile, from: key(from), to: key(to))
+        }
+      }
+      change.preserveHides(in: &session.concealer)
+      routes = next
+      var decisions: [WindowID: Adoption] = [:]
+      for id in change.delta.added {
+        decisions[id] = recovery.listingDecision(for: key(host), in: session.model) {
+          .place(space: nil, floating: false)
+        }
+      }
+      session.apply(change.delta, decisions: decisions, fixed: [], recovery: &recovery) { id in
+        routes.recoveryTarget(of: id).map(key)
+      }
+      if !change.delta.added.isEmpty {
+        _ = recovery.retry(
+          live: live, now: 0, concealer: &session.concealer, screens: screens, client: client)
+      }
+    }
+
+    step(a, bar: true)
+    if late {
+      physical.unreadable.insert(b)
+      step(b, bar: false)
+      physical.unreadable.remove(b)
+    }
+    step(b, bar: true)
+    #expect(routes.tile(for: b) == a && live(key(b)))
+
+    let held = recovery.revealAll(
+      live: live, now: 100, concealer: &session.concealer, unminimizable: { _ in true },
+      screens: screens, client: client)
+    #expect(held.isEmpty && recovery.leftover.hidden.isEmpty)
+    #expect(physical.frames[b] == home)
+  }
+
+  @Test func retargetKeepsOneRecordWhenNewKeyAlreadyHasOne() {
+    let first = RecoveryRecord(window: key(a), restore: home)
+    let second = RecoveryRecord(window: key(b), restore: bounds)
+    var state = RecoveryState()
+    state.hidden = [first, second]
+    var recovery = Recovery(state)
+    recovery.retarget(a, from: key(a), to: key(b))
+    #expect(recovery.leftover.hidden == [first, second])
+  }
+}

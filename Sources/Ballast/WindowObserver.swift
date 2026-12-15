@@ -1960,6 +1960,7 @@ final class WindowObserver: @unchecked Sendable {
       for owner in apps.values {
         let host = WindowID(pid: owner.info.pid, number: id.number)
         if let tile = owner.routes.tile(for: host) {
+          guard verifiedTarget(tile) == host else { return .failure(.rejected) }
           return .success((tile, window))
         }
       }
@@ -2268,10 +2269,19 @@ final class WindowObserver: @unchecked Sendable {
   private func verifiedTarget(_ id: WindowID) -> WindowID? {
     guard let app = apps[id.pid] else { return nil }
     return app.routes.target(of: id) { host, bar in
-      guard let element = app.windows[host],
-        let owner: CFTypeRef = attribute(bar, kAXWindowAttribute)
+      guard let element = app.windows[host] else { return false }
+      if let owner: CFTypeRef = attribute(bar, kAXWindowAttribute) {
+        return CFEqual(owner, element)
+      }
+      // Closing the other tabs can destroy the bar. A failed owner read alone proves nothing.
+      guard let listed: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
+        listed.contains(element),
+        let controls: [AXUIElement] = attribute(element, kAXChildrenAttribute)
       else { return false }
-      return CFEqual(owner, element)
+      return controls.allSatisfy { control in
+        guard let role: String = attribute(control, kAXRoleAttribute) else { return false }
+        return role != kAXTabGroupRole
+      }
     }
   }
 
