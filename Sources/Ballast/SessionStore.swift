@@ -10,6 +10,20 @@ final class SessionStore: Sendable {
   private struct State {
     var generation: UUID?
     var eraseFailed = false
+    // Until disk catches up, a clock change must not make discarded hints eligible again.
+    var pendingPrune = Set<UUID>()
+
+    mutating func fresh(_ saved: [SessionHint], at now: Date) -> [SessionHint] {
+      let previous = pendingPrune.count
+      let remaining = saved.filter { hint in
+        if pendingPrune.contains(hint.id) { return false }
+        if hint.record.isFresh(at: now) { return true }
+        pendingPrune.insert(hint.id)
+        return false
+      }
+      if pendingPrune.count != previous { generation = UUID() }
+      return remaining
+    }
   }
 
   private struct Session: Codable {
@@ -60,6 +74,7 @@ final class SessionStore: Sendable {
   }
 
   private func erase(_ state: inout State) -> Bool {
+    state.pendingPrune.removeAll()
     state.eraseFailed = (try? file.erase()) == nil
     return !state.eraseFailed
   }
@@ -70,20 +85,16 @@ final class SessionStore: Sendable {
       guard state.generation == generation, !state.eraseFailed,
         let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
       else { return [] }
-      return prune(saved, at: clock(), using: key, state: &state)
+      let fresh = state.fresh(saved, at: clock())
+      persistPruning(fresh, using: key, state: &state)
+      return fresh
     }
   }
 
-  private func prune(
-    _ saved: [SessionHint], at now: Date, using key: SymmetricKey, state: inout State
-  ) -> [SessionHint] {
-    let fresh = saved.filter { $0.record.isFresh(at: now) }
-    if fresh.count != saved.count {
-      // A queued save must not restore discarded evidence after a clock rollback.
-      state.generation = UUID()
-      try? write(fresh, key)
+  private func persistPruning(_ fresh: [SessionHint], using key: SymmetricKey, state: inout State) {
+    if !state.pendingPrune.isEmpty, (try? write(fresh, key)) != nil {
+      state.pendingPrune.removeAll()
     }
-    return fresh
   }
 
   /// `verified` is in live Space order. Omission, including an entire app quitting,
@@ -94,16 +105,20 @@ final class SessionStore: Sendable {
         let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
       else { return false }
       let now = clock()
+      let pending = state.fresh(saved, at: now)
       guard verified.allSatisfy({ $0.record.isFresh(at: now) }) else {
-        _ = prune(saved, at: now, using: key, state: &state)
+        persistPruning(pending, using: key, state: &state)
         return false
       }
-      let pending = saved.filter { $0.record.isFresh(at: now) }
       let next = SessionHint.merging(verified, pending: pending, closed: closed)
-      guard next.count <= SessionEvidence.windowLimit else { return false }
+      guard next.count <= SessionEvidence.windowLimit else {
+        persistPruning(pending, using: key, state: &state)
+        return false
+      }
       if next != saved {
         guard (try? write(next, key)) != nil else { return false }
       }
+      state.pendingPrune.removeAll()
       state.generation = UUID()
       return true
     }

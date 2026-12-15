@@ -1,5 +1,6 @@
 import BallastCore
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -129,10 +130,53 @@ import Testing
     let restarted = launch()
     let loaded = restarted.load(try #require(restarted.generation))
     #expect(loaded.isEmpty)
+    expectOrdinaryAdoption(of: original[0], among: loaded)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func failedPruningSurvivesRollback(keepPeer: Bool, saveFirst: Bool) throws {
+    let store = launch()
+    let expired = hint("a")
+    let peers = keepPeer ? [hint("b", seen: 100)] : []
+    elapsed.withLock { $0 = 100 }
+    let original = [expired] + peers
+    #expect(store.save(original, generation: try #require(store.generation)))
+    let bytes = try Data(contentsOf: file.url)
+    let retry = try #require(store.generation)
+    let parent = file.url.deletingLastPathComponent().path
+    try #require(chmod(parent, 0o500) == 0)
+    defer { chmod(parent, 0o700) }
+    elapsed.withLock { $0 = week }
+    if saveFirst {
+      #expect(!store.save([], generation: retry))
+    } else {
+      #expect(store.load(retry) == peers)
+    }
+    #expect(try Data(contentsOf: file.url) == bytes)
+    elapsed.withLock { $0 = week - 1 }
+    #expect(!store.save(original, generation: retry))
+    let current = try #require(store.generation)
+    #expect(store.load(current) == peers)
+    #expect(store.generation == current)
+
+    try #require(chmod(parent, 0o700) == 0)
+    if saveFirst {
+      #expect(store.save([], generation: current))
+    } else {
+      let loaded = store.load(current)
+      #expect(loaded == peers)
+      expectOrdinaryAdoption(of: expired, among: loaded)
+    }
+    let restarted = launch()
+    #expect(restarted.load(try #require(restarted.generation)) == peers)
+    #expect(FileManager.default.fileExists(atPath: file.url.path) == keepPeer)
+  }
+
+  private func expectOrdinaryAdoption(of expired: SessionHint, among loaded: [SessionHint]) {
     let window = WindowKey(pid: 55, started: 12, number: 44)
     let rule = Adoption.place(space: spaces[1], floating: false)
     let arrival = SessionMatcher.Arrival(
-      key: window, identity: original[0].record.identity, placement: .ordinary(rule))
+      key: window, identity: expired.record.identity, placement: .ordinary(rule))
     let plan = SessionMatcher.plan(
       records: loaded.map(\.record), arrivals: [arrival], completeApps: [arrival.identity.app],
       spaces: Set(spaces), now: start.addingTimeInterval(week - 1))
