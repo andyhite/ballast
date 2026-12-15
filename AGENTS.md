@@ -16,6 +16,12 @@ If `scripts/build` is absent, run `scripts/check` for the macOS toolchain check 
 
 Keep automated checks noninteractive and worktree-local. NEVER launch the window manager, request Accessibility access or move real windows during automated checks.
 
+## Supervised interactive testing
+
+With the user's explicit approval for the current session and while they supervise, you MAY use computer control to launch Ballast, switch layouts and Spaces, and move, resize or drag real windows. The user MUST grant any required macOS permissions.
+
+Stay within the approved scope. Stop on user intervention or loss of control. Restore the starting layout, window order and focus when finished unless the user directs otherwise. This exception NEVER applies to automated checks or unattended workers.
+
 ## Roundhouse
 
 For tracked work, read the Kata task, its parent and comments. Verify against the acceptance criteria. Report hardware checks separately from automated results.
