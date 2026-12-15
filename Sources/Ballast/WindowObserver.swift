@@ -62,11 +62,9 @@ final class WindowObserver: @unchecked Sendable {
   private let onChange: @Sendable (ObserverState) -> Void
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
-  /// The focus outline's Accessibility frame, or nil to hide it; sent only when it changes.
-  private let onOutline: @Sendable (CGRect?) -> Void
-  private var outline: CGRect?
-  /// The window with keyboard focus at the last outline read, outlined or not.
-  private var outlineWindow: WindowID?
+  private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
+  private var outline: WindowFrame?
+  private var preview: DropPreview?
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
   private var apps: [pid_t: App] = [:]
@@ -109,9 +107,10 @@ final class WindowObserver: @unchecked Sendable {
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
   private var saved: RecoveryState?
-  /// Windows being moved or resized by hand, each with where Ballast left it, until the
-  /// mouse button comes up.
-  private var drags: [WindowID: CGRect] = [:]
+  /// One pointer, one source. The live preview never mutates the layout or Space order.
+  private var drag: WindowDrag?
+  private var dragDisplays: [(SpaceID, CGRect)] = []
+  private var dragTarget: DropTarget?
   /// The display epoch when the current drags began; a drag across a display change is dropped.
   private var dragEpoch: UInt64 = 0
   private var dragTimer: CFRunLoopTimer?
@@ -121,7 +120,7 @@ final class WindowObserver: @unchecked Sendable {
   init(
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
-    onOutline: @escaping @Sendable (CGRect?) -> Void
+    onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void
   ) {
     self.onChange = onChange
     self.onReport = onReport
@@ -176,6 +175,15 @@ final class WindowObserver: @unchecked Sendable {
   /// follows the removals; the next Start reads the rest.
   func setConfiguration(_ config: Configuration, destinations: [SpaceID: SpaceID] = [:]) {
     perform {
+      let layoutsChanged = config.layouts != self.config.layouts
+      let geometryChanged =
+        layoutsChanged || config.innerGap != self.config.innerGap
+        || config.outerGap != self.config.outerGap
+      if layoutsChanged {
+        for key in self.layoutStates.keys {
+          self.layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
+        }
+      }
       self.config = config
       guard self.timer != nil else {
         do {
@@ -189,7 +197,7 @@ final class WindowObserver: @unchecked Sendable {
       for (id, into) in self.model.reconcile(with: config, destinations: destinations) {
         self.recovery.moveSpace(id, into: into)
       }
-      self.applyConfiguration()
+      self.applyConfiguration(geometryChanged: geometryChanged)
     }
   }
   /// Displays or screens changed (docking, a lid, a resolution). Bursts are coalesced into
@@ -410,9 +418,7 @@ final class WindowObserver: @unchecked Sendable {
     self.timer = nil
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     settleTimer = nil
-    drags = [:]
-    if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
-    dragTimer = nil
+    clearDrag()
     for pid in Array(apps.keys) { forget(pid) }
     awaitingOwner.removeAll()
     windowLog.info("observation suspended")
@@ -484,17 +490,26 @@ final class WindowObserver: @unchecked Sendable {
       titles[id] = title
       publish()
     case kAXMovedNotification, kAXResizedNotification:
+      guard let id = windowID(element, pid: app.info.pid) else { return }
+      if drag?.window == id, let frame = WindowGeometry.frame(of: id.number) {
+        updateDrag(frame)
+        return
+      }
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
-      guard let id = windowID(element, pid: app.info.pid),
-        case .success(let frame) = Self.readFrame(element)
-      else { return logWindow(app, element, notification) }
-      if id == outlineWindow { refreshOutline() }
+      guard case .success(let frame) = Self.readFrame(element) else {
+        return logWindow(app, element, notification)
+      }
       // Own writes and parking are expected, and while displays settle macOS moves windows
       // itself; only hand drags are worth noting. None starts a pass.
       let before = applier.applied(id)
       if !settling, concealer.concealed[id] == nil, applier.note(id, frame: frame) == .user {
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
         if fullscreen != true { noteDrag(id, at: frame, from: before) }
+      }
+      if drag?.window == id {
+        updateDrag(frame)
+      } else if id == outline?.window {
+        refreshOutline()
       }
     default:
       logWindow(app, element, notification)
@@ -505,83 +520,163 @@ final class WindowObserver: @unchecked Sendable {
   /// pointer can make. Programmatic moves, Ballast's own writes and windows of hidden Spaces
   /// never start one.
   private func noteDrag(_ id: WindowID, at frame: CGRect, from before: CGRect?) {
-    guard drags[id] == nil, Self.buttonDown,
+    guard drag == nil, Self.buttonDown,
       let pointer = CGEvent(source: nil)?.location,
       frame.insetBy(dx: -WindowDrag.edgeSlop, dy: -WindowDrag.edgeSlop).contains(pointer),
       let space = model.spaceID(containing: id), isShown(space),
-      let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame
+      let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame,
+      let plan = plan()
     else { return }
-    if drags.isEmpty { dragEpoch = epoch.load(ordering: .relaxed) }
-    drags[id] = start
-    guard dragTimer == nil else { return }
+    dragEpoch = epoch.load(ordering: .relaxed)
+    drag = WindowDrag(window: id, start: start, end: frame, pointer: pointer)
+    dragDisplays = plan.targets.map { ($0.space, $0.screen.frame) }
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0
-    ) { [unowned self] _ in if !Self.buttonDown { endDrags() } }
+    ) { [unowned self] _ in
+      guard Self.buttonDown else { return endDrag() }
+      if let drag { updateDrag(WindowGeometry.frame(of: drag.window.number) ?? drag.end) }
+    }
     dragTimer = timer
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
   }
 
-  /// How often a drag checks for the button coming up.
-  private static let dragPoll: CFTimeInterval = 0.03
+  /// Only runs during a hand drag. Track even apps that coalesce AX move notifications.
+  private static let dragPoll: CFTimeInterval = 1.0 / 240
 
   private static var buttonDown: Bool {
     CGEventSource.buttonState(.combinedSessionState, button: .left)
   }
 
-  /// The button came up: each dragged window's drop runs once. A drag that spanned a display
-  /// change, sleep or pause moves nothing; the Spaces are arranged again so no window stays
-  /// where it was dropped.
-  private func endDrags() {
+  private func updateDrag(_ frame: CGRect) {
+    guard var drag, !settling, !stale(since: dragEpoch),
+      let pointer = CGEvent(source: nil)?.location,
+      let space = model.spaceID(containing: drag.window).flatMap(model.space), isShown(space.id)
+    else { return setOutline(nil) }
+    if drag.end == frame, drag.pointer == pointer, outline?.window == drag.window,
+      outline?.frame == frame
+    {
+      return
+    }
+    drag.end = frame
+    drag.pointer = pointer
+    self.drag = drag
+    let frames = placedFrames[space.id] ?? []
+    let target = drag.dropTarget(
+      space: space.id, frames: frames, floats: space.floating,
+      floating: space.floating.contains(drag.window) || layout(of: space.id) == .floating,
+      displays: dragDisplays, spaceBar: spaceBar)
+    var next = preview
+    let freeMove: Bool
+    if case .display(let id) = target {
+      freeMove = space.floating.contains(drag.window) || layout(of: id) == .floating
+    } else {
+      freeMove = false
+    }
+    if target != dragTarget || freeMove {
+      dragTarget = target
+      switch target {
+      case .tile(let id):
+        next = frames.first(where: { $0.window == id }).map {
+          DropPreview(frame: WindowGeometry.frame(of: id.number) ?? $0.frame, window: id)
+        }
+      case .spaceBar(_, let rect):
+        next = DropPreview(frame: rect.insetBy(dx: -2, dy: -2), window: nil)
+      case .display(let id):
+        if freeMove, let screen = screens.first(where: { $0.frame.contains(pointer) }) {
+          let (area, _) = LayoutGeometry.workArea(
+            bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+            outerGap: CGFloat(config.outerGap))
+          let landing = LayoutGeometry.reachable(frame, in: area, minimum: .zero)
+          next = DropPreview(frame: landing, window: drag.window)
+        } else {
+          next = landingFrame(for: drag, to: id).map {
+            DropPreview(frame: $0, window: drag.window)
+          }
+        }
+      case nil:
+        next = nil
+      }
+    }
+    setOutline(WindowFrame(drag.window, frame), destination: next)
+  }
+
+  /// Project the actual destination layout once on entry, without touching its live state.
+  private func landingFrame(for drag: WindowDrag, to id: SpaceID) -> CGRect? {
+    guard let space = model.space(id),
+      let screen = plan()?.targets.first(where: { $0.space == id })?.screen
+    else { return nil }
+    var frames: [WindowID: CGRect] = [:]
+    for tile in placedFrames[id] ?? [] { frames[tile.window] = tile.frame }
+    for window in space.windows where overflowed.contains(window) {
+      frames[window] = concealer.concealed[window]?.restore
+    }
+    var members = space.windows.filter { frames[$0] != nil && isPresent($0) }
+    members.append(drag.window)
+    frames[drag.window] = drag.end
+    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    var state = layoutState(for: LayoutKey(space: id, screen: screen.id))
+    state.select(layout(of: id))
+    state.windowsChanged(input)
+    state.focusChanged(to: drag.window)
+    return state.arrange(input, focus: drag.window).frame(revealing: drag.window)
+  }
+
+  private func clearDrag() {
     if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
     dragTimer = nil
-    let ended = drags
-    drags = [:]
-    guard timer != nil, !ended.isEmpty else { return }
-    guard !settling, !stale(since: dragEpoch), let plan = plan(),
+    drag = nil
+    dragTarget = nil
+    dragDisplays = []
+    if preview != nil { setOutline(outline) }
+  }
+
+  private func endDrag() {
+    guard var drag else { return }
+    let displays = dragDisplays
+    clearDrag()
+    defer { refreshOutline() }
+    guard !settling, !stale(since: dragEpoch),
       let pointer = CGEvent(source: nil)?.location
     else {
       report("Displays changed during the drag: nothing moved")
       if !settling { tilePass(raising: false) }
       return
     }
-    let displays = model.spaceOrder.compactMap { id in
-      plan.targets.first { $0.space == id }.map { (id, $0.screen.frame) }
+    let id = drag.window
+    guard isPresent(id), concealer.concealed[id] == nil,
+      let space = model.spaceID(containing: id).flatMap(model.space), isShown(space.id),
+      case .success(let end) = AXFrameClient(apps: apps).frame(of: id)
+    else { return }
+    drag.end = end
+    drag.pointer = pointer
+    let outcome = drag.resolve(
+      space: space.id, frames: placedFrames[space.id] ?? [], floats: space.floating,
+      floating: space.floating.contains(id) || layout(of: space.id) == .floating,
+      displays: displays, spaceBar: spaceBar)
+    windowLog.info("drop \(self.label(id), privacy: .public): \(String(describing: outcome))")
+    switch outcome {
+    case .none:
+      return
+    case .keep:
+      guard config.layouts.floatingKeepInside else { return }
+    case .restore:
+      break
+    case .exchange(let target):
+      model.focus(id)
+      model.swap(id, target)
+    case .run(let actions):
+      model.focus(id)
+      for action in actions { act(action) }
     }
-    let client = AXFrameClient(apps: apps)
-    for (id, start) in ended.sorted(by: { byNumber($0.key, $1.key) }) {
-      guard isPresent(id), concealer.concealed[id] == nil,
-        let space = model.spaceID(containing: id).flatMap(model.space), isShown(space.id),
-        case .success(let end) = client.frame(of: id)
-      else { continue }
-      let outcome = WindowDrag(window: id, start: start, end: end, pointer: pointer).resolve(
-        space: space.id, frames: placedFrames[space.id] ?? [], floats: space.floating,
-        floating: space.floating.contains(id) || layout(of: space.id) == .floating,
-        displays: displays, spaceBar: spaceBar)
-      windowLog.info("drop \(self.label(id), privacy: .public): \(String(describing: outcome))")
-      switch outcome {
-      case .none, .keep:
-        break
-      case .restore:
-        tilePass(raising: false)
-      case .exchange(let target):
-        model.focus(id)
-        model.swap(id, target)
-        tilePass(raising: false)
-      case .run(let actions):
-        model.focus(id)
-        for action in actions { act(action) }
-        // An action that found nothing to do still puts the window back; a pass after one
-        // that did writes nothing.
-        tilePass(raising: false)
-      }
-    }
+    tilePass(raising: false)
   }
 
   /// Reads the focused window's state and actual frame again; tells the main thread only
   /// when the outline moves or hides.
   private func refreshOutline() {
-    let focused = timer == nil || settling ? nil : focusedElement()
-    outlineWindow = focused?.0
+    guard timer != nil, !settling else { return setOutline(nil) }
+    guard drag == nil else { return }
+    let focused = focusedElement()
     let next = FocusOutline.frame(
       of: focused.map { id, element in
         let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
@@ -592,9 +687,14 @@ final class WindowObserver: @unchecked Sendable {
           minimized: minimized == true, fullscreen: fullscreen == true,
           frame: try? Self.readFrame(element).get())
       })
-    guard next != outline else { return }
+    setOutline(focused.flatMap { id, _ in next.map { WindowFrame(id, $0) } })
+  }
+
+  private func setOutline(_ next: WindowFrame?, destination: DropPreview? = nil) {
+    guard next != outline || destination != preview else { return }
     outline = next
-    onOutline(next)
+    preview = destination
+    onOutline(next, destination)
   }
 
   private func reconcileAll() {
@@ -640,6 +740,7 @@ final class WindowObserver: @unchecked Sendable {
     }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
+      if drag?.window == id { clearDrag() }
       apps[id.pid]?.windows[id] = nil
       applier.forget(id)
       concealer.forget(id)
@@ -717,6 +818,22 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
+  private func layoutInput(
+    _ screen: ScreenArea, windows: [WindowID], floating: Set<WindowID>, frames: [WindowID: CGRect]
+  ) -> LayoutInput {
+    LayoutInput(
+      bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
+      outerGap: CGFloat(config.outerGap), windows: windows, floating: floating,
+      minimums: applier.learnedMinimums, frames: frames, preferences: config.layouts)
+  }
+
+  private func layoutState(for key: LayoutKey) -> SpaceLayoutState {
+    if let state = layoutStates[key] { return state }
+    var state = SpaceLayoutState()
+    state.applyPreferences(config.layouts, replacing: LayoutPreferences())
+    return state
+  }
+
   /// Arranges one shown Space on its display. Its windows on other screens move there.
   /// `adjust` changes the sizing or a floating frame before arranging (a resize).
   private func tile(
@@ -737,13 +854,14 @@ final class WindowObserver: @unchecked Sendable {
       current[id] = concealer.concealed[id]?.restore
     }
     let members = space.windows.filter { current[$0] != nil }
-    guard !members.isEmpty else { return }
+    guard !members.isEmpty else {
+      placedFrames[space.id] = nil
+      return
+    }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
-    var input = LayoutInput(
-      bounds: screen.visible, reserved: screen.reserved, windows: members,
-      floating: space.floating, minimums: applier.learnedMinimums, frames: current)
+    var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
     let key = LayoutKey(space: space.id, screen: screen.id)
-    var state = layoutStates[key] ?? SpaceLayoutState()
+    var state = layoutState(for: key)
     state.select(layout)
     state.windowsChanged(input)
     // Focusing a different window ends a maximize; the pass after a focus change sees it.
@@ -822,9 +940,13 @@ final class WindowObserver: @unchecked Sendable {
   /// Applies a configuration change without moving focus: when the arrangement changed, shows
   /// and tiles the shown Spaces; otherwise only the menu updates. While displays settle, the
   /// pending placement pass reads the new configuration instead.
-  private func applyConfiguration() {
-    guard !settling, setup.displaysChanged(displays, model: model, saved: config.mappings),
-      let result = showShownSpaces(failure: "Kept windows where they were")
+  private func applyConfiguration(geometryChanged: Bool) {
+    guard !settling else { return publish() }
+    guard setup.displaysChanged(displays, model: model, saved: config.mappings) else {
+      if geometryChanged { return tilePass(raising: false) }
+      return publish()
+    }
+    guard let result = showShownSpaces(failure: "Kept windows where they were")
     else { return publish() }
     overflowed.subtract(result.revealed)
     tilePass(raising: false)
@@ -846,14 +968,12 @@ final class WindowObserver: @unchecked Sendable {
       model = before
       return publish()
     }
-    // The switch showed every window of `target`; a pass hides again what its layout has no
-    // room for. A Stack Space without overflow keeps the frames it had.
-    let hadOverflow = !overflowed.isDisjoint(with: result.revealed)
+    // A hidden Space may have gained windows or new gaps since its last layout.
     overflowed.subtract(result.revealed)
     followsFocus = false
     if raise, let id = to.lastFocus { self.raise(id) }
     report("Showing \(to.name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
-    if hadOverflow || layout(of: target) != .stack { tilePass() }
+    if !result.revealed.isEmpty || layout(of: target) != .stack { tilePass() }
   }
 
   /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,

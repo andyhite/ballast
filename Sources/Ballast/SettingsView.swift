@@ -1,14 +1,76 @@
 import BallastCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The one Settings pane: the global Space list, shown once, with the selected setup's display
-/// and layout per Space. Editing a setup that is not connected only writes the file; the live
-/// arrangement reads the live setup's mapping alone, so the desktop never moves.
 struct SettingsView: View {
+  let controller: Controller
+  private enum Pane: String {
+    case spaces
+    case windows = "gaps"
+    case layouts, rules, shortcuts
+  }
+  @AppStorage("settingsPane") private var pane = Pane.spaces
+
+  var body: some View {
+    TabView(selection: $pane) {
+      Tab("Spaces", systemImage: "square.grid.2x2", value: .spaces) {
+        SpaceSettings(controller: controller)
+      }
+      Tab("Windows", systemImage: "macwindow", value: .windows) {
+        WindowSettings(controller: controller)
+      }
+      Tab("Layouts", systemImage: "rectangle.split.3x1", value: .layouts) {
+        LayoutSettings(controller: controller)
+      }
+      Tab("App Rules", systemImage: "app.badge", value: .rules) {
+        RuleSettings(controller: controller)
+      }
+      Tab("Shortcuts", systemImage: "keyboard", value: .shortcuts) {
+        ShortcutSettings(controller: controller)
+      }
+    }
+    .formStyle(.grouped)
+    .scrollIndicators(.never, axes: .vertical)
+    .background(SettingsChrome())
+    .frame(minWidth: 700, idealWidth: 740, maxWidth: 760, minHeight: 510, idealHeight: 540)
+    .safeAreaInset(edge: .bottom) {
+      if let error = controller.configError {
+        Label(error, systemImage: "exclamationmark.triangle")
+          .foregroundStyle(.red)
+          .padding()
+      }
+    }
+    .alert(
+      "The configuration file changed",
+      isPresented: Binding(get: { controller.heldEdit != nil }, set: { _ in })
+    ) {
+      Button("Reload File", role: .cancel) { controller.resolveHeldEdit(keep: false) }
+      Button("Keep My Change") { controller.resolveHeldEdit(keep: true) }
+    } message: {
+      Text(
+        "Someone edited config.json outside Settings. Reload the file to discard your change, "
+          + "or keep your change and apply it to the updated file.")
+    }
+  }
+}
+
+/// The Settings toolbar's separator is visible only while the window is key.
+private struct SettingsChrome: NSViewRepresentable {
+  final class Attachment: NSView {
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      window?.titlebarSeparatorStyle = .none
+    }
+  }
+
+  func makeNSView(context: Context) -> Attachment { Attachment() }
+  func updateNSView(_ view: Attachment, context: Context) {}
+}
+
+private struct SpaceSettings: View {
   let controller: Controller
   @State private var picked: DisplaySetup?
   @State private var removing: SpaceID?
-  @State private var newRule = ""
 
   private var setup: DisplaySetup {
     picked ?? controller.liveSetup ?? DisplaySetup.common[0]
@@ -28,85 +90,81 @@ struct SettingsView: View {
     let isLive = setup == controller.liveSetup
     Form {
       Section {
-        Picker("Display setup", selection: Binding(get: { setup }, set: { picked = $0 })) {
+        Picker(selection: Binding(get: { setup }, set: { picked = $0 })) {
           ForEach(setups, id: \.self) { s in
-            Text(s == controller.liveSetup ? "\(s.title) (Live)" : s.title).tag(s)
+            Text(s == controller.liveSetup ? "\(s.title) (Connected)" : s.title).tag(s)
           }
+        } label: {
+          Label("Display setup", systemImage: setup.hasBuiltIn ? "laptopcomputer" : "display")
         }
+      } footer: {
         Text(
           isLive
-            ? "Connected now. Changes apply to the desktop."
-            : "Not connected. Changes are saved for this setup; the desktop does not change."
-        )
-        .foregroundStyle(.secondary)
+            ? "Display and layout changes apply immediately."
+            : "Ballast will use these displays and layouts the next time you connect this setup.")
       }
-      Section("Spaces") {
-        ForEach(Array(zip(config.spaceOrder, config.spaces).enumerated()), id: \.element.0) {
-          index, pair in
-          SpaceRow(
-            controller: controller, id: pair.0, name: pair.1.name, setup: setup,
-            resolved: resolution.spaces[pair.0],
-            unsaved: isLive ? controller.unsavedLayout(of: pair.0) : nil,
-            isFirst: index == 0, isLast: index == config.spaces.count - 1,
-            canRemove: config.spaces.count > 1,
-            remove: { removing = pair.0 })
+      Section {
+        HStack(spacing: 12) {
+          Text("Name").padding(.leading, 38).frame(maxWidth: .infinity, alignment: .leading)
+          Text("Display").frame(width: 200, alignment: .leading)
+          Text("Saved layout").frame(width: 116, alignment: .leading)
+          Color.clear.frame(width: 32, height: 1)
         }
-        Button("Add Space") {
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.secondary)
+        ForEach(Array(zip(config.spaceOrder, config.spaces)), id: \.0) { id, space in
+          SpaceRow(
+            controller: controller, id: id, name: space.name, setup: setup,
+            resolved: resolution.spaces[id],
+            unsaved: isLive ? controller.unsavedLayout(of: id) : nil,
+            remove: { removing = id })
+        }
+        Button("Add Space", systemImage: "plus") {
           controller.edit { $0.addSpace() }
         }
-      }
-      Section("App Rules") {
-        Text(
-          "Apply when an app opens a window Ballast has not seen. Moving a window yourself always wins."
-        )
-        .foregroundStyle(.secondary)
-        ForEach(config.appRules, id: \.bundleID) { rule in
-          RuleRow(controller: controller, rule: rule)
-        }
-        HStack {
-          TextField("Bundle identifier, e.g. com.apple.mail", text: $newRule)
-            .onSubmit(addRule)
-          Button("Add Rule", action: addRule)
-            .disabled(newRule.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-      }
-      Section("Shortcuts") {
-        Text(
-          "Work from any app. Click a shortcut, then press the new keys; Escape cancels. "
-            + "Every action is also in the menu bar menu."
-        )
-        .foregroundStyle(.secondary)
-        let bound = Dictionary(
-          config.shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
-        ) { first, _ in first }
-        ForEach(ShortcutAction.all(spaces: config.spaces), id: \.name) { action in
-          ShortcutRow(controller: controller, action: action, keys: bound[action.name])
-        }
-        if let error = controller.recordingError ?? controller.shortcutError {
-          Text(error).foregroundStyle(.red)
-        }
-        Button("Restore Default Shortcuts") { controller.restoreDefaultShortcuts() }
-      }
-      if let error = controller.configError {
-        Section { Text(error).foregroundStyle(.red) }
+      } header: {
+        Text("Spaces")
+      } footer: {
+        Text("Drag a handle to reorder Spaces. Names and order apply to all display setups.")
       }
     }
-    .formStyle(.grouped)
-    .frame(minWidth: 680, minHeight: 420)
-    // Closing Settings mid-recording turns Ballast's keys back on.
-    .onDisappear { controller.record(nil) }
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
-    .alert(
-      "The configuration file changed",
-      isPresented: Binding(get: { controller.heldEdit != nil }, set: { _ in })
-    ) {
-      Button("Reload File", role: .cancel) { controller.resolveHeldEdit(keep: false) }
-      Button("Keep My Change") { controller.resolveHeldEdit(keep: true) }
-    } message: {
-      Text(
-        "config.json was edited outside Settings since Ballast read it, so this change was not "
-          + "saved. Reload File shows the file and drops the change. Keep My Change applies it "
-          + "on top of the file as it is now.")
+  }
+}
+
+private struct RuleSettings: View {
+  let controller: Controller
+  @State private var newRule = ""
+
+  var body: some View {
+    let rules = controller.config.appRules
+    Form {
+      Section {
+        HStack {
+          TextField("Bundle identifier", text: $newRule, prompt: Text("com.apple.mail"))
+            .textFieldStyle(.roundedBorder)
+            .onSubmit(addRule)
+          Button("Add Rule", systemImage: "plus", action: addRule)
+            .disabled(newRule.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+      } header: {
+        Text("New Rule")
+      } footer: {
+        Text("Rules apply to new windows. Moving a window yourself overrides its rule.")
+      }
+      if rules.isEmpty {
+        ContentUnavailableView(
+          "No App Rules", systemImage: "app.badge",
+          description: Text("Choose where new windows open and whether they tile or float.")
+        )
+        .frame(maxWidth: .infinity)
+      } else {
+        Section("App Rules") {
+          ForEach(rules, id: \.bundleID) { rule in
+            RuleRow(controller: controller, rule: rule)
+          }
+        }
+      }
     }
   }
 
@@ -118,6 +176,14 @@ struct SettingsView: View {
   }
 }
 
+private struct SpaceDrag: Codable, Transferable {
+  let spaceID: UInt64
+
+  static var transferRepresentation: some TransferRepresentation {
+    CodableRepresentation(contentType: .json).visibility(.ownProcess)
+  }
+}
+
 private struct SpaceRow: View {
   let controller: Controller
   let id: SpaceID
@@ -125,53 +191,78 @@ private struct SpaceRow: View {
   let setup: DisplaySetup
   let resolved: ResolvedSpace?
   let unsaved: LayoutName?
-  let isFirst: Bool
-  let isLast: Bool
-  let canRemove: Bool
   let remove: () -> Void
   @State private var draft = ""
+  @State private var targeted = false
   @FocusState private var editing: Bool
 
   var body: some View {
-    HStack {
+    HStack(spacing: 12) {
+      Image(systemName: "line.3.horizontal")
+        .foregroundStyle(.secondary)
+        .frame(width: 26, height: 26)
+        .contentShape(.rect)
+        .draggable(SpaceDrag(spaceID: id.rawValue)) {
+          Label(name, systemImage: "line.3.horizontal").padding(8)
+        }
+        .help("Drag to reorder \(name)")
+        .accessibilityLabel("Reorder \(name)")
+        .accessibilityAdjustableAction { direction in
+          move(direction == .increment ? 1 : -1)
+        }
+        .contextMenu {
+          Button("Move Up") { move(-1) }.disabled(controller.config.spaces.first?.id == id.rawValue)
+          Button("Move Down") { move(1) }.disabled(controller.config.spaces.last?.id == id.rawValue)
+        }
       TextField("Name of \(name)", text: $draft)
+        .textFieldStyle(.roundedBorder)
         .labelsHidden()
         .focused($editing)
         .onSubmit(commit)
         .onChange(of: editing) { if !editing { commit() } }
         .onAppear { draft = name }
         .onChange(of: name) { draft = name }
-        .frame(minWidth: 120)
+        .frame(minWidth: 120, maxWidth: .infinity)
       if let resolved {
         Picker("Display for \(name)", selection: binding(\.role, resolved)) {
           ForEach(setup.roles, id: \.self) { Text(setup.title(of: $0)).tag($0) }
         }
         .labelsHidden()
+        .frame(width: 200, alignment: .leading)
         Picker("Saved layout for \(name)", selection: binding(\.layout, resolved)) {
           ForEach(LayoutName.all, id: \.self) { Text($0.title).tag($0) }
         }
         .labelsHidden()
+        .frame(width: 116, alignment: .leading)
       }
-      if let unsaved {
-        Text("Unsaved: \(unsaved.title)")
-          .foregroundStyle(.orange)
-          .accessibilityLabel("\(name) has an unsaved temporary layout, \(unsaved.title)")
+      Button("Remove", systemImage: "minus.circle", action: remove)
+        .labelStyle(.iconOnly)
+        .frame(width: 32)
+        .disabled(controller.config.spaces.count == 1)
+        .accessibilityLabel("Remove \(name)…")
+        .help("Remove Space…")
+    }
+    .contentShape(.rect)
+    .background(.tint.opacity(targeted ? 0.15 : 0), in: .rect(cornerRadius: 6))
+    .dropDestination(for: SpaceDrag.self) { items, _ in
+      let order = controller.config.spaceOrder
+      guard let item = items.first,
+        let source = order.first(where: { $0.rawValue == item.spaceID }),
+        source != id, let destination = order.firstIndex(of: id)
+      else { return false }
+      controller.edit { $0.moveSpace(source, to: destination) }
+      return true
+    } isTargeted: {
+      targeted = $0
+    }
+    if let unsaved {
+      HStack {
+        Label("\(name) is using \(unsaved.title) temporarily", systemImage: "clock")
+          .foregroundStyle(.secondary)
+        Spacer()
         Button("Save to This Setup") { controller.perform(.saveLayout(id)) }
           .accessibilityLabel("Save \(unsaved.title) layout of \(name) to this setup")
       }
-      Spacer()
-      Button("Move Up", systemImage: "chevron.up") { move(-1) }
-        .labelStyle(.iconOnly)
-        .disabled(isFirst)
-        .accessibilityLabel("Move \(name) up")
-      Button("Move Down", systemImage: "chevron.down") { move(1) }
-        .labelStyle(.iconOnly)
-        .disabled(isLast)
-        .accessibilityLabel("Move \(name) down")
-      Button("Remove", systemImage: "minus.circle", action: remove)
-        .labelStyle(.iconOnly)
-        .disabled(!canRemove)
-        .accessibilityLabel("Remove \(name)…")
     }
   }
 
@@ -201,7 +292,10 @@ private struct SpaceRow: View {
   }
 
   private func move(_ offset: Int) {
-    guard let index = controller.config.spaceOrder.firstIndex(of: id) else { return }
+    let order = controller.config.spaceOrder
+    guard let index = order.firstIndex(of: id), order.indices.contains(index + offset) else {
+      return
+    }
     controller.edit { $0.moveSpace(id, to: index + offset) }
   }
 }
@@ -216,12 +310,15 @@ private struct RuleRow: View {
     HStack {
       Text(rule.bundleID)
         .textSelection(.enabled)
+        .lineLimit(2)
+        .help(rule.bundleID)
       Spacer()
       Picker("Space for \(rule.bundleID)", selection: field(\.space)) {
         Text("Focused Space").tag(UInt64?.none)
         ForEach(config.spaces, id: \.id) { Text($0.name).tag(UInt64?.some($0.id)) }
       }
       .labelsHidden()
+      .frame(width: 180)
       .disabled(rule.policy == .ignore)
       Picker("Policy for \(rule.bundleID)", selection: field(\.policy)) {
         Text("Tile").tag(Configuration.AppRule.Policy.tile)
@@ -229,11 +326,13 @@ private struct RuleRow: View {
         Text("Ignore").tag(Configuration.AppRule.Policy.ignore)
       }
       .labelsHidden()
+      .frame(width: 100)
       Button("Remove", systemImage: "minus.circle") {
         controller.edit { $0.removeRule(bundleID: rule.bundleID) }
       }
       .labelStyle(.iconOnly)
       .accessibilityLabel("Remove rule for \(rule.bundleID)")
+      .help("Remove rule")
     }
   }
 
@@ -306,6 +405,71 @@ private struct RemoveSpaceSheet: View {
   }
 }
 
+private struct ShortcutSettings: View {
+  let controller: Controller
+  @State private var group = Group.layouts
+
+  private enum Group: String, CaseIterable {
+    case layouts = "Layouts"
+    case windows = "Windows"
+    case spaces = "Spaces"
+    case displays = "Displays"
+    case tracks = "Tracks"
+
+    init(_ action: WindowAction) {
+      switch action {
+      case .setFocusedLayout, .saveFocusedLayout, .cycleLayout, .toggleMonocle, .setLayout,
+        .saveLayout:
+        self = .layouts
+      case .focus, .focusNext, .focusPrevious, .focusWindow, .reorder, .swap, .resize,
+        .toggleFloat, .toggleMaximize, .tile, .showAll:
+        self = .windows
+      case .showSpace, .showSpaceAt, .showPreviousSpace, .send:
+        self = .spaces
+      case .focusDisplay, .sendToDisplay:
+        self = .displays
+      case .groupTrack, .splitTrack, .rotateTracks:
+        self = .tracks
+      }
+    }
+  }
+
+  var body: some View {
+    let config = controller.config
+    let bound = Dictionary(
+      config.shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
+    ) { first, _ in first }
+    let actions = ShortcutAction.all(spaces: config.spaces).filter { Group($0.action) == group }
+    VStack(spacing: 0) {
+      Picker("Shortcut category", selection: $group) {
+        ForEach(Group.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }
+      .labelsHidden()
+      .pickerStyle(.segmented)
+      .padding([.top, .horizontal], 20)
+      Form {
+        ForEach(actions, id: \.name) { action in
+          ShortcutRow(controller: controller, action: action, keys: bound[action.name])
+        }
+      }
+      .id(group)
+      if let error = controller.recordingError ?? controller.shortcutError {
+        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+          .padding(.horizontal)
+      }
+      HStack {
+        Text("Click a shortcut and press new keys. Esc cancels.")
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Restore Default Shortcuts") { controller.restoreDefaultShortcuts() }
+      }
+      .padding(16)
+    }
+    .onChange(of: group) { controller.record(nil) }
+    .onDisappear { controller.record(nil) }
+  }
+}
+
 /// One action and its key. Clicking the key records a new one; the clear button unbinds it.
 /// The action stays in the menu bar menu either way.
 private struct ShortcutRow: View {
@@ -318,8 +482,12 @@ private struct ShortcutRow: View {
     HStack {
       Text(action.title)
       Spacer()
-      Button(recording ? "Press Keys…" : keys?.symbols ?? "Record Shortcut") {
+      Button {
         controller.record(recording ? nil : action.name)
+      } label: {
+        Text(recording ? "Press Keys…" : keys?.symbols ?? "Record Shortcut")
+          .frame(minWidth: 120)
+          .foregroundStyle(recording ? Color.accentColor : .primary)
       }
       .accessibilityLabel(
         recording
@@ -329,6 +497,7 @@ private struct ShortcutRow: View {
         .labelStyle(.iconOnly)
         .disabled(keys == nil)
         .accessibilityLabel("Clear shortcut for \(action.title)")
+        .help("Clear shortcut")
     }
   }
 }

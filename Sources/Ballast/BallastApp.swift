@@ -203,6 +203,7 @@ final class Controller {
   init() {
     do { try store.load() } catch { configError = "\(error)" }
     config = store.active
+    ring.configure(config)
     refreshTrust()
     refreshDisplays()
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
@@ -299,6 +300,7 @@ final class Controller {
 
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
     config = next
+    ring.configure(next)
     if let observer {
       observer.setConfiguration(next, destinations: destinations)
     } else {
@@ -512,7 +514,7 @@ final class Controller {
           }
         },
         onReport: { report in DispatchQueue.main.async { self.report = report } },
-        onOutline: { frame in DispatchQueue.main.async { self.ring.show(frame) } })
+        onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) })
     self.observer = observer
     watchWorkspace(observer)
     observer.setWorking(working)
