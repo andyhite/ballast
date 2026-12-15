@@ -146,10 +146,11 @@ public struct PlacementPlan: Equatable, Sendable {
   public let reveal: [WindowID]
 
   /// Nil when a display the arrangement uses has no screen: the screens have not caught up
-  /// with the displays (or there are none), so nothing may be written yet.
+  /// with the displays (or there are none), so nothing may be written yet. `uncertain`
+  /// windows are recorded but not proven hidden, so they are hidden again.
   public init?(
     model: SpaceModel, arrangement: ScreenArrangement, visible: [ScreenRole: SpaceID],
-    screens: [ScreenArea], concealed: Set<WindowID>
+    screens: [ScreenArea], concealed: Set<WindowID>, uncertain: Set<WindowID> = []
   ) {
     let shown = Set(visible.values)
     var targets: [Target] = []
@@ -163,7 +164,7 @@ public struct PlacementPlan: Equatable, Sendable {
     guard !targets.isEmpty else { return nil }
     self.targets = targets
     conceal = model.spaces.filter { !shown.contains($0.id) }.flatMap(\.windows)
-      .filter { !concealed.contains($0) }
+      .filter { !concealed.contains($0) || uncertain.contains($0) }
     reveal = model.spaces.filter { shown.contains($0.id) }.flatMap(\.windows)
       .filter(concealed.contains)
   }

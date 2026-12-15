@@ -1989,6 +1989,7 @@ final class WindowObserver: @unchecked Sendable {
       case .frame(.rejected): "the window refused"
       case .noSafeSpot: "the window could not be moved off-screen"
       case .notRestored: "it did not come back on screen"
+      case .unprepared: "it was un-minimized as the switch started"
       }
     let action =
       switch failure.step {

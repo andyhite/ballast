@@ -29,6 +29,9 @@ public enum ConcealError: Error, Equatable, Sendable {
   case noSafeSpot
   /// The window did not come back onto a screen; its last frame.
   case notRestored(CGRect)
+  /// The window had no saved restore frame (it was minimized when the switch was prepared)
+  /// and is no longer minimized: hiding it now could strand it. Nothing was written.
+  case unprepared
 }
 
 public struct SwitchFailure: Equatable, Sendable {
@@ -64,6 +67,12 @@ public struct Concealer: Sendable {
   public static let maxExposure: CGFloat = 16
 
   public private(set) var concealed: [WindowID: Concealment] = [:]
+
+  /// Windows whose hide or rollback could not be verified. A transition that needs them
+  /// hidden must hide them again rather than trust the record.
+  public var uncertain: Set<WindowID> {
+    Set(concealed.compactMap { $0.value.method == .unverified ? $0.key : nil })
+  }
 
   public init() {}
 
@@ -127,12 +136,13 @@ public struct Concealer: Sendable {
   public mutating func conceal(
     _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
-    conceal(window, restore: nil, screens: screens, client: client)
+    conceal(window, restore: nil, prepared: true, screens: screens, client: client)
   }
 
   /// `intended` is the frame to give back when there is no record yet, else the live frame.
+  /// Without `prepared` a window with no record is only skipped (minimized) or refused.
   mutating func conceal(
-    _ window: WindowID, restore intended: CGRect?, screens: [ScreenArea],
+    _ window: WindowID, restore intended: CGRect?, prepared: Bool = true, screens: [ScreenArea],
     client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
     let record = concealed[window]
@@ -145,8 +155,14 @@ public struct Concealer: Sendable {
     case .success(nil): return .success(false)
     case .success(let frame?): original = frame
     }
+    guard prepared || record != nil else { return .failure(.unprepared) }
     // An uncertain window keeps the frame it had before Ballast first moved it.
     let restore = record?.restore ?? intended ?? original
+    // Already off every screen: verified where it is, nothing to move.
+    if record != nil, Self.isParked(original, on: screens) {
+      concealed[window] = Concealment(method: .parked(original), restore: restore)
+      return .success(true)
+    }
     var current = original
     for spot in Self.parkingSpots(for: original, on: screens) {
       switch client.setFrame(spot, current: current, of: window).flatMap({
@@ -229,17 +245,20 @@ public struct Concealer: Sendable {
 
   /// Conceals `outgoing`, then reveals `incoming`. Any failure rolls the whole switch back.
   /// A move interrupted by a switch keeps its intended restore frame. `targets` are
-  /// actual destination tiles, never intermediate animation frames.
+  /// actual destination tiles, never intermediate animation frames. `unprepared` windows have
+  /// no saved restore frame: one that is no longer minimized fails the switch unmoved.
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
-    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = []
+    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
+    unprepared: Set<WindowID> = []
   ) -> SwitchReport {
     var report = SwitchReport()
     var prior: [WindowID: Concealment] = [:]
     for window in outgoing {
       switch conceal(
-        window, restore: restoreFrames[window], screens: screens, client: client)
+        window, restore: restoreFrames[window], prepared: !unprepared.contains(window),
+        screens: screens, client: client)
       {
       case .success(true): report.concealed.append(window)
       case .success(false): continue
@@ -364,7 +383,8 @@ public struct Concealer: Sendable {
     }
     for window in report.revealed.reversed() {
       if case .failure = conceal(
-        window, restore: prior[window]?.restore, screens: screens, client: client)
+        window, restore: prior[window]?.restore, prepared: true, screens: screens,
+        client: client)
       {
         stranded.append(window)
       }

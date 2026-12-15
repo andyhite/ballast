@@ -147,11 +147,12 @@ public struct SpaceSession: Sendable {
     space.map { setup.visible.values.contains($0) } ?? false
   }
 
+  /// Windows of hidden Spaces to hide include uncertain ones: a record is not proof.
   public func plan(screens: [ScreenArea]) -> PlacementPlan? {
     setup.current.flatMap {
       PlacementPlan(
         model: model, arrangement: $0, visible: setup.visible, screens: screens,
-        concealed: Set(concealer.concealed.keys))
+        concealed: Set(concealer.concealed.keys), uncertain: concealer.uncertain)
     }
   }
 
@@ -203,8 +204,10 @@ public struct SpaceSession: Sendable {
   }
 
   /// Hides `outgoing` and shows `incoming`, all or nothing. The restore frames are saved
-  /// before anything moves; without that record nothing moves. `targets` are tiles to show
-  /// incoming windows at directly. Nil when nothing moved because it could not start.
+  /// before anything moves; without that record nothing moves, and a window minimized while
+  /// this was prepared (so with no record) refuses the switch if it is restored meanwhile.
+  /// `targets` are tiles to show incoming windows at directly. Nil when nothing moved
+  /// because it could not start.
   public mutating func switchWindows(
     hiding outgoing: [WindowID], showing incoming: [WindowID],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
@@ -216,10 +219,14 @@ public struct SpaceSession: Sendable {
     }
     let client = desktop.client
     var originals: [WindowID: CGRect] = [:]
+    var minimized: Set<WindowID> = []
     var before: [WindowFrame] = []
     for id in outgoing where concealer.concealed[id] == nil {
-      guard case .success(let minimized) = client.isMinimized(id) else { return nil }
-      if minimized { continue }
+      guard case .success(let isMinimized) = client.isMinimized(id) else { return nil }
+      if isMinimized {
+        minimized.insert(id)
+        continue
+      }
       guard case .success(let frame) = client.frame(of: id) else { return nil }
       originals[id] = desktop.destination(of: id) ?? frame
       before.append(WindowFrame(id, frame))
@@ -236,8 +243,8 @@ public struct SpaceSession: Sendable {
     guard desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
     else { return nil }
     let result = concealer.switchSpaces(
-      conceal: hiding, reveal: incoming, screens: desktop.screens, client: client,
-      restoreFrames: originals, targets: targets, relocating: relocating)
+      conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
+      restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }

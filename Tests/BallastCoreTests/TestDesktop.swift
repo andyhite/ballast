@@ -3,8 +3,11 @@ import CoreGraphics
 import Foundation
 
 /// Moves windows exactly where asked, except as scripted: a window in `writes` accepts that
-/// many moves, then refuses; one in `unreadable` times out on reads. Every accepted move is
-/// logged.
+/// many moves, then refuses; one in `unreadable` times out on reads. One in `ignoresMoves`
+/// accepts a move but stays put, and one in `blindAfterMove` times out on frame reads after
+/// an accepted move until `frameTimeouts` is cleared. `minimizedAnswers` answers a window's
+/// minimized checks in turn, the last one repeating. `onWrite` sees each move before it
+/// happens. Every accepted move is logged.
 final class ScriptedClient: ConcealClient {
   var frames: [WindowID: CGRect]
   var writes: [WindowID: Int] = [:]
@@ -14,13 +17,20 @@ final class ScriptedClient: ConcealClient {
   var minimizedRejected: Set<WindowID> = []
   var minimized: Set<WindowID> = []
   var allowUnminimize = false
+  var ignoresMoves: Set<WindowID> = []
+  var blindAfterMove: Set<WindowID> = []
+  var frameTimeouts: Set<WindowID> = []
+  var minimizedAnswers: [WindowID: [Bool]] = [:]
+  var onWrite: (WindowID) -> Void = { _ in }
   private(set) var moved: [WindowID] = []
   var beforeWrite: ((WindowID) -> Void)?
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
   func frame(of window: WindowID) -> Result<CGRect, FrameError> {
-    if unreadable.contains(window) { return .failure(.unresponsive) }
+    if unreadable.contains(window) || frameTimeouts.contains(window) {
+      return .failure(.unresponsive)
+    }
     return frames[window].map { .success($0) } ?? .failure(.rejected)
   }
 
@@ -31,6 +41,9 @@ final class ScriptedClient: ConcealClient {
       guard left > 0 else { return .failure(.rejected) }
       writes[window] = left - 1
     }
+    onWrite(window)
+    if blindAfterMove.contains(window) { frameTimeouts.insert(window) }
+    guard !ignoresMoves.contains(window) else { return .success(()) }
     frames[window] = redirectNext.removeValue(forKey: window) ?? target
     moved.append(window)
     return .success(())
@@ -39,7 +52,14 @@ final class ScriptedClient: ConcealClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     if minimizedRejected.contains(window) { return .failure(.rejected) }
     if unreadable.contains(window) { return .failure(.unresponsive) }
-    return .success(minimized.contains(window))
+    guard var answers = minimizedAnswers[window], let answer = answers.first else {
+      return .success(minimized.contains(window))
+    }
+    if answers.count > 1 {
+      answers.removeFirst()
+      minimizedAnswers[window] = answers
+    }
+    return .success(answer)
   }
   func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
     beforeWrite?(window)
