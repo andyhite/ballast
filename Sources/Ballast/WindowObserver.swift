@@ -822,6 +822,9 @@ final class WindowObserver: @unchecked Sendable {
     for app in apps.values { reconcile(app, alive: alive) }
     for app in awaitingOwner { observe(app, alive: alive) }
     apply(tracker.retainApps(Set(apps.keys)), reason: "app gone")
+    // A takeover that failed is retried here, also when the listing did not change.
+    recovery.prune(started: Self.processStart, alive: alive)
+    if retryRecovery() { applyPlacement() }
     // Listed state changes (tab switches, other Spaces) without a delta; refresh the menu too.
     publish()
   }
@@ -873,8 +876,8 @@ final class WindowObserver: @unchecked Sendable {
           model.adopt(id)
         }
       }
-      if let key, let record = recovery.takeRecord(for: key) { takeOver(id, record) }
     }
+    if !delta.added.isEmpty, retryRecovery() { placed = true }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       if drag?.window == id { clearDrag() }
@@ -909,20 +912,23 @@ final class WindowObserver: @unchecked Sendable {
     tilePass(raising: false)
   }
 
-  /// Takes over a window an earlier session hid. It stays hidden unless its Space is shown;
-  /// a record that cannot be checked yet is kept.
-  private func takeOver(_ id: WindowID, _ record: RecoveryRecord) {
+  /// Takes over the hides an earlier session left for windows that are back, when due. One
+  /// still hidden stays hidden unless its Space is shown. True when any record was resolved.
+  private func retryRecovery() -> Bool {
+    guard !recovery.leftover.hidden.isEmpty else { return false }
     let client = AXFrameClient(apps: apps)
-    switch concealer.adopt(record, screens: screens, client: client) {
-    case .failure:
-      recovery.keep(record)
-      windowLog.info("kept recovery record for \(self.label(id), privacy: .public)")
-    case .success(true) where isShown(model.spaceID(containing: id)) && isRevealable(id):
+    let taken = recovery.retry(
+      live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
+      screens: screens, client: client)
+    for (id, hidden) in taken
+    where hidden && isShown(model.spaceID(containing: id)) && isRevealable(id) {
       _ = concealer.reveal(id, screens: screens, client: client)
-    case .success:
-      break
     }
+    return !taken.isEmpty
   }
+
+  /// A recorded window listed again by the process that hid it.
+  private func isLive(_ key: WindowKey) -> Bool { isPresent(key.id) && self.key(key.id) == key }
 
   // MARK: Window motion
 
@@ -1327,21 +1333,17 @@ final class WindowObserver: @unchecked Sendable {
     return nil
   }
 
-  /// Reveals every window Ballast hid. One Ballast minimized in an app the user hid stays
-  /// minimized, since showing it would unhide the app; its record is kept, as is the record
-  /// of any window that did not verifiably come back.
+  /// Reveals every window Ballast hid, taking over first any hide an earlier session left. One
+  /// Ballast minimized in an app the user hid stays minimized, since showing it would unhide
+  /// the app; its record is kept, as is every record of a window that did not verifiably
+  /// come back.
   private func revealAll() {
     cancelSlide()
     advanceMotion(finish: true)
-    let client = AXFrameClient(apps: apps)
-    var kept: [WindowID] = []
-    for id in concealer.concealed.keys.sorted(by: { ($0.pid, $0.number) < ($1.pid, $1.number) }) {
-      if !isRevealable(id) {
-        kept.append(id)
-      } else if case .failure = concealer.reveal(id, screens: screens, client: client) {
-        kept.append(id)
-      }
-    }
+    let kept = recovery.revealAll(
+      live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
+      unminimizable: { !self.isAppHidden($0.pid) }, screens: screens,
+      client: AXFrameClient(apps: apps))
     save()
     report(
       kept.isEmpty
@@ -1503,7 +1505,9 @@ final class WindowObserver: @unchecked Sendable {
   /// not fullscreen (macOS gives those their own Space), app not hidden by the user.
   /// Minimized ones are passed on; the concealer leaves them alone.
   private func isConcealable(_ id: WindowID) -> Bool {
-    guard isPresent(id), key(id) != nil, let app = apps[id.pid], let element = app.windows[id]
+    // A hide left by an earlier session stays as it is until the takeover resolves it.
+    guard isPresent(id), key(id) != nil, !hiddenByEarlierSession(id), let app = apps[id.pid],
+      let element = app.windows[id]
     else {
       return false
     }
@@ -1515,11 +1519,13 @@ final class WindowObserver: @unchecked Sendable {
   /// False for a window Ballast minimized in an app the user hid: unminimizing it would
   /// unhide the app.
   private func isRevealable(_ id: WindowID) -> Bool {
-    guard concealer.concealed[id]?.method == .minimized, let app = apps[id.pid] else {
-      return true
-    }
+    concealer.concealed[id]?.method != .minimized || !isAppHidden(id.pid)
+  }
+
+  private func isAppHidden(_ pid: pid_t) -> Bool {
+    guard let app = apps[pid] else { return false }
     let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
-    return hidden != true
+    return hidden == true
   }
 
   static func readFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {

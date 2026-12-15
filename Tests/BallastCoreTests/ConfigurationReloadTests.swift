@@ -193,7 +193,7 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     for n in [1, 2, 5] { #expect(restored.place(window(n), key: key(n), in: &model)) }
     #expect(model.focusedSpace == nine)
     #expect(model.space(nine)?.windows == [window(2), window(1)])
-    #expect(restored.takeRecord(for: key(1)) == state.hidden[0])
+    #expect(restored.leftover.hidden.first == state.hidden[0])
 
     // Restart after the repair: an ordinary launch.
     var restarted = ConfigurationStore(url: url)

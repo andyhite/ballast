@@ -57,7 +57,8 @@ public struct RecoveryState: Codable, Equatable, Sendable {
 
   /// A snapshot of the running session. `pending` are windows about to be hidden, with the
   /// frames to restore; `carried` is what an earlier session left that is not matched yet.
-  /// Windows `key` cannot name are left out.
+  /// Windows `key` cannot name are left out. A window appears once: the concealer's record
+  /// first, then the carried one, which keeps the frame from before the first hide.
   public init(
     model: SpaceModel, shown: SpaceID, concealer: Concealer, pending: [WindowID: CGRect] = [:],
     carried: RecoveryState = RecoveryState(), key: (WindowID) -> WindowKey?
@@ -70,23 +71,25 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     }
     self.shown = shown.rawValue
     let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
-    hidden =
-      concealer.concealed.keys.sorted(by: byNumber).compactMap { id in
-        guard let key = key(id), let record = concealer.concealed[id] else { return nil }
-        return switch record.method {
-        case .parked(let frame): RecoveryRecord(window: key, restore: record.restore, parked: frame)
-        case .minimized: RecoveryRecord(window: key, restore: record.restore, minimized: true)
-        // Where it is is unknown: carried like a pending hide, adopted from its live frame.
-        case .unverified: RecoveryRecord(window: key, restore: record.restore)
-        }
+    let hiding = concealer.concealed.keys.sorted(by: byNumber).compactMap {
+      id -> RecoveryRecord? in
+      guard let key = key(id), let record = concealer.concealed[id] else { return nil }
+      return switch record.method {
+      case .parked(let frame): RecoveryRecord(window: key, restore: record.restore, parked: frame)
+      case .minimized: RecoveryRecord(window: key, restore: record.restore, minimized: true)
+      // Where it is is unknown: carried like a pending hide, adopted from its live frame.
+      case .unverified: RecoveryRecord(window: key, restore: record.restore)
       }
-      + pending.keys.sorted(by: byNumber).compactMap { id in
-        guard concealer.concealed[id] == nil, let key = key(id), let frame = pending[id] else {
-          return nil
-        }
-        return RecoveryRecord(window: key, restore: frame)
-      }
-      + carried.hidden
+    }
+    var seen = Set(hiding.map(\.window))
+    let left = carried.hidden.filter { seen.insert($0.window).inserted }
+    let moving = pending.keys.sorted(by: byNumber).compactMap { id -> RecoveryRecord? in
+      guard concealer.concealed[id] == nil, let key = key(id), let frame = pending[id],
+        seen.insert(key).inserted
+      else { return nil }
+      return RecoveryRecord(window: key, restore: frame)
+    }
+    hidden = hiding + moving + left
   }
 
   /// Spaces `old` lists and `new` drops that still hold windows. A file cannot say where those
@@ -148,11 +151,16 @@ public struct RecoveryState: Codable, Equatable, Sendable {
 public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)]
   private var placed: [WindowID: Int] = [:]
+  /// Failed takeovers so far and when the next try is due, per unresolved record.
+  private var schedule: [WindowKey: (failures: Int, due: Double)] = [:]
   /// The parts not matched yet; carried into every save until matched or gone.
   public private(set) var leftover: RecoveryState
 
   public init(_ state: RecoveryState = RecoveryState()) {
     leftover = state
+    // One record per window: the first, which holds the frame from before the first hide.
+    var seen = Set<WindowKey>()
+    leftover.hidden.removeAll { !seen.insert($0.window).inserted }
     var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
     for space in state.spaces {
       for (rank, key) in space.windows.enumerated() {
@@ -189,14 +197,76 @@ public struct Recovery: Sendable {
     leftover.moveSpace(id.rawValue, into: destination.rawValue)
   }
 
-  /// The hide record left for this window, no longer carried.
-  public mutating func takeRecord(for key: WindowKey) -> RecoveryRecord? {
-    guard let i = leftover.hidden.firstIndex(where: { $0.window == key }) else { return nil }
-    return leftover.hidden.remove(at: i)
+  /// Seconds before the next takeover try after `failures` failed ones: 4, doubling to 64.
+  public static func retryDelay(after failures: Int) -> Double {
+    Double(1 << min(failures + 1, 6))
   }
 
-  /// Gives a record back to be carried, when its window could not be dealt with yet.
-  public mutating func keep(_ record: RecoveryRecord) { leftover.hidden.append(record) }
+  /// Takes over the hides left for windows that are live again (`live`: listed by the same
+  /// process, by start time, with the same number) and due at `now`, or every live one with
+  /// `force`. Space membership and order are left alone. Returns the windows taken over: true
+  /// for one still hidden, now held by `concealer` alone; false for one verifiably on a screen.
+  /// A record that cannot be checked stays here and waits longer each time; the rest of its
+  /// owner's records wait with it, so an unresponsive app costs one timeout per try.
+  public mutating func retry(
+    live: (WindowKey) -> Bool, now: Double, force: Bool = false, concealer: inout Concealer,
+    screens: [ScreenArea], client: some ConcealClient
+  ) -> [WindowID: Bool] {
+    var taken: [WindowID: Bool] = [:]
+    var stalled: [Int32: Double] = [:]
+    var kept: [RecoveryRecord] = []
+    for record in leftover.hidden {
+      let key = record.window
+      guard live(key) else {
+        kept.append(record)
+        continue
+      }
+      if let due = stalled[key.pid] {
+        schedule[key] = (schedule[key]?.failures ?? 0, max(due, schedule[key]?.due ?? due))
+        kept.append(record)
+        continue
+      }
+      guard force || (schedule[key]?.due ?? now) <= now else {
+        kept.append(record)
+        continue
+      }
+      let result = concealer.adopt(record, screens: screens, client: client)
+      // A reveal that failed after adopting leaves the window with the concealer.
+      if case .failure = result, concealer.concealed[key.id] == nil {
+        let failures = (schedule[key]?.failures ?? 0) + 1
+        let due = now + Self.retryDelay(after: failures)
+        schedule[key] = (failures, due)
+        stalled[key.pid] = due
+        kept.append(record)
+        continue
+      }
+      taken[key.id] = (try? result.get()) ?? true
+      schedule[key] = nil
+    }
+    leftover.hidden = kept
+    return taken
+  }
+
+  /// Show All and quit: takes over every live hide left here, then reveals every window
+  /// `concealer` holds. One Ballast minimized stays when `unminimizable` says no (its app is
+  /// hidden, and showing it would unhide the app). Returns the windows still hidden, sorted,
+  /// including every record not taken over; those stay recorded for the next try or session.
+  public mutating func revealAll(
+    live: (WindowKey) -> Bool, now: Double, concealer: inout Concealer,
+    unminimizable: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient
+  ) -> [WindowID] {
+    _ = retry(
+      live: live, now: now, force: true, concealer: &concealer, screens: screens, client: client)
+    var kept = leftover.hidden.map(\.window.id)
+    for (id, record) in concealer.concealed {
+      if record.method == .minimized, !unminimizable(id) {
+        kept.append(id)
+      } else if case .failure = concealer.reveal(id, screens: screens, client: client) {
+        kept.append(id)
+      }
+    }
+    return kept.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
+  }
 
   /// Drops leftovers whose window verifiably no longer exists: its process ended, its pid now
   /// belongs to another process, or the window server no longer has it. `alive` is `nil` when
@@ -208,6 +278,7 @@ public struct Recovery: Sendable {
     }
     leftover.hidden.removeAll { gone($0.window) }
     for i in leftover.spaces.indices { leftover.spaces[i].windows.removeAll(where: gone) }
+    schedule = schedule.filter { !gone($0.key) }
   }
 }
 
