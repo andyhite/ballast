@@ -246,6 +246,77 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(session.model == model && desktop.activated.isEmpty)
   }
 
+  @Test(arguments: [false, true])
+  func rejectedMinimizeReadKeepsNoticeUntilRetryOrUserHide(userMinimized: Bool) throws {
+    var model = SpaceModel(configuration: config)
+    model.adopt(a1, into: one)
+    model.adopt(b2, into: three)
+    model.adopt(b1, into: three)
+    model.adopt(c1, into: three)
+    model.focus(a1)
+    var session = SpaceSession(model: model)
+    let scripted = ScriptedClient(home)
+    let gate = OwnerGate(clock: { 0 })
+    let desktop = TestDesktop(GatedClient(scripted, gate: gate), screens: [screens[0]])
+    session.setup.displaysChanged([displays[0]], model: model, saved: config.mappings)
+    _ = try session.showShown(desktop: desktop).get()
+    desktop.hiddenApps = [c1.pid]
+    scripted.minimized = [b1]
+    scripted.minimizedRejected = [b2]
+    var recovery = Recovery()
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer,
+      appHidden: { desktop.isAppHidden($0.pid) }, screens: desktop.screens,
+      client: desktop.client)
+    #expect(Set(kept) == [b1, b2, c1])
+    #expect(session.save(to: desktop))
+    let protected = try desktop.store.load().hidden
+    // Dock on the left so the old parking spot on the right stays offscreen.
+    let monitor = DisplayDescriptor(
+      id: 20, isBuiltIn: false, frame: DisplayFrame(x: -1000, y: 0, width: 1000, height: 800))
+    desktop.screens.append(screen(20, x: -1000))
+    let moves = scripted.moved.count
+    let parked = try #require(scripted.frames[b2])
+    let failed = session.resume(
+      focused: a1, displays: [displays[0], monitor], saved: config.mappings, desktop: desktop)
+    #expect(failed == [])
+    func notices() -> [String] {
+      let trouble = TroubleState(
+        cooling: gate.cooling, concealer: session.concealer,
+        pending: recovery.pending(live: { _ in true }),
+        stranded: session.stranded(desktop: desktop), name: { "App \($0)" })
+      return AppTrouble.notices(access: .running, trouble: trouble)
+    }
+    let result = try session.showShown(desktop: desktop).get()
+    #expect(session.setup.visible == [.builtIn: one, .external(1): three])
+    #expect(result.revealed.isEmpty)
+    #expect(scripted.moved.count == moves)
+    #expect(scripted.frames[b2] == parked)
+    #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
+    #expect(!session.isRevealable(b2, desktop: desktop))
+    #expect(try desktop.store.load().hidden == protected)
+    #expect(session.stranded(desktop: desktop) == [b2])
+    #expect(notices().first?.contains("App \(b2.pid)") == true)
+    #expect(gate.cooling.isEmpty)
+
+    scripted.minimizedRejected = []
+    if userMinimized { scripted.minimized.insert(b2) }
+    let retried = try session.showShown(desktop: desktop).get()
+    let saved = try desktop.store.load()
+    if userMinimized {
+      #expect(retried.revealed.isEmpty && scripted.moved.count == moves)
+      #expect(scripted.frames[b2] == parked && saved.hidden == protected)
+    } else {
+      #expect(retried.revealed == [b2] && scripted.moved.dropFirst(moves) == [b2])
+      let frame = try #require(scripted.frames[b2])
+      #expect(Concealer.isReachable(frame, on: desktop.screens))
+      #expect(saved.hidden == protected.filter { $0.window.id != b2 })
+    }
+    #expect(notices().isEmpty)
+    #expect(scripted.minimized.contains(b1) && desktop.isAppHidden(c1.pid))
+    #expect(session.model == model && desktop.activated.isEmpty)
+  }
+
   @Test func pausedQuitKeepsFailedHidesAndRetryLeavesCleanRecovery() throws {
     var (session, desktop) = try start()
     let model = session.model

@@ -9,6 +9,8 @@ final class ScriptedClient: ConcealClient {
   var frames: [WindowID: CGRect]
   var writes: [WindowID: Int] = [:]
   var unreadable: Set<WindowID> = []
+  /// Reads of just AXMinimized fail with `.rejected`; frames stay readable.
+  var minimizedRejected: Set<WindowID> = []
   var minimized: Set<WindowID> = []
   private(set) var moved: [WindowID] = []
 
@@ -31,7 +33,9 @@ final class ScriptedClient: ConcealClient {
   }
 
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
-    unreadable.contains(window) ? .failure(.unresponsive) : .success(minimized.contains(window))
+    if minimizedRejected.contains(window) { return .failure(.rejected) }
+    if unreadable.contains(window) { return .failure(.unresponsive) }
+    return .success(minimized.contains(window))
   }
   func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
 }

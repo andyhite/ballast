@@ -55,7 +55,7 @@ public enum AppTrouble {
       let count = trouble.unresolved.count
       notices.append(
         "\(count) window\(count == 1 ? "" : "s") from \(names(trouble.unresolved.values)) "
-          + "may still be hidden. Quit and reopen Ballast to retry.")
+          + "may still be hidden. Choose Retry Restore.")
     }
     return notices
   }

@@ -30,13 +30,13 @@ private func notices(
     #expect(notices.count == 2)
     #expect(notices[0].hasPrefix("Not responding: Mail"))
     #expect(notices[1].hasPrefix("3 windows from Notes, Safari may still be hidden"))
-    #expect(notices[1].hasSuffix("Quit and reopen Ballast to retry."))
+    #expect(notices[1].hasSuffix("Choose Retry Restore."))
   }
 
   @Test func singularWindowAndLongListsAreShortened() {
     #expect(
       notices([:], [w(7, 1): "Safari"])
-        == ["1 window from Safari may still be hidden. Quit and reopen Ballast to retry."])
+        == ["1 window from Safari may still be hidden. Choose Retry Restore."])
     let many = notices([1: "E", 2: "D", 3: "C", 4: "B", 5: "A"])
     #expect(many[0].hasPrefix("Not responding: A, B, C and 2 more."))
   }

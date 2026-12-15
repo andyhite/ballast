@@ -143,6 +143,9 @@ private struct Problems: View {
       Command("Install Update", "arrow.down.circle") { controller.installUpdate() }
     }
     ForEach(controller.troubles, id: \.self) { Note($0) }
+    if controller.managing, !controller.state.trouble.unresolved.isEmpty {
+      Command("Retry Restore", "arrow.clockwise") { controller.retryRestore() }
+    }
     if let error = controller.configError { Note(error) }
     if let notice = controller.configNotice { Note(notice, "info.circle") }
     ForEach(controller.shortcutConflicts, id: \.action) { conflict in

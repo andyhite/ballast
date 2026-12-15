@@ -220,6 +220,15 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
+  /// Retry shown Spaces without resetting layout overrides or changing focus.
+  func retryRestore() {
+    perform {
+      guard self.timer != nil, !self.settling, self.plan() != nil else { return }
+      _ = self.retryRecovery(force: true)
+      self.applyPlacement()
+    }
+  }
+
   /// Include ignored windows and known windows temporarily missing from the AX list.
   func ruleWindows(for bundleID: String) async -> [RuleWindow] {
     await withCheckedContinuation { continuation in
@@ -1146,12 +1155,12 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Takes over the hides an earlier session left for windows that are back, when due. One
   /// still hidden stays hidden unless its Space is shown. True when any record was resolved.
-  private func retryRecovery() -> Bool {
+  private func retryRecovery(force: Bool = false) -> Bool {
     guard !recovery.leftover.hidden.isEmpty else { return false }
     let client = axClient
     let taken = recovery.retry(
       live: { self.isLive($0) && !self.isAppHidden($0.pid) },
-      now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
+      now: ProcessInfo.processInfo.systemUptime, force: force, concealer: &concealer,
       screens: screens, client: client)
     for (id, hidden) in taken
     where hidden && isShown(model.spaceID(containing: id))
@@ -2069,7 +2078,8 @@ final class WindowObserver: @unchecked Sendable {
       let result = AXUIElementCopyAttributeValue(
         element, kAXMinimizedAttribute as CFString, &value)
       guard result == .success else { return .failure(FrameError(result)) }
-      return .success((value as? Bool) == true)
+      guard let minimized = value as? Bool else { return .failure(.rejected) }
+      return .success(minimized)
     }
 
     func unminimize(_ window: WindowID) -> Result<Void, FrameError> {

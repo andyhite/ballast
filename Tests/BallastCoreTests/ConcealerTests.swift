@@ -988,7 +988,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(
       AppTrouble.notices(access: .running, trouble: now) == [
         "Not responding: Notes. Ballast leaves it alone and retries by itself.",
-        "2 windows from Notes may still be hidden. Quit and reopen Ballast to retry.",
+        "2 windows from Notes may still be hidden. Choose Retry Restore.",
       ])
     // Suspended: the stale session is not presented as current.
     #expect(AppTrouble.notices(access: .suspended, trouble: now).isEmpty)

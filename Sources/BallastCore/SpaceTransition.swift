@@ -148,18 +148,22 @@ public struct SpaceSession: Sendable {
     }
   }
 
-  /// Parking a window does not give Ballast ownership of a later user minimize.
+  /// An unreadable minimize state blocks a move, but isn't evidence of a user hide.
+  private func hiddenByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
+    if desktop.isAppHidden(window.pid) { return true }
+    guard case .success(let minimized) = desktop.client.isMinimized(window) else { return nil }
+    return minimized && concealer.concealed[window]?.method != .minimized
+  }
+
   public func isRevealable(_ window: WindowID, desktop: some SpaceDesktop) -> Bool {
-    guard !desktop.isAppHidden(window.pid) else { return false }
-    return concealer.concealed[window]?.method == .minimized
-      || desktop.client.isMinimized(window) == .success(false)
+    hiddenByUser(window, desktop: desktop) == false
   }
 
   /// Windows a shown Space should be showing, excluding overflow and the user's own hides.
   public func stranded(desktop: some SpaceDesktop) -> [WindowID] {
     concealer.concealed.keys.filter {
       !overflowed.contains($0) && isShown(model.spaceID(containing: $0))
-        && isRevealable($0, desktop: desktop)
+        && hiddenByUser($0, desktop: desktop) != true
     }
   }
 

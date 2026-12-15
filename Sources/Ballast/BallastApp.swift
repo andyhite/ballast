@@ -725,7 +725,8 @@ final class Controller {
 
   func retryRestore() {
     refreshTrust()
-    guard case .paused = tiling, canToggle, let observer else { return }
+    guard canToggle, let observer else { return }
+    if tiling == .active { return observer.retryRestore() }
     tiling = .restoring
     releaseShortcuts()
     restoreForPause(observer)

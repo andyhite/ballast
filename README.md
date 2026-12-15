@@ -43,6 +43,8 @@ The pause icon replaces the split rectangle. Ballast stops moving and focusing w
 
 Choose **Resume Tiling** to arrange windows on the displays connected now. Surviving windows keep their Spaces and order. Ballast drops closed windows, applies rules to new ones and follows the focused window when possible. Restoring Accessibility access doesn’t end a manual pause. Quitting or installing an update does: pause lasts only until Ballast relaunches and never changes your saved settings.
 
+If Ballast still can’t show a window on a visible Space after you resume, choose **Retry Restore** in the menu. This retries the restore without resetting your layouts or switching focus.
+
 ## Layouts
 
 ![Layout diagrams, from left to right: Stack, Grid, BSP, Monocle, Track, Scrolling, and Floating.](docs/layouts.svg)
