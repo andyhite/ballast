@@ -88,13 +88,13 @@ All default keys use ⌃⌥ (Control-Option). You can change or clear any key in
 
 ## Recovery
 
-Ballast hides windows that are not on a shown Space. It hides them by moving them off-screen or by minimizing them. If windows go missing:
+Switching Spaces moves the outgoing windows off-screen without minimizing them. An empty Space shows no managed windows on its display. If a window refuses to move off-screen, Ballast rolls back the switch and names the window in the menu. If windows go missing:
 
 - **Show All Windows** (in the menu) brings back every hidden window.
 - **Pause** shows every hidden window and stops managing windows until you choose **Resume**.
 - **Quit Ballast** shows every hidden window before it exits.
 
-Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, open it again and choose **Start**. It reads this file and takes those windows back, so **Show All Windows**, **Pause** and **Quit Ballast** can bring them back. Windows Ballast minimized are also in the Dock.
+Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, open it again and choose **Start**. It reads this file and takes those windows back, so **Show All Windows**, **Pause** and **Quit Ballast** can bring them back.
 
 ## Uninstall
 

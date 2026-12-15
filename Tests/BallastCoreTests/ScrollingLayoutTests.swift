@@ -46,7 +46,7 @@ private final class Server: ConcealClient {
     return .success(())
   }
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { .success(false) }
-  func setMinimized(_ minimized: Bool, of window: WindowID) -> Result<Void, FrameError> {
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
     .success(())
   }
 }

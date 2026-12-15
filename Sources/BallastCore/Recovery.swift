@@ -24,7 +24,7 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
   public let restore: CGRect
   /// Where Ballast parked it; `nil` when minimized, or written before the hide happened.
   public let parked: CGRect?
-  /// Ballast minimized it.
+  /// True only for a confirmed minimize by an earlier build.
   public let minimized: Bool
 
   public init(window: WindowKey, restore: CGRect, parked: CGRect? = nil, minimized: Bool = false) {
@@ -227,13 +227,12 @@ extension Concealer {
     case .success(let state): (minimized, frame) = state
     }
     if minimized {
-      // Minimized by Ballast (or before its record was finished): keep it Ballast's. Minimized
-      // after Ballast parked it: the user's, so only the frame it will come back to is Ballast's.
-      let method: Concealment.Method = record.parked == nil ? .minimized : .parked(frame)
+      // A pending move is not proof that Ballast minimized the window.
+      let method: Concealment.Method = record.minimized ? .minimized : .parked(frame)
       insert(window, Concealment(method: method, restore: record.restore))
       return .success(true)
     }
-    if Self.exposure(frame, on: screens) <= Self.maxExposure {
+    if Self.isParked(frame, on: screens) {
       insert(window, Concealment(method: .parked(frame), restore: record.restore))
       return .success(true)
     }

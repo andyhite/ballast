@@ -24,14 +24,13 @@ private let below = screen(3, 0, 982, 1920, 1080)
 /// Left of the primary: negative coordinates.
 private let left = screen(4, -2560, -200, 2560, 1440)
 
-/// A window server stand-in. Clamping apps keep the whole window inside `bounds`; others take
-/// any position. Apps can refuse to minimize or stop answering.
+/// A window server stand-in. Apps can constrain the whole window or just its title bar.
 private final class FakeClient: ConcealClient {
   var frames: [WindowID: CGRect]
   var minimized: Set<WindowID> = []
   var clamping: Set<Int32> = []
   var bounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
-  var refuseMinimize: Set<Int32> = []
+  var keepTitleBar = false
   var unresponsive: Set<Int32> = []
   var minimizeCalls: [WindowID] = []
   var frameWrites: [WindowID] = []
@@ -51,6 +50,9 @@ private final class FakeClient: ConcealClient {
     if clamping.contains(window.pid) {
       frame.origin.x = min(max(frame.minX, bounds.minX), bounds.maxX - frame.width)
       frame.origin.y = min(max(frame.minY, bounds.minY), bounds.maxY - frame.height)
+    } else if keepTitleBar {
+      frame.origin.x = min(max(frame.minX, bounds.minX - frame.width + 1), bounds.maxX - 1)
+      frame.origin.y = min(frame.minY, bounds.maxY - 24)
     }
     frames[window] = frame
     frameWrites.append(window)
@@ -62,11 +64,10 @@ private final class FakeClient: ConcealClient {
     return .success(minimized.contains(window))
   }
 
-  func setMinimized(_ flag: Bool, of window: WindowID) -> Result<Void, FrameError> {
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
     if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
     minimizeCalls.append(window)
-    if refuseMinimize.contains(window.pid) { return .success(()) }
-    if flag { minimized.insert(window) } else { minimized.remove(window) }
+    minimized.remove(window)
     return .success(())
   }
 }
@@ -86,17 +87,17 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
 @Suite struct ConcealerTests {
   let window = CGRect(x: 100, y: 100, width: 800, height: 600)
 
-  @Test func laptopParksBottomRightLeavingASliver() {
+  @Test func laptopPrefersCompletelyOffscreen() {
     let spot = Concealer.parkingSpots(for: window, on: [laptop]).first
-    #expect(spot == CGRect(x: 1511, y: 981, width: 800, height: 600))
-    #expect(Concealer.exposure(spot!, on: [laptop]) == 1)
+    #expect(spot == CGRect(x: 1512, y: 981, width: 800, height: 600))
+    #expect(Concealer.exposure(spot!, on: [laptop]) == 0)
   }
 
   @Test func sideBySideSkipsCornersTheNeighborCovers() {
     let screens = [laptop, right]
     let spots = Concealer.parkingSpots(for: window, on: screens)
-    // The laptop's right corners lie on the external; its left corners are free.
-    #expect(spots.first == CGRect(x: -799, y: 981, width: 800, height: 600))
+    // The laptop's right edge is covered, so park beyond the left edge.
+    #expect(spots.first == CGRect(x: -800, y: 981, width: 800, height: 600))
     #expect(spots.allSatisfy { hidden($0, screens) })
     #expect(!spots.contains(CGRect(x: 1511, y: 981, width: 800, height: 600)))
   }
@@ -104,7 +105,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
   @Test func stackedSkipsCornersTheScreenBelowCovers() {
     let screens = [laptop, below]
     let spots = Concealer.parkingSpots(for: window, on: screens)
-    #expect(!spots.contains { $0.minY == 981 && $0.minX < 1512 })
+    #expect(!spots.contains { $0.minY < below.frame.minY && !$0.intersection(below.frame).isEmpty })
     #expect(spots.allSatisfy { hidden($0, screens) })
     #expect(!spots.isEmpty)
   }
@@ -120,7 +121,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     let screens = [laptop, left]
     let spot = Concealer.parkingSpots(for: onLeft, on: screens).first!
     // Home first: the left screen's bottom-right corner reaches below the laptop, not onto it.
-    #expect(spot == CGRect(x: -1, y: 1239, width: 800, height: 600))
+    #expect(spot == CGRect(x: 0, y: 1239, width: 800, height: 600))
     #expect(hidden(spot, screens))
   }
 
@@ -135,18 +136,24 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     #expect(concealer.concealed.isEmpty)
   }
 
-  @Test func appThatClampsMovesIsMinimizedInsteadAndComesBack() {
-    let client = FakeClient([clamper: window])
-    client.clamping = [clamper.pid]
+  @Test func titleBarClampedAboveDockStaysParkedUntilSwitchBack() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 80, width: 1512, height: 878)
+    let screen = ScreenArea(id: 1, frame: bounds, visible: visible, primaryHeight: 982)
+    let client = FakeClient([notes1: window])
+    client.bounds = screen.visible
+    client.keepTitleBar = true
     var concealer = Concealer()
-    #expect(concealer.conceal(clamper, screens: [laptop], client: client) == .success(true))
-    #expect(client.minimized == [clamper])
-    // Minimized from its own frame, not from a failed parking spot.
-    #expect(client.frames[clamper] == window)
-    #expect(concealer.concealed[clamper]?.method == .minimized)
-    #expect(ok(concealer.reveal(clamper, screens: [laptop], client: client)))
-    #expect(client.minimized.isEmpty)
-    #expect(client.frames[clamper] == window)
+    #expect(try concealer.conceal(notes1, screens: [screen, right], client: client).get())
+    let parked = try #require(client.frames[notes1])
+    #expect(parked.intersection(screen.visible).size == CGSize(width: 1, height: 24))
+    #expect(parked.intersection(right.frame).isEmpty)
+    client.frameWrites = []
+    try concealer.repark(notes1, screens: [screen, right], client: client).get()
+    #expect(client.frameWrites.isEmpty)
+    try concealer.reveal(notes1, screens: [screen, right], client: client).get()
+    #expect(client.frames[notes1] == window)
+    #expect(client.minimized.isEmpty && client.minimizeCalls.isEmpty)
   }
 
   @Test func twoWindowsOfOneAppSwitchIndependently() {
@@ -190,7 +197,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
   @Test func concealFailureRollsBackAndNamesTheWindow() {
     let client = FakeClient([terminal: window, clamper: window, notes2: window])
     client.clamping = [clamper.pid]
-    client.refuseMinimize = [clamper.pid]
+    let before = client.minimized
     var concealer = Concealer()
     _ = concealer.conceal(notes2, screens: [laptop], client: client)
     let report = concealer.switchSpaces(
@@ -203,6 +210,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     // Prior state: the outgoing Space is back where it was, the incoming one still hidden.
     #expect(client.frames[terminal] == window)
     #expect(client.frames[clamper] == window)
+    #expect(client.minimized == before && client.minimizeCalls.isEmpty)
     #expect(hidden(client.frames[notes2]!, [laptop]))
     #expect(Set(concealer.concealed.keys) == [notes2])
   }
@@ -349,14 +357,24 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(concealer.concealed.isEmpty)
   }
 
-  @Test func crashBetweenMinimizeAndItsRecordStillUnminimizes() {
+  @Test func earlierBuildsConfirmedMinimizeIsRecovered() {
     let client = FakeClient([clamper: window])
     client.minimized = [clamper]
-    let record = RecoveryRecord(window: key(clamper), restore: window)
+    let record = RecoveryRecord(window: key(clamper), restore: window, minimized: true)
     var concealer = Concealer()
     #expect(concealer.adopt(record, screens: [laptop], client: client) == .success(true))
     #expect(ok(concealer.reveal(clamper, screens: [laptop], client: client)))
     #expect(client.minimized.isEmpty)
+  }
+
+  @Test func pendingMoveDoesNotClaimAUserMinimize() throws {
+    let client = FakeClient([notes1: window])
+    client.minimized = [notes1]
+    let record = RecoveryRecord(window: key(notes1), restore: window)
+    var concealer = Concealer()
+    #expect(try concealer.adopt(record, screens: [laptop], client: client).get())
+    try concealer.reveal(notes1, screens: [laptop], client: client).get()
+    #expect(client.minimized == [notes1] && client.minimizeCalls.isEmpty)
   }
 
   @Test func windowTheUserMinimizedAfterParkingStaysMinimized() {

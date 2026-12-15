@@ -589,11 +589,6 @@ final class WindowObserver: @unchecked Sendable {
       }
     }
     let delta = tracker.reconcile(pid: app.info.pid, listed: listed?.map(\.0), alive: alive)
-    for id in delta.removed {
-      app.windows[id] = nil
-      applier.forget(id)
-      concealer.forget(id)
-    }
     apply(delta, reason: app.info.name)
   }
 
@@ -606,18 +601,27 @@ final class WindowObserver: @unchecked Sendable {
       if key.map({ !recovery.place(id, key: $0, in: &model) }) ?? true {
         // Rules apply here and nowhere else: only a window seen for the first time. An ignored
         // app's window reaches this point only to give back a hide an earlier session left.
-        let decision = adoption(of: id)
-        _ = model.adopt(id, as: decision) || model.adopt(id)
-        if case .place(space: .some, _) = decision { placed = true }
+        if model.adopt(id, as: adoption(of: id)) {
+          placed = true
+        } else {
+          model.adopt(id)
+        }
       }
       if let key, let record = recovery.takeRecord(for: key) { takeOver(id, record) }
     }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
+      apps[id.pid]?.windows[id] = nil
+      applier.forget(id)
+      concealer.forget(id)
       model.remove(id)
       titles[id] = nil
     }
-    if placed { applyPlacement() }
+    if placed {
+      applyPlacement()
+    } else if delta.listingChanged, !settling, setup.current != nil {
+      return tilePass(raising: false)
+    }
     publish()
   }
 
@@ -634,8 +638,8 @@ final class WindowObserver: @unchecked Sendable {
     return result != .success || settable.boolValue
   }
 
-  /// A window a rule put in a Space another display shows is tiled there; one in a Space no
-  /// display shows is hidden. While displays settle the pending placement pass does it.
+  /// Arrange new windows on the focused Space or their rule's destination. Startup and
+  /// display changes have their own placement pass once the displays are ready.
   private func applyPlacement() {
     guard !settling, plan() != nil,
       let result = showShownSpaces(failure: "Kept windows where they were")
@@ -1021,7 +1025,7 @@ final class WindowObserver: @unchecked Sendable {
       switch failure.error {
       case .frame(.unresponsive): "the app is not responding"
       case .frame(.rejected): "the window refused"
-      case .noSafeSpot: "no position hides it on these displays and it would not minimize"
+      case .noSafeSpot: "the window could not be moved off-screen"
       case .notRestored: "it did not come back on screen"
       }
     var text =
@@ -1202,10 +1206,10 @@ final class WindowObserver: @unchecked Sendable {
       return .success((value as? Bool) == true)
     }
 
-    func setMinimized(_ minimized: Bool, of window: WindowID) -> Result<Void, FrameError> {
+    func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
       guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      let flag = minimized ? kCFBooleanTrue! : kCFBooleanFalse!
-      let result = AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, flag)
+      let result = AXUIElementSetAttributeValue(
+        element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
       return result == .cannotComplete ? .failure(.unresponsive) : .success(())
     }
 

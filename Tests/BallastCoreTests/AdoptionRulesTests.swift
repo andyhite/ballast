@@ -44,6 +44,26 @@ struct AdoptionRulesTests {
     #expect(config.adoption(of: nil, resizable: true) == .place(space: nil, floating: false))
   }
 
+  @Test(arguments: [1, 2] as [Int32])
+  func newWindowWithoutARuleJoinsTheRunningLayout(pid: Int32) throws {
+    let config = Configuration.defaults
+    var model = SpaceModel(configuration: config)
+    let space = model.spaceOrder[1]
+    model.focusSpace(space)
+    let existing = w(1, 1)
+    let opened = w(pid, 2)
+    model.adopt(existing)
+    let adopted = model.adopt(opened, as: config.adoption(of: nil, resizable: true))
+    try #require(adopted)
+    let shown = try #require(model.space(space))
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: shown.windows,
+      floating: shown.floating)
+    let tiles = StackLayout.arrange(input).tiles
+    try #require(tiles.map(\.window) == [existing, opened])
+    #expect(!tiles[0].frame.intersects(tiles[1].frame))
+  }
+
   @Test func aWindowThatCannotBeResizedNeverTilesButIgnoreStillWins() {
     let config = configured()
     let s = config.spaceOrder

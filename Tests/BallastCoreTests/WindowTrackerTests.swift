@@ -1,4 +1,5 @@
 import BallastCore
+import CoreGraphics
 import Testing
 
 private let finderTab1 = WindowID(pid: 10, number: 101)
@@ -51,6 +52,8 @@ private let editorB = WindowID(pid: 20, number: 202)
     var tracker = WindowTracker()
     tracker.reconcile(pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])
     // Switching tabs drops tab 2 from Accessibility while the window server still has it.
+    let away = tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1, finderTab2])
+    #expect(away.listingChanged && away.removed.isEmpty)
     for _ in 0..<5 {
       #expect(
         tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1, finderTab2]).isEmpty)
@@ -59,26 +62,46 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(tracker.listed == [finderTab1])
     // One pass missing from both, then back: still the same window, never re-added.
     #expect(tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1]).isEmpty)
-    #expect(
-      tracker.reconcile(
-        pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2]
-      ).isEmpty)
+    let back = tracker.reconcile(
+      pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])
+    #expect(back.listingChanged && back.added.isEmpty)
     #expect(tracker.listed == [finderTab1, finderTab2])
   }
 
   @Test func closesAfterConsecutiveMissesFromTheWindowServer() {
     var tracker = WindowTracker()
     tracker.reconcile(pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])
-    #expect(tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1]).isEmpty)
-    #expect(
-      tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1]).removed == [finderTab2])
+    let first = tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1])
+    #expect(first.listingChanged && first.removed.isEmpty)
+    let confirmed = tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1])
+    #expect(!confirmed.listingChanged && confirmed.removed == [finderTab2])
     #expect(tracker.windows == [finderTab1])
     // An unreadable window list never counts as a miss.
     tracker.reconcile(pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])
     for _ in 0..<5 {
-      #expect(tracker.reconcile(pid: 10, listed: [finderTab1], alive: nil).isEmpty)
+      #expect(tracker.reconcile(pid: 10, listed: [finderTab1], alive: nil).removed.isEmpty)
     }
     #expect(tracker.windows == [finderTab1, finderTab2])
+  }
+
+  @Test(arguments: [false, true])
+  func remainingTileFillsTheGapOnCloseOrQuit(quit: Bool) throws {
+    var tracker = WindowTracker()
+    var model = SpaceModel(names: ["One"])
+    model.apply(tracker.reconcile(pid: 10, listed: [finderTab1], alive: nil))
+    model.apply(tracker.reconcile(pid: 20, listed: [editorA], alive: nil))
+    let change: WindowDelta
+    if quit {
+      change = tracker.retainApps([10])
+    } else {
+      change = tracker.reconcile(pid: 20, listed: [], alive: [finderTab1, editorA])
+    }
+    try #require(change.listingChanged)
+    model.apply(change)
+    let space = try #require(model.space(model.focusedSpace))
+    let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let input = LayoutInput(bounds: bounds, windows: space.windows.filter(tracker.listed.contains))
+    #expect(StackLayout.arrange(input).tiles == [WindowFrame(finderTab1, bounds)])
   }
 
   @Test func unresponsiveAppNeverLosesWindows() {

@@ -3,7 +3,8 @@ import CoreGraphics
 /// Frames plus a window's minimized state: what concealing needs.
 public protocol ConcealClient: FrameClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError>
-  func setMinimized(_ minimized: Bool, of window: WindowID) -> Result<Void, FrameError>
+  /// Only for recovering windows minimized by earlier builds.
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError>
 }
 
 /// What Ballast did to hide one window, and the frame to give back.
@@ -11,7 +12,7 @@ public struct Concealment: Equatable, Sendable {
   public enum Method: Equatable, Sendable {
     /// Moved so at most a corner sliver remains on any screen; the verified parked frame.
     case parked(CGRect)
-    /// Minimized by Ballast because no parking spot was safe.
+    /// An earlier build recorded this window as minimized by Ballast.
     case minimized
   }
 
@@ -21,7 +22,7 @@ public struct Concealment: Equatable, Sendable {
 
 public enum ConcealError: Error, Equatable, Sendable {
   case frame(FrameError)
-  /// Every parking spot leaked onto a screen or was clamped, and minimizing was refused.
+  /// Every parking spot leaked onto a screen or was clamped.
   case noSafeSpot
   /// The window did not come back onto a screen; its last frame.
   case notRestored(CGRect)
@@ -51,13 +52,11 @@ public struct SwitchReport: Equatable, Sendable {
 }
 
 /// Conceals and reveals individual windows, never whole apps, and remembers only what Ballast
-/// changed. A window is parked in a screen corner with a sliver left on that screen; every spot
-/// is checked against all screens before it is written and verified by readback after. With no
-/// safe spot the window is minimized instead; if that is refused, concealing fails.
+/// changed. Verify every move against all displays; refuse the switch rather than minimize.
 public struct Concealer: Sendable {
   /// Points of a parked window left on its corner's screen.
   public static let sliver: CGFloat = 1
-  /// Square points of a parked window that may show on all screens together.
+  /// Ordinary corner exposure, in square points, before accounting for a clamped title bar.
   public static let maxExposure: CGFloat = 16
 
   public private(set) var concealed: [WindowID: Concealment] = [:]
@@ -90,20 +89,32 @@ public struct Concealer: Sendable {
         width: min(frame.width, visible.width), height: min(frame.height, visible.height)))
   }
 
-  /// Corner spots for a window of `frame`'s size, home screen first, that expose at most
-  /// `maxExposure` on all screens together. A corner another screen covers is left out.
+  /// Keep the title bar at the bottom of the usable area. Move horizontally clear of the
+  /// display first, then try a one-point overlap for apps that require one.
   public static func parkingSpots(for frame: CGRect, on screens: [ScreenArea]) -> [CGRect] {
     let home = ScreenArea.index(of: frame, in: screens)
     let ordered = screens.indices.sorted { a, b in (a == home ? 0 : 1) < (b == home ? 0 : 1) }
-    let (w, h, k) = (frame.width, frame.height, sliver)
+    let w = frame.width
     return ordered.flatMap { i -> [CGRect] in
-      let s = screens[i].frame
-      return [
-        CGPoint(x: s.maxX - k, y: s.maxY - k), CGPoint(x: s.minX - w + k, y: s.maxY - k),
-        CGPoint(x: s.maxX - k, y: s.minY - h + k), CGPoint(x: s.minX - w + k, y: s.minY - h + k),
-      ].map { CGRect(origin: $0, size: frame.size) }
+      let screen = screens[i]
+      let y = screen.visible.maxY - sliver
+      let left = screen.frame.minX - w
+      let right = screen.frame.maxX
+      return [right, left, right - sliver, left + sliver].map {
+        CGRect(origin: CGPoint(x: $0, y: y), size: frame.size)
+      }
+    }.filter { isParked($0, on: screens) }
+  }
+
+  /// AppKit may keep the title bar above the Dock. Allow only a one-point-wide edge
+  /// at the bottom in that case, never a strip running down a neighbouring display.
+  static func isParked(_ frame: CGRect, on screens: [ScreenArea]) -> Bool {
+    if exposure(frame, on: screens) <= maxExposure { return true }
+    return screens.allSatisfy { screen in
+      let overlap = screen.frame.intersection(frame)
+      return overlap.isEmpty
+        || (overlap.width <= sliver && overlap.minY >= screen.visible.maxY - 64)
     }
-    .filter { exposure($0, on: screens) <= maxExposure }
   }
 
   /// Hides one window. Returns false when it was left alone because it is already minimized
@@ -129,7 +140,7 @@ public struct Concealer: Sendable {
         putBack(window, original, client)
         return .failure(.frame(error))
       case .success(let readback):
-        if Self.exposure(readback, on: screens) <= Self.maxExposure {
+        if Self.isParked(readback, on: screens) {
           concealed[window] = Concealment(method: .parked(readback), restore: original)
           return .success(true)
         }
@@ -137,10 +148,7 @@ public struct Concealer: Sendable {
       }
     }
     if !FrameApplier.same(current, original) { putBack(window, original, client) }
-    let minimized = client.setMinimized(true, of: window).flatMap { client.isMinimized(window) }
-    guard case .success(true) = minimized else { return .failure(.noSafeSpot) }
-    concealed[window] = Concealment(method: .minimized, restore: original)
-    return .success(true)
+    return .failure(.noSafeSpot)
   }
 
   /// Shows a window Ballast concealed; any other window is left untouched. The record is kept
@@ -155,7 +163,7 @@ public struct Concealer: Sendable {
     case .parked(let parked):
       current = parked
     case .minimized:
-      let shown = client.setMinimized(false, of: window).flatMap { client.isMinimized(window) }
+      let shown = client.unminimize(window).flatMap { client.isMinimized(window) }
         .flatMap { minimized in minimized ? .failure(.rejected) : client.frame(of: window) }
       switch shown {
       case .failure(let error): return .failure(.frame(error))
@@ -214,7 +222,7 @@ public struct Concealer: Sendable {
     case .failure(let error): return .failure(.frame(error))
     case .success(let now): frame = now
     }
-    if Self.exposure(frame, on: screens) <= Self.maxExposure {
+    if Self.isParked(frame, on: screens) {
       concealed[window] = Concealment(method: .parked(frame), restore: record.restore)
       return .success(())
     }

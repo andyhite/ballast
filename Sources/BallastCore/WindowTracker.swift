@@ -21,17 +21,19 @@ public enum WindowClassifier {
   }
 }
 
-/// Windows that started or stopped being tracked in one reconcile.
+/// Changes to tracked windows and their availability to the layout in one reconcile.
 public struct WindowDelta: Equatable, Sendable {
   public var added: [WindowID] = []
   public var removed: [WindowID] = []
+  /// A window can leave the layout before its closure is confirmed, or return as a tab.
+  public fileprivate(set) var listingChanged = false
 
   public init(added: [WindowID] = [], removed: [WindowID] = []) {
     self.added = added
     self.removed = removed
   }
 
-  public var isEmpty: Bool { added.isEmpty && removed.isEmpty }
+  public var isEmpty: Bool { added.isEmpty && removed.isEmpty && !listingChanged }
 }
 
 /// Tracks live window identities across missed, duplicated and transient notifications.
@@ -65,12 +67,13 @@ public struct WindowTracker: Equatable, Sendable {
     guard let now else { return WindowDelta() }
     var delta = WindowDelta()
     let present = Set(now)
-    for window in now where misses.updateValue(0, forKey: window) == nil {
-      delta.added.append(window)
+    for window in now {
+      if listed.insert(window).inserted { delta.listingChanged = true }
+      if misses.updateValue(0, forKey: window) == nil { delta.added.append(window) }
     }
     for window in misses.keys.sorted(by: order) where window.pid == pid && !present.contains(window)
     {
-      listed.remove(window)
+      if listed.remove(window) != nil { delta.listingChanged = true }
       let missed = alive?.contains(window) ?? true ? 0 : misses[window, default: 0] + 1
       if missed >= Self.closureMisses {
         misses[window] = nil
@@ -79,7 +82,6 @@ public struct WindowTracker: Equatable, Sendable {
         misses[window] = missed
       }
     }
-    listed.formUnion(present)
     return delta
   }
 
@@ -87,11 +89,12 @@ public struct WindowTracker: Equatable, Sendable {
   @discardableResult
   public mutating func retainApps(_ running: Set<Int32>) -> WindowDelta {
     let gone = misses.keys.filter { !running.contains($0.pid) }.sorted(by: order)
+    var delta = WindowDelta(removed: gone)
     for window in gone {
       misses[window] = nil
-      listed.remove(window)
+      if listed.remove(window) != nil { delta.listingChanged = true }
     }
-    return WindowDelta(removed: gone)
+    return delta
   }
 
   private func order(_ a: WindowID, _ b: WindowID) -> Bool {

@@ -295,12 +295,66 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     }
     #expect(concealer.concealed[window] == record)
   }
+
+  /// Spaces 1 and 3 share one display, 2 and 4 the other. Every switch from 1 to 3 hides all of
+  /// Space 1 (none minimized), leaves the other display alone and brings Space 3 back as it was.
+  @Test(arguments: [false, true])
+  func switchingSpacesOnOneDisplayHidesEveryOutgoingWindow(populated: Bool) throws {
+    let config = makeConfig()
+    let s = config.spaceOrder
+    var model = SpaceModel(configuration: config)
+    var frames: [WindowID: CGRect] = [:]
+    func add(_ id: WindowID, _ space: Int, x: Int) {
+      model.adopt(id, into: s[space])
+      frames[id] = CGRect(x: x, y: 40 + frames.count * 30, width: 600, height: 400)
+    }
+    add(w(10, 1), 0, x: 1100)
+    add(w(10, 2), 0, x: 1100)
+    add(w(20, 1), 1, x: 100)
+    add(w(40, 1), 3, x: 100)
+    if populated {
+      add(w(10, 3), 2, x: 1100)  // same app as Space 1's windows
+      add(w(30, 1), 2, x: 1100)
+    }
+    model.focus(w(10, 1))
+    let both = docked.screens
+    let client = Server(frames)
+    var tracker = SetupTracker()
+    tracker.displaysChanged(docked.displays, model: model, saved: config.mappings)
+    var concealer = Concealer()
+
+    func show(_ space: Int, hidden: [Int]) throws {
+      let shown = tracker.show(s[space])
+      try #require(shown)
+      model.focusSpace(s[space])
+      let plan = try #require(
+        PlacementPlan(
+          model: model, arrangement: tracker.current!, visible: tracker.visible, screens: both,
+          concealed: Set(concealer.concealed.keys)))
+      let report = concealer.switchSpaces(
+        conceal: plan.conceal, reveal: plan.reveal, screens: both, client: client)
+      #expect(report.failure == nil)
+      for id in model.space(s[space])!.windows {
+        #expect(client.frames[id] == frames[id], "\(id)")
+        #expect(concealer.concealed[id] == nil)
+      }
+      for id in hidden.flatMap({ model.space(s[$0])!.windows }) {
+        #expect(Concealer.exposure(client.frames[id]!, on: both) == 0)
+        #expect(concealer.concealed[id]?.restore == frames[id])
+      }
+      #expect(client.frames[w(20, 1)] == frames[w(20, 1)])  // the other display never moves
+    }
+
+    try show(0, hidden: [2, 3])
+    try show(2, hidden: [0, 3])
+    try show(2, hidden: [0, 3])
+    try show(0, hidden: [2, 3])
+  }
 }
 
-/// Any position is taken; an unresponsive app answers nothing.
+/// Simulates an app that keeps its title bar on screen.
 private final class Server: ConcealClient {
   var frames: [WindowID: CGRect]
-  var minimized: Set<WindowID> = []
   var unresponsive = false
   var writes = 0
 
@@ -314,20 +368,22 @@ private final class Server: ConcealClient {
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
     if unresponsive { return .failure(.unresponsive) }
-    frames[window] = target
+    var placed = target
+    placed.origin.y = min(target.minY, screens[1]!.frame.maxY - 24)
+    frames[window] = placed
     writes += 1
     return .success(())
   }
 
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     if unresponsive { return .failure(.unresponsive) }
-    return .success(minimized.contains(window))
+    return .success(false)
   }
 
-  func setMinimized(_ flag: Bool, of window: WindowID) -> Result<Void, FrameError> {
-    if unresponsive { return .failure(.unresponsive) }
-    if flag { minimized.insert(window) } else { minimized.remove(window) }
-    return .success(())
+  /// Old recovery only: there is no way to minimize.
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
+    Issue.record("Space switches must not change minimization")
+    return .failure(.rejected)
   }
 }
 
