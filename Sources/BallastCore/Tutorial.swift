@@ -166,7 +166,8 @@ public struct Tutorial: Equatable, Sendable {
         layouts[space]?.toggleMaximize(window, frame: frames[window])
       }
     case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout,
-      .restoreWindowLayouts, .groupTrack, .splitTrack, .rotateTracks, .moveSpaceToDisplay:
+      .restoreWindowLayouts, .toggleTiling, .groupTrack, .splitTrack, .rotateTracks,
+      .moveSpaceToDisplay:
       return false
     default:
       let context = context

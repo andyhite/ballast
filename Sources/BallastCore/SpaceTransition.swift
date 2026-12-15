@@ -87,6 +87,35 @@ public struct SpaceSession: Sendable {
     followsFocus.removeAll()
   }
 
+  /// Apply only changes in identity. A resume can collect deltas for many apps before
+  /// touching the desktop. Saved placements and new rules both require a placement pass.
+  @discardableResult
+  public mutating func apply(
+    _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
+    recovery: inout Recovery, key: (WindowID) -> WindowKey?
+  ) -> Bool {
+    var placed = false
+    for id in delta.added {
+      if recovery.adopt(
+        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id), in: &model)
+      {
+        placed = true
+      }
+    }
+    for id in delta.removed { remove(id) }
+    return placed
+  }
+
+  /// Resolve the actual displays before the first resumed placement. A window the user
+  /// focused while paused may belong to a Space that wasn't visible on the old setup.
+  public mutating func resume(
+    focused: WindowID?, displays: [DisplayDescriptor], saved: [DisplaySetup: SetupMapping]
+  ) {
+    if let focused { model.focus(focused) }
+    setup.displaysChanged(displays, model: model, saved: saved)
+    setup.show(model.focusedSpace)
+  }
+
   public func isShown(_ space: SpaceID?) -> Bool {
     space.map { setup.visible.values.contains($0) } ?? false
   }

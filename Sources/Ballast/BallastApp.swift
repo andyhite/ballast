@@ -29,7 +29,9 @@ struct BallastApp: App {
     MenuBarExtra {
       BallastMenu(controller: controller)
     } label: {
-      if controller.heldEdit == nil {
+      if controller.tiling != .active {
+        Image(systemName: "pause.circle").accessibilityLabel("Ballast, tiling paused")
+      } else if controller.heldEdit == nil {
         Image(nsImage: MenuBarIcon.stack).accessibilityLabel("Ballast")
       } else {
         Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast")
@@ -80,18 +82,54 @@ private final class BallastDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+/// Manual pause survives trust changes and cancelled updates, but never a relaunch.
+enum TilingMode: Equatable {
+  case active
+  case restoring
+  case paused([String])
+
+  var status: String? {
+    switch self {
+    case .active: nil
+    case .restoring: "Pausing Tiling — Restoring Windows…"
+    case .paused: "Tiling Paused"
+    }
+  }
+
+  func shortcuts(_ configured: [Configuration.Shortcut]) -> [Configuration.Shortcut] {
+    switch self {
+    case .active: configured
+    case .restoring: []
+    case .paused: configured.filter { $0.action == ShortcutAction.tilingToggle.name }
+    }
+  }
+
+  func toggled(access: AccessGate, update: UpdateRelaunch) -> Self? {
+    guard access.isObserving, self != .restoring else { return nil }
+    switch update.phase {
+    case .restoring, .installing: return nil
+    case .idle, .deferred: return self == .active ? .restoring : .active
+    }
+  }
+}
+
 /// Main-thread owner of the permission gate. Polls trust without ever prompting; the system
 /// prompt appears only when the user chooses Grant.
 @MainActor @Observable
 final class Controller {
   private(set) var gate = AccessGate()
+  private(set) var tiling = TilingMode.active
+  var canToggle: Bool { holdReason == nil && tiling.toggled(access: gate, update: update) != nil }
+  var managing: Bool { tiling == .active && canToggle }
   private(set) var state = ObserverState()
   /// Move the highlight with the overlay, before AX finishes moving the real windows.
   private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
   private(set) var report: String?
   /// App trouble to show in the menu; empty unless Accessibility is on.
-  var troubles: [String] { AppTrouble.notices(access: gate.state, trouble: state.trouble) }
+  var troubles: [String] {
+    managing ? AppTrouble.notices(access: gate.state, trouble: state.trouble) : []
+  }
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?
@@ -251,10 +289,11 @@ final class Controller {
   }
 
   /// Whether a running session tracks windows live, saving its own recovery state.
-  private var tracksLive: Bool { observer != nil && gate.isObserving }
+  private var tracksLive: Bool { observer != nil && (gate.isObserving || tiling != .active) }
 
   func ruleWindows(for bundleID: String) async -> [RuleWindow] {
-    await observer?.ruleWindows(for: bundleID) ?? []
+    guard gate.isObserving else { return [] }
+    return await observer?.ruleWindows(for: bundleID) ?? []
   }
 
   /// Validates and writes one Settings edit. A refused write (an invalid result, or a file that
@@ -406,7 +445,7 @@ final class Controller {
   /// `destinations` reach a running session's live windows here; with none, the save already
   /// moved them in the recovery state.
   private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
-    slides.setCaptureEnabled(next.windowSnapshots && gate.state == .running)
+    slides.setCaptureEnabled(next.windowSnapshots && managing)
     windowPreviews.refresh()
     let updateBars = config.barAutoHide != next.barAutoHide
     config = next
@@ -422,11 +461,11 @@ final class Controller {
   /// nor in the tutorial; otherwise registers none. Working keys stay until their replacements
   /// register.
   private func registerShortcuts() {
-    guard gate.state == .running, holdReason == nil, recording == nil, !tutorialKeys else {
+    guard canToggle, recording == nil, !tutorialKeys else {
       return releaseShortcuts(keepConflicts: tutorialKeys)
     }
     let before = hotKeys.bindings
-    shortcutConflicts = hotKeys.update(config.shortcuts)
+    shortcutConflicts = hotKeys.update(tiling.shortcuts(config.shortcuts))
     // A key that was unbound or moved never sends its release.
     for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
   }
@@ -450,6 +489,7 @@ final class Controller {
     guard let action = ShortcutAction.named(name)?.action else { return }
     guard overview.panel == nil || action == .toggleOverview else { return }
     guard case .resize = action else { return perform(action) }
+    guard managing else { return }
     held.press(name)
   }
 
@@ -532,7 +572,7 @@ final class Controller {
   }
 
   func renameWindow(_ window: WindowSummary) {
-    guard let name = window.name, NSApp.modalWindow == nil else { return }
+    guard managing, let name = window.name, NSApp.modalWindow == nil else { return }
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
     field.stringValue = name.nickname ?? ""
     field.placeholderString = "Nickname"
@@ -551,7 +591,7 @@ final class Controller {
   }
 
   func clearNickname(_ window: WindowSummary) {
-    if let name = window.name { observer?.rename(name, to: "") }
+    if managing, let name = window.name { observer?.rename(name, to: "") }
   }
 
   private var focusedSpace: SpaceID? { state.spaces.first(where: \.focused)?.id }
@@ -559,6 +599,8 @@ final class Controller {
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
+    if action == .toggleTiling { return toggleTiling() }
+    guard managing else { return }
     switch action {
     case .toggleOverview:
       guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
@@ -658,6 +700,47 @@ final class Controller {
     }
   }
 
+  private func toggleTiling() {
+    refreshTrust()
+    guard holdReason == nil, let observer,
+      let next = tiling.toggled(access: gate, update: update)
+    else { return }
+    tiling = next
+    if next == .restoring {
+      stopWatching()
+      restoreForPause(observer)
+      refreshBars()
+    } else {
+      report = nil
+      slides.setCaptureEnabled(config.windowSnapshots)
+      watchWorkspace(observer)
+      refreshDisplays()
+      observer.resume(
+        apps: NSWorkspace.shared.runningApplications, displays: ActiveDisplays.snapshot(),
+        screens: Self.screens())
+      refreshBars()
+      registerShortcuts()
+    }
+  }
+
+  func retryRestore() {
+    refreshTrust()
+    guard case .paused = tiling, canToggle, let observer else { return }
+    tiling = .restoring
+    releaseShortcuts()
+    restoreForPause(observer)
+  }
+
+  private func restoreForPause(_ observer: WindowObserver) {
+    observer.pause(screens: Self.screens()) { kept in
+      DispatchQueue.main.async {
+        guard self.tiling == .restoring else { return }
+        self.tiling = .paused(kept)
+        self.registerShortcuts()
+      }
+    }
+  }
+
   /// Held with permission: puts back every window an earlier session hid, adopting nothing
   /// and keeping every Space's saved membership and order.
   func restoreHidden() {
@@ -705,13 +788,14 @@ final class Controller {
   /// The recovery state could not be read as observation started: nothing was observed.
   private func hold(_ why: String) {
     holdReason = why
+    tiling = .active
     stopWatching()
     refreshBars()
   }
 
   /// One bar panel per screen while observing; none otherwise.
   private func refreshBars() {
-    let screens = gate.state == .running && holdReason == nil ? Self.screens() : []
+    let screens = managing ? Self.screens() : []
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0, controller: self)
     pushSpaceBar()
   }
@@ -746,8 +830,13 @@ final class Controller {
   func prepareForExit() -> NSApplication.TerminateReply {
     guard gate.isObserving, let observer else { return .terminateNow }
     stopWatching()
-    observer.restoreAndStop {
+    let quit: @Sendable () -> Void = {
       DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+    }
+    if tiling == .active {
+      observer.restoreAndStop(then: quit)
+    } else {
+      observer.pause(screens: Self.screens()) { _ in quit() }
     }
     return .terminateLater
   }
@@ -772,6 +861,15 @@ final class Controller {
       return handle(update.restored(unmanagedRestoration()))
     }
     stopWatching()
+    if tiling != .active {
+      observer.pause(screens: Self.screens()) { kept in
+        DispatchQueue.main.async {
+          self.tiling = .paused(kept)
+          self.handle(self.update.restored(kept.isEmpty ? .shown : .hidden(kept)))
+        }
+      }
+      return
+    }
     observer.restoreForUpdate { kept in
       DispatchQueue.main.async {
         let restoration = kept.map { $0.isEmpty ? .shown : UpdateRelaunch.Restoration.hidden($0) }
@@ -796,7 +894,9 @@ final class Controller {
       install?()
     case .resume:
       // Restarts from the state the restore saved: Space order and unresolved records.
-      if gate.isObserving {
+      if tiling != .active {
+        registerShortcuts()
+      } else if gate.isObserving {
         stopWatching()
         startObserving()
       }
@@ -822,7 +922,9 @@ final class Controller {
   private func refreshTrust() {
     windowPreviews.refresh()
     guard gate.update(trusted: AXIsProcessTrusted()) else { return }
-    if gate.isObserving {
+    if tiling != .active {
+      registerShortcuts()
+    } else if gate.isObserving {
       startObserving()
     } else {
       stopObserving()

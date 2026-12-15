@@ -35,6 +35,14 @@ Ballast is signed with a Developer ID and notarized by Apple, so it opens withou
 2. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>G</kbd> to give the windows equal space in a grid. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>S</kbd> to switch back.
 3. Choose **Layout → Save to This Setup** to keep a changed layout, or a temporary display from **Move Space to Display**, for this Space and display setup. If the option is absent, nothing differs from what’s saved.
 
+### Pause tiling
+
+Choose **Pause Tiling** in the menu bar to move windows freely without quitting. Ballast brings back windows it moved offscreen, but leaves hidden apps and minimized windows alone. If any window stays offscreen, the menu names it and Ballast keeps its recovery record. Unhide its app or restore it from the Dock if needed, then choose **Retry Restore**.
+
+The pause icon replaces the split rectangle. Ballast stops moving and focusing windows, hides both bars and releases its management shortcuts. The menu, Settings, Help, permission checks, updates and Quit still work. To use one key in both directions, assign **Pause or Resume Tiling** in **Settings → Shortcuts → Windows** (`toggle-tiling`, unbound by default).
+
+Choose **Resume Tiling** to arrange windows on the displays connected now. Surviving windows keep their Spaces and order. Ballast drops closed windows, applies rules to new ones and follows the focused window when possible. Restoring Accessibility access doesn’t end a manual pause. Quitting or installing an update does: pause lasts only until Ballast relaunches and never changes your saved settings.
+
 ## Layouts
 
 ![Layout diagrams, from left to right: Stack, Grid, BSP, Monocle, Track, Scrolling, and Floating.](docs/layouts.svg)
@@ -174,7 +182,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Quit Ballast** to restore them and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
 
-**Ballast stopped tiling.** Check Accessibility access. If you revoked it, grant it again before restoring hidden windows. When Ballast is running, the menu shows how many windows it’s observing.
+**Ballast stopped tiling.** If the menu says **Tiling Paused**, choose **Resume Tiling**. If Accessibility is off, grant access again before restoring hidden windows or resuming.
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Ballast’s identity rule links two windows only after each has hosted the same Accessibility tab bar in the same app. The bar must belong to the listed window and expose at least two distinct native tab buttons. A missing listing leaves no current target. Matching titles, frames, or process IDs never establish membership.
 
@@ -192,7 +200,7 @@ With Homebrew, you can also quit Ballast and run `brew upgrade --cask andyhite/t
 
 To check once a day without asking, turn on **Settings → General → Check for Updates Automatically**. It’s off until you turn it on, and checking by hand works either way. An update found in the background doesn’t open a window over your work: the menu shows **Ballast X is available**, and **Check for Updates…** brings it up.
 
-Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, for example because Accessibility access was turned off, the update waits, tiling carries on, and the menu says why with an **Install Update** command to try again.
+Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, the update waits. Ballast stays paused if you paused it; otherwise tiling continues. The menu explains why and offers **Install Update** to try again.
 
 You can still update by hand: choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
 

@@ -8,11 +8,22 @@ import SwiftUI
 struct BallastMenu: View {
   let controller: Controller
 
-  private var running: Bool { controller.holdReason == nil && controller.gate.state == .running }
-
   var body: some View {
     Problems(controller: controller)
-    if running {
+    if let status = controller.tiling.status {
+      Note(status, "pause.circle")
+      if case .paused(let kept) = controller.tiling {
+        if !kept.isEmpty {
+          Note("Not restored: \(kept.joined(separator: ", ")). Recovery records kept.")
+          Command("Retry Restore", "arrow.clockwise") { controller.retryRestore() }
+            .disabled(!controller.canToggle)
+        }
+        Command("Resume Tiling", "play") { controller.perform(.toggleTiling) }
+          .disabled(!controller.canToggle)
+      }
+      Divider()
+    } else if controller.managing {
+      Command("Pause Tiling", "pause") { controller.perform(.toggleTiling) }
       Everyday(controller: controller)
       Divider()
     }
@@ -111,7 +122,11 @@ private struct Problems: View {
     case .running: EmptyView()
     case .needsPermission: Note("Ballast needs Accessibility permission to arrange windows")
     case .suspended:
-      Note("Accessibility is off: turn it back on and windows return to their Spaces")
+      if controller.tiling == .active {
+        Note("Accessibility is off: turn it back on and windows return to their Spaces")
+      } else {
+        Note("Accessibility is off. Turn it on to restore windows or resume tiling.")
+      }
     }
     if controller.gate.state != .running, let action = controller.gate.guidance.action {
       Command(action, "lock.shield") { controller.grant() }

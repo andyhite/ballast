@@ -107,9 +107,12 @@ public struct WindowTracker: Equatable, Sendable {
   ///   - alive: every window the window server still has, any app; `nil` when it could not
   ///     be read, which never counts against a window.
   ///   - replaced: a different AX element now owns a number before the old one aged out.
+  ///   - afterPause: a fresh listing and WindowServer snapshot together confirm closures
+  ///     immediately; there were no intervening notification passes to count.
   @discardableResult
   public mutating func reconcile(
-    pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = []
+    pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
+    afterPause: Bool = false
   ) -> WindowDelta {
     guard let now else { return WindowDelta() }
     var delta = WindowDelta()
@@ -127,7 +130,7 @@ public struct WindowTracker: Equatable, Sendable {
     where window.pid == pid && !present.contains(window) {
       if listed.remove(window) != nil { delta.listingChanged = true }
       let missed = alive?.contains(window) ?? true ? 0 : (tracked[window]?.misses ?? 0) + 1
-      if missed >= Self.closureMisses {
+      if missed >= (afterPause ? 1 : Self.closureMisses) {
         tracked[window] = nil
         delta.removed.append(window)
       } else {

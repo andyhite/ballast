@@ -496,6 +496,49 @@ public struct Recovery: Sendable {
     return kept.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
+  /// Pause Tiling: gives back only what Ballast hid, leaving the user's own hides alone. A
+  /// window of a hidden app, or one minimized by the user (any minimize but a confirmed
+  /// legacy Ballast one), is neither read further nor moved. The caller prunes closed
+  /// windows and saves the remaining records for retry or the next launch.
+  public mutating func revealForPause(
+    live: (WindowKey) -> Bool, concealer: inout Concealer,
+    appHidden: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient
+  ) -> [WindowID] {
+    // Recheck user intent on retry; the window may have changed since Ballast parked it.
+    func ours(_ id: WindowID, legacyMinimize: Bool) -> Bool {
+      guard !screens.isEmpty, client.isAvailable(id.pid), !appHidden(id),
+        case .success(let minimized) = client.isMinimized(id)
+      else {
+        return false
+      }
+      return !minimized || legacyMinimize
+    }
+    // A carried window need not have joined the live model. Keep its process key until
+    // it is back, rather than transferring a failed restore to the live concealer.
+    var carried = Concealer()
+    leftover.hidden.removeAll { record in
+      let key = record.window
+      guard live(key), ours(key.id, legacyMinimize: record.minimized),
+        case .success(let hidden) = carried.adopt(record, screens: screens, client: client)
+      else { return false }
+      if hidden, case .failure = carried.reveal(key.id, screens: screens, client: client) {
+        return false
+      }
+      schedule[key] = nil
+      return true
+    }
+    var unresolved = Set(leftover.hidden.map(\.window.id))
+    for (id, record) in concealer.concealed {
+      guard ours(id, legacyMinimize: record.method == .minimized),
+        case .success = concealer.reveal(id, screens: screens, client: client)
+      else {
+        unresolved.insert(id)
+        continue
+      }
+    }
+    return unresolved.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
+  }
+
   /// Drop only verifiably closed leftovers and their pending retries.
   public mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
     let previous = leftover.hidden.count

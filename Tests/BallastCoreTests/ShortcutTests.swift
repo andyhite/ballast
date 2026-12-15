@@ -84,6 +84,18 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     }
   }
 
+  @Test func tilingToggleIsCatalogedUnboundAndPlansNothing() {
+    let entry = ShortcutAction.tilingToggle
+    #expect(entry.name == "toggle-tiling" && entry.title == "Pause or Resume Tiling")
+    #expect(ShortcutAction.named("toggle-tiling") == entry)
+    #expect(ShortcutAction.all(spaces: []).contains(entry))
+    #expect(!Configuration.defaults.shortcuts.contains { $0.action == entry.name })
+    var model = SpaceModel(configuration: .defaults)
+    let before = model
+    #expect(WindowActions.plan(.toggleTiling, model: &model, context: ActionContext()) == .none)
+    #expect(model == before)
+  }
+
   @Test func spaceArrowsFollowTheFocusedDisplayInCurrentOrder() throws {
     let config = Configuration.defaults
     var model = SpaceModel(configuration: config)

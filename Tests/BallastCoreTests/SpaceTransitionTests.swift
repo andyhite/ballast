@@ -66,6 +66,91 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     return (session, desktop)
   }
 
+  @Test func resumeReconcilesOnceAndFollowsFocusAcrossUndocking() throws {
+    var (session, desktop) = try start()
+    var tracker = WindowTracker()
+    var recovery = Recovery()
+    for pid in Set(all.map(\.pid)) {
+      tracker.reconcile(pid: pid, listed: all.filter { $0.pid == pid }, alive: Set(all))
+    }
+    let name = try #require(tracker.name(of: b2))
+    tracker.rename(name, to: "Draft")
+    session.model.swap(b1, b2)
+    session.model.setFloating(b1, true)
+    let before = session.model
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+      screens: desktop.screens, client: desktop.client)
+    #expect(kept.isEmpty)
+    #expect(desktop.client.frames == home)
+    #expect(session.model == before)
+
+    // A closed window, a terminated app, and a new window from the same app as two
+    // existing ones. Its new float rule must not move either survivor.
+    let newcomer = w(20, 3)
+    desktop.client.frames[newcomer] = home[b1]
+    let alive: Set = [a2, b1, b2, newcomer]
+    let moves = desktop.client.moved
+    var changed = config
+    changed.setRule(.init(bundleID: "editor", space: one.rawValue, policy: .float))
+    let rule = changed.adoption(of: "editor", resizable: true)
+    let deltas = [
+      tracker.retainApps([10, 20]),
+      tracker.reconcile(pid: 10, listed: [a2], alive: alive, afterPause: true),
+      tracker.reconcile(
+        pid: 20, listed: [b1, newcomer, b2, newcomer], alive: alive, afterPause: true),
+    ]
+    for delta in deltas {
+      session.apply(
+        delta, decisions: [b1: rule, b2: rule, newcomer: rule], fixed: [], recovery: &recovery,
+        key: desktop.key)
+    }
+    desktop.screens = [screens[0]]
+    session.resume(focused: b2, displays: [displays[0]], saved: config.mappings)
+    #expect(desktop.client.moved == moves)
+    #expect(session.model.spaces.map(\.windows) == [[a2, newcomer], [b2, b1], []])
+    #expect(session.model.space(one)?.floating == [newcomer])
+    #expect(session.model.space(two)?.floating == [b1])
+    #expect(session.model.focusTarget == b2)
+    #expect(tracker.name(of: b2)?.nickname == "Draft")
+    #expect(session.setup.visible == [.builtIn: two])
+    let report = try session.showShown(desktop: desktop).get()
+    #expect(report.concealed == [a2, newcomer])
+    #expect(desktop.activated.isEmpty)
+    let saved = try desktop.store.load()
+    #expect(saved.spaces.map { $0.windows.map(\.id) } == [[a2, newcomer], [b2, b1], []])
+  }
+
+  @Test func pausedQuitKeepsFailedHidesAndRetryLeavesCleanRecovery() throws {
+    var (session, desktop) = try start()
+    let model = session.model
+    var recovery = Recovery()
+    desktop.client.writes[b1] = 0
+    for _ in 0..<2 {
+      let unresolved = recovery.revealForPause(
+        live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+        screens: screens, client: desktop.client)
+      #expect(unresolved == [b1])
+      #expect(session.save(to: desktop))
+      let saved = try desktop.store.load()
+      #expect(saved.hidden.map(\.window.id) == [b1])
+      #expect(saved.hidden.first?.restore == home[b1])
+      #expect(saved.spaces.map { $0.windows.map(\.id) } == model.spaces.map(\.windows))
+    }
+    desktop.client.writes[b1] = nil
+    let remaining = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+      screens: screens, client: desktop.client)
+    #expect(remaining.isEmpty)
+    #expect(session.save(to: desktop))
+    #expect(try desktop.store.load().hidden.isEmpty)
+    #expect(desktop.client.frames == home)
+    #expect(desktop.activated.isEmpty)
+    session.resume(focused: nil, displays: displays, saved: config.mappings)
+    _ = try session.showShown(desktop: desktop).get()
+    try expectDesktop(session, desktop, model: model, shows: one, hidden: [b1, b2], activated: [])
+  }
+
   /// The published model and shown Spaces, the windows' actual frames, the activations and
   /// the file the next session starts from, all against what was committed. The monitor's
   /// window never moves.

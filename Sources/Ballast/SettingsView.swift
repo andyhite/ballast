@@ -382,6 +382,7 @@ private struct SpaceRow: View {
         .foregroundStyle(.secondary)
         Spacer()
         Button("Save to This Setup") { controller.perform(.saveLayout(id)) }
+          .disabled(!controller.managing)
           .accessibilityLabel("Save \(name) to this setup")
       }
     }
@@ -522,7 +523,7 @@ private struct ShortcutSettings: View {
         self = .layouts
       case .focus, .focusNext, .focusPrevious, .focusWindow, .focusLast, .reorder, .swap,
         .renameFocusedWindow, .swapMain, .resize, .toggleFloat, .toggleMaximize,
-        .toggleOverview, .restoreWindowLayouts:
+        .toggleOverview, .restoreWindowLayouts, .toggleTiling:
         self = .windows
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
         .sendWindow:

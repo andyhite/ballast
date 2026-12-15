@@ -111,6 +111,9 @@ final class WindowObserver: @unchecked Sendable {
   /// Shown-Space windows the layout had no room for, hidden until they fit again.
   private var overflowed: Set<WindowID> { session.overflowed }
   private var timer: CFRunLoopTimer?
+  /// No timers or incoming AX events while paused. Keep the tracker, observers and session
+  /// together so the first fresh listing can distinguish survivors from new arrivals.
+  private var paused = false
   private var applier = FrameApplier()
   /// Every Accessibility request goes through it: one timeout leaves that owner alone for a
   /// cooldown, so other apps keep working.
@@ -196,6 +199,27 @@ final class WindowObserver: @unchecked Sendable {
   }
   func stop() { perform { self.end() } }
 
+  /// Pause, retry, quit and update all use the same verified restore while paused.
+  func pause(screens: [ScreenArea], then done: @escaping @Sendable ([String]) -> Void) {
+    epoch.add(1, ordering: .relaxed)
+    perform {
+      guard self.timer != nil || self.paused else { return done([]) }
+      self.paused = true
+      self.suspend()
+      self.screens = screens
+      done(self.restorePaused())
+    }
+  }
+
+  func resume(apps: [NSRunningApplication], displays: [DisplayDescriptor], screens: [ScreenArea]) {
+    perform {
+      guard self.paused else { return }
+      self.displays = displays
+      self.screens = screens
+      self.resumeSession(apps)
+    }
+  }
+
   /// Include ignored windows and known windows temporarily missing from the AX list.
   func ruleWindows(for bundleID: String) async -> [RuleWindow] {
     await withCheckedContinuation { continuation in
@@ -280,9 +304,13 @@ final class WindowObserver: @unchecked Sendable {
         }
       }
       self.config = config
-      guard self.timer != nil else { return }
+      guard self.timer != nil || self.paused else { return }
       self.recovery.reconcile(
         &self.model, with: config, destinations: destinations, key: self.key)
+      if self.paused {
+        self.save()
+        return
+      }
       self.applyConfiguration(geometryChanged: geometryChanged)
     }
   }
@@ -377,7 +405,9 @@ final class WindowObserver: @unchecked Sendable {
   /// gets a report on the worker thread.
   func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
     perform {
-      guard self.timer == nil else { return done("Ballast is already managing windows") }
+      guard self.timer == nil, !self.paused else {
+        return done("Ballast is already managing windows")
+      }
       guard systemIdentity.isAvailable else {
         return done("Not restored: windows cannot be identified; their records are kept")
       }
@@ -387,23 +417,7 @@ final class WindowObserver: @unchecked Sendable {
       } catch {
         return done("Not restored: \(error)")
       }
-      var apps: [pid_t: App] = [:]
-      for pid in Set(state.hidden.map(\.window.pid)) where pid != self.ownPID {
-        var created: AXObserver?
-        guard let started = Self.processStart(pid),
-          AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
-        else { continue }
-        let running = NSRunningApplication(processIdentifier: pid)
-        let element = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-        let app = App(
-          info: ObservedApp(
-            running: running, pid: pid, name: running?.localizedName ?? "pid \(pid)",
-            bundleID: running?.bundleIdentifier),
-          started: started, element: element, observer: observer)
-        app.windows = Dictionary(self.standardWindows(app) ?? [], uniquingKeysWith: { a, _ in a })
-        apps[pid] = app
-      }
+      let apps = self.restoreApps(for: state.hidden)
       let restored = state.restoreHidden(
         screens: screens, started: { apps[$0]?.started },
         client: GatedClient(AXFrameClient(apps: apps), gate: self.gate))
@@ -422,6 +436,27 @@ final class WindowObserver: @unchecked Sendable {
           : "Restored \(restored.count) hidden window\(restored.count == 1 ? "" : "s")"
             + (kept == 0 ? "" : "; \(kept) could not be restored yet"))
     }
+  }
+
+  private func restoreApps(for records: [RecoveryRecord]) -> [pid_t: App] {
+    var result: [pid_t: App] = [:]
+    for pid in Set(records.map(\.window.pid)) where pid != ownPID {
+      var created: AXObserver?
+      guard let started = Self.processStart(pid),
+        AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
+      else { continue }
+      let running = NSRunningApplication(processIdentifier: pid)
+      let element = AXUIElementCreateApplication(pid)
+      AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+      let app = App(
+        info: ObservedApp(
+          running: running, pid: pid, name: running?.localizedName ?? "pid \(pid)",
+          bundleID: running?.bundleIdentifier),
+        started: started, element: element, observer: observer)
+      app.windows = Dictionary(standardWindows(app) ?? [], uniquingKeysWith: { a, _ in a })
+      result[pid] = app
+    }
+    return result
   }
 
   private func perform(_ block: @escaping () -> Void) {
@@ -592,10 +627,7 @@ final class WindowObserver: @unchecked Sendable {
     tracker = WindowTracker()
     applier = FrameApplier()
     if let space = recovery.shown { model.focusSpace(space) }
-    timer = CFRunLoopTimerCreateWithHandler(
-      nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
-    ) { [unowned self] _ in reconcileAll() }
-    CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+    startTimer()
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
     recovery.prune(started: Self.processStart, alive: alive)
     placementPass()
@@ -603,13 +635,81 @@ final class WindowObserver: @unchecked Sendable {
     windowLog.info("observing \(self.apps.count) apps")
   }
 
+  private func startTimer() {
+    timer = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
+    ) { [unowned self] _ in reconcileAll() }
+    CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+  }
+
+  private func restorePaused() -> [String] {
+    let alive = Self.aliveWindows()
+    recovery.prune(started: Self.processStart, alive: alive)
+    for id in concealer.concealed.keys {
+      if apps[id.pid]?.info.running?.isTerminated == true {
+        concealer.forget(id)
+      } else if alive?.contains(id) == false, let app = apps[id.pid],
+        let listed = gate.complete(id.pid, { standardWindows(app)?.map(\.0) }),
+        !listed.contains(id)
+      {
+        concealer.forget(id)
+      }
+    }
+    // Leftovers may have become reachable since discovery. Look them up without adopting
+    // other windows or applying any rules until Resume.
+    var owners = apps
+    if !recovery.leftover.hidden.isEmpty {
+      owners.merge(restoreApps(for: recovery.leftover.hidden)) { _, fresh in fresh }
+    }
+    let kept = recovery.revealForPause(
+      live: { owners[$0.pid]?.started == $0.started }, concealer: &concealer,
+      appHidden: { id in
+        guard let app = owners[id.pid], app.info.running?.isHidden != true else { return true }
+        let hidden: Bool? = self.attribute(app.element, kAXHiddenAttribute)
+        return hidden != false
+      }, screens: screens, client: GatedClient(AXFrameClient(apps: owners), gate: gate))
+    session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
+    save()
+    return kept.map(displayLabel)
+  }
+
+  private func resumeSession(_ launched: [NSRunningApplication]) {
+    let alive = Self.aliveWindows()
+    for (pid, app) in apps where app.info.running?.isTerminated == true {
+      gate.forget(pid)
+      forget(pid)
+    }
+    apply(tracker.retainApps(Set(apps.keys)), reason: "app quit while paused")
+    awaitingOwner.removeAll()
+    for app in apps.values { reconcile(app, alive: alive) }
+    for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
+    recovery.prune(started: Self.processStart, alive: alive)
+    session.resume(focused: focusedWindow(), displays: displays, saved: config.mappings)
+    paused = false
+    startTimer()
+    guard case .recognized = SetupRecognizer.recognize(displays), plan() != nil else {
+      return publish()
+    }
+    _ = retryRecovery()
+    applyPlacement()
+  }
+
   /// Stops observing. The recovery state is saved first, so the next observation session
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
+    guard timer != nil else { return }
+    save()
+    suspend()
+    for pid in Array(apps.keys) { forget(pid) }
+    awaitingOwner.removeAll()
+    windowLog.info("observation suspended")
+    publish()
+  }
+
+  private func suspend() {
     guard let timer else { return }
     cancelSlide()
     stopMotion()
-    save()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
@@ -617,10 +717,10 @@ final class WindowObserver: @unchecked Sendable {
     if let reflowTimer { CFRunLoopTimerInvalidate(reflowTimer) }
     reflowTimer = nil
     clearDrag()
-    for pid in Array(apps.keys) { forget(pid) }
-    awaitingOwner.removeAll()
-    windowLog.info("observation suspended")
-    publish()
+    setOutline(nil)
+    session.reflows = MinimizeReflow()
+    focusBefore = nil
+    asleep = false
   }
 
   private func observedPID(_ running: NSRunningApplication) -> pid_t? {
@@ -669,6 +769,7 @@ final class WindowObserver: @unchecked Sendable {
   private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
   fileprivate func handle(_ element: AXUIElement, _ notification: String) {
+    guard timer != nil else { return }
     var pid: pid_t = 0
     guard AXUIElementGetPid(element, &pid) == .success, let app = apps[pid] else { return }
     switch notification {
@@ -945,7 +1046,12 @@ final class WindowObserver: @unchecked Sendable {
     let listed = gate.complete(app.info.pid) {
       standardWindows(app)?.compactMap { id, element -> WindowID? in
         if let previous = app.windows[id] {
-          if CFEqual(previous, element) { return id }
+          if CFEqual(previous, element) {
+            if paused, let title: String = attribute(element, kAXTitleAttribute) {
+              titles[id] = title
+            }
+            return id
+          }
           replaced.insert(id)
         }
         guard !app.ignored.contains(id) else { return nil }
@@ -985,7 +1091,7 @@ final class WindowObserver: @unchecked Sendable {
       }
     }
     let delta = tracker.reconcile(
-      pid: app.info.pid, listed: listed, alive: alive, replaced: replaced)
+      pid: app.info.pid, listed: listed, alive: alive, replaced: replaced, afterPause: paused)
     if listed != nil, !replaced.isEmpty, delta.isEmpty { publish() }
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
   }
@@ -995,24 +1101,21 @@ final class WindowObserver: @unchecked Sendable {
     fixed: Set<WindowID> = []
   ) {
     guard !delta.isEmpty else { return }
-    var placed = false
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
-      if recovery.adopt(
-        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id), in: &model)
-      {
-        placed = true
-      }
     }
-    if !delta.added.isEmpty, retryRecovery() { placed = true }
+    var placed = session.apply(
+      delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: key)
+    if !paused, !delta.added.isEmpty, retryRecovery() { placed = true }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       if drag?.window == id { clearDrag() }
       apps[id.pid]?.windows[id] = nil
       applier.forget(id)
-      session.remove(id)
       titles[id] = nil
     }
+    // Batch all resume deltas before resolving displays and making one placement pass.
+    guard !paused else { return }
     if placed {
       applyPlacement()
     } else if delta.listingChanged, !settling, setup.current != nil {
@@ -1591,7 +1694,7 @@ final class WindowObserver: @unchecked Sendable {
 
   /// False when the state could not be written.
   private func persist(_ state: RecoveryState) -> Bool {
-    guard timer != nil, state != saved else { return true }
+    guard timer != nil || paused, state != saved else { return true }
     do {
       try store.save(state)
       saved = state
@@ -1863,6 +1966,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func publish() {
+    guard !paused else { return }
     save()
     let windows = model.spaces.flatMap { space in
       let layout = layout(of: space.id)

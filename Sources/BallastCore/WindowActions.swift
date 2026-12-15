@@ -79,6 +79,8 @@ public enum WindowAction: Equatable, Sendable {
   case rotateTracks
   /// Resets temporary layouts, sizes, maximize, tracks and display overrides to the saved setup.
   case restoreWindowLayouts
+  /// Pauses tiling, or resumes it. Pausing keeps the model and moves nothing.
+  case toggleTiling
 }
 
 /// What the desktop does after `WindowActions.plan` changed the model.
@@ -246,7 +248,7 @@ public enum WindowActions {
       return .moveSpace(toDisplayOf: target)
     case .toggleOverview, .renameFocusedWindow, .setLayout, .saveLayout, .setFocusedLayout,
       .saveFocusedLayout, .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack,
-      .rotateTracks, .restoreWindowLayouts:
+      .rotateTracks, .restoreWindowLayouts, .toggleTiling:
       return .none
     }
   }

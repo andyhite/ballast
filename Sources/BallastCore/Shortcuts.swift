@@ -104,6 +104,10 @@ public struct ShortcutAction: Equatable, Sendable {
     self.action = action
   }
 
+  /// The Pause or Resume Tiling entry, unbound by default.
+  public static let tilingToggle = ShortcutAction(
+    "toggle-tiling", "Pause or Resume Tiling", .toggleTiling)
+
   /// Every action that names no Space, in Settings order.
   public static let fixed: [ShortcutAction] = {
     let step = WindowActions.resizeStep
@@ -157,6 +161,7 @@ public struct ShortcutAction: Equatable, Sendable {
         "move-space-to-display-\($0)", "Move Space to Display \($0.title)", .moveSpaceToDisplay($0))
     }
     all.append(.init("tile", "Restore Window Layouts", .restoreWindowLayouts))
+    all.append(tilingToggle)
     return all
   }()
 
