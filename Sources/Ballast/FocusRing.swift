@@ -98,8 +98,8 @@ final class FocusRing {
     }
     let height = NSScreen.screens.first?.frame.height ?? 0
     let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    let width = FocusOutline.width(thickness, increaseContrast: contrast)
     let dropWidth: CGFloat = contrast ? 4 : 2
-    let width = contrast ? thickness + 2 : thickness
     let frame = FocusOutline.ring(around: focus.frame, width: width, primaryHeight: height)
     ring.show(
       frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw)
@@ -123,7 +123,13 @@ final class FocusRing {
     if lagging { DispatchQueue.main.async { self.render(redraw: false) } }
     guard targetChanged else { return }
     guard let destination else { return highlight.orderOut(nil) }
-    let target = ScreenArea.flip(destination.frame, height)
+    let landing = destination.window != nil
+    // A tile or projected landing traces the focus ring's band; a Space Bar button keeps
+    // its own inset outline.
+    let target =
+      landing
+      ? FocusOutline.ring(around: destination.frame, width: width, primaryHeight: height)
+      : ScreenArea.flip(destination.frame, height)
     let placement: RingPanel.Placement
     if let window = destination.window {
       // A projected landing has no destination window yet. Stay behind the dragged outline.
@@ -131,7 +137,10 @@ final class FocusRing {
     } else {
       placement = .spaceBar
     }
-    highlight.show(target, height: height, width: dropWidth, placement: placement, redraw: true)
+    highlight.drawing.isLanding = landing
+    highlight.show(
+      target, height: height, width: landing ? width : dropWidth, placement: placement,
+      redraw: true)
   }
 }
 
@@ -194,6 +203,8 @@ private final class RingView: NSView {
   var width: CGFloat = 2
   var color: NSColor?
   var isPreview = false
+  /// A preview that traces the focus ring's band instead of sitting inside its frame.
+  var isLanding = false
 
   private func contour(in rect: CGRect, outset: CGFloat) -> CGPath {
     func corner(_ index: Int) -> CGFloat {
@@ -211,7 +222,12 @@ private final class RingView: NSView {
     let accent = NSColor.controlAccentColor
     let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     if isPreview {
-      let path = contour(in: bounds.insetBy(dx: width, dy: width), outset: -width)
+      let path =
+        isLanding
+        ? contour(
+          in: bounds.insetBy(dx: width / 2, dy: width / 2),
+          outset: FocusOutline.centerOutset(width: width))
+        : contour(in: bounds.insetBy(dx: width, dy: width), outset: -width)
       if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
         context.addPath(path)
         context.setFillColor(accent.withAlphaComponent(contrast ? 0.24 : 0.14).cgColor)

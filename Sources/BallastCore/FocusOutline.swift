@@ -40,4 +40,13 @@ public enum FocusOutline {
     let outset = width + clearance
     return ScreenArea.flip(frame, primaryHeight).insetBy(dx: -outset, dy: -outset)
   }
+
+  /// The ring's stroke width: the configured width, two points wider under Increase Contrast.
+  public static func width(_ thickness: CGFloat, increaseContrast: Bool) -> CGFloat {
+    increaseContrast ? thickness + 2 : thickness
+  }
+
+  /// How far outside the window the middle of the ring's band lies. A centered stroke of
+  /// `width` here covers the same band as the solid ring.
+  public static func centerOutset(width: CGFloat) -> CGFloat { clearance + width / 2 }
 }

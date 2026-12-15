@@ -67,3 +67,18 @@ func evenTheInnerEdgeOfTheStrokeClearsTheWindow(width: CGFloat) {
   #expect(inside.minX < window.minX && inside.minY < window.minY)
   #expect(inside.maxX > window.maxX && inside.maxY > window.maxY)
 }
+
+@Test(arguments: [1, 2, 5, 8] as [CGFloat], [false, true])
+func theDashedStrokeCoversTheFocusRingsBand(thickness: CGFloat, contrast: Bool) {
+  let width = FocusOutline.width(thickness, increaseContrast: contrast)
+  #expect(width == (contrast ? thickness + 2 : thickness))
+  let ring = FocusOutline.ring(around: frame, width: width, primaryHeight: 900)
+  let window = ScreenArea.flip(frame, 900)
+  // The solid ring is the band between these two rectangles.
+  let inner = window.insetBy(dx: -FocusOutline.clearance, dy: -FocusOutline.clearance)
+  // A stroke centered on the middle path spans half its width to either side.
+  let center = window.insetBy(
+    dx: -FocusOutline.centerOutset(width: width), dy: -FocusOutline.centerOutset(width: width))
+  #expect(center.insetBy(dx: -width / 2, dy: -width / 2) == ring)
+  #expect(center.insetBy(dx: width / 2, dy: width / 2) == inner)
+}
