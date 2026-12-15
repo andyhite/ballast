@@ -1,27 +1,69 @@
 #!/bin/sh
 # Sign a drag-to-install DMG. --local skips submission to Apple.
 set -eu
+set -o pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "scripts/release: $*" >&2; exit 1; }
-case "$#:${1-}" in
-  0:) suffix= ;;
-  1:--publish) suffix= ;;
-  1:--local) suffix=-local ;;
-  *) fail 'usage: scripts/release [--local | --publish]' ;;
+mode=${1-}
+suffix=
+bump=
+case "$#:$mode:${2-}" in
+  0::|1:--publish:|1:--dry-run:) ;;
+  1:--local:) suffix=-local ;;
+  2:--publish:--patch|2:--publish:--minor|2:--publish:--major|\
+  2:--dry-run:--patch|2:--dry-run:--minor|2:--dry-run:--major) bump=${2#--} ;;
+  *) fail 'usage: scripts/release [--local | {--dry-run | --publish} [--patch | --minor | --major]]' ;;
 esac
 
-if [ "${1-}" = --publish ]; then
-  repo=andyhite/ballast
+if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
+  plist=Resources/Info.plist
   revision=$(git rev-parse HEAD)
+  current=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
+  build=$(plutil -extract CFBundleVersion raw -o - "$plist")
+  # GitHub creates release tags remotely; a publisher may not have fetched them.
+  ref=$(git ls-remote --refs --sort=-version:refname origin 'refs/tags/v*' |
+    awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print; }')
+  [ -n "$ref" ] || fail 'No release tag found on origin.'
+  base=${ref%%[[:space:]]*}
+  previous=${ref##*/v}
+  git merge-base --is-ancestor "$base" "$revision" || fail "Fetch main and tags; v$previous must be in your history."
+  last_build=$(git show "$base:$plist" | plutil -extract CFBundleVersion raw -o - -)
+  # A failed push or notarization can leave a version commit at HEAD.
+  resume=no
+  if [ "$current" != "$previous" ]; then
+    [ "$(git log -1 --format=%s)" = "chore(release): v$current" ] && [ -z "$bump" ] \
+      || fail "Expected version $previous. Retry a pending release without an override."
+    resume=yes
+    [ "$build" = "$((last_build + 1))" ] || fail 'Unexpected pending build number.'
+  else
+    [ "$build" = "$last_build" ] || fail 'Do not bump the build number manually.'
+    build=$((build + 1))
+  fi
+  plan=$(git log --no-merges --format='%x1e%s%n%b' "$base..$revision" |
+    awk -v version="$previous" -v bump="$bump" -v resume="$resume" -v current="$current" -f scripts/release-notes.awk)
+  if [ -z "$plan" ]; then
+    echo "No releasable changes since v$previous."
+    exit 0
+  fi
+  version=$(printf '%s\n' "$plan" | sed -n '1p')
+  tag=v$version
+  notes=$(printf '%s\n' "$plan" | sed '1d')
+  printf 'Ballast %s (build %s) → %s (build %s)\n%s\n' "$previous" "$last_build" "$version" "$build" "$notes"
+  [ "$mode" = --publish ] || exit 0
+
+  repo=andyhite/ballast
+  [ "$(git branch --show-current)" = main ] || fail 'Publish from main.'
   changes=$(git status --porcelain)
   [ -z "$changes" ] || fail 'Commit your changes before publishing.'
-  [ "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$revision" ] \
-    || fail 'Publish only from the current GitHub main commit.'
   [ "$(uname -m)" = arm64 ] || fail 'The public download requires Apple Silicon.'
-  tag=v$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)
-  tags=$(gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
-  if printf '%s\n' "$tags" | grep -Fxq "refs/tags/$tag"; then
-    fail "$tag already exists. Increment the release version."
+  case "$(git remote get-url --push origin)" in
+    "git@github.com:$repo.git"|"https://github.com/$repo"|"https://github.com/$repo.git") ;;
+    *) fail "Expected origin to be $repo." ;;
+  esac
+  remote=$(gh api "repos/$repo/commits/main" --jq .sha)
+  if [ "$remote" != "$revision" ]; then
+    [ "$resume" = yes ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
+      || fail 'Sync main with GitHub before publishing.'
   fi
 fi
 
@@ -32,6 +74,18 @@ case "$identity" in
 '*) fail 'Select one Developer ID Application certificate with BALLAST_CODESIGN_IDENTITY.' ;;
 esac
 printf '%s\n' "$identities" | grep -Fxq -- "$identity" || fail 'No matching Developer ID Application identity.'
+
+if [ "$mode" = --publish ]; then
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'Checkout changed during release planning.'
+  if [ "$resume" = no ]; then
+    plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+    plutil -replace CFBundleVersion -string "$build" "$plist"
+    git commit --only -m "chore(release): $tag" -- "$plist"
+    revision=$(git rev-parse HEAD)
+  fi
+  git push origin "$revision:refs/heads/main"
+fi
 
 BALLAST_CODESIGN_IDENTITY="$identity" scripts/build
 scripts/verify
@@ -71,12 +125,14 @@ mounted=
 mv "$dmg" "build/$name"
 echo "Verified build/$name"
 
-if [ "${1-}" = --publish ]; then
+if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
     || fail 'The checkout changed during the build. Nothing published.'
   ln "build/$name" "$work/Ballast.dmg"
   gh release create "$tag" "$work/Ballast.dmg" --repo "$repo" --target "$revision" \
-    --latest --title "Ballast $version (build $build)" --generate-notes \
-    --notes "Download **Ballast.dmg** for Apple Silicon Macs running macOS 15 or later. Drag Ballast to Applications, open it, and grant Accessibility access from the menu bar."
+    --latest --title "Ballast $version (build $build)" \
+    --notes "Download **Ballast.dmg** for Apple Silicon Macs running macOS 15 or later. Drag Ballast to Applications, open it, and grant Accessibility access from the menu bar.
+
+$notes"
 fi

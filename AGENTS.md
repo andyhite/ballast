@@ -16,6 +16,18 @@ If `scripts/build` is absent, run `scripts/check` for the macOS toolchain check 
 
 Keep automated checks noninteractive and worktree-local. NEVER launch the window manager, request Accessibility access or move real windows during automated checks.
 
+## Commits and releases
+
+Use Conventional Commits: `type(scope): summary` (scope optional). Write the summary for release notes. The highest bump since the latest `vX.Y.Z` tag on `origin` wins:
+
+- `fix:` or `perf:` → patch. `feat:` → minor.
+- `!` before the colon or a `BREAKING CHANGE:` footer → major, or minor before 1.0. Use `--major` explicitly for 1.0.
+- Other types (`docs`, `test`, `chore`, `ci`, etc.) alone skip release.
+
+Run `scripts/test-release` for release logic. Preview with `scripts/release --dry-run`. Append `--patch`, `--minor` or `--major` to preview or force a specific bump. NEVER hand-edit release versions or create release tags.
+
+Publish ONLY on explicit user approval, from clean `main` synced with GitHub on Apple Silicon. `scripts/release --publish` increments the version and build, commits `chore(release): vX.Y.Z`, pushes main, notarizes, and publishes `Ballast.dmg` with categorized notes. Retry a pending version commit without an override. Verify the [latest download](https://github.com/andyhite/ballast/releases/latest/download/Ballast.dmg) against the built DMG. Neither publishing nor notarization belongs in automated checks.
+
 ## Supervised interactive testing
 
 With the user's explicit approval for the current session and while they supervise, you MAY use computer control to launch Ballast, switch layouts and Spaces, and move, resize or drag real windows. The user MUST grant any required macOS permissions.

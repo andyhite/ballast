@@ -159,7 +159,8 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
 | `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
 | `scripts/release` | Submits the signed DMG to Apple, staples the notarization ticket, and checks Gatekeeper before saving `build/Ballast-<version>-<build>.dmg`. |
-| `scripts/release --publish` | Notarizes and verifies the DMG, then creates the `v<version>` GitHub release with generated notes and `Ballast.dmg` as the latest download. |
+| `scripts/release --dry-run` | Previews the next version, build number, and release notes without modifying the checkout. |
+| `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg` on GitHub. |
 
 To keep Accessibility grants across rebuilds, sign each build with the same identity from your keychain:
 
@@ -172,6 +173,8 @@ Replace the example with your identity. The ZIP is for local testing, not notari
 
 For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. Use `--local` to skip submission to Apple.
 
-To publish, update `CFBundleShortVersionString` and `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist), commit and push to `main`, then run `scripts/release --publish` from a clean checkout on Apple Silicon with GitHub CLI authenticated. Only `--publish` creates a public release.
+Use Conventional Commits. Since the latest `vX.Y.Z` tag on `origin`, `fix:` and `perf:` trigger a patch, `feat:` a minor, and `!` or a `BREAKING CHANGE:` footer a major (minor before 1.0). The highest bump wins. Other changes alone don’t trigger a release.
+
+Preview with `scripts/release --dry-run`, then run `scripts/release --publish` from a clean `main` checkout synced with GitHub on Apple Silicon with GitHub CLI authenticated. Append `--patch`, `--minor`, or `--major` to either command to override the inferred bump. Use `--major` to ship 1.0. If publishing stops after the version commit, retry `scripts/release --publish` without an override before adding more commits.
 
 </details>

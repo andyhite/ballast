@@ -1,0 +1,66 @@
+#!/bin/sh
+# Use a disposable repository as its own origin. Never sign, upload or publish.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p .build
+sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
+trap 'rm -rf "$sandbox"' EXIT
+mkdir "$sandbox/scripts" "$sandbox/Resources"
+cp scripts/release scripts/release-notes.awk "$sandbox/scripts/"
+cp Resources/Info.plist "$sandbox/Resources/"
+cd "$sandbox"
+git init -q -b main
+git config user.name Test
+git config user.email test@example.invalid
+git remote add origin .
+plist=Resources/Info.plist
+record() {
+  git update-index --add "$plist" scripts/release scripts/release-notes.awk
+  tree=$(git write-tree)
+  if parent=$(git rev-parse --verify -q HEAD); then set -- "$1" -p "$parent"; fi
+  git update-ref HEAD "$(git commit-tree "$tree" -m "$@")"
+}
+expect() {
+  expected=$1
+  shift
+  output=$(scripts/release --dry-run "$@")
+  case "$output" in *"$expected"*) ;; *) echo "Expected $expected, got $output" >&2; exit 1 ;; esac
+}
+plutil -replace CFBundleShortVersionString -string 0.9.9 "$plist"
+plutil -replace CFBundleVersion -string 41 "$plist"
+record 'feat: already shipped'
+git tag v0.9.9
+record 'docs: explain settings'
+expect 'No releasable changes'
+record 'perf(ax): reduce calls'
+expect '0.9.10 (build 42)'
+record 'fix: restore focus'
+record 'feat(ui): show layouts'
+expect '0.10.0 (build 42)'
+for text in '## Features' '## Fixes' '## Performance' '## Other changes' '- show layouts'; do
+  case "$output" in *"$text"*) ;; *) echo "Missing $text" >&2; exit 1 ;; esac
+done
+case "$output" in *'already shipped'*) exit 1 ;; esac
+record 'refactor(config)!: drop old keys'
+expect '0.10.0 (build 42)'
+expect '## Breaking changes'
+expect '0.9.10 (build 42)' --patch
+expect '0.10.0 (build 42)' --minor
+expect '1.0.0 (build 42)' --major
+[ -z "$(git status --porcelain)" ]
+plutil -replace CFBundleShortVersionString -string 1.0.0 "$plist"
+plutil -replace CFBundleVersion -string 42 "$plist"
+record 'chore(release): v1.0.0'
+expect '1.0.0 (build 42)'
+git tag v1.0.0
+expect 'No releasable changes'
+record 'fix(ax): handle timeouts'
+expect '1.0.1 (build 43)'
+record 'chore: change format
+
+BREAKING CHANGE: remove legacy settings'
+expect '2.0.0 (build 43)'
+touch untracked
+if scripts/release --publish 2>error.log; then exit 1; fi
+grep -q 'Commit your changes' error.log
+echo 'Release checks passed.'

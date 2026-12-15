@@ -12,6 +12,7 @@ echo '== lint'
 xcrun swift-format lint --strict --recursive Package.swift Sources Tests
 
 echo '== test'
+scripts/test-release
 log=.build/check-test.log
 mkdir -p .build
 swift test 2>&1 | tee "$log"
