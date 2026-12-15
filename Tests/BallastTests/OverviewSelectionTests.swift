@@ -39,7 +39,8 @@ private final class Desktop: SpaceDesktop, ConcealClient {
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  func isConcealable(_ window: WindowID) -> Bool { tracker.listed.contains(window) }
+  func isOnDesktop(_ window: WindowID) -> Bool { tracker.listed.contains(window) }
+  func isConcealable(_ window: WindowID) -> Bool { isOnDesktop(window) }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
   func persist(_ state: RecoveryState) -> Bool {

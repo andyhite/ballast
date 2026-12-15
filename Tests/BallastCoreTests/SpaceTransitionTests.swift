@@ -1554,6 +1554,26 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(a1, desktop)
   }
 
+  @Test func movingASpaceCannotOmitAnUnreadableUncertainTile() throws {
+    var (session, desktop) = try start()
+    let old = session.setup
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    desktop.client.minimizedRejected = [a1]
+    let result = session.moveSpace(toDisplayOf: three, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      throw RefusalMissing(result: "\(result)")
+    }
+    #expect(failure.window == a1 && failure.stranded == [a1])
+    #expect(session.setup == old && desktop.activated.isEmpty)
+    expectUncertainA1(session, desktop)
+    desktop.client.minimizedRejected = []
+    _ = try session.moveSpace(toDisplayOf: three, desktop: desktop).get()
+    #expect(session.concealer.concealed[a1] == nil)
+    let frame = try #require(desktop.client.frames[a1])
+    #expect(screens[1].visible.contains(frame))
+  }
+
   @Test func aRefusedDisplayMoveReturnsARepairedWindowToItsOriginalTile() throws {
     var (session, desktop) = try start()
     let original = session.model

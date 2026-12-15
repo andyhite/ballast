@@ -70,6 +70,29 @@ private let c1 = WindowID(pid: 30, number: 1)
     }
   }
 
+  @Test func aDropToAHiddenSpaceRetriesAnUncertainHide() throws {
+    var rig = try DropRig()
+    let desk = rig.desktop
+    try fixture.leaveA1Uncertain(&rig.session, desk)
+    fixture.heal(desk)
+    let drop = try rig.drop(a1, to: rig.two, .append)
+    let before = rig.session
+    desk.client.ignoresMoves = [a1]
+    desk.client.blindAfterMove = [a1]
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: desk)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("committed a drop without parking the window")
+      return
+    }
+    #expect(failure.stranded == [a1])
+    try expectUnchanged(rig, before)
+    fixture.expectUncertainA1(rig.session, desk)
+    fixture.heal(desk)
+    let report = try rig.session.drop(drop, tracker: rig.tracker, desktop: desk).get()
+    #expect(report.concealed == [a1] && rig.isParked(a1))
+    try fixture.expectRevealAfterReload(a1, desk)
+  }
+
   @Test func aRefusedVisibleSwapRestoresTheEarlierRelocation() throws {
     var rig = try DropRig()
     let before = rig.session

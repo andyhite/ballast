@@ -63,13 +63,6 @@ public struct LayoutPass {
     overflow = arrangement.overflow
   }
 
-  func windowsToHide(_ concealed: [WindowID: Concealment]) -> [WindowID] {
-    overflow.filter { id in
-      guard let record = concealed[id] else { return true }
-      return record.method == .unverified
-    }
-  }
-
   public func slide(
     from previous: SpaceLayoutState, current: [WindowID: CGRect], screen: ScreenArea,
     concealed: [WindowID: Concealment]
@@ -116,7 +109,7 @@ extension SpaceSession {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
-    var hide = pass.windowsToHide(concealer.concealed)
+    var hide = pass.overflow.filter(concealer.needsHide)
     // A filtered tile may still be visible if its minimize state was unreadable.
     func omittedTile(_ id: WindowID) -> Bool {
       guard pass.state.layout != .floating, !pass.members.contains(id),
@@ -160,11 +153,9 @@ extension SpaceSession {
     }
     var reveal: [WindowID] = []
     var targets: [WindowID: CGRect] = [:]
-    var prior: [WindowID: Concealment] = [:]
     for tile in pass.placed where concealer.concealed[tile.window] != nil {
       reveal.append(tile.window)
       targets[tile.window] = tile.frame
-      if activate { prior[tile.window] = concealer.concealed[tile.window] }
     }
     // A slide between visible columns still needs the pre-move hook.
     if hide.isEmpty, reveal.isEmpty,
@@ -182,8 +173,7 @@ extension SpaceSession {
       concealer.concealed[focus] != nil || !desktop.activate(focus)
     {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
-      let rolledBack = concealer.rollback(
-        &switched, failure, desktop.screens, desktop.client, prior: prior)
+      let rolledBack = concealer.rollback(&switched, failure, desktop.screens, desktop.client)
       desktop.moveFailed()
       return refuse(.failed(rolledBack), rollback, desktop)
     }

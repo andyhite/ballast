@@ -243,6 +243,27 @@ import Testing
     try fixture.expectRevealAfterReload(target, desktop)
   }
 
+  @Test func failedActivationDoesNotUndoARepairOfCommittedOverflow() throws {
+    var scene = try Scene(.monocle)
+    let desktop = scene.desktop
+    let target = scene.target
+    let old = scene.session
+    desktop.client.blindAfterMove = [target]
+    _ = scene.select(.focusNext)
+    try #require(scene.session.concealer.uncertain == [target])
+    SpaceTransitionTests().heal(desktop)
+    desktop.refusesFocus = true
+    guard case .failure(.failed(let failure)) = scene.place(activate: true) else {
+      Issue.record("committed a refused activation")
+      return
+    }
+    #expect(failure.step == .focus && failure.stranded.isEmpty)
+    #expect(scene.session.model == old.model && scene.session.overflowed == [target])
+    let parked = try #require(desktop.client.frames[target])
+    #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
+    try SpaceTransitionTests().expectRevealAfterReload(target, desktop)
+  }
+
   @Test func failedRollbackKeepsThePhysicalRecoveryRecord() throws {
     var scene = try Scene(.monocle)
     let old = scene.session.model

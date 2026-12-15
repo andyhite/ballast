@@ -24,8 +24,8 @@ extension SpaceSession {
       desktop.screens.contains(where: { $0.id == origin }),
       let resolved = arrangement.resolution.spaces[id],
       let screen = desktop.screens.first(where: { $0.id == arrangement.display(of: id) }),
-      moveFrames([window], desktop: desktop, into: &frames), frames[window] != nil,
-      moveFrames(space.windows, desktop: desktop, into: &frames)
+      moveFrames([window], desktop: desktop, into: &frames) == nil, frames[window] != nil,
+      moveFrames(space.windows, desktop: desktop, into: &frames) == nil
     else { return nil }
     var state = moveState(LayoutKey(space: id, screen: screen.id), config: config)
     state.select(working.layout(of: id, resolved: resolved))
@@ -54,15 +54,18 @@ extension SpaceSession {
         dragging: window, to: drop.to, desktop: desktop, config: config, working: working,
         minimums: minimums, frames: &frames),
       current.drop(drop.target, name: liveName) == drop,
-      let next = current.proposed(drop.target),
-      !isShown(drop.from)
-        || moveFrames(
-          drop.source.windows.lazy.filter { $0 != window }, desktop: desktop, into: &frames)
+      let next = current.proposed(drop.target)
     else { return .failure(.notPrepared) }
+    if isShown(drop.from),
+      let failure = moveFrames(
+        drop.source.windows.lazy.filter { $0 != window }, desktop: desktop, into: &frames)
+    {
+      return .failure(failure)
+    }
 
-    let prior = concealer.concealed
-    var move = PreparedMove(hide: !isShown(drop.to) && prior[window] == nil ? [window] : [])
-    if case .exchange(let other) = drop.target, !isShown(drop.from), prior[other] == nil {
+    let hide = !isShown(drop.to) && concealer.needsHide(window)
+    var move = PreparedMove(hide: hide ? [window] : [])
+    if case .exchange(let other) = drop.target, !isShown(drop.from), concealer.needsHide(other) {
       move.hide.append(other)
     }
     for id in [drop.to, drop.from] where isShown(id) {
@@ -92,7 +95,7 @@ extension SpaceSession {
       let pass = LayoutPass(
         space: space, screen: screen.id, layout: layout, state: state,
         input: input)
-      move.add(pass, frames: frames, concealed: prior)
+      move.add(pass, frames: frames, concealer: concealer)
     }
     guard !move.hide.isEmpty || !move.relocating.isEmpty || save(to: desktop),
       let report = switchWindows(
@@ -105,7 +108,7 @@ extension SpaceSession {
     model = next
     guard report.concealed.count == move.hide.count, save(to: desktop) else {
       let stranded = concealer.undo(
-        report, desktop.screens, desktop.client, prior: prior, relocating: move.relocating[...])
+        report, desktop.screens, desktop.client, relocating: move.relocating[...])
       desktop.moveFailed()
       return refuse(.notSaved(stranded: stranded), rollback, desktop)
     }

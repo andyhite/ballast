@@ -88,6 +88,7 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   /// Every state written, in order.
   private(set) var written: [RecoveryState] = []
   private(set) var activated: [WindowID] = []
+  var refusesFocus = false
   private(set) var failedMoves = 0
   /// Every reserved comparison source, in order; nil when released.
   private(set) var reserved: [WindowFrame?] = []
@@ -134,6 +135,7 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   func moveFailed() { failedMoves += 1 }
   func setReservedSource(_ source: WindowFrame?) { reserved.append(source) }
   func activate(_ window: WindowID) -> Bool {
+    guard !refusesFocus else { return false }
     activated.append(window)
     return true
   }

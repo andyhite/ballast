@@ -9,14 +9,14 @@ struct PreparedMove {
   var passes: [LayoutPass] = []
 
   mutating func add(
-    _ pass: LayoutPass, frames: [WindowID: CGRect], concealed: [WindowID: Concealment]
+    _ pass: LayoutPass, frames: [WindowID: CGRect], concealer: Concealer
   ) {
     passes.append(pass)
-    hide += pass.windowsToHide(concealed)
+    hide += pass.overflow.filter(concealer.needsHide)
     for tile in pass.placed {
       let target = tile.frame.integral
       targets[tile.window] = target
-      if concealed[tile.window] != nil {
+      if concealer.concealed[tile.window] != nil {
         reveal.append(tile.window)
       } else if let frame = frames[tile.window], !FrameApplier.same(frame, target) {
         relocating.append(WindowFrame(tile.window, frame))
@@ -29,20 +29,31 @@ extension SpaceSession {
   func moveFrames(
     _ windows: some Sequence<WindowID>, desktop: some SpaceDesktop,
     into frames: inout [WindowID: CGRect]
-  ) -> Bool {
+  ) -> TransitionRefusal? {
     for window in windows where desktop.isConcealable(window) {
-      if let hidden = concealer.concealed[window] {
-        if isRevealable(window, desktop: desktop) { frames[window] = hidden.restore }
-      } else {
-        guard case .success(let minimized) = desktop.client.isMinimized(window) else {
-          return false
+      let hidden = concealer.concealed[window]
+      switch desktop.client.isMinimized(window) {
+      case .failure(let error):
+        if hidden?.method == .unverified {
+          let failure = SwitchFailure(
+            window: window, step: .conceal, error: .frame(error), stranded: [window])
+          return .failed(failure)
         }
-        if minimized { continue }
-        guard case .success(let frame) = desktop.client.frame(of: window) else { return false }
+        guard hidden != nil else { return .notPrepared }
+        continue
+      case .success(true) where hidden?.method != .minimized: continue
+      case .success: break
+      }
+      if let hidden {
+        frames[window] = hidden.restore
+      } else {
+        guard case .success(let frame) = desktop.client.frame(of: window) else {
+          return .notPrepared
+        }
         frames[window] = frame
       }
     }
-    return true
+    return nil
   }
 
   func moveState(_ key: LayoutKey, config: Configuration) -> SpaceLayoutState {
@@ -85,8 +96,8 @@ extension SpaceSession {
         let space = model.space(id), let resolved = arrangement.resolution.spaces[id]
       else { continue }
       var frames: [WindowID: CGRect] = [:]
-      guard moveFrames(space.windows, desktop: desktop, into: &frames) else {
-        return .failure(.notPrepared)
+      if let failure = moveFrames(space.windows, desktop: desktop, into: &frames) {
+        return .failure(failure)
       }
       let layout = working.layout(of: id, resolved: resolved)
       var input = LayoutInput(
@@ -106,7 +117,7 @@ extension SpaceSession {
       let pass = LayoutPass(
         space: space, screen: screen.id, layout: layout, state: moveState(key, config: config),
         input: input)
-      move.add(pass, frames: frames, concealed: concealer.concealed)
+      move.add(pass, frames: frames, concealer: concealer)
     }
     guard
       let result = switchWindows(
