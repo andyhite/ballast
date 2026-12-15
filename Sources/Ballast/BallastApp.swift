@@ -84,6 +84,11 @@ final class Controller {
   private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
   private(set) var report: String?
+  /// App trouble to show in the menu; empty unless Accessibility is on.
+  var troubles: [String] {
+    AppTrouble.notices(
+      access: gate.state, unresponsive: state.unresponsive, unresolved: state.unresolved)
+  }
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?

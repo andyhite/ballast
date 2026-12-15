@@ -95,7 +95,7 @@ private struct Problems: View {
   private var hasProblems: Bool {
     controller.heldEdit != nil || controller.holdReason != nil
       || controller.gate.state != .running || controller.configError != nil
-      || !controller.shortcutConflicts.isEmpty
+      || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
   }
 
   var body: some View {
@@ -120,6 +120,7 @@ private struct Problems: View {
         if let report = controller.report { Note(report, "info.circle") }
       }
     }
+    ForEach(controller.troubles, id: \.self) { Note($0) }
     if let error = controller.configError { Note(error) }
     if controller.holdReason != nil || controller.configError != nil {
       Command("Reload Config", "arrow.clockwise") { controller.reload() }

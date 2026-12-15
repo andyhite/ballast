@@ -35,6 +35,9 @@ public final class OwnerGate {
     return entry.until <= clock()
   }
 
+  /// Owners cooling down now. Reads only: no owner is asked.
+  public var cooling: [Int32] { Array(stalled.keys).filter { !isAvailable($0) } }
+
   /// Sends one request to `pid`'s owner unless it is cooling down. A timeout starts the
   /// cooldown; any other outcome is an answer and ends it.
   public func ask<T>(_ pid: Int32, _ request: () -> Result<T, FrameError>) -> Result<T, FrameError>
