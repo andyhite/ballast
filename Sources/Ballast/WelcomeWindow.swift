@@ -7,9 +7,13 @@ import SwiftUI
 @MainActor
 final class WelcomeWindow: NSObject, NSWindowDelegate {
   private let introduction: Introduction
+  private unowned let controller: Controller
   private var window: NSWindow?
 
-  init(introduction: Introduction) { self.introduction = introduction }
+  init(introduction: Introduction, controller: Controller) {
+    self.introduction = introduction
+    self.controller = controller
+  }
 
   /// Shows the guide, or brings the open one forward. Activating is deliberate: this runs on a
   /// brand-new installation or when the user chose it, never on an ordinary launch.
@@ -17,6 +21,7 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
     if window == nil {
       let hosting = NSHostingController(
         rootView: WelcomeView(
+          controller: controller,
           finish: { [weak self] in
             try? self?.introduction.complete(.finished)
             self?.window?.close()
@@ -41,6 +46,7 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
 }
 
 private struct WelcomeView: View {
+  let controller: Controller
   let finish: () -> Void
   let skip: () -> Void
   @State private var step = 0
@@ -49,31 +55,40 @@ private struct WelcomeView: View {
     let symbol: String
     let title: String
     let text: String
+    var action: String? = nil
+    var note: String? = nil
   }
 
-  private static let pages = [
-    Page(
-      symbol: "rectangle.split.2x1", title: "Windows tile themselves",
-      text: "Ballast arranges the windows on each Space so they fit the screen without "
-        + "overlapping. Open, close or move a window and the others adjust."),
-    Page(
-      symbol: "menubar.rectangle", title: "Everything lives in the menu bar",
-      text: "Ballast has no Dock icon. Look for the split rectangle in the menu bar to "
-        + "tile windows, change layouts, open Settings or quit."),
-    Page(
-      symbol: "square.grid.2x2", title: "Spaces keep work apart",
-      text: "Each Space is its own group of windows with its own layout. Switch Spaces from "
-        + "the Spaces menu or the Space bar. Windows on other Spaces are hidden, not minimized."),
-    Page(
-      symbol: "macwindow.on.rectangle", title: "Show All Windows brings everything back",
-      text: "If a window seems missing, choose Show All Windows in the menu bar. Reopen this "
-        + "guide any time with Welcome Guide in the same menu."),
-  ]
-
-  private var last: Bool { step == Self.pages.count - 1 }
+  /// The Accessibility page follows the live permission state, so approval shows up by itself.
+  private var pages: [Page] {
+    let access = controller.gate.guidance
+    return [
+      Page(
+        symbol: "rectangle.split.2x1", title: "Windows tile themselves",
+        text: "Ballast arranges the windows on each Space so they fit the screen without "
+          + "overlapping. Open, close or move a window and the others adjust."),
+      Page(
+        symbol: access.action == nil ? "checkmark.shield" : "hand.raised", title: access.title,
+        text: access.text, action: access.action, note: AccessGuidance.screenRecording),
+      Page(
+        symbol: "menubar.rectangle", title: "Everything lives in the menu bar",
+        text: "Ballast has no Dock icon. Look for the split rectangle in the menu bar to "
+          + "tile windows, change layouts, open Settings or quit."),
+      Page(
+        symbol: "square.grid.2x2", title: "Spaces keep work apart",
+        text: "Each Space is its own group of windows with its own layout. Switch Spaces from "
+          + "the Spaces menu or the Space bar. Windows on other Spaces are hidden, not minimized."),
+      Page(
+        symbol: "macwindow.on.rectangle", title: "Show All Windows brings everything back",
+        text: "If a window seems missing, choose Show All Windows in the menu bar. Reopen this "
+          + "guide any time with Welcome Guide in the same menu."),
+    ]
+  }
 
   var body: some View {
-    let page = Self.pages[step]
+    let pages = pages
+    let page = pages[step]
+    let last = step == pages.count - 1
     VStack(alignment: .leading, spacing: 16) {
       Image(systemName: page.symbol)
         .font(.system(size: 40))
@@ -84,9 +99,18 @@ private struct WelcomeView: View {
         .accessibilityAddTraits(.isHeader)
       Text(page.text)
         .fixedSize(horizontal: false, vertical: true)
+      if let action = page.action {
+        Button(action) { controller.grant() }
+      }
+      if let note = page.note {
+        Text(note)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       Spacer(minLength: 0)
       HStack {
-        Text("Step \(step + 1) of \(Self.pages.count)")
+        Text("Step \(step + 1) of \(pages.count)")
           .foregroundStyle(.secondary)
         Spacer()
         if !last {
@@ -106,7 +130,7 @@ private struct WelcomeView: View {
       }
     }
     .padding(24)
-    .frame(width: 440, height: 280)
+    .frame(width: 480, height: 360)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Welcome to Ballast")
   }

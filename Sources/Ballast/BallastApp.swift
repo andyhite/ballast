@@ -40,13 +40,18 @@ struct BallastApp: App {
         if controller.gate.isObserving {
           Button("Restore Hidden Windows") { controller.restoreHidden() }
           if let report = controller.report { Text(report) }
-        } else {
-          Button("Grant Accessibility…") { controller.grant() }
+        } else if let action = controller.gate.guidance.action {
+          Button(action) { controller.grant() }
         }
       } else {
         switch controller.gate.state {
         case .needsPermission, .suspended:
-          Button("Grant Accessibility…") { controller.grant() }
+          if controller.gate.state == .suspended {
+            Text("Turn Accessibility back on to resume; windows return to their Spaces.")
+          }
+          if let action = controller.gate.guidance.action {
+            Button(action) { controller.grant() }
+          }
         case .running:
           Button("Tile Windows") { controller.perform(.tile) }
           Button("Show All Windows") { controller.perform(.showAll) }
@@ -249,7 +254,8 @@ final class Controller {
   func setLaunchAtLogin(_ on: Bool) { launchAtLogin.set(on) }
   func refreshLaunchAtLogin() { launchAtLogin.refresh() }
 
-  @ObservationIgnored private let welcome = WelcomeWindow(introduction: Introduction())
+  /// Made on first use, since its Accessibility page reads this controller.
+  @ObservationIgnored private var welcome: WelcomeWindow?
   /// Decided in `init`, before the configuration loads, because loading writes the defaults.
   @ObservationIgnored private let isNewInstall: Bool
 
@@ -274,10 +280,13 @@ final class Controller {
     }
   }
 
-  func showWelcome() { welcome.show() }
+  func showWelcome() {
+    if welcome == nil { welcome = WelcomeWindow(introduction: Introduction(), controller: self) }
+    welcome?.show()
+  }
 
   func observePermissions() {
-    if isNewInstall { welcome.show() }
+    if isNewInstall { showWelcome() }
     refreshDisplays()
     refreshTrust()
     Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -620,9 +629,19 @@ final class Controller {
     }
   }
 
+  /// The system prompt at most once per launch; otherwise the Accessibility settings pane.
+  /// Approval is picked up by the trust poll, never by a second prompt.
   func grant() {
-    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-    if AXIsProcessTrustedWithOptions(options) { refreshTrust() }
+    switch gate.grant() {
+    case .systemPrompt:
+      let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+      if AXIsProcessTrustedWithOptions(options) { refreshTrust() }
+    case .systemSettings:
+      let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+      NSWorkspace.shared.open(URL(string: pane)!)
+    case nil:
+      break
+    }
   }
 
   /// Held with permission: puts back every window an earlier session hid, adopting nothing

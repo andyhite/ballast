@@ -328,4 +328,52 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(gate.update(trusted: true) == true)
     #expect(gate.isObserving)
   }
+
+  @Test func alreadyAuthorizedNeverPromptsAndOffersNoGrant() {
+    var gate = AccessGate()
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.grant() == nil)
+    #expect(!gate.prompted)
+    #expect(gate.guidance.action == nil)
+  }
+
+  @Test func deferredLaunchNeverPromptsUntilGrantIsChosen() {
+    var gate = AccessGate()
+    for _ in 0..<5 { #expect(gate.update(trusted: false) == false) }
+    #expect(!gate.prompted)
+    #expect(gate.guidance.action == "Grant Accessibility…")
+    #expect(gate.grant() == .systemPrompt)
+  }
+
+  @Test func deniedPromptIsNeverRepeatedAndRoutesToSettings() {
+    var gate = AccessGate()
+    #expect(gate.grant() == .systemPrompt)
+    #expect(gate.update(trusted: false) == false)
+    #expect(gate.state == .needsPermission)
+    #expect(gate.guidance.action == "Open System Settings…")
+    for _ in 0..<3 { #expect(gate.grant() == .systemSettings) }
+  }
+
+  @Test func laterGrantStartsOnceAndClearsTheGuide() {
+    var gate = AccessGate()
+    #expect(gate.grant() == .systemPrompt)
+    #expect(gate.update(trusted: false) == false)
+    #expect(gate.update(trusted: true) == true)
+    // Later polls start nothing more: one observation session, no duplicate observers.
+    for _ in 0..<3 { #expect(gate.update(trusted: true) == false) }
+    #expect(gate.guidance.action == nil)
+    #expect(gate.grant() == nil)
+  }
+
+  @Test func revocationRoutesToSettingsWithoutPromptingAndExplainsRecovery() {
+    var gate = AccessGate()
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.update(trusted: false) == true)
+    #expect(gate.grant() == .systemSettings)
+    #expect(!gate.prompted)
+    #expect(gate.guidance.action == "Open System Settings…")
+    #expect(gate.guidance != AccessGate().guidance)
+    #expect(gate.update(trusted: true) == true)
+    #expect(gate.guidance.action == nil)
+  }
 }
