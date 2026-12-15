@@ -11,7 +11,7 @@ private let draft = WindowID(pid: local.pid, number: 5)
 private let other = WindowID(pid: local.pid, number: 4)
 
 /// The same app has windows on both displays and two in the inactive Space.
-private final class Desktop: SpaceDesktop, ConcealClient {
+private final class Desktop: CompareDesktop, ConcealClient {
   let screens = [0, 1000].enumerated().map { index, x in
     let frame = CGRect(x: x, y: 0, width: 1000, height: 800)
     return ScreenArea(id: UInt32(index + 1), frame: frame, visible: frame, primaryHeight: 800)
@@ -36,6 +36,13 @@ private final class Desktop: SpaceDesktop, ConcealClient {
     return selection.isCurrent(tracker: tracker, frontmost: frontmost, focused: focus)
   }
 
+  var reserved: WindowFrame?
+  func setReservedSource(_ source: WindowFrame?) { reserved = source }
+  var comparisonFocus: WindowID? { focused }
+  func isCurrent() -> Bool { current }
+  func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
+    current() && activate(window)
+  }
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
@@ -134,7 +141,17 @@ private final class Desktop: SpaceDesktop, ConcealClient {
             id: $0.id, name: $0.name, screen: session.setup.current?.display(of: $0.id),
             shown: session.isShown($0.id), focused: session.model.focusedSpace == $0.id,
             layout: layout)
-        }, placement: session.setup.current?.placement)
+        }, placement: session.setup.current?.placement,
+        comparison: session.comparison.id == nil ? nil : session.comparison)
+    }
+
+    func compare(_ request: CompareRequest, minimums: [WindowID: CGSize] = [:])
+      throws(CompareRefusal)
+    {
+      try request.apply(
+        to: &session, desktop: desk, config: .defaults, minimums: minimums,
+        isFixed: { _ in false }, focused: { self.desk.focused },
+        tracker: desk.tracker, isLive: desk.isOnDesktop)
     }
 
     func layoutPass(_ space: Space, _ screen: ScreenArea) -> LayoutPass {
@@ -177,6 +194,119 @@ private final class Desktop: SpaceDesktop, ConcealClient {
         keyCode: 36))
     panel.sendEvent(enter)
     try #require(host.panel == nil && scene.desk.selection?.id == target)
+  }
+
+  @Test(arguments: [remote, draft])
+  func compareBorrowsWithoutNavigatingAndRestoresBothDisplays(_ target: WindowID) throws {
+    _ = NSApplication.shared
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    let before = scene.session
+    let frames = desk.frames
+    let host = CompareHost { panel in
+      #expect(!panel.isVisible && panel.styleMask.contains(.nonactivatingPanel))
+      panel.contentView?.layoutSubtreeIfNeeded()
+    }
+    let previews = WindowPreviews(
+      enabled: { true }, currentName: desk.tracker.name, preflight: { false },
+      capture: { _ in
+        Issue.record("Captured without permission")
+        return nil
+      })
+    var pending: CompareRequest?
+    func refresh() {
+      host.update(scene.state, primaryHeight: 800, previews: previews) { pending = $0 }
+    }
+    try scene.compare(.toggle)
+    refresh()
+    let id = try #require(scene.state.comparisonID(on: 1))
+    #expect(scene.state.comparisonID(on: 2) == nil)
+    let panel = try #require(host.picker)
+    let view = try #require(panel.contentView as? NSHostingView<OverviewView>)
+    let left = try #require(desk.frames[local])
+    #expect(left.maxX <= panel.frame.minX && left.width == panel.frame.width)
+    #expect(panel.picker.rows.map(\.id) == [remote, other, draft])
+    panel.picker.query = "Draft \(target.number)"
+    refresh()
+    #expect(host.picker === panel && panel.picker.selection?.id == target)
+    view.rootView.choose(try #require(panel.picker.selection))
+    try scene.compare(#require(pending))
+    refresh()
+    let divider = try #require(host.divider)
+    #expect(host.picker == nil && panel.contentView == nil && !divider.canBecomeKey)
+    #expect(scene.state.comparisonID(on: 1) == id)
+    #expect(scene.session.setup == before.setup && scene.session.model == before.model)
+    #expect(desk.activated == [target] && desk.frames[target]?.minX == panel.frame.minX)
+    if target == remote {
+      #expect(desk.reserved == WindowFrame(remote, try #require(frames[remote])))
+    } else {
+      #expect(desk.reserved == nil && !scene.session.isShown(scene.spaces[2]))
+    }
+    let handle = try #require(divider.contentView as? DividerView)
+    try #require(handle.accessibilityPerformIncrement())
+    try scene.compare(#require(pending))
+    refresh()
+    #expect(host.divider === divider)
+    #expect(desk.frames[local]?.width == left.width + CompareDivider.step)
+    try scene.compare(.escape(id))
+    #expect(scene.session.comparison.id == id && desk.focused == target)
+    if target == remote {
+      let button = CompareButton { pending = .dismiss(id) }
+      #if compiler(>=6.4)
+        let renderer = ImageRenderer(
+          content: button.buttonStyle(BarButtonStyle()).font(.system(size: 12, weight: .medium))
+            .background(.background))
+        Attachment.record(try #require(renderer.cgImage), named: "compare-close", as: .png)
+      #endif
+      button.close()
+      try scene.compare(#require(pending))
+    } else {
+      try scene.compare(.toggle)
+    }
+    refresh()
+    #expect(host.divider == nil && scene.state.comparisonID(on: 1) == nil)
+    #expect(desk.frames == frames && desk.reserved == nil && desk.focused == local)
+    #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+  }
+
+  @Test func compareRefusesAnOriginalThatLeavesNoRoomForSearch() throws {
+    let scene = try Scene(overflow: false)
+    let frames = scene.desk.frames
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try scene.compare(.toggle, minimums: [local: CGSize(width: 800, height: 100)])
+    }
+    #expect(scene.desk.frames == frames && scene.desk.moves.isEmpty)
+    #expect(scene.session.comparison.id == nil)
+  }
+
+  @Test func compareRechecksLifetimeAndFitBeforeBorrowing() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    let minimums = [remote: CGSize(width: 1000, height: 100)]
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    let frames = desk.frames
+    let name = try #require(desk.tracker.name(of: remote))
+    let refusals = scene.session.comparisonRefusals(
+      for: scene.state.windows, desktop: desk, config: .defaults, minimums: minimums,
+      isFixed: { $0 == draft })
+    #expect(refusals[remote] == .tooNarrow && refusals[other] == nil)
+    #expect(refusals[draft] != nil)
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try scene.compare(.choose(id, name), minimums: minimums)
+    }
+    desk.tracker.reconcile(
+      pid: local.pid, listed: [local, remote, other, draft], alive: nil, replaced: [remote])
+    #expect(throws: CompareRefusal.unavailable(remote)) {
+      try scene.compare(.choose(id, name))
+    }
+    #expect(scene.session.comparison.handlesEscape)
+    #expect(desk.frames == frames && desk.activated.isEmpty)
+    try scene.compare(.escape(id))
+    try scene.compare(.toggle)
+    #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(.dismiss(id)) }
+    try scene.compare(.toggle)
+    #expect(scene.session.comparison.id == nil && desk.activated == [local, local])
   }
 
   @Test func rowChoiceRevealsRemoteOverflowWithoutScreenRecording() throws {

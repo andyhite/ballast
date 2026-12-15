@@ -70,6 +70,7 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 | Action | Default shortcut |
 | :--- | :--- |
 | Find a window across all Spaces and displays in Overview | ⌃⌥ O |
+| Compare the focused window with another window | ⌃⌥ D |
 | Focus a window in a direction | ⌃⌥ Arrow |
 | Switch between the last two focused windows, even across Spaces | ⌃⌥ Tab |
 | Swap with a neighboring window | ⌃⌥⇧ Arrow |
@@ -107,6 +108,16 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 | Restore window layouts | ⌃⌥ R |
 
 </details>
+
+### Compare two live windows
+
+Focus a window and choose **Compare Windows** from the Ballast menu or press **Control + Option + D**. The focused window moves to the left. On the right, search Overview for another window, including one from the same app, another Space or another display. Use **↑** and **↓**, then **Return**, or click a result. Dimmed results explain why the pair won’t fit. Press **Escape** or click **Cancel** to leave without choosing.
+
+Compare brings the window to you without switching Spaces. If it was visible on another display, the same app-icon plate used for Space transitions holds its place. Neither window changes Space or order. The split starts as close to half as the windows allow. Drag the divider or choose **Move Divider Left** or **Move Divider Right** from the Ballast menu. Resizing here doesn’t change your layout.
+
+Once you’ve chosen, type in either app as usual, including **Escape**. Press the Compare shortcut again or click **Compare ×** in the Space Bar to return both windows and focus the original. Switching Spaces or focusing a third window ends Compare and keeps your new destination. Closing either window returns the other. Display changes, pausing, quitting and loss of Accessibility access also end Compare.
+
+### Move a Space
 
 Choose **Spaces → Move Space to Display** and a direction, or use a shortcut you’ve assigned. The focused Space moves to the same neighboring display that **Go to Display** would select. Focus, window membership, order, and layouts stay intact.
 
@@ -165,7 +176,7 @@ Ballast checks window rules in order, ignoring case. The first match wins; other
 <details>
 <summary>Motion and optional Screen Recording access</summary>
 
-Ballast shows app icons during Space switches, scrolling and Overview. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition or while Overview is open. Overview never asks for permission. If snapshots are off, denied or unavailable, you can still search and choose windows by icon and label with the keyboard or pointer.
+Ballast shows app icons during Space switches, scrolling and Overview, including the Compare picker. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition or while the picker is open. Neither picker asks for permission. If snapshots are off, denied or unavailable, you can still search and choose windows by icon and label with the keyboard or pointer.
 
 For instant changes, enable **System Settings → Accessibility → Display → Reduce motion**.
 

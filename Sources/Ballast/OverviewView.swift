@@ -18,13 +18,16 @@ struct OverviewView: View {
           .font(.title3)
           .focused($searching)
           .accessibilityLabel("Search windows and Spaces")
-          .accessibilityHint("Use Up and Down to select a window. Return opens it. Escape cancels.")
+          .accessibilityHint(
+            picker.comparing
+              ? "Use Up and Down to select a window. Return compares with it. Escape cancels."
+              : "Use Up and Down to select a window. Return opens it. Escape cancels.")
         Button("Cancel", action: cancel)
       }
       .padding(16)
       Divider()
       if picker.rows.isEmpty {
-        Text(picker.query.isEmpty ? "No managed windows" : "No matching windows")
+        Text(emptyMessage)
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -38,6 +41,11 @@ struct OverviewView: View {
       let label = picker.selection?.label ?? "No matching windows"
       AccessibilityNotification.Announcement(label).post()
     }
+  }
+
+  private var emptyMessage: String {
+    if !picker.query.isEmpty { return "No matching windows" }
+    return picker.comparing ? "No other managed windows" : "No managed windows"
   }
 
   private struct ScrollTarget: Equatable {
@@ -79,9 +87,15 @@ private struct OverviewButton: View {
       Button(action: choose) {
         HStack(spacing: 12) {
           image.frame(width: 64, height: 44).accessibilityHidden(true)
+            .opacity(row.refusal == nil ? 1 : 0.5)
           VStack(alignment: .leading, spacing: 4) {
             Text(row.item.label).font(.headline)
+              .foregroundStyle(row.refusal == nil ? Color.primary : Color.secondary)
             Text(row.context).foregroundStyle(.secondary)
+            if let reason = row.reason {
+              Text(reason).font(.caption).lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            }
           }
           .lineLimit(1)
           .truncationMode(.middle)
@@ -95,6 +109,7 @@ private struct OverviewButton: View {
           in: RoundedRectangle(cornerRadius: 8))
       }
       .buttonStyle(.plain)
+      .disabled(row.refusal != nil)
       .onHover { hovered = $0 }
       .accessibilityLabel(row.label)
       .accessibilityAddTraits(selected ? .isSelected : [])

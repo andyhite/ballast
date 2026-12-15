@@ -35,6 +35,17 @@ extension SpaceSession {
     return borrowed.map(\.window.id)
   }
 
+  private func comparisonFrame(_ id: WindowID, desktop: some CompareDesktop)
+    throws(CompareRefusal) -> CGRect
+  {
+    guard desktop.isConcealable(id), isRevealable(id, desktop: desktop),
+      let key = desktop.key(id),
+      !desktop.carried.leftover.hidden.contains(where: { $0.window == key }),
+      case .success(let frame) = desktop.client.frame(of: id)
+    else { throw .unavailable(id) }
+    return frame
+  }
+
   private func comparisonInput(
     _ windows: [WindowID], desktop: some CompareDesktop, config: Configuration,
     minimums: [WindowID: CGSize]
@@ -43,28 +54,49 @@ extension SpaceSession {
       let screen = desktop.screens.first(where: { $0.id == display })
     else { throw .wrongPhase }
     var frames: [WindowID: CGRect] = [:]
-    for id in windows {
-      guard desktop.isConcealable(id), isRevealable(id, desktop: desktop),
-        let key = desktop.key(id),
-        !desktop.carried.leftover.hidden.contains(where: { $0.window == key }),
-        case .success(let frame) = desktop.client.frame(of: id)
-      else { throw .unavailable(id) }
-      frames[id] = frame
-    }
+    for id in windows { frames[id] = try comparisonFrame(id, desktop: desktop) }
     return LayoutInput(
       screen: screen, screens: desktop.screens, config: config, windows: windows, floating: [],
       minimums: minimums, frames: frames)
   }
 
+  /// Probe the original only once per refresh. Acceptance reads both windows again.
+  package func comparisonRefusals(
+    for windows: [WindowSummary], desktop: some CompareDesktop, config: Configuration,
+    minimums: [WindowID: CGSize], isFixed: (WindowID) -> Bool
+  ) -> [WindowID: CompareRefusal] {
+    guard case .picking(let left, _) = comparison.phase else { return [:] }
+    let original = left.window
+    var input: LayoutInput
+    do {
+      input = try comparisonInput([original], desktop: desktop, config: config, minimums: minimums)
+    } catch {
+      return Dictionary(uniqueKeysWithValues: windows.map { ($0.id, error) })
+    }
+    var refused: [WindowID: CompareRefusal] = [:]
+    for window in windows where window.id != original {
+      let id = window.id
+      do {
+        input.frames[id] = try comparisonFrame(id, desktop: desktop)
+        _ = try comparison.selecting(id, in: self, input: input, fixed: isFixed(id) ? [id] : [])
+      } catch {
+        refused[id] = error
+      }
+    }
+    return refused
+  }
+
   @discardableResult
   public mutating func startComparison(
     focused: WindowID, desktop: some CompareDesktop, config: Configuration = .defaults,
-    minimums: [WindowID: CGSize] = [:], fixed: Set<WindowID> = []
+    minimums: [WindowID: CGSize] = [:], fixed: Set<WindowID> = [],
+    pickerMinimum: CGSize = LayoutGeometry.minimumTile
   ) throws(CompareRefusal) -> CompareSplit {
     guard case .idle = comparison.phase else { throw .wrongPhase }
     let input = try comparisonInput([focused], desktop: desktop, config: config, minimums: minimums)
     var next = comparison
-    try next.start(focused: focused, in: self, input: input, fixed: fixed)
+    try next.start(
+      focused: focused, in: self, input: input, fixed: fixed, pickerMinimum: pickerMinimum)
     guard case .picking(let home, let split) = next.phase else { throw .wrongPhase }
     try borrow(home, into: next, desktop: desktop)
     try placePane(focused, at: split.left, desktop: desktop)

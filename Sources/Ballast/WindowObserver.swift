@@ -41,6 +41,7 @@ struct ObserverState: Sendable, Equatable {
   var moves: [DisplayMove] = []
   /// Only a live picker or pair has UI. Recovery may continue after it disappears.
   var comparison: CompareSession?
+  var comparisonRefusals: [WindowID: CompareRefusal] = [:]
   /// App trouble the menu and the diagnostic report share.
   var trouble = TroubleState()
 }
@@ -437,23 +438,14 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  enum ComparisonRequest: Sendable {
-    case start
-    case update(UUID, CompareSession.Callback)
-  }
-
-  /// Worker entry point only. Compare has no menu or keyboard binding yet.
-  func compare(_ request: ComparisonRequest) async -> Result<CompareSession, CompareRefusal> {
+  func compare(_ request: CompareRequest) {
     let start = epoch.load(ordering: .relaxed)
-    return await withCheckedContinuation { continuation in
-      perform {
-        do throws(CompareRefusal) {
-          guard !self.stale(since: start) else { throw .wrongPhase }
-          try self.applyComparison(request)
-          continuation.resume(returning: .success(self.session.comparison))
-        } catch {
-          continuation.resume(returning: .failure(error))
-        }
+    perform {
+      guard !self.stale(since: start) else { return }
+      do throws(CompareRefusal) {
+        try self.applyComparison(request)
+      } catch {
+        self.onReport("Compare: \(error.explanation)")
       }
     }
   }
@@ -597,14 +589,15 @@ final class WindowObserver: @unchecked Sendable {
 
   // MARK: Worker thread
 
-  private func applyComparison(_ request: ComparisonRequest) throws(CompareRefusal) {
+  private func isFixed(_ id: WindowID) -> Bool {
+    guard let element = apps[id.pid]?.windows[id] else { return false }
+    return !isResizable(element)
+  }
+
+  private func applyComparison(_ request: CompareRequest) throws(CompareRefusal) {
     guard timer != nil, !settling, drag == nil, plan() != nil else { throw .wrongPhase }
     let desk = desktop()
     let previous = session.comparison
-    func fixed(_ id: WindowID) -> Set<WindowID> {
-      guard let element = apps[id.pid]?.windows[id], !isResizable(element) else { return [] }
-      return [id]
-    }
     defer {
       if previous.id != nil, session.comparison.id == nil, desk.isCurrent() {
         finishComparison(previous, desktop: desk)
@@ -612,26 +605,17 @@ final class WindowObserver: @unchecked Sendable {
       publish()
     }
     switch request {
-    case .start:
-      guard let id = focusedWindow() else { throw .wrongPhase }
+    case .toggle where previous.id == nil:
       cancelSlide()
       advanceMotion(finish: true)
-      try session.startComparison(
-        focused: id, desktop: desk, config: config, minimums: applier.learnedMinimums,
-        fixed: fixed(id))
-      session.endComparisonIfFocusMoved(desktop: desk)
-    case .update(let id, let callback):
-      guard session.comparison.id == id else { throw .wrongPhase }
-      var constraints: Set<WindowID> = []
-      if case .select(let window) = callback {
-        // The source display could have started a layout animation during picking.
-        advanceMotion(finish: true)
-        constraints = fixed(window)
-      }
-      try session.updateComparison(
-        callback, id: id, desktop: desk, config: config, minimums: applier.learnedMinimums,
-        fixed: constraints)
+    case .choose(let id, _) where previous.id == id && previous.handlesEscape:
+      // The source display could have started a layout animation during picking.
+      advanceMotion(finish: true)
+    default: break
     }
+    try request.apply(
+      to: &session, desktop: desk, config: config, minimums: applier.learnedMinimums,
+      isFixed: isFixed, focused: focusedWindow, tracker: tracker, isLive: isLiveWindow)
   }
 
   private func interruptComparison() {
@@ -2084,14 +2068,18 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// The AX list may already have changed before its notification reaches this run loop.
-  private func isCurrent(_ selection: OverviewSelection) -> Bool {
-    let id = selection.id
+  private func isLiveWindow(_ id: WindowID) -> Bool {
     guard AXIsProcessTrusted(), !hiddenByEarlierSession(id), let app = apps[id.pid],
       let element = app.windows[id], app.info.running?.isTerminated != true,
       windowID(element, pid: id.pid) == id,
       let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
       windows.contains(where: { CFEqual($0, element) })
     else { return false }
+    return true
+  }
+
+  private func isCurrent(_ selection: OverviewSelection) -> Bool {
+    guard isLiveWindow(selection.id) else { return false }
     let focused = focusedElement()
     if case .success(let (window, live)?) = focused,
       let tracked = apps[window.pid]?.windows[window], !CFEqual(tracked, live)
@@ -2358,6 +2346,10 @@ final class WindowObserver: @unchecked Sendable {
       ObserverState(
         windows: windows, spaces: spaces, placement: setup.current?.placement,
         moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
+        comparisonRefusals: session.comparison.handlesEscape
+          ? session.comparisonRefusals(
+            for: windows, desktop: desktop(), config: config, minimums: applier.learnedMinimums,
+            isFixed: isFixed) : [:],
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer,
           pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,

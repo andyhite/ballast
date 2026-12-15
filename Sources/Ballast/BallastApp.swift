@@ -144,6 +144,7 @@ final class Controller {
   @ObservationIgnored private let ring = FocusRing()
   @ObservationIgnored private let slides = SlideOverlay()
   @ObservationIgnored private let overview = OverviewHost()
+  @ObservationIgnored private let comparison = CompareHost()
   @ObservationIgnored lazy var windowPreviews = WindowPreviews(
     enabled: { [weak self] in self?.slides.captureEnabled == true },
     currentName: { [weak self] id in self?.state.windows.first { $0.id == id }?.name })
@@ -493,7 +494,9 @@ final class Controller {
 
   private func pressed(_ name: String) {
     guard let action = ShortcutAction.named(name)?.action else { return }
-    guard overview.panel == nil || action == .toggleOverview else { return }
+    guard overview.panel == nil || action == .toggleOverview || action == .toggleCompare else {
+      return
+    }
     guard case .resize = action else { return perform(action) }
     guard managing else { return }
     held.press(name)
@@ -602,13 +605,27 @@ final class Controller {
 
   private var focusedSpace: SpaceID? { state.spaces.first(where: \.focused)?.id }
 
+  func resizeComparison(by delta: CGFloat, id: UUID) {
+    if managing { observer?.compare(.resize(id, delta)) }
+  }
+
+  func dismissComparison(_ id: UUID) {
+    if managing { observer?.compare(.dismiss(id)) }
+  }
+
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     if action == .toggleTiling { return toggleTiling() }
     guard managing else { return }
     switch action {
+    case .toggleCompare:
+      guard gate.state == .running, NSApp.modalWindow == nil else { return }
+      held.stop()
+      overview.panel?.dismiss(restore: false)
+      observer?.compare(.toggle)
     case .toggleOverview:
+      guard comparison.picker == nil else { return }
       guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
       held.stop()
       overview.toggle(
@@ -767,9 +784,19 @@ final class Controller {
         DispatchQueue.main.async {
           if self.state != state {
             self.bars.validateDrags(state)
+            let comparing = self.state.comparison != nil || state.comparison != nil
             self.state = state
             self.windowPreviews.refresh()
             self.overview.panel?.picker.update(state)
+            if comparing, self.managing {
+              if state.comparison?.handlesEscape == true {
+                self.overview.panel?.dismiss(restore: false)
+              }
+              self.comparison.update(
+                state, primaryHeight: NSScreen.screens.first?.frame.height ?? 0,
+                previews: self.windowPreviews
+              ) { [weak observer = self.observer] in observer?.compare($0) }
+            }
           }
           self.slidingTo = nil
         }
@@ -956,6 +983,7 @@ final class Controller {
     bars.cancelDrags()
     slides.setCaptureEnabled(false)
     overview.panel?.dismiss(restore: false)
+    comparison.dismiss()
     windowPreviews.dismiss()
     for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     workspaceTokens = []
@@ -967,8 +995,9 @@ final class Controller {
   private func watchWorkspace(_ observer: WindowObserver) {
     screenToken = NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-    ) { _ in
+    ) { [weak self] _ in
       MainActor.assumeIsolated {
+        self?.comparison.dismiss()
         observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
       }
     }
@@ -989,6 +1018,7 @@ final class Controller {
           MainActor.assumeIsolated {
             self?.bars.cancelDrags()
             self?.overview.panel?.dismiss(restore: false)
+            self?.comparison.dismiss()
             observer.willSleep()
           }
         })

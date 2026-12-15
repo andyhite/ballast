@@ -17,6 +17,16 @@ public struct CompareSplit: Equatable, Sendable {
 
   /// The center of the gap, independent of any slack around fixed windows.
   public var dividerX: CGFloat { area.minX + leftWidth + gap / 2 }
+  /// The gap itself, full work-area height (zero width when there is no gap).
+  package var dividerFrame: CGRect {
+    CGRect(x: area.minX + leftWidth, y: area.minY, width: gap, height: area.height)
+  }
+
+  /// Where `dividerX` can travel; one point when a fixed window pins it.
+  package var dividerXRange: ClosedRange<CGFloat> {
+    (area.minX + range.lowerBound + gap / 2)...(area.minX + range.upperBound + gap / 2)
+  }
+
   var leftIsFixed: Bool { leftFixed != nil }
 
   private let area: CGRect

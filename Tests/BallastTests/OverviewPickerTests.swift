@@ -243,6 +243,14 @@ import Testing
     panel.dismiss()
   }
 
+  private func descendant<T: NSView>(in view: NSView, matching matches: (T) -> Bool) -> T? {
+    if let match = view as? T, matches(match) { return match }
+    for child in view.subviews {
+      if let match = descendant(in: child, matching: matches) { return match }
+    }
+    return nil
+  }
+
   @Test func refiningScrolledResultsRevealsTheWindowReturnWillChoose() throws {
     let host = offscreen()
     var drafts = state
@@ -255,13 +263,6 @@ import Testing
     host.toggle(state: drafts, screens: screens, previews: previews) { choices.append($0.id) }
     let panel = try #require(host.panel)
     let view = try #require(panel.contentView)
-    func descendant<T: NSView>(in view: NSView, matching matches: (T) -> Bool) -> T? {
-      if let match = view as? T, matches(match) { return match }
-      for child in view.subviews {
-        if let match = descendant(in: child, matching: matches) { return match }
-      }
-      return nil
-    }
     let field = try #require(descendant(in: view) { (field: NSTextField) in field.isEditable })
     try #require(panel.makeFirstResponder(field))
     try key(19, characters: "2", in: panel)
@@ -316,6 +317,137 @@ import Testing
     try snapshot(panel, named: "crowded")
     try key(36, in: panel)
     #expect(choices == [hidden])
+  }
+
+  /// A real picking session, so the picker's mode comes from `ObserverState.comparison`.
+  private func comparing(refusing: [WindowID: CompareRefusal] = [:]) throws -> ObserverState {
+    var config = Configuration(spaces: [.init(id: 1, name: "Work")])
+    let space = config.spaceOrder[0]
+    config.setMapping(
+      SetupMapping(assignments: [space: SpaceAssignment(role: .builtIn, layout: .stack)]),
+      for: DisplaySetup(hasBuiltIn: true, externalCount: 0))
+    var model = SpaceModel(configuration: config)
+    for id in [first, second] { model.adopt(id, into: space) }
+    model.focus(first)
+    var session = SpaceSession(model: model)
+    let display = DisplayDescriptor(
+      id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1000, height: 800))
+    session.setup.displaysChanged([display], model: model, saved: config.mappings)
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), windows: [first, second],
+      frames: [
+        first: CGRect(x: 0, y: 0, width: 500, height: 800),
+        second: CGRect(x: 500, y: 0, width: 500, height: 800),
+      ])
+    var compare = CompareSession()
+    try compare.start(focused: first, in: session, input: input)
+    var result = state
+    result.comparison = compare
+    result.comparisonRefusals = refusing
+    return result
+  }
+
+  private func comparePanel(
+    _ state: ObserverState, previews: WindowPreviews? = nil,
+    chosen: @escaping (WindowSummary?) -> Void
+  ) -> OverviewPanel {
+    _ = NSApplication.shared
+    return OverviewPanel(
+      frame: CGRect(x: 0, y: 0, width: 280, height: 400),
+      picker: OverviewPicker(state: state, excluding: first), previews: previews ?? self.previews,
+      compare: chosen)
+  }
+
+  @Test func compareDimsInfeasibleRowsAndGuardsReturnAndPointer() throws {
+    var chosen: [WindowSummary?] = []
+    let panel = comparePanel(try comparing(refusing: [second: .tooNarrow])) { chosen.append($0) }
+    let picker = panel.picker
+    let plain = OverviewPicker(state: state, excluding: first)
+    #expect(picker.comparing && !plain.comparing)
+    #expect(picker.rows.map(\.id) == [second, hidden])
+    // Duplicate titles stay distinguishable and the reason is spoken with the label.
+    #expect(
+      picker.rows[0].label
+        == "\(plain.rows[0].label), unavailable: \(CompareRefusal.tooNarrow.explanation)")
+    #expect(picker.rows[1].label == plain.rows[1].label)
+    let view = try #require(panel.contentView as? NSHostingView<OverviewView>)
+    try snapshot(panel, named: "compare-refused")
+    #expect(picker.selection?.id == second)
+    try key(36, in: panel)
+    view.rootView.choose(picker.rows[0])
+    #expect(chosen.isEmpty)
+    try key(125, in: panel)
+    try key(36, in: panel)
+    #expect(chosen.map { $0?.id } == [hidden])
+    // The panel stays up for the caller to dismiss and keeps accepting input.
+    #expect(panel.contentView != nil)
+    try key(126, in: panel)
+    #expect(picker.selection?.id == second)
+    panel.dismiss(restore: false)
+    #expect(chosen.count == 1)
+  }
+
+  @Test func compareRowsFollowStateUpdatesAndRejectStaleActivation() throws {
+    var chosen: [WindowSummary?] = []
+    let free = try comparing()
+    let panel = comparePanel(free) { chosen.append($0) }
+    let picker = panel.picker
+    let view = try #require(panel.contentView as? NSHostingView<OverviewView>)
+    let stale = picker.rows[0]
+    #expect(stale.refusal == nil)
+    picker.update(try comparing(refusing: [second: .tooShort]))
+    #expect(picker.rows[0].refusal == .tooShort)
+    view.rootView.choose(stale)
+    try key(36, in: panel)
+    #expect(chosen.isEmpty)
+    picker.update(free)
+    try key(36, in: panel)
+    #expect(chosen.map { $0?.id } == [second])
+    panel.dismiss(restore: false)
+  }
+
+  @Test func compareCancelsOnlyOnUserActionAndNeverOnProgrammaticClose() throws {
+    var events: [WindowID?] = []
+    let panel = comparePanel(try comparing()) { events.append($0?.id) }
+    panel.resignKey()
+    #expect(events.isEmpty && panel.contentView != nil)
+    try key(53, in: panel)
+    #expect(events.count == 1 && events[0] == nil && panel.contentView != nil)
+
+    // Even with nothing to choose, Escape cancels and Return does nothing.
+    var empty = try comparing()
+    empty.windows = []
+    let bare = comparePanel(empty) { events.append($0?.id) }
+    #expect(bare.picker.rows.isEmpty)
+    try key(36, in: bare)
+    #expect(events.count == 1)
+    try key(53, in: bare)
+    #expect(events.count == 2)
+    bare.dismiss(restore: false)
+    NotificationCenter.default.post(
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    #expect(panel.contentView == nil)
+    #expect(events.count == 2)
+  }
+
+  @Test func compareSearchTakesKeyboardInputWithSnapshotsDenied() throws {
+    let source = WindowPreviews(
+      enabled: { true }, currentName: { _ in nil }, preflight: { false },
+      capture: { _ in
+        Issue.record("Unexpected capture")
+        return nil
+      })
+    var events: [WindowID?] = []
+    let panel = comparePanel(try comparing(), previews: source) { events.append($0?.id) }
+    let view = try #require(panel.contentView)
+    view.layoutSubtreeIfNeeded()
+    let field = try #require(descendant(in: view) { (field: NSTextField) in field.isEditable })
+    try #require(panel.makeFirstResponder(field))
+    try key(45, characters: "n", in: panel)
+    #expect(panel.picker.query == "n" && panel.picker.selection?.id == hidden)
+    try key(36, in: panel)
+    #expect(events == [hidden])
+    panel.dismiss(restore: false)
   }
 
   private func snapshot(_ panel: OverviewPanel, named name: String) throws {

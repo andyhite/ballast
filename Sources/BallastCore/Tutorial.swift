@@ -258,7 +258,8 @@ public struct Tutorial: Equatable, Sendable {
     switch action {
     case .showSpace(let id):
       return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
-    case .toggleOverview, .renameFocusedWindow, .send, .sendWindow, .drop, .setLayout,
+    case .toggleOverview, .toggleCompare, .renameFocusedWindow, .send, .sendWindow, .drop,
+      .setLayout,
       .saveLayout, .moveSpaceToDisplay:
       return nil
     default: return action

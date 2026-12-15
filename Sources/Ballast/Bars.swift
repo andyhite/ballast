@@ -285,7 +285,7 @@ private struct BarSelection {
   }
 }
 
-private struct BarButtonStyle: ButtonStyle {
+struct BarButtonStyle: ButtonStyle {
   @State private var hovered = false
 
   func makeBody(configuration: Self.Configuration) -> some View {
@@ -323,10 +323,14 @@ struct BarView: View {
     return HStack(spacing: BarHover.islandSpacing) {
       Color.clear.overlay(alignment: centered ? .trailing : .leading) {
         if !entries.isEmpty {
-          SpaceBarRow(
-            entries: entries, screen: screen, controller: controller,
-            target: presentation.drag?.destination
-          )
+          HStack(spacing: 2) {
+            SpaceBarRow(
+              entries: entries, screen: screen, controller: controller,
+              target: presentation.drag?.destination)
+            if let id = controller.state.comparisonID(on: screen) {
+              CompareButton { controller.dismissComparison(id) }
+            }
+          }
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
           .modifier(BarMotion(presentation: presentation, region: \.spaces))
         }
@@ -349,6 +353,34 @@ struct BarView: View {
     .buttonStyle(BarButtonStyle())
     .menuStyle(.borderlessButton)
     .controlSize(.small)
+  }
+}
+
+extension ObserverState {
+  func comparisonID(on screen: UInt32) -> UUID? {
+    guard let comparison else { return nil }
+    switch comparison.phase {
+    case .picking(let left, _), .active(let left, _, _):
+      return left.screen == screen ? comparison.id : nil
+    case .idle, .returning: return nil
+    }
+  }
+}
+
+struct CompareButton: View {
+  let close: () -> Void
+
+  var body: some View {
+    Button(action: close) {
+      HStack(spacing: 6) {
+        Text("Compare")
+        Image(systemName: "xmark")
+      }
+      .padding(.horizontal, 9)
+    }
+    .fixedSize()
+    .accessibilityLabel("End Compare")
+    .help("End Compare and return both windows")
   }
 }
 

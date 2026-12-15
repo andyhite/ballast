@@ -69,22 +69,39 @@ final class OverviewPanel: NSPanel {
   let picker: OverviewPicker
   private let previews: WindowPreviews
   private let hadPreviews: Bool
-  private var finish: ((WindowSummary?, Bool) -> Void)?
+  private enum Mode {
+    case standalone((WindowSummary?, Bool) -> Void)
+    /// The caller owns the lifetime; nil means cancel. Only an explicit dismiss closes it.
+    case compare((WindowSummary?) -> Void)
+  }
+  private var mode: Mode?
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 
-  init(
+  convenience init(
     frame: CGRect, picker: OverviewPicker, previews: WindowPreviews,
     finish: @escaping (WindowSummary?, Bool) -> Void
   ) {
+    self.init(frame: frame, picker: picker, previews: previews, mode: .standalone(finish))
+  }
+
+  /// Choosing a partner leaves the panel up; the caller dismisses it when Compare changes state.
+  convenience init(
+    frame: CGRect, picker: OverviewPicker, previews: WindowPreviews,
+    compare: @escaping (WindowSummary?) -> Void
+  ) {
+    self.init(frame: frame, picker: picker, previews: previews, mode: .compare(compare))
+  }
+
+  private init(frame: CGRect, picker: OverviewPicker, previews: WindowPreviews, mode: Mode) {
     self.picker = picker
     self.previews = previews
     hadPreviews = previews.allowed()
-    self.finish = finish
+    self.mode = mode
     super.init(
       contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
       defer: false)
-    title = "Overview"
+    title = picker.comparing ? "Compare Windows" : "Overview"
     level = .floating
     collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
     hidesOnDeactivate = false
@@ -96,7 +113,7 @@ final class OverviewPanel: NSPanel {
     let host = FirstClickHostingView(
       rootView: OverviewView(
         picker: picker, previews: previews, choose: { [weak self] in self?.accept($0) },
-        cancel: { [weak self] in self?.dismiss() }))
+        cancel: { [weak self] in self?.cancel() }))
     host.sizingOptions = []
     contentView = host
     NotificationCenter.default.addObserver(
@@ -107,12 +124,15 @@ final class OverviewPanel: NSPanel {
   @objc private func displaysChanged(_ notification: Notification) { dismiss(restore: false) }
 
   func refreshPermissions(trusted: Bool) {
-    if !trusted || hadPreviews != previews.allowed() { dismiss(restore: false) }
+    if !trusted || hadPreviews != previews.allowed() {
+      dismiss(restore: false)
+    }
   }
 
   override func resignKey() {
     super.resignKey()
-    dismiss(restore: false)
+    // Menus and the paired window take focus during Compare; that must not end it.
+    if case .standalone = mode { dismiss(restore: false) }
   }
 
   override func sendEvent(_ event: NSEvent) {
@@ -125,7 +145,7 @@ final class OverviewPanel: NSPanel {
       case 125: picker.move(by: 1)
       case 126: picker.move(by: -1)
       case 36, 76: if let row = picker.selection { accept(row) }
-      case 53: dismiss()
+      case 53: cancel()
       default: return super.sendEvent(event)
       }
       return
@@ -133,19 +153,32 @@ final class OverviewPanel: NSPanel {
     super.sendEvent(event)
   }
 
-  func accept(_ row: OverviewPicker.Row) {
-    guard picker.contains(row) else { return }
-    dismiss(choosing: row.item.window)
+  private func cancel() {
+    switch mode {
+    case .compare(let compare): compare(nil)
+    case .standalone: dismiss()
+    case nil: break
+    }
   }
 
+  func accept(_ row: OverviewPicker.Row) {
+    guard let current = picker.choosable(row) else { return }
+    switch mode {
+    case .compare(let compare): compare(current.item.window)
+    case .standalone: dismiss(choosing: current.item.window)
+    case nil: break
+    }
+  }
+
+  /// A Compare panel never reports a cancel when the caller or a display change closes it.
   func dismiss(choosing window: WindowSummary? = nil, restore: Bool = true) {
-    guard let finish else { return }
-    self.finish = nil
+    guard let mode else { return }
+    self.mode = nil
     NotificationCenter.default.removeObserver(
       self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
     orderOut(nil)
     contentView = nil
     previews.dismiss()
-    finish(window, restore)
+    if case .standalone(let finish) = mode { finish(window, restore) }
   }
 }

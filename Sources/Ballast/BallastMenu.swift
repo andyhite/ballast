@@ -164,6 +164,19 @@ private struct Everyday: View {
   var body: some View {
     let spaces = controller.state.spaces
     Command("Overview", "rectangle.grid.2x2") { controller.perform(.toggleOverview) }
+    Command("Compare Windows", "rectangle.split.2x1") { controller.perform(.toggleCompare) }
+    if let comparison = controller.state.comparison, let id = comparison.id,
+      case .active(_, _, let split) = comparison.phase
+    {
+      Command("Move Divider Left", "arrow.left.to.line") {
+        controller.resizeComparison(by: -CompareDivider.step, id: id)
+      }
+      .disabled(split.dividerX <= split.dividerXRange.lowerBound)
+      Command("Move Divider Right", "arrow.right.to.line") {
+        controller.resizeComparison(by: CompareDivider.step, id: id)
+      }
+      .disabled(split.dividerX >= split.dividerXRange.upperBound)
+    }
     SpacesMenu(controller: controller)
     if let space = spaces.first(where: \.focused) {
       LayoutMenu(controller: controller, space: space)

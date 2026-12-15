@@ -74,6 +74,25 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(Tutorial.action(for: combo("cmd+shift+o"), in: loaded) == nil)
   }
 
+  @Test func compareDefaultsToCtrlOptDAndStaysOutOfTheTutorial() throws {
+    let config = Configuration.defaults
+    let entry = try #require(config.shortcuts.first { $0.action == "compare" })
+    #expect(KeyCombo(entry.keys) == combo("ctrl+opt+d"))
+    #expect(ShortcutAction.named("compare")?.action == .toggleCompare)
+    #expect(Tutorial.action(for: combo("ctrl+opt+d"), in: config) == nil)
+    // An older file without the entry keeps its own bindings; nothing is added or unbound.
+    var old = config
+    old.shortcuts.removeAll { $0.action == "compare" }
+    let i = try #require(old.shortcuts.firstIndex { $0.action == "overview" })
+    old.shortcuts[i].keys = "ctrl+opt+d"
+    let loaded = try Configuration.parse(old.encoded())
+    #expect(loaded.shortcuts == old.shortcuts)
+    var custom = loaded
+    custom.shortcuts.append(.init(action: "compare", keys: "cmd+shift+d"))
+    let rebound = try Configuration.parse(custom.encoded())
+    #expect(rebound.shortcuts == custom.shortcuts)
+  }
+
   @Test func moveSpaceToDisplayIsBindableButUnboundByDefault() {
     let config = Configuration.defaults
     let bound = Set(config.shortcuts.map(\.action))

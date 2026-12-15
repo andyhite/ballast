@@ -523,7 +523,7 @@ private struct ShortcutSettings: View {
         self = .layouts
       case .focus, .focusNext, .focusPrevious, .focusWindow, .focusLast, .reorder, .swap,
         .renameFocusedWindow, .swapMain, .resize, .toggleFloat, .toggleMaximize,
-        .toggleOverview, .restoreWindowLayouts, .toggleTiling:
+        .toggleOverview, .toggleCompare, .restoreWindowLayouts, .toggleTiling:
         self = .windows
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
         .sendWindow, .drop:
