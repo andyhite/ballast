@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import BallastCore
-import Sparkle
+import BallastUpdates
 import SwiftUI
 
 @main
@@ -63,39 +63,16 @@ private enum MenuBarIcon {
 }
 
 @MainActor
-private final class BallastDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
+private final class BallastDelegate: NSObject, NSApplicationDelegate {
   lazy var controller = Controller()
-  /// Bundled updater, created stopped: it never checks, downloads or installs until started.
-  /// An update that relaunches Ballast first shows every hidden window (`prepareForUpdate`).
-  private(set) var updater: SPUStandardUpdaterController?
-
-  override init() {
-    super.init()
-    updater = SPUStandardUpdaterController(
-      startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
-  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    controller.updates.start()
     controller.observePermissions()
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     controller.prepareForExit()
-  }
-
-  func updater(
-    _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
-    untilInvokingBlock installHandler: @escaping () -> Void
-  ) -> Bool {
-    controller.prepareForUpdate(install: installHandler)
-    return true
-  }
-
-  /// The cycle ended without replacing Ballast: cancelled, failed or dismissed.
-  func updater(
-    _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?
-  ) {
-    controller.updateCancelled()
   }
 }
 
@@ -162,6 +139,9 @@ final class Controller {
   @ObservationIgnored private var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
   /// Registered only when the user turns it on in Settings.
   private(set) var launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
+  /// Checks only when asked, or daily once the user turns automatic checks on. An update that
+  /// relaunches Ballast first shows every hidden window (`prepareForUpdate`).
+  @ObservationIgnored let updates = Updates()
 
   func setLaunchAtLogin(_ on: Bool) { launchAtLogin.set(on) }
   func refreshLaunchAtLogin() { launchAtLogin.refresh() }
@@ -185,6 +165,8 @@ final class Controller {
     configNotice = store.migration?.description
     ring.configure(config)
     slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
+    updates.onRelaunch = { [weak self] in self?.prepareForUpdate(install: $0) }
+    updates.onCycleEnded = { [weak self] in self?.updateCancelled() }
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
     hotKeys.onRelease = { [weak self] in self?.held.release($0) }
     held.step = { [weak self] name, done in

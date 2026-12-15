@@ -92,7 +92,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 
 | Tab | What you can change |
 | :--- | :--- |
-| **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. |
+| **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. Turn **Check for Updates Automatically** on or off and check now. |
 | **Spaces** | Name and reorder Spaces. Assign each a display and layout for each setup, even when disconnected. Center the two bars or move them to opposite edges. |
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
 | **Layouts** | Tune each layout’s defaults across all display setups. Reset one layout without touching the others. |
@@ -153,11 +153,17 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 ## Updates and removal
 
-**Update:** Choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
+**Update:** Choose **Check for Updates…** from the menu bar, or **Check Now** in **Settings → General → Updates**. Ballast asks GitHub for the latest signed release and says what it found: up to date, a new version, offline, or an update it refused because its signature didn’t verify. A new version opens a window with its release notes; nothing downloads or installs until you choose **Install Update**. Ballast only installs updates signed with its own key, for this app.
+
+To check once a day without asking, turn on **Settings → General → Check for Updates Automatically**. It’s off until you turn it on, and checking by hand works either way. An update found in the background doesn’t open a window over your work: the menu shows **Ballast X is available**, and **Check for Updates…** brings it up.
+
+Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, for example because Accessibility access was turned off, the update waits, tiling carries on, and the menu says why with an **Install Update** command to try again.
+
+You can still update by hand: choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
 
 macOS keeps Ballast’s Accessibility access across an update when both copies have the same code requirement. To check before replacing, open the new DMG and compare `codesign --display --requirements - /Applications/Ballast.app` with `codesign --display --requirements - /Volumes/Ballast/Ballast.app`. Matching `designated =>` lines keep access. Different lines mean you’ll grant access again.
 
-**Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. If Ballast still appears in **System Settings → General → Login Items**, remove it there. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no background services or updaters.
+**Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. If Ballast still appears in **System Settings → General → Login Items**, remove it there. Ballast’s updater is part of the app and runs only while Ballast is open or installing an update you chose, so deleting the app removes it; Ballast installs no background services. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`, then run `defaults delete io.github.andyhite.ballast` to remove the update preferences and delete `~/Library/Caches/io.github.andyhite.ballast` to remove downloaded updates.
 
 <details>
 <summary>Developer reference: signing and packaging</summary>

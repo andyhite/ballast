@@ -1,5 +1,6 @@
 import AppKit
 import BallastCore
+import BallastUpdates
 import SwiftUI
 
 /// The menu bar dropdown: problems with their next action first, then everyday actions that
@@ -22,6 +23,11 @@ struct BallastMenu: View {
       Command("Report an Issue…", "ladybug") { controller.reportIssue() }
     } label: {
       Label("Help", systemImage: "questionmark.circle")
+    }
+    Command("Check for Updates…", "arrow.triangle.2.circlepath") { controller.updates.check() }
+      .disabled(!controller.updates.canCheck)
+    if let message = controller.updates.status.message {
+      Note(message, controller.updates.status.symbol)
     }
     SettingsButton(title: "Settings…")
     Menu {

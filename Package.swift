@@ -12,12 +12,12 @@ let package = Package(
   ],
   targets: [
     .target(name: "BallastCore"),
-    .executableTarget(
-      name: "Ballast",
-      dependencies: ["BallastCore", .product(name: "Sparkle", package: "Sparkle")]),
+    .target(name: "BallastUpdates", dependencies: [.product(name: "Sparkle", package: "Sparkle")]),
+    .executableTarget(name: "Ballast", dependencies: ["BallastCore", "BallastUpdates"]),
     .testTarget(
       name: "BallastCoreTests", dependencies: ["BallastCore"], resources: [.copy("Fixtures")]),
     .testTarget(
-      name: "BallastUpdateTests", dependencies: [.product(name: "Sparkle", package: "Sparkle")]),
+      name: "BallastUpdateTests",
+      dependencies: ["BallastUpdates", .product(name: "Sparkle", package: "Sparkle")]),
   ]
 )

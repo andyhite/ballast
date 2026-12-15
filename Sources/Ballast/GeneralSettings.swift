@@ -1,4 +1,5 @@
 import BallastCore
+import BallastUpdates
 import ServiceManagement
 import SwiftUI
 
@@ -43,6 +44,26 @@ struct GeneralSettings: View {
         Text("Startup")
       } footer: {
         Text("Off by default. You can also change this in System Settings → General → Login Items.")
+      }
+      Section {
+        let updates = controller.updates
+        Toggle(
+          "Check for Updates Automatically",
+          isOn: Binding(
+            get: { updates.automaticallyChecks }, set: { updates.setAutomaticallyChecks($0) }))
+        HStack {
+          if let message = updates.status.message {
+            Label(message, systemImage: updates.status.symbol).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("Check Now") { updates.check() }.disabled(!updates.canCheck)
+        }
+      } header: {
+        Text("Updates")
+      } footer: {
+        Text(
+          "Off by default. When on, Ballast asks GitHub once a day whether a newer signed release exists. A new version waits in the menu until you choose to install it; nothing installs without you. Before Ballast relaunches, it brings back every window it hid. Check for Updates… in the menu works whether this is on or off."
+        )
       }
     }
     .onChange(of: scenePhase, initial: true) { controller.refreshLaunchAtLogin() }
