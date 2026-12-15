@@ -15,8 +15,9 @@ import Testing
     #expect(tutorial.model.space(tutorial.model.focusedSpace)?.name == "Chat")
   }
 
-  /// The preview's buttons and a Space's own key reach each goal as well.
-  @Test func otherWaysToReachTheGoalCountToo() {
+  /// The sample controls the guide offers instead of keys reach each goal: a Space button,
+  /// the layout pop-up, the window row and the move buttons.
+  @Test func otherWaysToReachTheGoalCountToo() throws {
     var tutorial = Tutorial()
     let chat = tutorial.model.spaceOrder[1]
     tutorial.perform(.showSpaceAt(1))
@@ -24,12 +25,64 @@ import Testing
     #expect(tutorial.lesson == .changeLayout)
     tutorial.perform(.setFocusedLayout(.grid))
     #expect(tutorial.lesson == .focusWindow)
-    let other = tutorial.model.space(chat)!.windows.last!
+    let other = try #require(tutorial.windows.last)
     tutorial.perform(.focusWindow(other))
     #expect(tutorial.lesson == .moveWindow)
-    tutorial.perform(.reorder(other, to: 0))
+    #expect(tutorial.move(by: 1) == nil)
+    tutorial.perform(try #require(tutorial.move(by: -1)))
     #expect(tutorial.model.space(chat)!.windows.first == other)
     #expect(tutorial.isComplete)
+  }
+
+  /// With none of the lessons' keys bound, the sample controls alone finish every lesson,
+  /// whichever layout the user picks, including ones that hide all but one tile.
+  @Test(arguments: LayoutName.all.filter { $0 != .bsp })
+  func unboundKeysStillFinishThroughSampleControls(layout: LayoutName) throws {
+    var config = Configuration.defaults
+    let taught = Set(Tutorial.Lesson.allCases.map(\.shortcutName))
+    let removed = config.shortcuts.filter { taught.contains($0.action) }
+    config.shortcuts.removeAll { taught.contains($0.action) }
+    for lesson in Tutorial.Lesson.allCases {
+      #expect(Tutorial.shortcut(for: lesson, in: config.shortcuts) == nil)
+    }
+    // The keys those lessons used to have now run nothing on the sample.
+    for shortcut in removed {
+      let combo = try #require(KeyCombo(shortcut.keys))
+      #expect(Tutorial.action(for: combo, in: config) == nil)
+    }
+
+    var tutorial = Tutorial()
+    let start = tutorial.model
+    // Space button: the other sample Space.
+    let chat = tutorial.model.spaceOrder[1]
+    tutorial.perform(.showSpaceAt(1))
+    #expect(tutorial.lesson == .changeLayout)
+    // Layout pop-up.
+    tutorial.perform(.setFocusedLayout(layout))
+    #expect(tutorial.lesson == .focusWindow)
+    #expect(tutorial.layout == layout)
+    // Window row: every window of the shown Space is offered, even those the layout hides.
+    #expect(tutorial.windows == start.space(chat)!.windows)
+    let shown = tutorial.arrangement
+    #expect(
+      Set(tutorial.windows)
+        == Set((shown.tiles + shown.floats).map(\.window) + shown.overflow))
+    if layout == .monocle { #expect(!shown.overflow.isEmpty) }
+    let other = try #require(tutorial.windows.first { $0 != tutorial.model.focusTarget })
+    tutorial.perform(.focusWindow(other))
+    #expect(tutorial.model.focusTarget == other)
+    #expect(tutorial.lesson == .moveWindow)
+    // Move buttons: whichever way the focused window can go.
+    let before = tutorial.windows
+    let move = try #require(tutorial.move(by: -1) ?? tutorial.move(by: 1))
+    tutorial.perform(move)
+    #expect(tutorial.isComplete)
+    #expect(tutorial.skipped.isEmpty)
+    #expect(Set(tutorial.windows) == Set(before))
+    #expect(tutorial.windows == before.reversed())
+    // Membership never changes: the other sample Space keeps its windows in order.
+    let code = start.spaceOrder[0]
+    #expect(tutorial.model.space(code)!.windows == start.space(code)!.windows)
   }
 
   @Test func actionsOffTheLessonChangeTheSampleButDoNotAdvance() {
@@ -73,7 +126,8 @@ import Testing
     ]
     #expect(Tutorial.shortcut(for: .switchSpace, in: config.shortcuts) == KeyCombo("ctrl+cmd+l"))
     #expect(Tutorial.shortcut(for: .focusWindow, in: config.shortcuts) == nil)
-    for lesson in Tutorial.Lesson.allCases { #expect(!lesson.alternative.isEmpty) }
+    #expect(
+      Tutorial.shortcut(for: .changeLayout, in: config.shortcuts) == KeyCombo("ctrl+opt+space"))
 
     // The customized key drives the sample; the default it replaced does nothing.
     let custom = try #require(KeyCombo("ctrl+cmd+l"))

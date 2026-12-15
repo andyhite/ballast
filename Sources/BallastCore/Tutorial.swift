@@ -43,14 +43,13 @@ public struct Tutorial: Equatable, Sendable {
       }
     }
 
-    /// The way to do it without a key: in the preview, and in Ballast's menu bar menu.
+    /// The way to do it without a key, using only the tutorial's own sample controls.
     public var alternative: String {
       switch self {
-      case .switchSpace: "Click a Space above the preview, or choose Spaces ▸ Next Space."
-      case .changeLayout: "Choose a layout above the preview, or Layout ▸ Cycle Layout."
-      case .focusWindow: "Click a window in the preview, or choose Focused Window ▸ Focus Next."
-      case .moveWindow:
-        "Click Move Earlier or Move Later below the preview, or choose Focused Window ▸ Swap Left."
+      case .switchSpace: "Or click the other sample Space's button above the preview."
+      case .changeLayout: "Or choose another layout from the Layout pop-up above the preview."
+      case .focusWindow: "Or click another window's name in the row below the preview."
+      case .moveWindow: "Or click Move Earlier or Move Later below the preview."
       }
     }
   }
@@ -106,6 +105,19 @@ public struct Tutorial: Equatable, Sendable {
     let space = model.space(model.focusedSpace)
     return (layouts[model.focusedSpace] ?? SpaceLayoutState())
       .arrange(input, focus: model.focusTarget, recency: space?.recency ?? [])
+  }
+
+  /// The shown sample Space's windows in order, including any its layout hides, so the
+  /// window row can focus every one of them.
+  public var windows: [WindowID] { model.space(model.focusedSpace)?.windows ?? [] }
+
+  /// Moves the focused sample window `offset` places in its Space's order; nil when there is
+  /// no focused window or the move would pass either end.
+  public func move(by offset: Int) -> WindowAction? {
+    guard let focus = model.focusTarget, let i = windows.firstIndex(of: focus),
+      windows.indices.contains(i + offset)
+    else { return nil }
+    return .reorder(focus, to: i + offset)
   }
 
   private var input: LayoutInput {

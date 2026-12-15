@@ -92,12 +92,13 @@ private struct TutorialView: View {
       }
       spaceBar
       preview
+      windowRow
       moveButtons
       Spacer(minLength: 0)
       footer
     }
     .padding(24)
-    .frame(width: 488, height: 560)
+    .frame(width: 488, height: 600)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Ballast Tutorial")
   }
@@ -206,15 +207,30 @@ private struct TutorialView: View {
     .accessibilityLabel("Preview of sample Space, \(tutorial.layout.title) layout")
   }
 
-  private var moveButtons: some View {
-    let windows = tutorial.model.space(tutorial.model.focusedSpace)?.windows ?? []
+  /// Every window of the shown sample Space, including those the layout hides, so focusing
+  /// another never depends on which tiles the preview shows.
+  private var windowRow: some View {
     let focus = tutorial.model.focusTarget
-    let i = focus.flatMap { windows.firstIndex(of: $0) }
     return HStack {
-      Button("Move Earlier") { if let focus, let i { perform(.reorder(focus, to: i - 1)) } }
-        .disabled(i == nil || i == 0)
-      Button("Move Later") { if let focus, let i { perform(.reorder(focus, to: i + 1)) } }
-        .disabled(i == nil || i == windows.count - 1)
+      ForEach(tutorial.windows, id: \.self) { window in
+        let title = tutorial.title(of: window)
+        Button(title) { perform(.focusWindow(window)) }
+          .buttonStyle(.bordered)
+          .tint(window == focus ? .accentColor : nil)
+          .accessibilityLabel("Focus sample window \(title)")
+          .accessibilityAddTraits(window == focus ? .isSelected : [])
+      }
+    }
+  }
+
+  private var moveButtons: some View {
+    let earlier = tutorial.move(by: -1)
+    let later = tutorial.move(by: 1)
+    return HStack {
+      Button("Move Earlier") { if let earlier { perform(earlier) } }
+        .disabled(earlier == nil)
+      Button("Move Later") { if let later { perform(later) } }
+        .disabled(later == nil)
     }
   }
 
