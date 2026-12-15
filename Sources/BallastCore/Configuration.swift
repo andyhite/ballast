@@ -3,6 +3,10 @@ import Foundation
 /// The user's Ballast configuration: one human-editable, versioned JSON file.
 /// Holds only user intent; live window identity, focus and sizing never appear here.
 public struct Configuration: Codable, Equatable, Sendable {
+  /// The file format's schema version, independent of Ballast's app version: bumped only when
+  /// the shape of config.json changes so that an older Ballast would misread it. Formats read:
+  /// unversioned legacy files (no `version` key, read with format 1's shape) and format 1.
+  /// Every write is the current format.
   public static let currentVersion = 1
 
   public var version: Int
@@ -53,7 +57,8 @@ public struct Configuration: Codable, Equatable, Sendable {
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    version = try c.decode(Int.self, forKey: .version)
+    // An unversioned legacy file reads as format 1; `decode` reports that none was declared.
+    version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
     spaces = try c.decode([SpaceEntry].self, forKey: .spaces)
     setups = try c.decode([SetupEntry].self, forKey: .setups)
     shortcuts = try c.decode([Shortcut].self, forKey: .shortcuts)
@@ -390,6 +395,15 @@ public struct Configuration: Codable, Equatable, Sendable {
 
   /// Decodes and validates a configuration file.
   public static func parse(_ data: Data) throws(ConfigurationError) -> Configuration {
+    try decode(data).configuration
+  }
+
+  /// Decodes and validates a configuration file without writing anything. `declaredVersion` is
+  /// the format the file names, nil for an unversioned legacy file, so a caller can tell a
+  /// file that needs rewriting in the current format from one that is already current.
+  public static func decode(
+    _ data: Data
+  ) throws(ConfigurationError) -> (configuration: Configuration, declaredVersion: Int?) {
     struct Header: Decodable { var version: Int? }
     let header: Header
     do {
@@ -397,17 +411,13 @@ public struct Configuration: Codable, Equatable, Sendable {
     } catch {
       throw ConfigurationError(issues: [issue(for: error)])
     }
-    guard let version = header.version else {
-      throw ConfigurationError(issues: [
-        ConfigurationIssue(path: "version", message: "missing; expected \(currentVersion)")
-      ])
-    }
-    guard version == currentVersion else {
-      let why = version > currentVersion ? "is newer than this Ballast supports" : "is unsupported"
-      throw ConfigurationError(issues: [
-        ConfigurationIssue(
-          path: "version", message: "version \(version) \(why); expected \(currentVersion)")
-      ])
+    if let version = header.version, version != currentVersion {
+      let message =
+        version > currentVersion
+        ? "format \(version) is from a newer Ballast; this Ballast reads format \(currentVersion) "
+          + "and unversioned files. Update Ballast to use this file; it was left unchanged"
+        : "format \(version) does not exist; set version to \(currentVersion)"
+      throw ConfigurationError(issues: [ConfigurationIssue(path: "version", message: message)])
     }
     let config: Configuration
     do {
@@ -417,7 +427,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     }
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
-    return config
+    return (config, header.version)
   }
 
   public func encoded() throws -> Data {
@@ -480,9 +490,11 @@ public struct ConfigurationStore {
       .appending(path: ".config/ballast/config.json")
   }
 
-  /// The file as read: its configuration and the exact bytes it came from.
+  /// The file as read: its configuration, the format it declared (nil for an unversioned legacy
+  /// file) and the exact bytes it came from.
   public struct File: Sendable {
     public let configuration: Configuration
+    public let declaredVersion: Int?
     let data: Data
   }
 
@@ -540,7 +552,8 @@ public struct ConfigurationStore {
           path: "", message: "cannot read \(url.path): \(error.localizedDescription)")
       ])
     }
-    return File(configuration: try Configuration.parse(data), data: data)
+    let (configuration, declared) = try Configuration.decode(data)
+    return File(configuration: configuration, declaredVersion: declared, data: data)
   }
 
   /// Makes `file` the active configuration and the version later saves must find on disk.

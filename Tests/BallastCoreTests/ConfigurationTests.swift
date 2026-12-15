@@ -233,7 +233,7 @@ private func tempURL() -> URL {
 
   @Test func rejectsUnsupportedFormats() {
     #expect(paths(edited(#""version": 1"#, #""version": 2"#)) == ["version"])
-    #expect(paths(edited(#""version": 1,"#, "")) == ["version"])
+    #expect(paths(edited(#""version": 1"#, #""version": 0"#)) == ["version"])
     #expect(paths(edited(#""policy": "float""#, #""policy": "maybe""#)) == ["appRules[1].policy"])
     #expect(paths(edited(#""name": "Web""#, #""name": 5"#)) == ["spaces[1].name"])
     #expect(paths("{ not json") == [""])

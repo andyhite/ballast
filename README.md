@@ -135,6 +135,8 @@ Ballast creates `~/.config/ballast/config.json` on first launch. Choose **Open C
 
 If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top.
 
+`"version"` names the file format, not the Ballast release. This Ballast reads format `1` and older files with no `version` key, which it reads as format 1; it always writes format `1`. Keys added in later releases are optional and take their defaults when absent. A file from a newer Ballast (a higher `version`) is refused and left unchanged: update Ballast to use it.
+
 </details>
 
 ## Troubleshooting
