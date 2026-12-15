@@ -652,6 +652,59 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 
   // MARK: Sends
 
+  @Test(arguments: [
+    (SpaceMiniature.Target.before(b1), [c1, b1, b2], [WindowID]()),
+    (.after(b1), [b1, c1, b2], []),
+    (.exchange(b2), [b1, c1], [b2]),
+    (.append, [b1, b2, c1], []),
+  ])
+  func miniatureDropSurvivesUndockingAndRedocking(
+    target: SpaceMiniature.Target, destination: [WindowID], source: [WindowID]
+  ) throws {
+    var rig = try DropRig()
+    let desktop = rig.desktop
+    let docked = rig.session.setup
+    let before = rig.session.model
+    let moves = desktop.client.moved
+    let saves = desktop.written.count
+    // Drag from the external display to a hidden Space with two windows of the same app.
+    let map = try #require(
+      rig.session.miniature(dragging: c1, to: two, desktop: desktop, config: config))
+    let projection = try #require(map.project(target))
+    let drop = try #require(map.drop(target, name: rig.tracker.name(of:)))
+    #expect(projection.destination.windows == destination && projection.source.windows == source)
+    #expect(rig.session.model == before && rig.session.setup == docked)
+    #expect(desktop.client.moved == moves && desktop.written.count == saves)
+
+    let (step, _) = rig.session.beginAction(.drop(drop), context: .init(), desktop: desktop)
+    guard case .drop(let released) = step else {
+      Issue.record("Expected the highlighted drop, got \(step)")
+      return
+    }
+    _ = try rig.session.drop(released, tracker: rig.tracker, desktop: desktop, config: config).get()
+    let committed = try #require(
+      rig.session.miniature(dragging: a2, to: two, desktop: desktop, config: config))
+    #expect(committed.preview == projection.preview)
+    #expect(rig.session.setup == docked)
+
+    let order = [[a1, a2], destination, source]
+    for count in [2, 1, 2] {
+      if count != desktop.screens.count {
+        desktop.screens = Array(screens.prefix(count))
+        rig.session.setup.displaysChanged(
+          Array(displays.prefix(count)), model: rig.session.model, saved: config.mappings)
+        _ = try rig.session.showShown(desktop: desktop).get()
+      }
+      #expect(rig.session.setup.visible.count == count)
+      #expect(rig.session.model.spaces.map(\.windows) == order)
+      #expect(rig.session.model.focusedSpace == one && rig.session.model.focusTarget == a1)
+      #expect(rig.session.setup.visible[.builtIn] == one && desktop.activated.isEmpty)
+      let saved = try desktop.store.load()
+      #expect(saved.spaces.map { $0.windows.map(\.id) } == order)
+    }
+    #expect(rig.session.setup == docked)
+  }
+
   @Test func sendWithoutFollowActivatesTheSourcesNextWindow() throws {
     var (session, desktop) = try start()
     var expected = session.model
