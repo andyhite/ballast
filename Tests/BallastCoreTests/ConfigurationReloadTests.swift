@@ -606,9 +606,11 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
       var model = SpaceModel(configuration: running)
       var pending = Recovery(state)
       #expect(pending.place(window(1), key: key(1), in: &model))
-      let moved = model.reconcile(with: kept, destinations: held.destinations)
+      var standalone = model
+      let moved = standalone.reconcile(with: kept, destinations: held.destinations)
       #expect(moved == [space(7): space(10)])
-      pending.moveSpace(space(7), into: space(10))
+      pending.reconcile(
+        &model, with: kept, destinations: held.destinations, key: { key($0.number) })
       #expect(pending.place(window(2), key: key(2), in: &model))
       #expect(model.space(space(10))?.windows == [window(2), window(1)])
       #expect(model.space(space(10))?.floating == [window(1)])
