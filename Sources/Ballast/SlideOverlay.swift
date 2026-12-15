@@ -15,7 +15,7 @@ final class SlideOverlay {
   private var snapshots: WindowSnapshots?
   private var displayed = 0
   /// Each proxy's layer and the area they sit in, to read back where they are drawn.
-  private var plates: [(window: WindowID, layer: CALayer)] = []
+  private(set) var plates: [(window: WindowID, layer: CALayer)] = []
   private var plateArea = CGRect.zero
   private var requested = 0
   private let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
@@ -53,28 +53,18 @@ final class SlideOverlay {
   func show(
     _ screen: ScreenArea, reservedTop: CGFloat, proxies: [WindowSlide.Proxy],
     images: WindowSnapshots?,
-    destination: SpaceID?
+    destination: SpaceID?,
+    reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   ) {
     cancel()
-    guard !proxies.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+    guard !proxies.isEmpty, !reduceMotion,
       let height = NSScreen.screens.first?.frame.height
     else { return }
     let top = screen.visible.minY + reservedTop
     let area = CGRect(
       x: screen.visible.minX, y: top, width: screen.visible.width,
       height: screen.visible.maxY - top)
-    let panel = NSPanel(
-      contentRect: ScreenArea.flip(area, height), styleMask: [.borderless, .nonactivatingPanel],
-      backing: .buffered, defer: false)
-    panel.level = .floating
-    panel.ignoresMouseEvents = true
-    panel.hasShadow = false
-    panel.isOpaque = false
-    panel.backgroundColor = .clear
-    panel.isExcludedFromWindowsMenu = true
-    panel.setAccessibilityElement(false)
-    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-    panel.animationBehavior = .none
+    let panel = makePanel(area, height: height)
     let backdrop = NSVisualEffectView(frame: CGRect(origin: .zero, size: area.size))
     backdrop.material = .underWindowBackground
     backdrop.blendingMode = .behindWindow
@@ -96,13 +86,10 @@ final class SlideOverlay {
     for proxy in proxies {
       let id = proxy.start.window
       let frame = proxy.start.frame
-      let layer = CALayer()
-      layer.frame = CGRect(
-        x: frame.minX - area.minX, y: area.maxY - frame.maxY,
-        width: frame.width, height: frame.height)
-      layer.cornerRadius = 12
-      layer.cornerCurve = .continuous
-      layer.masksToBounds = true
+      let layer = roundedLayer(
+        CGRect(
+          x: frame.minX - area.minX, y: area.maxY - frame.maxY,
+          width: frame.width, height: frame.height))
       let image = snapshots?.image(for: id) { [weak self, weak layer] image in
         guard let self, let layer, self.captureEnabled else { return }
         // Only replace the plate's contents. Keep its in-flight position animation.
@@ -140,7 +127,7 @@ final class SlideOverlay {
       layer.add(resize, forKey: "resize")
     }
     if let destination { onSpaceSlide?(destination) }
-    panel.orderFrontRegardless()
+    if ordersPanels { panel.orderFrontRegardless() }
     panel.displayIfNeeded()
     CATransaction.commit()
     CATransaction.flush()
@@ -148,6 +135,66 @@ final class SlideOverlay {
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self, weak panel] in
       if self?.panel === panel { self?.cancel() }
     }
+  }
+
+  /// Independent of slides: `cancel()`, the slide timer and capture changes never touch it.
+  private(set) var sourcePanel: NSPanel?
+  private(set) var sourcePlate: CALayer?
+  private var source: WindowFrame?
+
+  /// Tests pass false so panels render offscreen and are never ordered onscreen.
+  private let ordersPanels: Bool
+  init(ordersPanels: Bool = true) { self.ordersPanels = ordersPanels }
+
+  private func makePanel(_ frame: CGRect, height: CGFloat) -> NSPanel {
+    let panel = NSPanel(
+      contentRect: ScreenArea.flip(frame, height), styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered, defer: false)
+    panel.level = .floating
+    panel.hidesOnDeactivate = false
+    panel.ignoresMouseEvents = true
+    panel.hasShadow = false
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.isExcludedFromWindowsMenu = true
+    panel.setAccessibilityElement(false)
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    panel.animationBehavior = .none
+    return panel
+  }
+
+  private func roundedLayer(_ frame: CGRect) -> CALayer {
+    let layer = CALayer()
+    layer.frame = frame
+    layer.cornerRadius = 12
+    layer.cornerCurve = .continuous
+    layer.masksToBounds = true
+    return layer
+  }
+
+  /// Shows a static plate at the exact frame of the comparison source, or removes it for nil.
+  func setReservedSource(_ source: WindowFrame?) {
+    guard source != self.source else { return }
+    sourcePanel?.orderOut(nil)
+    sourcePanel?.contentView = nil
+    sourcePanel = nil
+    sourcePlate = nil
+    self.source = source
+    guard let source, let height = NSScreen.screens.first?.frame.height else {
+      self.source = nil
+      return
+    }
+    let size = source.frame.size
+    let panel = makePanel(source.frame, height: height)
+    let view = NSView(frame: CGRect(origin: .zero, size: size))
+    view.wantsLayer = true
+    let layer = roundedLayer(view.bounds)
+    plate(layer, for: source.window)
+    view.layer?.addSublayer(layer)
+    panel.contentView = view
+    sourcePanel = panel
+    sourcePlate = layer
+    if ordersPanels { panel.orderFrontRegardless() }
   }
 
   private func display(_ image: CGImage, on layer: CALayer) {

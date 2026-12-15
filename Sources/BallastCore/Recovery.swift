@@ -34,6 +34,8 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
   public let parked: CGRect?
   /// True only for a confirmed minimize by an earlier build.
   public let minimized: Bool
+  /// Non-nil for Compare: a reachable pane still owes its original geometry and visibility.
+  var compareVisible: Bool?
 
   public init(window: WindowKey, restore: CGRect, parked: CGRect? = nil, minimized: Bool = false) {
     self.window = window
@@ -616,6 +618,23 @@ extension Concealer {
     switch client.isMinimized(window).flatMap({ m in client.frame(of: window).map { (m, $0) } }) {
     case .failure(let error): return .failure(.frame(error))
     case .success(let state): (minimized, frame) = state
+    }
+    if let visible = record.compareVisible {
+      guard !minimized, !screens.isEmpty else { return .failure(.frame(.rejected)) }
+      if !visible {
+        if let parked = record.parked, Self.isParked(parked, on: screens) {
+          return client.moveExactly(window, from: frame, to: parked).flatMap { actual in
+            guard Self.isParked(actual, on: screens) else { return .failure(.noSafeSpot) }
+            insert(window, Concealment(method: .parked(actual), restore: record.restore))
+            return .success(true)
+          }
+        }
+        return conceal(window, restore: record.restore, screens: screens, client: client)
+      }
+      let target =
+        Self.isParked(record.restore, on: screens)
+        ? Self.reachable(record.restore, on: screens) : record.restore
+      return client.moveExactly(window, from: frame, to: target).map { _ in false }
     }
     if minimized {
       // A pending move is not proof that Ballast minimized the window.

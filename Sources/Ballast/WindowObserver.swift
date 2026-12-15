@@ -224,6 +224,10 @@ final class WindowObserver: @unchecked Sendable {
   func retryRestore() {
     perform {
       guard self.timer != nil, !self.settling, self.plan() != nil else { return }
+      if case .returning = self.session.comparison.phase {
+        self.session.endComparison(.interrupted, desktop: self.desktop())
+        return self.publish()
+      }
       _ = self.retryRecovery(force: true)
       self.applyPlacement()
     }
@@ -350,6 +354,7 @@ final class WindowObserver: @unchecked Sendable {
       self.stopMotion()
       self.displays = displays
       self.screens = screens
+      self.clearComparisonPlate()
       if self.timer != nil { self.settle() }
       self.refreshOutline()
     }
@@ -360,6 +365,7 @@ final class WindowObserver: @unchecked Sendable {
     perform {
       guard self.timer != nil else { return }
       self.cancelSlide()
+      self.clearComparisonPlate()
       self.stopMotion()
       self.noteFocusBefore()
       self.asleep = true
@@ -398,6 +404,28 @@ final class WindowObserver: @unchecked Sendable {
       done?(changed)
     }
   }
+
+  enum ComparisonRequest: Sendable {
+    case start
+    case select(WindowID)
+    case resize(CGFloat)
+    case end(CompareSession.Exit)
+  }
+
+  /// Worker entry point only. Compare has no menu or keyboard binding yet.
+  func compare(_ request: ComparisonRequest) async -> Result<CompareSession.Phase, CompareRefusal> {
+    await withCheckedContinuation { continuation in
+      perform {
+        do throws(CompareRefusal) {
+          try self.applyComparison(request)
+          continuation.resume(returning: .success(self.session.comparison.phase))
+        } catch {
+          continuation.resume(returning: .failure(error))
+        }
+      }
+    }
+  }
+
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
   func restoreAndStop(then done: @escaping @Sendable () -> Void) {
@@ -417,11 +445,12 @@ final class WindowObserver: @unchecked Sendable {
       guard self.timer != nil else { return done(nil) }
       self.cancelSlide()
       self.advanceMotion(finish: true)
+      self.session.endComparison(.interrupted, desktop: self.desktop())
       let held = self.recovery.revealForUpdate(
         live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
         concealer: &self.concealer, unminimizable: { !self.isAppHidden($0.pid) },
         screens: self.screens, client: self.axClient)
-      let labels = held.map(self.displayLabel)
+      let labels = (held + self.session.pendingComparisonReturns).map(self.displayLabel)
       self.end()
       done(labels)
     }
@@ -492,6 +521,40 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   // MARK: Worker thread
+
+  private func applyComparison(_ request: ComparisonRequest) throws(CompareRefusal) {
+    guard timer != nil, !settling, drag == nil, plan() != nil else { throw .wrongPhase }
+    let desk = desktop()
+    func fixed(_ id: WindowID) -> Set<WindowID> {
+      guard let element = apps[id.pid]?.windows[id], !isResizable(element) else { return [] }
+      return [id]
+    }
+    defer { publish() }
+    switch request {
+    case .start:
+      guard let id = focusedWindow() else { throw .wrongPhase }
+      cancelSlide()
+      advanceMotion(finish: true)
+      try session.startComparison(
+        focused: id, desktop: desk, config: config, minimums: applier.learnedMinimums,
+        fixed: fixed(id))
+    case .select(let id):
+      // The source display could have started a new layout animation during picking.
+      advanceMotion(finish: true)
+      try session.selectComparison(
+        id, desktop: desk, config: config, minimums: applier.learnedMinimums, fixed: fixed(id))
+    case .resize(let delta):
+      try session.resizeComparison(by: delta, desktop: desk)
+    case .end(let exit):
+      session.endComparison(exit, desktop: desk)
+    }
+  }
+
+  private func clearComparisonPlate() {
+    if session.comparison.reservedSource != nil {
+      DispatchQueue.main.async { [slides] in slides.setReservedSource(nil) }
+    }
+  }
 
   /// Plans `action` against the model, then carries it out on the desktop. True when a
   /// resize changed the layout.
@@ -670,6 +733,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func restorePaused() -> [String] {
+    session.endComparison(.interrupted, desktop: desktop())
     let alive = Self.aliveWindows()
     recovery.prune(started: Self.processStart, alive: alive)
     for id in concealer.concealed.keys {
@@ -697,7 +761,7 @@ final class WindowObserver: @unchecked Sendable {
       }, screens: screens, client: GatedClient(AXFrameClient(apps: owners), gate: gate))
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
-    return kept.map(displayLabel)
+    return (kept + session.pendingComparisonReturns).map(displayLabel)
   }
 
   private func resumeSession(_ launched: [NSRunningApplication]) {
@@ -727,6 +791,7 @@ final class WindowObserver: @unchecked Sendable {
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
     guard timer != nil else { return }
+    session.endComparison(.interrupted, desktop: desktop())
     save()
     suspend()
     for pid in Array(apps.keys) { forget(pid) }
@@ -738,6 +803,7 @@ final class WindowObserver: @unchecked Sendable {
   private func suspend() {
     guard let timer else { return }
     cancelSlide()
+    clearComparisonPlate()
     stopMotion()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
@@ -830,6 +896,10 @@ final class WindowObserver: @unchecked Sendable {
       publish()
     case kAXMovedNotification, kAXResizedNotification:
       guard let id = windowID(element, pid: app.info.pid) else { return }
+      if session.isComparing(id) {
+        if id == outline?.window { refreshOutline() }
+        return
+      }
       // The motion tick already verified the frame and moved the outline. A hand drag
       // still gets the usual readback and takes over from the live frame.
       if applier.destination(id) != nil && !Self.buttonDown { return }
@@ -1034,7 +1104,8 @@ final class WindowObserver: @unchecked Sendable {
         let fullscreen: Bool? = attribute(element, "AXFullScreen")
         return FocusOutline.Focused(
           managed: model.spaceID(containing: id) != nil,
-          concealed: concealer.concealed[id] != nil || overflowed.contains(id),
+          concealed: !session.isComparing(id)
+            && (concealer.concealed[id] != nil || overflowed.contains(id)),
           minimized: minimized == true, fullscreen: fullscreen == true,
           frame: try? gatedFrame(element).get())
       })
@@ -1055,6 +1126,9 @@ final class WindowObserver: @unchecked Sendable {
     apply(tracker.retainApps(Set(apps.keys)), reason: "app gone")
     // A takeover that failed is retried here, also when the listing did not change.
     recovery.prune(started: Self.processStart, alive: alive)
+    if !settling, case .returning = session.comparison.phase {
+      session.endComparison(.interrupted, desktop: desktop())
+    }
     if retryRecovery() { applyPlacement() }
     // Listed state changes (tab switches, other Spaces) without a delta; refresh the menu too.
     publish()
@@ -1132,6 +1206,9 @@ final class WindowObserver: @unchecked Sendable {
     }
     var placed = session.apply(
       delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: key)
+    if delta.removed.contains(where: session.isComparing) {
+      session.endComparison(.interrupted, desktop: desktop())
+    }
     if !paused, !delta.added.isEmpty, retryRecovery() { placed = true }
     for id in delta.removed {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
@@ -1326,7 +1403,7 @@ final class WindowObserver: @unchecked Sendable {
     failures: inout [WindowMessage], rollback: ActionRollback? = nil, activate: Bool = false,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
-    guard let space = model.space(id) else { return nil }
+    guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
     let client = axClient
     let layout = layout(of: space.id)
     let switching = !isShown(id)
@@ -1400,6 +1477,7 @@ final class WindowObserver: @unchecked Sendable {
     let before = focusBefore
     focusBefore = nil
     guard let plan = plan() else { return windowLog.info("no screens yet: nothing written") }
+    session.endComparison(.interrupted, desktop: desktop())
     if changed { windowLog.info("setup: \(String(describing: plan.targets.map(\.space)))") }
     let start = epoch.load(ordering: .relaxed)
     let client = axClient
@@ -1557,6 +1635,7 @@ final class WindowObserver: @unchecked Sendable {
   /// starts a pass. One whose state differs from its Space's arrangement schedules one
   /// reflow. A window returning to an inactive Space may now cover a new display.
   private func noteMinimize(_ id: WindowID) {
+    guard !session.isComparing(id) else { return }
     guard timer != nil, !settling, let space = model.spaceID(containing: id) else { return }
     let shown = isShown(space)
     let eligible: Bool
@@ -1646,6 +1725,7 @@ final class WindowObserver: @unchecked Sendable {
   private func revealAll() {
     cancelSlide()
     advanceMotion(finish: true)
+    session.endComparison(.interrupted, desktop: desktop())
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
       unminimizable: { !self.isAppHidden($0.pid) }, screens: screens,
@@ -1673,7 +1753,7 @@ final class WindowObserver: @unchecked Sendable {
 
   /// `SpaceDesktop` over Accessibility. It never reads or writes `session`: the transition
   /// calling it holds that.
-  private struct Desktop: SpaceDesktop {
+  private struct Desktop: CompareDesktop {
     unowned let observer: WindowObserver
     let client: GatedClient<AXFrameClient>
     let screens: [ScreenArea]
@@ -1698,6 +1778,9 @@ final class WindowObserver: @unchecked Sendable {
     }
     func moveFailed() { observer.cancelSlide() }
     func activate(_ window: WindowID) { observer.raise(window) }
+    func setReservedSource(_ source: WindowFrame?) {
+      DispatchQueue.main.sync { [slides = observer.slides] in slides.setReservedSource(source) }
+    }
   }
 
   /// Installs the slide before the first AX write, unless the displays changed since the
@@ -1897,6 +1980,8 @@ final class WindowObserver: @unchecked Sendable {
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
       let id = windowID(window, pid: app.info.pid)
     else { return }
+    // A borrowed window remains a member of its home Space. Focusing it must not show it.
+    if session.isComparing(id) { return }
     let space = model.spaceID(containing: id)
     let before = space.flatMap(model.space)?.lastFocus
     let rollback = ActionRollback(model: model, setup: setup)
@@ -2042,7 +2127,8 @@ final class WindowObserver: @unchecked Sendable {
         windows: windows, spaces: spaces, placement: setup.current?.placement,
         moves: setup.moves,
         trouble: TroubleState(
-          cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
+          cooling: gate.cooling, concealer: concealer,
+          pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,
           stranded: session.stranded(desktop: desktop()),
           name: { apps[$0]?.info.name ?? "pid \($0)" })))
     refreshOutline()

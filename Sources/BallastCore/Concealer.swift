@@ -130,7 +130,7 @@ public struct Concealer: Sendable {
   }
 
   /// `intended` is the frame to give back when there is no record yet, else the live frame.
-  private mutating func conceal(
+  mutating func conceal(
     _ window: WindowID, restore intended: CGRect?, screens: [ScreenArea],
     client: some ConcealClient
   ) -> Result<Bool, ConcealError> {
@@ -178,7 +178,7 @@ public struct Concealer: Sendable {
 
   /// A scrolling column can reveal directly at its new tile, without an intermediate resize,
   /// even when the tile is a strip hanging mostly off the display.
-  private mutating func reveal(
+  mutating func reveal(
     _ window: WindowID, at start: CGRect?, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }

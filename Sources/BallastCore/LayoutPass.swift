@@ -100,6 +100,8 @@ extension SpaceSession {
     desktop: some SpaceDesktop, apply: ([WindowID]) -> Void
   ) -> TransitionResult {
     let space = pass.key.space
+    // Keep the entire home arrangement, including the borrowed tile and its neighbours.
+    if reservesLayout(space) { return .success(SwitchReport()) }
     var hide = pass.overflow.filter { concealer.concealed[$0] == nil }
     if let rollback {
       guard let focus = model.focusTarget, pass.placed.contains(where: { $0.window == focus })

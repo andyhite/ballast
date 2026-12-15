@@ -76,6 +76,9 @@ public struct SpaceSession: Sendable {
   public var placedFrames: [SpaceID: [WindowFrame]] = [:]
   public var reflows = MinimizeReflow()
   public internal(set) var followsFocus: Set<SpaceID> = []
+  public internal(set) var comparison = CompareSession()
+  /// Only windows still owed a return, with the process identity from before the move.
+  var borrowed: [RecoveryRecord] = []
 
   public init(model: SpaceModel) { self.model = model }
 
@@ -181,10 +184,14 @@ public struct SpaceSession: Sendable {
   ) -> Bool {
     guard pending.keys.allSatisfy({ desktop.key($0) != nil }) else { return false }
     let model = committed?.model ?? self.model
-    return desktop.persist(
-      RecoveryState(
-        model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-        carried: desktop.carried, key: desktop.key))
+    var state = RecoveryState(
+      model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
+      carried: desktop.carried, key: desktop.key)
+    if !borrowed.isEmpty {
+      state.hidden.removeAll { isComparing($0.window.id) }
+      state.hidden += borrowed
+    }
+    return desktop.persist(state)
   }
 
   /// Hides `outgoing` and shows `incoming`, all or nothing. The restore frames are saved
@@ -232,9 +239,9 @@ public struct SpaceSession: Sendable {
     guard let plan = plan(screens: desktop.screens) else {
       return refuse(.noScreens, rollback, desktop)
     }
-    let outgoing = plan.conceal.filter(desktop.isConcealable)
+    let outgoing = plan.conceal.filter { !isComparing($0) && desktop.isConcealable($0) }
     let incoming = plan.reveal.filter {
-      !overflowed.contains($0) && isRevealable($0, desktop: desktop)
+      !isComparing($0) && !overflowed.contains($0) && isRevealable($0, desktop: desktop)
     }
     guard
       let result = switchWindows(

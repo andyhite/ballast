@@ -13,6 +13,7 @@ final class ScriptedClient: ConcealClient {
   var minimizedRejected: Set<WindowID> = []
   var minimized: Set<WindowID> = []
   private(set) var moved: [WindowID] = []
+  var beforeWrite: ((WindowID) -> Void)?
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
@@ -23,6 +24,7 @@ final class ScriptedClient: ConcealClient {
 
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
+    beforeWrite?(window)
     if let left = writes[window] {
       guard left > 0 else { return .failure(.rejected) }
       writes[window] = left - 1
@@ -40,11 +42,11 @@ final class ScriptedClient: ConcealClient {
   func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
 }
 
-/// `SpaceDesktop` for tests: windows are named by pid and number, the
+/// `CompareDesktop` for tests: windows are named by pid and number, the
 /// recovery state goes to a `RecoveryStore` in a fresh temporary directory, and activations
 /// and starts are recorded. `failSaves` refuses writes; `displaysChange` stops a switch
 /// before its first move, as a display change does.
-final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
+final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   let client: Client
   var screens: [ScreenArea]
   var carried = Recovery()
@@ -57,6 +59,8 @@ final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   private(set) var written: [RecoveryState] = []
   private(set) var activated: [WindowID] = []
   private(set) var failedMoves = 0
+  /// Every reserved comparison source, in order; nil when released.
+  private(set) var reserved: [WindowFrame?] = []
 
   init(_ client: Client, screens: [ScreenArea]) {
     self.client = client
@@ -90,5 +94,6 @@ final class TestDesktop<Client: ConcealClient>: SpaceDesktop {
   ) -> Bool { !displaysChange }
 
   func moveFailed() { failedMoves += 1 }
+  func setReservedSource(_ source: WindowFrame?) { reserved.append(source) }
   func activate(_ window: WindowID) { activated.append(window) }
 }
