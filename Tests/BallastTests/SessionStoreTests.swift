@@ -99,11 +99,72 @@ import Testing
     elapsed.withLock { $0 = week }
     #expect(final.load(last) == [again, returned, new])
     elapsed.withLock { $0 = week - 1 }
+    #expect(!final.save([b], generation: last))
+    let current = try #require(final.generation)
+    #expect(final.load(current) == [again, returned, new])
     let rollback = launch()
     #expect(rollback.load(try #require(rollback.generation)) == [again, returned, new])
     elapsed.withLock { $0 = week + 200 }
-    #expect(final.load(last).isEmpty)
+    #expect(final.load(current).isEmpty)
     #expect(try file.read(using: key) == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func rollbackCannotReplayExpiredObservations(saveFirst: Bool) throws {
+    let store = launch()
+    let original = [hint("a"), hint("b"), hint("c")]
+    #expect(store.save(original, generation: try #require(store.generation)))
+    let retry = try #require(store.generation)
+    elapsed.withLock { $0 = week - 0.001 }
+    #expect(store.load(retry) == original)
+    elapsed.withLock { $0 = week }
+    if saveFirst {
+      #expect(!store.save(original, generation: retry))
+    } else {
+      #expect(store.load(retry).isEmpty)
+    }
+    #expect(try file.read(using: key) == nil)
+    elapsed.withLock { $0 = week - 1 }
+    #expect(!store.save(original, generation: retry))
+    let restarted = launch()
+    let loaded = restarted.load(try #require(restarted.generation))
+    #expect(loaded.isEmpty)
+    let window = WindowKey(pid: 55, started: 12, number: 44)
+    let rule = Adoption.place(space: spaces[1], floating: false)
+    let arrival = SessionMatcher.Arrival(
+      key: window, identity: original[0].record.identity, placement: .ordinary(rule))
+    let plan = SessionMatcher.plan(
+      records: loaded.map(\.record), arrivals: [arrival], completeApps: [arrival.identity.app],
+      spaces: Set(spaces), now: start.addingTimeInterval(week - 1))
+    #expect(plan.decisions[window] == .adopt(rule))
+  }
+
+  @Test func restartDiscardsInterruptedFirstSaveEvenIfNextSaveIsEmpty() throws {
+    let store = launch()
+    #expect(store.save([hint("a")], generation: try #require(store.generation)))
+    let pending = directory.appending(path: "Session/.latest.pending")
+    try FileManager.default.moveItem(at: file.url, to: pending)
+    elapsed.withLock { $0 = week + 1 }
+    let restarted = launch()
+    #expect(!FileManager.default.fileExists(atPath: pending.path))
+    let token = try #require(restarted.generation)
+    #expect(restarted.load(token).isEmpty)
+    #expect(restarted.save([], generation: token))
+    let parent = pending.deletingLastPathComponent()
+    #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path).isEmpty)
+  }
+
+  @Test func restartDiscardsInterruptedReplacementButKeepsCommittedSession() throws {
+    let store = launch()
+    let committed = hint("a")
+    #expect(store.save([committed], generation: try #require(store.generation)))
+    let bytes = try Data(contentsOf: file.url)
+    let pending = directory.appending(path: "Session/.latest.pending")
+    try FileManager.default.copyItem(at: file.url, to: pending)
+    let restarted = launch()
+    #expect(!FileManager.default.fileExists(atPath: pending.path))
+    #expect(try Data(contentsOf: file.url) == bytes)
+    #expect(restarted.load(try #require(restarted.generation)) == [committed])
   }
 
   @Test func futureEvidenceCannotBeRedatedByRollbackOrRetry() throws {
@@ -115,7 +176,8 @@ import Testing
     #expect(!store.save([a], generation: token))
     #expect(store.load(token).isEmpty)
     elapsed.withLock { $0 = 10 }
-    #expect(store.load(token).isEmpty)
+    #expect(!store.save([a], generation: token))
+    #expect(store.load(try #require(store.generation)).isEmpty)
   }
 
   @Test func omissionAndAppExitAreNotIndividualClosures() throws {

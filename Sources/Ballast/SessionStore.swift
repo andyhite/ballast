@@ -4,7 +4,8 @@ import Foundation
 import Synchronization
 
 /// One owner for the optional session. Capture `generation` before collecting evidence
-/// and check it again before applying a delayed read. Nil means do not collect.
+/// and check it again before applying a delayed read. If pruning changed the generation,
+/// reload with the new token. Nil means do not collect.
 final class SessionStore: Sendable {
   private struct State {
     var generation: UUID?
@@ -30,6 +31,10 @@ final class SessionStore: Sendable {
     self.file = file
     self.loadKey = loadKey
     self.clock = clock
+    state.withLock { _ in
+      // A crash before rename leaves an uncommitted snapshot, even on the first save.
+      try? file.discardStaging()
+    }
   }
 
   var generation: UUID? { state.withLock { $0.eraseFailed ? nil : $0.generation } }
@@ -65,11 +70,20 @@ final class SessionStore: Sendable {
       guard state.generation == generation, !state.eraseFailed,
         let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
       else { return [] }
-      let now = clock()
-      let fresh = saved.filter { $0.record.isFresh(at: now) }
-      if fresh.count != saved.count { try? write(fresh, key) }
-      return fresh
+      return prune(saved, at: clock(), using: key, state: &state)
     }
+  }
+
+  private func prune(
+    _ saved: [SessionHint], at now: Date, using key: SymmetricKey, state: inout State
+  ) -> [SessionHint] {
+    let fresh = saved.filter { $0.record.isFresh(at: now) }
+    if fresh.count != saved.count {
+      // A queued save must not restore discarded evidence after a clock rollback.
+      state.generation = UUID()
+      try? write(fresh, key)
+    }
+    return fresh
   }
 
   /// `verified` is in live Space order. Omission, including an entire app quitting,
@@ -80,7 +94,10 @@ final class SessionStore: Sendable {
         let key = loadKey(), key.bitCount == 256, let saved = try? read(key)
       else { return false }
       let now = clock()
-      guard verified.allSatisfy({ $0.record.isFresh(at: now) }) else { return false }
+      guard verified.allSatisfy({ $0.record.isFresh(at: now) }) else {
+        _ = prune(saved, at: now, using: key, state: &state)
+        return false
+      }
       let pending = saved.filter { $0.record.isFresh(at: now) }
       let next = SessionHint.merging(verified, pending: pending, closed: closed)
       guard next.count <= SessionEvidence.windowLimit else { return false }

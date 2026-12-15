@@ -81,10 +81,14 @@ struct SessionFile: Sendable {
     }
   }
 
+  func discardStaging() throws {
+    try remove(staging)
+  }
+
   /// Forget both the committed session and any interrupted replacement, never a directory.
   func erase() throws {
     try remove(url)
-    try remove(staging)
+    try discardStaging()
   }
 
   private func remove(_ file: URL) throws {
