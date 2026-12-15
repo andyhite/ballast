@@ -2,6 +2,8 @@
 # Use a disposable repository as its own origin. Never sign, upload or publish.
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/output.sh
+[ -n "${BALLAST_NESTED-}" ] || step 'Testing release decisions and publishing offline'
 root=$PWD
 sign_update=$root/.build/artifacts/sparkle/Sparkle/bin/sign_update
 [ -x "$sign_update" ] || swift package resolve
@@ -9,7 +11,7 @@ mkdir -p .build
 sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/scripts" "$sandbox/Resources"
-cp scripts/release scripts/release-notes.awk "$sandbox/scripts/"
+cp scripts/release scripts/release-notes.awk scripts/output.sh "$sandbox/scripts/"
 cp Resources/Info.plist "$sandbox/Resources/"
 cd "$sandbox"
 git init -q -b main
@@ -18,7 +20,7 @@ git config user.email test@example.invalid
 git remote add origin .
 plist=Resources/Info.plist
 record() {
-  git update-index --add "$plist" scripts/release scripts/release-notes.awk
+  git update-index --add "$plist" scripts/release scripts/release-notes.awk scripts/output.sh
   tree=$(git write-tree)
   if parent=$(git rev-parse --verify -q HEAD); then set -- "$1" -p "$parent"; fi
   git update-ref HEAD "$(git commit-tree "$tree" -m "$@")"
@@ -26,17 +28,18 @@ record() {
 expect() {
   expected=$1
   shift
-  output=$(scripts/release --dry-run "$@")
-  case "$output" in *"$expected"*) ;; *) echo "Expected $expected, got $output" >&2; exit 1 ;; esac
+  output=$(scripts/release --dry-run "$@" 2>.git/preview.log) || { cat .git/preview.log >&2; exit 1; }
+  case "$output" in *"$expected"*) ;; *) fail "Expected $expected, got $output" ;; esac
 }
 refuse() {
   expected=$1
   shift
-  if scripts/release --dry-run "$@" >/dev/null 2>.git/refused.log; then echo "Expected refusal: $expected" >&2; exit 1; fi
+  if scripts/release --dry-run "$@" >/dev/null 2>.git/refused.log; then fail "Expected refusal: $expected"; fi
+  grep -q 'ERROR' .git/refused.log || fail 'Missing release error label.'
   grep -qF -- "$expected" .git/refused.log || { cat .git/refused.log >&2; exit 1; }
 }
 absent() {
-  case "$output" in *"$1"*) echo "Unexpected $1 in $output" >&2; exit 1 ;; esac
+  case "$output" in *"$1"*) fail "Unexpected $1 in $output" ;; esac
 }
 publish() {
   plutil -replace CFBundleShortVersionString -string "$1" "$plist"
@@ -55,7 +58,7 @@ record 'fix: restore focus'
 record 'feat(ui): show layouts'
 expect '0.10.0 (build 42)'
 for text in '## Features' '## Fixes' '## Performance' '## Other changes' '- show layouts'; do
-  case "$output" in *"$text"*) ;; *) echo "Missing $text" >&2; exit 1 ;; esac
+  case "$output" in *"$text"*) ;; *) fail "Missing $text" ;; esac
 done
 case "$output" in *'already shipped'*) exit 1 ;; esac
 record 'refactor(config)!: drop old keys'
@@ -85,7 +88,7 @@ expect 'GitHub: --latest'
 expect '2.0.0-rc.1 (build 43)' --rc
 for text in 'Channel: prerelease, not latest' 'Asset: Ballast-2.0.0-rc.1-43.dmg' 'GitHub: --prerelease --latest=false' \
   'Feed: unchanged; candidates never enter the stable feed'; do
-  case "$output" in *"$text"*) ;; *) echo "Missing $text" >&2; exit 1 ;; esac
+  case "$output" in *"$text"*) ;; *) fail "Missing $text" ;; esac
 done
 absent 'Ballast.dmg'
 expect '1.1.0-rc.1 (build 43)' --minor --rc
@@ -128,7 +131,7 @@ expect '2.1.0-rc.6 (build 46)' --rc
 expect '2.0.0 (build 45) → 2.1.0 (build 46)'
 [ -z "$(git status --porcelain)" ]
 touch untracked
-if scripts/release --publish 2>error.log; then exit 1; fi
+if scripts/release --publish >.git/plan.log 2>error.log; then fail 'Expected a dirty checkout to block publication.'; fi
 grep -q 'Commit your changes' error.log
 # A notarizing release checks its notary profile before it builds or commits anything.
 printf '#!/bin/sh\necho "Developer ID Application: Test (TEAMID)"\n' >scripts/developer-id
@@ -221,12 +224,12 @@ export PATH
 fails() {
   expected=$1
   shift
-  if "$@" >.git/run.log 2>&1; then echo "Expected failure: $expected" >&2; exit 1; fi
+  if "$@" >.git/run.log 2>&1; then fail "Expected failure: $expected"; fi
   grep -qF -- "$expected" .git/run.log || { cat .git/run.log >&2; exit 1; }
 }
 passes() { "$@" >.git/run.log 2>&1 || { cat .git/run.log >&2; exit 1; }; }
 releases() { jq -r "$1" .git/github/releases.json; }
-check() { eval "$1" || { echo "Failed: $1" >&2; cat .git/github/releases.json >&2; exit 1; }; }
+check() { eval "$1" || { cat .git/github/releases.json >&2; fail "Failed: $1"; }; }
 
 # A missing or untrusted Sparkle key stops a stable publish before anything is committed or built.
 fails 'Sparkle key in keychain account ballast is missing' scripts/release --publish
@@ -237,6 +240,8 @@ check '[ "$(releases length)" = 0 ]'
 
 # Local builds and release candidates never write a feed; a candidate needs no Sparkle key.
 passes scripts/release --local
+check 'grep -q "WARNING.*not notarized or published" .git/run.log'
+if grep -q "$(printf '\033')" .git/run.log; then fail 'Color escapes leaked into the release log.'; fi
 check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
 passes env LEGACY_IMAGES=yes scripts/release --local
 passes scripts/release --publish --rc
@@ -253,10 +258,12 @@ unset GH_CORRUPT
 export GH_INTERRUPT=appcast.xml
 fails 'Uploading v2.1.0 stopped' scripts/release --publish
 unset GH_INTERRUPT
+check 'grep -q "ERROR.*No public release created" .git/run.log && ! grep -q "Published Ballast" .git/run.log'
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0\" and .draft)] | length")" = 1 ]'
 check '! git rev-parse -q --verify refs/tags/v2.1.0 >/dev/null'
 check '[ "$(releases "[.[] | select(.latest)] | length")" = 0 ]'
 passes scripts/release --publish
+check 'grep -q "Published Ballast 2.1.0 (build 47)" .git/run.log && grep -q "releases/download/v2.1.0/Ballast.dmg" .git/run.log'
 check '[ "$(grep -c delete .git/github/log)" = 2 ]'
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0\")] | length")" = 1 ]'
 check '[ "$(releases ".[] | select(.latest) | .tag_name")" = v2.1.0 ]'
@@ -270,15 +277,15 @@ feed=$(cat "$assets/appcast.xml")
 for text in '<sparkle:version>47</sparkle:version>' '<sparkle:shortVersionString>2.1.0</sparkle:shortVersionString>' \
   '<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>' '- add rules' \
   "url=\"https://github.com/andyhite/ballast/releases/download/v2.1.0/Ballast-2.1.0-47.dmg\" length=\"$(stat -f %z "$assets/Ballast.dmg")\""; do
-  case "$feed" in *"$text"*) ;; *) echo "Feed lacks $text" >&2; exit 1 ;; esac
+  case "$feed" in *"$text"*) ;; *) fail "Feed lacks $text" ;; esac
 done
 for text in -rc. latest/download '<item>
 *<item>'; do
-  case "$feed" in *$text*) echo "Feed holds $text" >&2; exit 1 ;; esac
+  case "$feed" in *$text*) fail "Feed holds $text" ;; esac
 done
 signature=$(printf '%s\n' "$feed" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
 "$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/Ballast.dmg" "$signature" >/dev/null
 # Rerunning after a publish adds no release.
 passes scripts/release --publish
 check 'grep -q "No releasable changes" .git/run.log && [ "$(releases length)" = 2 ]'
-echo 'Release checks passed.'
+ok 'Release checks passed.'

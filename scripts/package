@@ -3,20 +3,22 @@
 # the app unpacked from that zip. Never installs or launches anything.
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/output.sh
 
-scripts/build
-scripts/verify build/Ballast.app
+[ -n "${BALLAST_NESTED-}" ] || step 'Packaging Ballast'
+BALLAST_NESTED=1 scripts/build
+BALLAST_NESTED=1 scripts/verify build/Ballast.app >/dev/null
 
 version=$(plutil -extract CFBundleShortVersionString raw -o - build/Ballast.app/Contents/Info.plist)
 build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info.plist)
 zip="build/Ballast-$version-$build.zip"
 rm -f "$zip"
 # ditto keeps the signature's extended attributes and symlinks intact; plain zip does not.
-ditto -c -k --keepParent build/Ballast.app "$zip"
+run ditto -c -k --keepParent build/Ballast.app "$zip"
 
 unpacked=$(mktemp -d "${TMPDIR:-/tmp}/ballast-package.XXXXXX")
 trap 'rm -rf "$unpacked"' EXIT
-ditto -x -k "$zip" "$unpacked"
-scripts/verify "$unpacked/Ballast.app"
+run ditto -x -k "$zip" "$unpacked"
+BALLAST_NESTED=1 scripts/verify "$unpacked/Ballast.app"
 
-echo "Packaged $(pwd)/$zip"
+ok "Packaged $zip"

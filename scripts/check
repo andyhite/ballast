@@ -4,23 +4,23 @@
 set -eu
 set -o pipefail
 cd "$(dirname "$0")/.."
+. scripts/output.sh
 
-command -v swift >/dev/null || { echo "scripts/check: missing swift (install Xcode)" >&2; exit 1; }
-xcrun --find swift-format >/dev/null || { echo "scripts/check: missing swift-format (install Xcode 16+)" >&2; exit 1; }
+command -v swift >/dev/null || fail 'missing swift (install Xcode)'
+xcrun --find swift-format >/dev/null || fail 'missing swift-format (install Xcode 16+)'
 
-echo '== lint'
-xcrun swift-format lint --strict --recursive Package.swift Sources Tests
+step 'Linting sources'
+run xcrun swift-format lint --strict --recursive Package.swift Sources Tests
+ok 'Lint passed'
 
-echo '== test'
-scripts/test-release
+step 'Running tests'
+BALLAST_NESTED=1 scripts/test-release
 log=.build/check-test.log
 mkdir -p .build
-swift test 2>&1 | tee "$log"
+run sh -c 'set -o pipefail; swift test 2>&1 | tee "$1"' sh "$log"
 # swift test exits 0 when the package has no tests; require at least one passing test.
-grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$log" || {
-  echo 'scripts/check: no tests ran' >&2
-  exit 1
-}
+grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$log" || fail 'no tests ran'
 
-echo '== build and package'
-scripts/package
+step 'Building and packaging'
+BALLAST_NESTED=1 scripts/package
+ok 'Check passed'

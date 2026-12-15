@@ -3,7 +3,7 @@
 # Usage: scripts/appcast [--ed-key-file <file>] <Ballast.app> <Ballast-X.Y.Z-B.dmg> <notes> <appcast.xml>
 # Signs with the keychain key under account ballast unless --ed-key-file names a key file.
 set -eu
-fail() { echo "scripts/appcast: $*" >&2; exit 1; }
+. "$(dirname "$0")/output.sh"
 usage='usage: scripts/appcast [--ed-key-file <file>] <Ballast.app> <dmg> <notes> <appcast.xml>'
 keyopt=--account
 keyval=ballast
@@ -29,8 +29,8 @@ asset=Ballast-$version-$build.dmg
 [ -f "$notes" ] || fail "missing release notes $notes"
 
 sign() { "$sparkle/sign_update" "$keyopt" "$keyval" "$@"; }
-signature=$(sign -p "$dmg")
-sign --verify "$dmg" "$signature" >/dev/null
+signature=$(sign -p "$dmg") || fail 'Could not sign the DMG with the Sparkle key.'
+sign --verify "$dmg" "$signature" >/dev/null || fail 'DMG signature did not verify.'
 escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 repo=https://github.com/andyhite/ballast
 work=$(mktemp -d)
@@ -56,6 +56,6 @@ cat >"$work/appcast.xml" <<EOF
   </channel>
 </rss>
 EOF
-sign "$work/appcast.xml" >/dev/null
-sign --verify "$work/appcast.xml" >/dev/null
+sign "$work/appcast.xml" >/dev/null || fail 'Could not sign the appcast.'
+sign --verify "$work/appcast.xml" >/dev/null || fail 'Appcast signature did not verify.'
 mv "$work/appcast.xml" "$out"

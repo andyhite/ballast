@@ -5,7 +5,7 @@
 set -eu
 set -o pipefail
 cd "$(dirname "$0")/.."
-fail() { echo "scripts/release: $*" >&2; exit 1; }
+. scripts/output.sh
 usage='usage: scripts/release [--local | {--dry-run | --publish} [--rc] [--patch | --minor | --major]]'
 mode=${1-}
 suffix=
@@ -24,6 +24,13 @@ case "$mode" in
       esac
     done ;;
   *) fail "$usage" ;;
+esac
+
+case "$mode" in
+  --dry-run) step 'Ballast · Release preview' ;;
+  --publish) step 'Ballast · Publish to GitHub' ;;
+  --local) step 'Ballast · Local DMG' ;;
+  *) step 'Ballast · Notarized DMG' ;;
 esac
 
 if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
@@ -49,14 +56,18 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     [ "$build" = "$(git show "$published:$plist" | plutil -extract CFBundleVersion raw -o - -)" ] \
       || fail 'Do not bump the build number manually.'
     if [ "$rc" = yes ] && [ "$published" = "$revision" ]; then
-      echo "No changes since v$current."
+      ok "No changes since v$current."
       exit 0
     fi
     build=$((build + 1))
   else
     # A failed push or notarization can leave a version commit at HEAD.
-    [ "$(git log -1 --format=%s)" = "chore(release): v$current" ] && [ -z "$bump" ] && [ "$rc" = "$pending_rc" ] \
-      || fail "v$current is not on origin. Retry a pending release with scripts/release $retry and no override."
+    if [ "$(git log -1 --format=%s)" != "chore(release): v$current" ]; then
+      fail "v$current has no release tag on origin and HEAD is no longer its version commit. Review the pending release before retrying. Nothing published."
+    fi
+    [ -z "$bump" ] && [ "$rc" = "$pending_rc" ] \
+      || fail "v$current is not on origin. Retry with scripts/release $retry and no override."
+    warn "Resuming v$current (build $build) without another version bump."
     resume=yes
     [ "$build" = "$(($(git show HEAD^:"$plist" | plutil -extract CFBundleVersion raw -o - -) + 1))" ] \
       || fail 'Unexpected pending build number.'
@@ -64,7 +75,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   plan=$(git log --no-merges --format='%x1e%s%n%b' "$base..$revision" |
     awk -v version="$previous" -v bump="$bump" -v resume="$resume" -v current="$current" -f scripts/release-notes.awk)
   if [ -z "$plan" ]; then
-    echo "No releasable changes since v$previous."
+    ok "No releasable changes since v$previous."
     exit 0
   fi
   version=$(printf '%s\n' "$plan" | sed -n '1p')
@@ -91,9 +102,21 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     feed="appcast.xml offering Ballast-$version-$build.dmg at releases/latest/download/appcast.xml"
     intro="Download **$asset** $install"
   fi
-  printf 'Ballast %s (build %s) → %s (build %s)\nChannel: %s\nAsset: %s\nFeed: %s\nGitHub: %s\n%s\n' \
-    "$previous" "$last_build" "$version" "$build" "$channel" "$asset" "$feed" "$flags" "$notes"
-  [ "$mode" = --publish ] || exit 0
+  printf '  %s (build %s) → %s%s (build %s)%s\n' "$previous" "$last_build" "$ui_bold" "$version" "$build" "$ui_reset"
+  detail Channel: "$channel"
+  detail Asset: "$asset"
+  detail Feed: "$feed"
+  detail GitHub: "$flags"
+  if [ -n "$notes" ]; then
+    printf '%s\n' "$notes" | awk -v bold="$ui_bold" -v reset="$ui_reset" '
+      /^## / { print "  " bold $0 reset; next }
+      NF { print "    " $0; next }
+      { print "" }'
+  fi
+  if [ "$mode" = --dry-run ]; then
+    ok 'Preview only. No changes made.'
+    exit 0
+  fi
 
   repo=andyhite/ballast
   [ "$(git branch --show-current)" = main ] || fail 'Publish from main.'
@@ -111,6 +134,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   fi
 fi
 
+step 'Checking signing credentials'
 identity=$(scripts/developer-id)
 profile=${BALLAST_NOTARY_PROFILE:-ballast-notary}
 if [ -z "$suffix" ]; then
@@ -131,25 +155,28 @@ if [ "$mode" = --publish ] && [ "$rc" = no ]; then
 fi
 
 if [ "$mode" = --publish ]; then
+  step "Preparing $tag on main"
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'Checkout changed during release planning.'
   if [ "$resume" = no ]; then
     plutil -replace CFBundleShortVersionString -string "$version" "$plist"
     plutil -replace CFBundleVersion -string "$build" "$plist"
-    git commit --only -m "chore(release): $tag" -- "$plist"
+    run git commit --only -m "chore(release): $tag" -- "$plist"
     revision=$(git rev-parse HEAD)
   fi
-  git push origin "$revision:refs/heads/main"
+  run git push origin "$revision:refs/heads/main"
+  ok "Pushed $tag version commit to main. GitHub release still pending."
 fi
 
-BALLAST_CODESIGN_IDENTITY="$identity" scripts/build
-scripts/verify --distribution
+step 'Building and signing Ballast'
+BALLAST_NESTED=1 BALLAST_CODESIGN_IDENTITY="$identity" scripts/build
+BALLAST_NESTED=1 scripts/verify --distribution
 version=$(plutil -extract CFBundleShortVersionString raw -o - build/Ballast.app/Contents/Info.plist)
 build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info.plist)
 name="Ballast-$version-$build$suffix.dmg"
 work=$(mktemp -d "$PWD/build/release.XXXXXX")
 cleanup() {
-  if [ -n "${mounted:-}" ]; then diskutil eject "$work/mount" || return 1; fi
+  if [ -n "${mounted:-}" ]; then run diskutil eject "$work/mount" || return 1; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -157,21 +184,23 @@ mkdir "$work/source" "$work/mount"
 ditto build/Ballast.app "$work/source/Ballast.app"
 ln -s /Applications "$work/source/Applications"
 dmg="$work/$name"
+step "Creating $name"
 # Older macOS releases lack diskutil's image subcommands.
 if diskutil image create from --help >/dev/null 2>&1; then
   image_tool=diskutil
-  diskutil image create from --volumeName Ballast --format UDZO "$work/source" "$dmg"
+  run diskutil image create from --volumeName Ballast --format UDZO "$work/source" "$dmg"
 else
   image_tool=hdiutil
-  hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
+  run hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
 fi
-codesign --sign "$identity" --timestamp "$dmg"
+run codesign --sign "$identity" --timestamp "$dmg"
 codesign --verify --strict "$dmg"
 dmg_info=$(codesign --display --verbose=2 "$dmg" 2>&1)
 printf '%s\n' "$dmg_info" | grep -q '^Authority=Developer ID Application:' || fail "$name is not signed with a Developer ID."
 printf '%s\n' "$dmg_info" | grep -q '^Timestamp=' || fail "$name has no secure timestamp."
 
 if [ -z "$suffix" ]; then
+  step 'Waiting for Apple notarization'
   # notarytool can exit 0 for a rejected submission, so trust only an Accepted status.
   result=$(xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --output-format json) || :
   status=$(printf '%s\n' "$result" | plutil -extract status raw -o - - 2>/dev/null) || status=unknown
@@ -180,56 +209,69 @@ if [ -z "$suffix" ]; then
     [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || :
     fail "Apple did not accept $name (status: $status). Nothing was stapled or saved."
   fi
-  xcrun stapler staple "$dmg"
-  xcrun stapler validate "$dmg"
-  spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+  run xcrun stapler staple "$dmg"
+  run xcrun stapler validate "$dmg"
+  run spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+  ok 'Apple accepted the DMG. Ticket stapled and validated.'
 fi
 
+step 'Verifying the app inside the DMG'
 if [ "$image_tool" = diskutil ]; then
-  diskutil image attach --readOnly --nobrowse --mountPoint "$work/mount" "$dmg"
+  run diskutil image attach --readOnly --nobrowse --mountPoint "$work/mount" "$dmg"
 else
-  hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
+  run hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
 fi
 mounted=yes
-scripts/verify --distribution "$work/mount/Ballast.app"
+BALLAST_NESTED=1 scripts/verify --distribution "$work/mount/Ballast.app" >/dev/null
 [ "$(readlink "$work/mount/Applications")" = /Applications ] || fail 'Missing Applications link.'
 if [ -z "$suffix" ]; then
-  spctl --assess --type execute --verbose "$work/mount/Ballast.app"
+  run spctl --assess --type execute --verbose "$work/mount/Ballast.app"
 fi
-diskutil eject "$work/mount"
+run diskutil eject "$work/mount"
 mounted=
 mv "$dmg" "build/$name"
-if [ -z "$suffix" ]; then
-  echo "Verified build/$name: Developer ID signed, notarized, stapled and accepted by Gatekeeper."
-else
-  echo "Verified build/$name: Developer ID signed and timestamped, not notarized. Local testing only."
+ok "Verified build/$name"
+if [ -n "$suffix" ]; then
+  warn 'Local testing only. Signed and timestamped, not notarized or published.'
+elif [ "$mode" != --publish ]; then
+  detail Status 'Notarized and accepted by Gatekeeper. Not published to GitHub.'
 fi
 
 if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
-    || fail 'The checkout changed during the build. Nothing published.'
+    || fail "The checkout changed during the build. Nothing published. The verified DMG is at build/$name. Review changes since $revision before retrying."
   set -- "build/$name"
   if [ "$rc" = no ]; then
+    step 'Signing the Sparkle update feed'
     ln "build/$name" "$work/$asset"
     printf '%s\n' "$notes" >"$work/notes.md"
     scripts/appcast build/Ballast.app "build/$name" "$work/notes.md" "$work/appcast.xml"
     set -- "$@" "$work/$asset" "$work/appcast.xml"
   fi
+  step "Uploading $tag to a private GitHub draft"
   drafts() { gh api "repos/$repo/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id"; }
   # Drafts stay private. One left by a stopped attempt is replaced, never published beside a new one.
-  for id in $(drafts); do gh api -X DELETE "repos/$repo/releases/$id" >/dev/null; done
+  for id in $(drafts); do
+    warn "Replacing incomplete draft $id for $tag."
+    gh api -X DELETE "repos/$repo/releases/$id" >/dev/null
+  done
   gh release create "$tag" "$@" --draft --repo "$repo" --target "$revision" \
     --title "Ballast $version (build $build)" --notes "$intro
 
-$notes" || fail "Uploading $tag stopped. Its draft stays private; rerun the same command."
+$notes" >/dev/null || fail "Uploading $tag stopped. No public release created. Rerun the same command."
   id=$(drafts)
   case "$id" in '' | *[!0-9]*) fail "Expected one draft release for $tag." ;; esac
+  step 'Checking uploaded file sizes and SHA-256 hashes'
   expected=$(for file; do
     printf '%s uploaded %s sha256:%s\n' "$(basename "$file")" "$(stat -f %z "$file")" "$(shasum -a 256 "$file" | cut -d' ' -f1)"
   done | sort)
   uploaded=$(gh api "repos/$repo/releases/$id/assets" --paginate --jq '.[] | "\(.name) \(.state) \(.size) \(.digest)"' | sort)
   [ "$uploaded" = "$expected" ] || fail "The $tag draft does not hold the verified files. It stays private; rerun the same command."
   # Publishing makes the DMGs and the stable feed public at once. $flags holds several options.
+  step "Publishing $tag on GitHub"
   gh release edit "$tag" --repo "$repo" --draft=false $flags
+  ok "Published Ballast $version (build $build) on GitHub"
+  detail Release "https://github.com/$repo/releases/tag/$tag"
+  detail Download "https://github.com/$repo/releases/download/$tag/$asset"
 fi

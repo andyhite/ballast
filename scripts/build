@@ -2,18 +2,20 @@
 # Builds build/Ballast.app from the Swift package. All output stays in this checkout.
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/output.sh
 
 case "$#:${1-}" in
   0:) identity=${BALLAST_CODESIGN_IDENTITY:--} ;;
   1:--dev) identity=$(scripts/developer-id) ;;
-  *) echo 'usage: scripts/build [--dev]' >&2; exit 1 ;;
+  *) fail 'usage: scripts/build [--dev]' ;;
 esac
 
 for tool in swift codesign plutil install_name_tool; do
-  command -v "$tool" >/dev/null || { echo "scripts/build: missing $tool (install Xcode and run xcode-select)" >&2; exit 1; }
+  command -v "$tool" >/dev/null || fail "missing $tool (install Xcode and run xcode-select)"
 done
 
-swift build -c release --product Ballast
+[ -n "${BALLAST_NESTED-}" ] || step 'Building Ballast.app'
+run swift build -c release --product Ballast
 bin="$(swift build -c release --show-bin-path)/Ballast"
 
 app=build/Ballast.app
@@ -23,7 +25,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$frameworks"
 cp Resources/Ballast.icns "$app/Contents/Resources/"
 cp "$bin" "$app/Contents/MacOS/Ballast"
 cp Resources/Info.plist "$app/Contents/Info.plist"
-plutil -lint "$app/Contents/Info.plist" >/dev/null
+plutil -lint "$app/Contents/Info.plist" >/dev/null || fail "$app/Contents/Info.plist is not a valid property list"
 
 # Sparkle's XPC services exist only for sandboxed apps; Ballast is not sandboxed.
 ditto "$(dirname "$bin")/Sparkle.framework" "$frameworks/Sparkle.framework"
@@ -36,10 +38,10 @@ esac
 # Inside out, so every nested Sparkle component carries the app's own signature.
 sparkle="$frameworks/Sparkle.framework"
 for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle"; do
-  codesign --force --sign "$identity" "$@" "$code"
+  run codesign --force --sign "$identity" "$@" "$code"
 done
-codesign --force --sign "$identity" "$@" \
+run codesign --force --sign "$identity" "$@" \
   --identifier io.github.andyhite.ballast "$app"
-codesign --verify --strict --deep "$app"
+run codesign --verify --strict --deep "$app"
 
-echo "Built $(pwd)/$app"
+if [ -z "${BALLAST_NESTED-}" ]; then ok "Built $app"; fi

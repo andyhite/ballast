@@ -6,13 +6,13 @@
 # Neither mode checks notarization; scripts/release does that on the final DMG.
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/output.sh
 
 distribution=no
 if [ "${1-}" = --distribution ]; then distribution=yes; shift; fi
 app=${1:-build/Ballast.app}
 plist="$app/Contents/Info.plist"
 expected_id=io.github.andyhite.ballast
-fail() { echo "scripts/verify: $*" >&2; exit 1; }
 key() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || fail "$1 has no $2"; }
 
 [ -d "$app" ] || fail "no app at $app (run scripts/build)"
@@ -76,11 +76,16 @@ if [ "$distribution" = yes ]; then
   printf '%s\n' "$info" | grep -q '^Timestamp=' || fail "signature has no secure timestamp"
 fi
 
-echo "Verified $app"
-echo "  identifier  $id"
-echo "  version     $version ($build)"
-echo "  executable  $(file -b "$exe")"
-echo "  signature   ${signer:-unknown}"
-echo "  sparkle     $(key "$sparkle/Resources/Info.plist" CFBundleShortVersionString), update key $([ -n "$edkey" ] && echo present || echo missing)"
-[ "$distribution" = no ] || echo "  hardening   hardened runtime, secure timestamp"
-echo "  notarized   not checked (signature checks only)"
+sparkle_version=$(key "$sparkle/Resources/Info.plist" CFBundleShortVersionString)
+if [ -n "${BALLAST_NESTED-}" ]; then
+  ok "Verified Ballast $version (build $build) · ${signer:-unknown}"
+  exit 0
+fi
+ok "Verified $app"
+detail identifier "$id"
+detail version "$version ($build)"
+detail executable "$(file -b "$exe")"
+detail signature "${signer:-unknown}"
+detail sparkle "$sparkle_version, update key $([ -n "$edkey" ] && echo present || echo missing)"
+[ "$distribution" = no ] || detail hardening 'hardened runtime, secure timestamp'
+detail notarized 'not checked (signature checks only)'
