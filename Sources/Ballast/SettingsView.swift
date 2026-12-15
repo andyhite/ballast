@@ -168,7 +168,7 @@ private struct SpaceSettings: View {
             remove: { removing = id })
         }
         Button("Add Space", systemImage: "plus") {
-          controller.edit { $0.addSpace() }
+          controller.edit { try $0.addSpace() }
         }
       } header: {
         Text("Spaces")

@@ -368,4 +368,98 @@ private func tempURL() -> URL {
     #expect(after.shortcuts == original.shortcuts)
     #expect(after.appRules == original.appRules)
   }
+
+  /// A file with `ids` and, when given, `nextSpaceID`; `externals` sets one saved setup.
+  private func limitFile(_ ids: [UInt64], next: UInt64? = nil, externals: Int? = nil) -> String {
+    let spaces = ids.map { #"{"id": \#($0), "name": "S\#($0)"}"# }.joined(separator: ", ")
+    let setups = externals.map { #"{"builtIn": true, "externals": \#($0), "spaces": []}"# } ?? ""
+    let nextField = next.map { #", "nextSpaceID": \#($0)"# } ?? ""
+    return #"{"version": 1, "spaces": [\#(spaces)], "setups": [\#(setups)], "#
+      + #""shortcuts": [], "appRules": []\#(nextField)}"#
+  }
+
+  @Test func spaceIDsAtTheLimitParseAndExhaustWithoutTrapping() throws {
+    let top = UInt64.max
+    // Legacy file without nextSpaceID: the next ID follows the highest.
+    var legacy = try Configuration.parse(data(limitFile([1, 2])))
+    #expect(try legacy.addSpace().rawValue == 3)
+    #expect(legacy.nextSpaceID == 4)
+
+    // The maximum, or its predecessor, as a Space ID: valid, but no ID is left to hand out.
+    for ids in [[1, top], [1, top - 1]] as [[UInt64]] {
+      var config = try Configuration.parse(data(limitFile(ids)))
+      #expect(config.reservedSpaceID == top)
+      let before = config
+      #expect(throws: SpaceIDsExhausted()) { try config.addSpace() }
+      #expect(config == before)
+    }
+
+    // Explicit nextSpaceID at the predecessor hands it out once, then exhausts.
+    var near = try Configuration.parse(data(limitFile([1], next: top - 1)))
+    #expect(try near.addSpace().rawValue == top - 1)
+    #expect(near.nextSpaceID == top)
+    #expect(try Configuration.parse(near.encoded()) == near)
+    let full = near
+    #expect(throws: SpaceIDsExhausted()) { try near.addSpace() }
+    #expect(near == full)
+
+    // nextSpaceID at the maximum marks exhaustion, even beside a Space with that ID.
+    for ids in [[1], [1, top]] as [[UInt64]] {
+      var config = try Configuration.parse(data(limitFile(ids, next: top)))
+      #expect(throws: SpaceIDsExhausted()) { try config.addSpace() }
+    }
+
+    // Below the highest Space ID is still invalid ordering.
+    #expect(paths(limitFile([1, top], next: 5)) == ["nextSpaceID"])
+    #expect(paths(limitFile([1, top - 1], next: top - 1)) == ["nextSpaceID"])
+    #expect(paths(limitFile([1, 2], next: 2)) == ["nextSpaceID"])
+    #expect(paths(#"{"version": 1, "spaces": [{"id": 18446744073709551616, "name": "A"}]}"#) != [])
+  }
+
+  @Test func externalCountIsBoundedBeforeAnyRoleIsBuilt() {
+    #expect(DisplaySetup.maxExternals == 16)
+    #expect(paths(limitFile([1], externals: 16)) == [])
+    // Int.max would allocate one role per display if roles were built first.
+    for externals in [17, Int.max] {
+      let issues = Configuration.issues(limitFile([1], externals: externals))
+      #expect(issues.map(\.path) == ["setups[0].externals"])
+      #expect(issues.first?.message == "enter at most 16 external displays")
+    }
+    #expect(paths(limitFile([1], externals: Int.min)) == ["setups[0].externals"])
+  }
+
+  @Test func coldLoadAndReloadRefuseLimitBreakingFilesWithoutReplacingTheValidOne() throws {
+    var store = ConfigurationStore(url: tempURL())
+    defer { try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent()) }
+    let valid = data(limitFile([1, UInt64.max]))
+    try FileManager.default.createDirectory(
+      at: store.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try valid.write(to: store.url)
+    try store.load()
+    let good = store.active
+    #expect(good.spaces.map(\.id) == [1, UInt64.max])
+
+    for bad in [limitFile([1], externals: Int.max), limitFile([1, UInt64.max], next: 3)] {
+      try data(bad).write(to: store.url, options: .atomic)
+      // Live reload.
+      #expect(throws: ConfigurationError.self) { try store.read() }
+      #expect(store.active == good)
+      // Cold load.
+      var cold = ConfigurationStore(url: store.url)
+      #expect(throws: ConfigurationError.self) { try cold.load() }
+      #expect(cold.active == .defaults)
+      #expect(try Data(contentsOf: store.url) == data(bad))
+    }
+  }
+}
+
+extension Configuration {
+  fileprivate static func issues(_ json: String) -> [ConfigurationIssue] {
+    do {
+      _ = try parse(Data(json.utf8))
+      return []
+    } catch {
+      return error.issues
+    }
+  }
 }

@@ -12,10 +12,12 @@ extension Configuration {
   }
 
   /// Appends a Space with an ID that was never used before. Without a name it gets the first
-  /// "Space N" no other Space has, so names in menus and VoiceOver stay unambiguous.
+  /// "Space N" no other Space has, so names in menus and VoiceOver stay unambiguous. Throws,
+  /// changing nothing, once every ID is used.
   @discardableResult
-  public mutating func addSpace(named name: String? = nil) -> SpaceID {
-    let id = max(nextSpaceID ?? 0, (spaces.map(\.id).max() ?? 0) + 1)
+  public mutating func addSpace(named name: String? = nil) throws(SpaceIDsExhausted) -> SpaceID {
+    let id = reservedSpaceID
+    guard id < .max else { throw SpaceIDsExhausted() }
     let taken = Set(spaces.map(\.name))
     let fallback = ((spaces.count + 1)...).lazy.map { "Space \($0)" }
       .first { !taken.contains($0) }!
@@ -118,7 +120,7 @@ extension Configuration {
       throw .invalidDestination
     }
     var removal = SpaceRemoval()
-    nextSpaceID = max(nextSpaceID ?? 0, (ids.max() ?? 0) + 1)
+    nextSpaceID = reservedSpaceID
     spaces.removeAll { $0.id == id.rawValue }
     for i in setups.indices { setups[i].spaces.removeAll { $0.space == id.rawValue } }
     for i in appRules.indices where appRules[i].space == id.rawValue {
@@ -154,16 +156,20 @@ extension Configuration {
     where !ids.contains(into.rawValue) || destinations[into] != nil {
       throw .invalidDestination
     }
+    var edited = self
     var removal = SpaceRemoval()
     for id in spaceOrder {
       guard let into = destinations[id] else { continue }
-      let carried = try removeSpace(id, into: into)
+      let carried = try edited.removeSpace(id, into: into)
       removal.rules += carried.rules
       removal.shortcuts += carried.shortcuts
       removal.droppedShortcuts += carried.droppedShortcuts
     }
     let gone = destinations.keys.map(\.rawValue).filter { !ids.contains($0) }
-    if let top = gone.max() { nextSpaceID = max(nextSpaceID ?? 0, top + 1) }
+    if let top = gone.max() {
+      edited.nextSpaceID = max(edited.nextSpaceID ?? 0, Self.reservation(after: top))
+    }
+    self = edited
     return removal
   }
 }

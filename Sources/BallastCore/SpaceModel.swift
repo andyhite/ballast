@@ -58,7 +58,7 @@ public struct SpaceModel: Equatable, Sendable {
     precondition(!configuration.spaces.isEmpty, "SpaceModel needs at least one Space")
     spaces = configuration.spaces.map { Space(id: SpaceID(rawValue: $0.id), name: $0.name) }
     focusedSpace = spaces[0].id
-    nextID = max(configuration.nextSpaceID ?? 0, (configuration.spaces.map(\.id).max() ?? 0) + 1)
+    nextID = configuration.reservedSpaceID
   }
 
   public var spaceOrder: [SpaceID] { spaces.map(\.id) }
@@ -72,8 +72,11 @@ public struct SpaceModel: Equatable, Sendable {
 
   // MARK: Spaces
 
+  /// Appends an empty Space with an ID never used before. Throws, changing nothing, once every
+  /// ID is used (`UInt64.max` is never handed out).
   @discardableResult
-  public mutating func addSpace(named name: String) -> SpaceID {
+  public mutating func addSpace(named name: String) throws(SpaceIDsExhausted) -> SpaceID {
+    guard nextID < .max else { throw SpaceIDsExhausted() }
     let id = SpaceID(rawValue: nextID)
     nextID += 1
     spaces.append(Space(id: id, name: name))
@@ -145,7 +148,9 @@ public struct SpaceModel: Equatable, Sendable {
       if let into, removeSpace(space.id, into: into) { removed[space.id] = into }
     }
     spaces = order.compactMap(space) + spaces.filter { !listed.contains($0.id) }
-    nextID = max(nextID, configuration.nextSpaceID ?? 0, (order.map(\.rawValue).max() ?? 0) + 1)
+    nextID = max(
+      nextID, configuration.nextSpaceID ?? 0,
+      Configuration.reservation(after: order.map(\.rawValue).max()))
     return removed
   }
 

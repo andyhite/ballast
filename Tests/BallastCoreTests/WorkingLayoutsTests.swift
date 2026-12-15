@@ -164,7 +164,7 @@ private struct Fixture {
   @Test func anUnmappedSpaceNeedsAnExplicitDisplayBeforeItsLayoutSaves() throws {
     var f = Fixture()
     f.displays([panel])
-    let added = f.config.addSpace()
+    let added = try f.config.addSpace()
     let placed = try #require(f.config.resolution(for: laptop).spaces[added])
     #expect(placed.isFallback)
     f.working.set(.grid, for: added, resolved: placed)

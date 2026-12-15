@@ -57,7 +57,7 @@ private func expectEachWindowOnce(_ model: SpaceModel, _ expected: Set<WindowID>
     expectEachWindowOnce(model, [notes, safari])
   }
 
-  @Test func renameAndReorderKeepIdentityMembershipAndFocus() {
+  @Test func renameAndReorderKeepIdentityMembershipAndFocus() throws {
     var model = SpaceModel(names: ["One", "Two", "Three"])
     let ids = model.spaceOrder
     model.adopt(safari, into: ids[0])
@@ -79,7 +79,7 @@ private func expectEachWindowOnce(_ model: SpaceModel, _ expected: Set<WindowID>
     #expect(model.focusTarget == notes)
 
     // New Spaces get fresh IDs, never a renamed or moved Space's.
-    #expect(!ids.contains(model.addSpace(named: "One")))
+    #expect(try !ids.contains(model.addSpace(named: "One")))
   }
 
   @Test func presentationAloneCannotMutateMembership() {
@@ -188,5 +188,37 @@ private func expectEachWindowOnce(_ model: SpaceModel, _ expected: Set<WindowID>
     #expect(model.focus(mail) == true)
     #expect(model.focusedSpace == two)
     #expect(model.focusTarget == mail)
+  }
+
+  @Test func spaceIDsNeverWrapAtTheLimit() throws {
+    let top = UInt64.max
+    func config(_ ids: [UInt64], next: UInt64? = nil) -> Configuration {
+      var c = Configuration(spaces: ids.map { .init(id: $0, name: "S\($0)") })
+      c.nextSpaceID = next
+      return c
+    }
+    // The maximum or its predecessor as an ID, nextSpaceID omitted: nothing left, nothing changes.
+    for ids in [[1, top], [1, top - 1]] as [[UInt64]] {
+      var model = SpaceModel(configuration: config(ids))
+      let before = model
+      #expect(throws: SpaceIDsExhausted()) { try model.addSpace(named: "X") }
+      #expect(model == before)
+    }
+
+    // Explicit nextSpaceID at the predecessor: handed out once, then exhausted.
+    var model = SpaceModel(configuration: config([1], next: top - 1))
+    #expect(try model.addSpace(named: "Edge").rawValue == top - 1)
+    #expect(throws: SpaceIDsExhausted()) { try model.addSpace(named: "X") }
+
+    // Reconciling with a configuration that lists the maximum, or reserves it, exhausts too,
+    // and removing that Space later never frees its ID.
+    for target in [config([1, top]), config([1], next: top)] {
+      var model = SpaceModel(configuration: config([1]))
+      model.reconcile(with: target)
+      #expect(throws: SpaceIDsExhausted()) { try model.addSpace(named: "X") }
+      model.reconcile(with: config([1]))
+      #expect(model.spaceOrder.map(\.rawValue) == [1])
+      #expect(throws: SpaceIDsExhausted()) { try model.addSpace(named: "X") }
+    }
   }
 }

@@ -55,7 +55,7 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     var config = Configuration.defaults
     config.assign(
       SpaceAssignment(role: .external(1), layout: .stack), to: config.spaceOrder[0], in: docked)
-    let added = config.addSpace()
+    let added = try config.addSpace()
     var working = WorkingLayouts()
     working.sync(setup: docked)
     let before = try config.encoded()
@@ -136,13 +136,13 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     #expect(config.setups.flatMap(\.spaces).allSatisfy { $0.space != s[3].rawValue })
     #expect(try Configuration.parse(config.encoded()) == config)
 
-    let added = config.addSpace(named: "New")
+    let added = try config.addSpace(named: "New")
     #expect(added != s[3])
     #expect(!s.contains(added))
 
     // s[3] was "Space 4"; with "New" as the fourth, the next default must not repeat a name.
     config.renameSpace(s[1], to: "Space 5")
-    let unnamed = config.addSpace()
+    let unnamed = try config.addSpace()
     let names = config.spaces.map(\.name)
     #expect(Set(names).count == names.count)
     #expect(config.spaces.last?.name == "Space 6")
@@ -269,5 +269,62 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     let last = model.removeSpace(s[0], into: s[2])
     #expect(!toSelf && lastButOne && !last)
     #expect(model.spaces.count == 1)
+  }
+
+  /// Settings at the ID limit: Add Space fails before anything is written, removing the highest
+  /// ID keeps it retired, and an over-limit setup never reaches the file.
+  @Test func settingsEditsAtTheLimitFailWithoutTouchingTheFile() throws {
+    let url = FileManager.default.temporaryDirectory
+      .appending(path: "ballast-\(UUID().uuidString)/config.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    var config = store.active
+    config.nextSpaceID = .max - 1
+    let edge = try config.addSpace(named: "Edge")
+    #expect(edge.rawValue == UInt64.max - 1)
+    try store.save(config)
+    let bytes = try Data(contentsOf: url)
+
+    // Add Space, as `Controller.write` runs it: the change throws, nothing is saved.
+    var next = store.active
+    #expect(throws: SpaceIDsExhausted()) { try next.addSpace() }
+    #expect(next == store.active)
+    #expect(try Data(contentsOf: url) == bytes)
+
+    // Removing the highest ID never makes it, or anything below it, available again.
+    try next.removeSpaces([edge: config.spaceOrder[0]])
+    #expect(next.nextSpaceID == .max)
+    try store.save(next)
+    var after = store.active
+    #expect(throws: SpaceIDsExhausted()) { try after.addSpace() }
+    #expect(!after.spaceOrder.contains(edge))
+
+    // A refused removal changes nothing.
+    let unchanged = after
+    #expect(throws: Configuration.SpaceRemovalError.invalidDestination) {
+      try after.removeSpaces([after.spaceOrder[0]: edge])
+    }
+    #expect(after == unchanged)
+
+    // An over-limit setup fails validation with its field; the file keeps its bytes.
+    let saved = try Data(contentsOf: url)
+    var wide = store.active
+    wide.setMapping(
+      SetupMapping(assignments: [:]),
+      for: DisplaySetup(hasBuiltIn: false, externalCount: DisplaySetup.maxExternals + 1))
+    #expect { try store.save(wide) } throws: {
+      ($0 as? ConfigurationError)?.issues.map(\.path) == ["setups[0].externals"]
+    }
+    #expect(try Data(contentsOf: url) == saved)
+    #expect(store.active == after)
+
+    // The supported maximum saves.
+    var widest = store.active
+    widest.setMapping(
+      SetupMapping(assignments: [:]),
+      for: DisplaySetup(hasBuiltIn: false, externalCount: DisplaySetup.maxExternals))
+    try store.save(widest)
+    #expect(try Configuration.parse(Data(contentsOf: url)) == widest)
   }
 }

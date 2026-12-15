@@ -46,7 +46,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     try Data(contentsOf: store.url).write(to: store.url, options: .atomic)
     #expect(try store.read().configuration == store.active)
     var next = store.active
-    next.addSpace()
+    try next.addSpace()
     try store.save(next)
     #expect(store.active == next)
   }
@@ -63,7 +63,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(try Data(contentsOf: store.url) == bad)
   }
 
-  @Test func reconcileFollowsSpacesByIDWithoutReadoption() {
+  @Test func reconcileFollowsSpacesByIDWithoutReadoption() throws {
     var model = SpaceModel(configuration: .defaults)
     model.adopt(window(1), into: space(1))
     model.adopt(window(2), into: space(2))
@@ -71,7 +71,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     var config = Configuration.defaults
     config.renameSpace(space(2), to: "Web")
     config.moveSpace(space(2), to: 0)
-    let added = config.addSpace(named: "New")
+    let added = try config.addSpace(named: "New")
 
     #expect(model.reconcile(with: config).isEmpty)
     #expect(model.spaceOrder == config.spaceOrder)
@@ -84,7 +84,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     model.reconcile(with: config)
     #expect(model == before)
     // Later Spaces never reuse an ID the configuration handed out.
-    #expect(model.addSpace(named: "Next").rawValue > added.rawValue)
+    #expect(try model.addSpace(named: "Next").rawValue > added.rawValue)
   }
 
   @Test func reconcileRemovalKeepsEveryWindowInASpace() throws {
@@ -154,7 +154,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     let recovery = RecoveryStore(url: url.deletingLastPathComponent().appending(path: "r.json"))
     var custom = Configuration.defaults
     custom.nextSpaceID = 9
-    let nine = custom.addSpace(named: "Nine")
+    let nine = try custom.addSpace(named: "Nine")
     var store = ConfigurationStore(url: url)
     try store.load()
     try store.save(custom)
@@ -310,7 +310,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
 
     // A later Space never reuses a removed ID, and a normal Settings edit saves as usual.
     var renamed = files.store.active
-    #expect(renamed.addSpace(named: "New").rawValue == 5)
+    #expect(try renamed.addSpace(named: "New").rawValue == 5)
     try files.store.save(renamed)
     #expect(try Configuration.parse(files.disk).spaces.map(\.name) == ["Mail", "Space 2", "New"])
 
@@ -616,5 +616,53 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(
       try files.onDisk.mapping(for: docked)?.assignments[code]
         == SpaceAssignment(role: .external(1), layout: .scrolling))
+  }
+
+  /// Keep My Change for a removal of a near-limit Space the file already dropped: its ID stays
+  /// reserved without wrapping, and the next Add Space fails without writing.
+  @Test func heldRemovalOfAnAbsentNearLimitIDKeepsItRetired() throws {
+    for absent in [UInt64.max - 1, UInt64.max] {
+      let url = tempURL()
+      let dir = url.deletingLastPathComponent()
+      defer { try? FileManager.default.removeItem(at: dir) }
+      var store = ConfigurationStore(url: url)
+      try store.load()
+      var running = store.active
+      running.spaces.append(.init(id: absent, name: "Edge"))
+      try store.save(running)
+      running = store.active
+      // Hand edit drops the Space and nextSpaceID: a legacy file.
+      let edited = externalEdit(dropping: [absent], in: running)
+      #expect(edited.nextSpaceID == nil)
+      try edited.encoded().write(to: url, options: .atomic)
+
+      let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+      let destinations = [space(absent): space(1)]
+      let change: (inout Configuration) throws -> Void = { try $0.removeSpaces(destinations) }
+      var settings = running
+      try change(&settings)
+      #expect(settings.nextSpaceID == .max)
+      let found = try #require(
+        try {
+          do { try store.save(settings) } catch let stale as ConfigurationStore.StaleFile {
+            return stale.found
+          }
+          return nil
+        }())
+      let held = ConfigurationStore.HeldEdit(change: change, destinations: destinations, file: found)
+      let kept = try store.keep(held, over: running, recovery: recovery, moveSaved: false)
+      #expect(kept.nextSpaceID == .max)
+      #expect(kept.spaces.map(\.id) == [1, 2, 3, 4])
+      #expect(try Configuration.parse(Data(contentsOf: url)) == kept)
+
+      let bytes = try Data(contentsOf: url)
+      var next = store.active
+      #expect(throws: SpaceIDsExhausted()) { try next.addSpace() }
+      #expect(next == store.active)
+      #expect(try Data(contentsOf: url) == bytes)
+      var model = SpaceModel(configuration: running)
+      model.reconcile(with: kept)
+      #expect(throws: SpaceIDsExhausted()) { try model.addSpace(named: "X") }
+    }
   }
 }

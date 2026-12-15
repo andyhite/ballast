@@ -12,7 +12,8 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var shortcuts: [Shortcut]
   public var appRules: [AppRule]
   /// The ID the next added Space gets. Written once a Space is added or removed, so an ID is
-  /// never handed out twice, even after the highest one is deleted.
+  /// never handed out twice, even after the highest one is deleted. `UInt64.max` is never
+  /// handed out: here it means every ID is used.
   public var nextSpaceID: UInt64?
   /// Points between neighbouring tiled windows, `gapRange`. Absent in older files: `defaultGap`.
   public var innerGap: Int
@@ -188,6 +189,19 @@ public struct Configuration: Codable, Equatable, Sendable {
 
   public var spaceOrder: [SpaceID] { spaces.map { SpaceID(rawValue: $0.id) } }
 
+  /// The lowest ID never used or retired: `nextSpaceID`, or past every listed ID when that is
+  /// higher. `UInt64.max` means no ID is left.
+  public var reservedSpaceID: UInt64 {
+    max(nextSpaceID ?? 0, Self.reservation(after: spaces.map(\.id).max()))
+  }
+
+  /// The reservation that keeps `id` and every ID below it from being handed out again.
+  /// Saturates, since `UInt64.max` itself marks exhaustion.
+  static func reservation(after id: UInt64?) -> UInt64 {
+    let (next, overflow) = (id ?? 0).addingReportingOverflow(1)
+    return overflow ? .max : next
+  }
+
   /// The saved mapping for `setup`, or nil when the setup is unsaved.
   public func mapping(for setup: DisplaySetup) -> SetupMapping? {
     guard let entry = setups.first(where: { $0.setup == setup }) else { return nil }
@@ -235,7 +249,7 @@ public struct Configuration: Codable, Equatable, Sendable {
       issue("version", "unsupported version \(version); expected \(Self.currentVersion)")
     }
     if spaces.isEmpty { issue("spaces", "at least one Space is required") }
-    if let next = nextSpaceID, let top = spaces.map(\.id).max(), next <= top {
+    if let next = nextSpaceID, next < .max, let top = spaces.map(\.id).max(), next <= top {
       issue("nextSpaceID", "must be greater than every Space ID (\(top))")
     }
     for (name, value) in [("innerGap", innerGap), ("outerGap", outerGap)]
@@ -256,6 +270,10 @@ public struct Configuration: Codable, Equatable, Sendable {
       let path = "setups[\(i)]"
       if setup.externals < 0 || (!setup.builtIn && setup.externals == 0) {
         issue("\(path).externals", "a setup needs at least one display")
+        continue
+      }
+      if setup.externals > DisplaySetup.maxExternals {
+        issue("\(path).externals", "enter at most \(DisplaySetup.maxExternals) external displays")
         continue
       }
       if let first = setupIndex[setup.setup] {
@@ -447,6 +465,12 @@ public struct ConfigurationIssue: Equatable, Sendable, CustomStringConvertible {
 public struct ConfigurationError: Error, Equatable, CustomStringConvertible {
   public let issues: [ConfigurationIssue]
   public var description: String { issues.map(\.description).joined(separator: "\n") }
+}
+
+/// Every Space ID has been handed out or retired; nothing was added.
+public struct SpaceIDsExhausted: Error, Equatable, CustomStringConvertible {
+  public init() {}
+  public var description: String { "Not added: every Space ID has already been used" }
 }
 
 /// Reads and writes the configuration file. `active` is always the last valid configuration.

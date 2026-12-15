@@ -43,6 +43,10 @@ public enum ScreenRole: Hashable, Sendable {
 public struct DisplaySetup: Hashable, Sendable {
   public let hasBuiltIn: Bool
   public let externalCount: Int
+  /// The most externals a setup may have. Apple silicon Macs drive at most 8 natively; 16
+  /// leaves room for DisplayLink and AirPlay, and bounds what a config file can make Ballast
+  /// allocate per setup.
+  public static let maxExternals = 16
 
   public init(hasBuiltIn: Bool, externalCount: Int) {
     self.hasBuiltIn = hasBuiltIn
