@@ -125,4 +125,12 @@ expect '2.0.0 (build 45) → 2.1.0 (build 46)'
 touch untracked
 if scripts/release --publish 2>error.log; then exit 1; fi
 grep -q 'Commit your changes' error.log
+# A notarizing release checks its notary profile before it builds or commits anything.
+printf '#!/bin/sh\necho "Developer ID Application: Test (TEAMID)"\n' >scripts/developer-id
+printf '#!/bin/sh\ntouch built\n' >scripts/build
+chmod +x scripts/developer-id scripts/build
+head=$(git rev-parse HEAD)
+if BALLAST_NOTARY_PROFILE=ballast-test-missing-profile scripts/release 2>error.log; then exit 1; fi
+grep -q 'notarytool' error.log || { cat error.log >&2; exit 1; }
+[ ! -e built ] && [ "$(git rev-parse HEAD)" = "$head" ]
 echo 'Release checks passed.'

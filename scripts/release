@@ -1,5 +1,7 @@
 #!/bin/sh
 # Sign a drag-to-install DMG. --local skips submission to Apple.
+# Notary credentials stay in the keychain profile ballast-notary (BALLAST_NOTARY_PROFILE overrides
+# the name); never pass an Apple ID, password or API key to this script.
 set -eu
 set -o pipefail
 cd "$(dirname "$0")/.."
@@ -108,6 +110,15 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
 fi
 
 identity=$(scripts/developer-id)
+profile=${BALLAST_NOTARY_PROFILE:-ballast-notary}
+if [ -z "$suffix" ]; then
+  # Check prerequisites before anything is committed, pushed or built.
+  for tool in notarytool stapler; do
+    xcrun --find "$tool" >/dev/null 2>&1 || fail "missing $tool (install Xcode and run xcode-select)"
+  done
+  xcrun notarytool history --keychain-profile "$profile" >/dev/null \
+    || fail "notarytool profile $profile is missing or rejected. Run: xcrun notarytool store-credentials $profile"
+fi
 
 if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
@@ -122,7 +133,7 @@ if [ "$mode" = --publish ]; then
 fi
 
 BALLAST_CODESIGN_IDENTITY="$identity" scripts/build
-scripts/verify
+scripts/verify --distribution
 version=$(plutil -extract CFBundleShortVersionString raw -o - build/Ballast.app/Contents/Info.plist)
 build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info.plist)
 name="Ballast-$version-$build$suffix.dmg"
@@ -139,9 +150,19 @@ dmg="$work/$name"
 hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
 codesign --sign "$identity" --timestamp "$dmg"
 codesign --verify --strict "$dmg"
+dmg_info=$(codesign --display --verbose=2 "$dmg" 2>&1)
+printf '%s\n' "$dmg_info" | grep -q '^Authority=Developer ID Application:' || fail "$name is not signed with a Developer ID."
+printf '%s\n' "$dmg_info" | grep -q '^Timestamp=' || fail "$name has no secure timestamp."
 
 if [ -z "$suffix" ]; then
-  xcrun notarytool submit "$dmg" --keychain-profile ballast-notary --wait
+  # notarytool can exit 0 for a rejected submission, so trust only an Accepted status.
+  result=$(xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --output-format json) || :
+  status=$(printf '%s\n' "$result" | plutil -extract status raw -o - - 2>/dev/null) || status=unknown
+  if [ "$status" != Accepted ]; then
+    id=$(printf '%s\n' "$result" | plutil -extract id raw -o - - 2>/dev/null) || id=
+    [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || :
+    fail "Apple did not accept $name (status: $status). Nothing was stapled or saved."
+  fi
   xcrun stapler staple "$dmg"
   xcrun stapler validate "$dmg"
   spctl --assess --type open --context context:primary-signature --verbose "$dmg"
@@ -149,7 +170,7 @@ fi
 
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
 mounted=yes
-scripts/verify "$work/mount/Ballast.app"
+scripts/verify --distribution "$work/mount/Ballast.app"
 [ "$(readlink "$work/mount/Applications")" = /Applications ] || fail 'Missing Applications link.'
 if [ -z "$suffix" ]; then
   spctl --assess --type execute --verbose "$work/mount/Ballast.app"
@@ -157,7 +178,11 @@ fi
 hdiutil detach "$work/mount"
 mounted=
 mv "$dmg" "build/$name"
-echo "Verified build/$name"
+if [ -z "$suffix" ]; then
+  echo "Verified build/$name: Developer ID signed, notarized, stapled and accepted by Gatekeeper."
+else
+  echo "Verified build/$name: Developer ID signed and timestamped, not notarized. Local testing only."
+fi
 
 if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)

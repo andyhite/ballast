@@ -27,6 +27,8 @@ Keep your editor beside a browser at your desk. Unplug your monitor and switch t
 3. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
 4. Optional: to start Ballast when you log in, turn on **Settings → General → Launch at Login**. It’s off until you turn it on. If macOS asks for approval, choose **Open Login Items Settings** and allow Ballast.
 
+Ballast is signed with a Developer ID and notarized by Apple, so it opens without warnings. If macOS says it can’t verify Ballast or that it may be damaged, don’t override the warning: move that copy to the Trash and download it again from the link above. To check a copy, run `spctl --assess --type execute --verbose /Applications/Ballast.app`. A good copy reports `accepted` and `source=Notarized Developer ID`.
+
 ### Try it with three windows
 
 1. Open three windows on the same display. Choose **Layout → Stack** from the Ballast menu to give one window most of the screen.
@@ -147,6 +149,8 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 **Update:** Choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
 
+macOS keeps Ballast’s Accessibility access across an update when both copies have the same code requirement. To check before replacing, open the new DMG and compare `codesign --display --requirements - /Applications/Ballast.app` with `codesign --display --requirements - /Volumes/Ballast/Ballast.app`. Matching `designated =>` lines keep access. Different lines mean you’ll grant access again.
+
 **Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. If Ballast still appears in **System Settings → General → Login Items**, remove it there. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no background services or updaters.
 
 <details>
@@ -158,10 +162,10 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | :--- | :--- |
 | `scripts/build` | Builds `build/Ballast.app` in release mode with ad-hoc signing by default. |
 | `scripts/build --dev` | Signs the local app with the same Developer ID selection and hardened runtime as a release. Doesn’t install, launch, or notarize it. |
-| `scripts/verify [app]` | Checks the bundle ID, version, executable, and signature. |
+| `scripts/verify [--distribution] [app]` | Checks the bundle ID, version, executable, and signature. `--distribution` also requires a Developer ID signature, hardened runtime, and a secure timestamp. Neither mode checks notarization. |
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
-| `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
-| `scripts/release` | Submits the signed DMG to Apple, staples the notarization ticket, and checks Gatekeeper before saving `build/Ballast-<version>-<build>.dmg`. |
+| `scripts/release --local` | Builds a Developer ID–signed, timestamped DMG for the current Mac architecture and verifies the app inside it. Skips notarization, so the DMG is for local testing only. |
+| `scripts/release` | Submits the signed DMG to Apple, requires an `Accepted` result, staples and validates the ticket, and checks Gatekeeper on the DMG and the app inside it before saving `build/Ballast-<version>-<build>.dmg`. |
 | `scripts/release --dry-run` | Previews the next version, build number, release channel, and release notes without modifying the checkout. |
 | `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg` on GitHub. |
 | `scripts/release {--dry-run \| --publish} --rc` | Previews or publishes the next numbered release candidate, `vX.Y.Z-rc.N`, as a GitHub prerelease. |
@@ -177,7 +181,11 @@ BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
 
 Replace the example with your identity. The ZIP is for local testing, not notarized distribution.
 
-For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. Use `--local` to skip submission to Apple.
+For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. The credentials stay in your keychain; never put them in the repository, environment, logs or issues. Use `--local` to skip submission to Apple.
+
+`scripts/release` and `scripts/release --publish` check the Developer ID, `notarytool`, `stapler`, and the `ballast-notary` profile before they commit, push or build anything, and stop with the missing prerequisite. They stop if Apple rejects the submission, printing Apple’s log, or if any signature, stapling or Gatekeeper check fails, and then save nothing. By default, `scripts/check` and `scripts/package` sign ad-hoc and never contact Apple.
+
+A passing `scripts/check`, `scripts/package` or `scripts/verify` shows that the tooling works and the signature is valid. Only a notarized release run is release evidence. Before publishing a stable release, record the output of a release candidate’s publish, then on another Mac download its DMG through a browser so it’s quarantined, install it and open it. Check that Gatekeeper accepts it without warnings and that replacing the previous release keeps Accessibility access.
 
 Use Conventional Commits. Since the latest `vX.Y.Z` tag on `origin`, `fix:` and `perf:` trigger a patch, `feat:` a minor, and `!` or a `BREAKING CHANGE:` footer a major (minor before 1.0). The highest bump wins. Other changes alone don’t trigger a release.
 
