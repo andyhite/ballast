@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// The picker can distinguish a window that went away from one that cannot fit.
 public enum CompareRefusal: Error, Equatable, Sendable {
@@ -74,7 +75,14 @@ public struct CompareSession: Equatable, Sendable {
     case returning(Restoration)
   }
 
+  /// A callback belongs to this presentation, even when the next one uses the same pair.
+  public private(set) var id: UUID?
   public private(set) var phase: Phase = .idle
+
+  public var handlesEscape: Bool {
+    if case .picking = phase { return true }
+    return false
+  }
 
   public init() {}
 
@@ -94,6 +102,7 @@ public struct CompareSession: Equatable, Sendable {
     guard home.visible, focused == spaces.model.focusTarget else { throw .unavailable(focused) }
     let split = try CompareSplit(
       input: input, left: focused, fixed: fixed, pickerMinimum: pickerMinimum)
+    id = UUID()
     phase = .picking(home, split)
   }
 
@@ -141,6 +150,7 @@ public struct CompareSession: Equatable, Sendable {
     }
     let plan = Restoration(
       original: survivor(original), borrowed: borrowed.flatMap(survivor), exit: exit)
+    id = nil
     phase = .returning(plan)
     return plan
   }

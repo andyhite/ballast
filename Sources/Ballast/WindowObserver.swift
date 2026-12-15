@@ -39,6 +39,8 @@ struct ObserverState: Sendable, Equatable {
   var spaces: [SpaceSummary] = []
   var placement: DisplayPlacement?
   var moves: [DisplayMove] = []
+  /// Only a live picker or pair has UI. Recovery may continue after it disappears.
+  var comparison: CompareSession?
   /// App trouble the menu and the diagnostic report share.
   var trouble = TroubleState()
 }
@@ -200,13 +202,17 @@ final class WindowObserver: @unchecked Sendable {
   ) {
     perform { self.begin(launched, refused: refused) }
   }
-  func stop() { perform { self.end() } }
+  func stop() {
+    epoch.add(1, ordering: .relaxed)
+    perform { self.end() }
+  }
 
   /// Pause, retry, quit and update all use the same verified restore while paused.
   func pause(screens: [ScreenArea], then done: @escaping @Sendable ([String]) -> Void) {
     epoch.add(1, ordering: .relaxed)
     perform {
       guard self.timer != nil || self.paused else { return done([]) }
+      self.interruptComparison()
       self.paused = true
       self.suspend()
       self.screens = screens
@@ -228,7 +234,9 @@ final class WindowObserver: @unchecked Sendable {
     perform {
       guard self.timer != nil, !self.settling, self.plan() != nil else { return }
       if case .returning = self.session.comparison.phase {
-        self.session.endComparison(.interrupted, desktop: self.desktop())
+        if self.session.endComparison(.interrupted, desktop: self.desktop()) {
+          self.applyPlacement()
+        }
         return self.publish()
       }
       _ = self.retryRecovery(force: true)
@@ -357,7 +365,7 @@ final class WindowObserver: @unchecked Sendable {
       self.stopMotion()
       self.displays = displays
       self.screens = screens
-      self.clearComparisonPlate()
+      self.interruptComparison()
       if self.timer != nil { self.settle() }
       self.refreshOutline()
     }
@@ -368,7 +376,7 @@ final class WindowObserver: @unchecked Sendable {
     perform {
       guard self.timer != nil else { return }
       self.cancelSlide()
-      self.clearComparisonPlate()
+      self.interruptComparison()
       self.stopMotion()
       self.noteFocusBefore()
       self.asleep = true
@@ -383,6 +391,7 @@ final class WindowObserver: @unchecked Sendable {
       self.stopMotion()
       self.displays = displays
       self.screens = screens
+      self.interruptComparison()
       if self.timer != nil { self.settle() }
       self.refreshOutline()
       self.asleep = false
@@ -410,18 +419,18 @@ final class WindowObserver: @unchecked Sendable {
 
   enum ComparisonRequest: Sendable {
     case start
-    case select(WindowID)
-    case resize(CGFloat)
-    case end(CompareSession.Exit)
+    case update(UUID, CompareSession.Callback)
   }
 
   /// Worker entry point only. Compare has no menu or keyboard binding yet.
-  func compare(_ request: ComparisonRequest) async -> Result<CompareSession.Phase, CompareRefusal> {
-    await withCheckedContinuation { continuation in
+  func compare(_ request: ComparisonRequest) async -> Result<CompareSession, CompareRefusal> {
+    let start = epoch.load(ordering: .relaxed)
+    return await withCheckedContinuation { continuation in
       perform {
         do throws(CompareRefusal) {
+          guard !self.stale(since: start) else { throw .wrongPhase }
           try self.applyComparison(request)
-          continuation.resume(returning: .success(self.session.comparison.phase))
+          continuation.resume(returning: .success(self.session.comparison))
         } catch {
           continuation.resume(returning: .failure(error))
         }
@@ -436,6 +445,14 @@ final class WindowObserver: @unchecked Sendable {
       var desk = self.desktop()
       desk.selection = selection
       desk.start = start
+      if self.session.comparison.id != nil, !self.settling, desk.isCurrent() {
+        if self.session.isComparing(selection.id) {
+          _ = desk.activate(selection.id)
+          return
+        }
+        self.session.endComparison(.activated(selection.id), desktop: self.desktop())
+        self.publish()
+      }
       // Preparation reads the last committed layout while the proposed model holds the choice.
       var next = self.session
       var frames = FrameReport()
@@ -465,6 +482,7 @@ final class WindowObserver: @unchecked Sendable {
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
   func restoreAndStop(then done: @escaping @Sendable () -> Void) {
+    epoch.add(1, ordering: .relaxed)
     perform {
       if self.timer != nil {
         self.revealAll()
@@ -477,11 +495,12 @@ final class WindowObserver: @unchecked Sendable {
   /// as quitting does. `done` gets, on the worker thread, the windows still hidden that hold
   /// the update back, or nil when nothing was being observed.
   func restoreForUpdate(then done: @escaping @Sendable ([String]?) -> Void) {
+    epoch.add(1, ordering: .relaxed)
     perform {
       guard self.timer != nil else { return done(nil) }
       self.cancelSlide()
       self.advanceMotion(finish: true)
-      self.session.endComparison(.interrupted, desktop: self.desktop())
+      self.session.endComparison(.interrupted, desktop: self.desktop(), revealingAll: true)
       let held = self.recovery.revealForUpdate(
         live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
         concealer: &self.concealer, unminimizable: { !self.isAppHidden($0.pid) },
@@ -560,12 +579,20 @@ final class WindowObserver: @unchecked Sendable {
 
   private func applyComparison(_ request: ComparisonRequest) throws(CompareRefusal) {
     guard timer != nil, !settling, drag == nil, plan() != nil else { throw .wrongPhase }
-    let desk = desktop()
+    var desk = desktop()
+    desk.comparing = session.comparison
     func fixed(_ id: WindowID) -> Set<WindowID> {
       guard let element = apps[id.pid]?.windows[id], !isResizable(element) else { return [] }
       return [id]
     }
-    defer { publish() }
+    defer {
+      if let previous = desk.comparing, previous.id != nil, session.comparison.id == nil,
+        desk.isCurrent()
+      {
+        finishComparison(previous, desktop: desk)
+      }
+      publish()
+    }
     switch request {
     case .start:
       guard let id = focusedWindow() else { throw .wrongPhase }
@@ -574,22 +601,25 @@ final class WindowObserver: @unchecked Sendable {
       try session.startComparison(
         focused: id, desktop: desk, config: config, minimums: applier.learnedMinimums,
         fixed: fixed(id))
-    case .select(let id):
-      // The source display could have started a new layout animation during picking.
-      advanceMotion(finish: true)
-      try session.selectComparison(
-        id, desktop: desk, config: config, minimums: applier.learnedMinimums, fixed: fixed(id))
-    case .resize(let delta):
-      try session.resizeComparison(by: delta, desktop: desk)
-    case .end(let exit):
-      session.endComparison(exit, desktop: desk)
+      session.endComparisonIfFocusMoved(desktop: desk)
+    case .update(let id, let callback):
+      guard session.comparison.id == id else { throw .wrongPhase }
+      var constraints: Set<WindowID> = []
+      if case .select(let window) = callback {
+        // The source display could have started a layout animation during picking.
+        advanceMotion(finish: true)
+        constraints = fixed(window)
+      }
+      try session.updateComparison(
+        callback, id: id, desktop: desk, config: config, minimums: applier.learnedMinimums,
+        fixed: constraints)
     }
   }
 
-  private func clearComparisonPlate() {
-    if session.comparison.reservedSource != nil {
-      DispatchQueue.main.async { [slides] in slides.setReservedSource(nil) }
-    }
+  private func interruptComparison() {
+    guard session.comparison.id != nil else { return }
+    session.interruptComparison(desktop: desktop())
+    publish()
   }
 
   /// Plans `action` against the model, then carries it out on the desktop. True when a
@@ -617,8 +647,7 @@ final class WindowObserver: @unchecked Sendable {
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
       resolution: setup.current?.resolution, layout: layout(of: model.focusedSpace))
-    let (step, rollback) = WindowActions.begin(
-      action, model: &model, setup: setup, context: context)
+    let (step, rollback) = session.beginAction(action, context: context, desktop: desktop())
     switch step {
     case .none:
       publish()
@@ -782,7 +811,7 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func restorePaused() -> [String] {
-    session.endComparison(.interrupted, desktop: desktop())
+    session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let alive = Self.aliveWindows()
     recovery.prune(started: Self.processStart, alive: alive)
     for id in concealer.concealed.keys {
@@ -829,6 +858,7 @@ final class WindowObserver: @unchecked Sendable {
     paused = false
     startTimer()
     guard let failed else { return publish() }
+    session.endComparison(.interrupted, desktop: desktop())
     _ = retryRecovery()
     applyPlacement()
     if !failed.isEmpty {
@@ -840,7 +870,8 @@ final class WindowObserver: @unchecked Sendable {
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
     guard timer != nil else { return }
-    session.endComparison(.interrupted, desktop: desktop())
+    // Access may already be gone. Don't repeat a quit/update restore after revealing all.
+    session.interruptComparison(desktop: desktop())
     save()
     suspend()
     for pid in Array(apps.keys) { forget(pid) }
@@ -852,7 +883,6 @@ final class WindowObserver: @unchecked Sendable {
   private func suspend() {
     guard let timer else { return }
     cancelSlide()
-    clearComparisonPlate()
     stopMotion()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
@@ -1176,10 +1206,12 @@ final class WindowObserver: @unchecked Sendable {
     apply(tracker.retainApps(Set(apps.keys)), reason: "app gone")
     // A takeover that failed is retried here, also when the listing did not change.
     recovery.prune(started: Self.processStart, alive: alive)
-    if !settling, case .returning = session.comparison.phase {
-      session.endComparison(.interrupted, desktop: desktop())
+    var returned = false
+    if !settling, plan() != nil, case .returning = session.comparison.phase {
+      returned = session.endComparison(.interrupted, desktop: desktop())
     }
-    if retryRecovery() { applyPlacement() }
+    checkComparisonFocus()
+    if retryRecovery() || returned { applyPlacement() }
     // Listed state changes (tab switches, other Spaces) without a delta; refresh the menu too.
     publish()
   }
@@ -1257,7 +1289,12 @@ final class WindowObserver: @unchecked Sendable {
     var placed = session.apply(
       delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: key)
     if delta.removed.contains(where: session.isComparing) {
-      session.endComparison(.interrupted, desktop: desktop())
+      if settling || paused {
+        session.interruptComparison(desktop: desktop())
+      } else {
+        session.endComparison(.interrupted, desktop: desktop())
+        placed = true
+      }
     }
     if !paused, !delta.added.isEmpty, retryRecovery() { placed = true }
     for id in delta.removed {
@@ -1269,6 +1306,7 @@ final class WindowObserver: @unchecked Sendable {
     }
     // Batch all resume deltas before resolving displays and making one placement pass.
     guard !paused else { return }
+    if !delta.added.isEmpty { checkComparisonFocus() }
     if placed {
       applyPlacement()
     } else if delta.listingChanged, !settling, setup.current != nil {
@@ -1487,14 +1525,16 @@ final class WindowObserver: @unchecked Sendable {
     let client = axClient
     let layout = layout(of: space.id)
     let switching = !isShown(space.id)
-    let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
+    let candidates = space.windows.filter {
+      !session.isComparing($0) && isPresent($0) && concealer.concealed[$0] == nil
+    }
     var current = applier.read(candidates, client: client, report: &report)
     if focusing, current.count != candidates.count { return nil }
     current = current.filter { id, _ in isTileable(id) }
     // A user restore can make a parked window eligible without changing the AX listing.
     let desk = desktop()
     for id in space.windows
-    where concealer.concealed[id] != nil && isConcealable(id)
+    where !session.isComparing(id) && concealer.concealed[id] != nil && isConcealable(id)
       && session.isRevealable(id, desktop: desk)
     {
       current[id] = concealer.concealed[id]?.restore
@@ -1586,6 +1626,7 @@ final class WindowObserver: @unchecked Sendable {
       if geometryChanged { return tilePass(raising: false) }
       return publish()
     }
+    session.endComparison(.interrupted, desktop: desktop())
     guard showShownSpaces(failure: "Kept windows where they were") else { return publish() }
     tilePass(raising: false)
   }
@@ -1814,7 +1855,7 @@ final class WindowObserver: @unchecked Sendable {
   private func revealAll() {
     cancelSlide()
     advanceMotion(finish: true)
-    session.endComparison(.interrupted, desktop: desktop())
+    session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
       unminimizable: { !self.isAppHidden($0.pid) }, screens: screens,
@@ -1850,6 +1891,7 @@ final class WindowObserver: @unchecked Sendable {
     /// The display epoch when the transition began; a change stops it before any move.
     var start: UInt64
     var selection: OverviewSelection?
+    var comparing: CompareSession?
     let slide: WindowSlide?
     let showing: SpaceID?
     let tiles: [WindowFrame]
@@ -1872,6 +1914,17 @@ final class WindowObserver: @unchecked Sendable {
       DispatchQueue.main.sync { [slides = observer.slides] in slides.setReservedSource(source) }
     }
 
+    var comparisonFocus: WindowID? {
+      guard let (id, element) = try? observer.focusedElement().get(),
+        observer.apps[id.pid] != nil
+          || NSRunningApplication(processIdentifier: id.pid)?.activationPolicy == .regular
+      else { return nil }
+      let candidate = WindowCandidate(
+        id: id, role: observer.attribute(element, kAXRoleAttribute),
+        subrole: observer.attribute(element, kAXSubroleAttribute))
+      return WindowClassifier.isManageable(candidate, ownPID: observer.ownPID) ? id : nil
+    }
+
     func isCurrent() -> Bool {
       guard let selection else { return !observer.stale(since: start) }
       return observer.isCurrent(selection) && !observer.stale(since: start)
@@ -1879,6 +1932,14 @@ final class WindowObserver: @unchecked Sendable {
 
     func activate(_ window: WindowID) -> Bool {
       guard isCurrent() else { return false }
+      if let comparing {
+        func current() -> Bool {
+          guard isCurrent() else { return false }
+          guard let focused = comparisonFocus else { return true }
+          return focused == window || comparing.contains(focused)
+        }
+        return current() && observer.raise(window, confirming: current)
+      }
       return observer.raise(window, confirming: selection == nil ? nil : isCurrent)
     }
   }
@@ -2122,14 +2183,31 @@ final class WindowObserver: @unchecked Sendable {
     return .success(CGRect(origin: origin, size: size))
   }
 
-  /// Records focus. Focus landing on a window of a hidden Space (Cmd-Tab, Dock, Mission
-  /// Control) shows that Space. While displays settle, focus moves are macOS's, not the
-  /// user's, and are left to the placement pass.
+  /// A creation or AX notification can arrive late, or a background app can change its
+  /// own focused window. Only the actual foreground standard window ends Compare.
+  private func checkComparisonFocus() {
+    guard !settling, session.comparison.id != nil else { return }
+    let desk = desktop()
+    let previous = session.comparison
+    guard session.endComparisonIfFocusMoved(desktop: desk), desk.isCurrent() else { return }
+    finishComparison(previous, desktop: desk)
+  }
+
+  private func finishComparison(_ previous: CompareSession, desktop: Desktop) {
+    if let id = desktop.comparisonFocus, !previous.contains(id) { focus(id) }
+    // The reserved Spaces skipped ordinary layout passes while the pair was live.
+    applyPlacement()
+  }
+
   private func focus(_ app: App) {
+    if session.comparison.id != nil { return checkComparisonFocus() }
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = windowID(window, pid: app.info.pid)
+      let id = windowID(window, pid: app.info.pid), focusedWindow() == id
     else { return }
-    // A borrowed window remains a member of its home Space. Focusing it must not show it.
+    focus(id)
+  }
+
+  private func focus(_ id: WindowID) {
     if session.isComparing(id) { return }
     let space = model.spaceID(containing: id)
     let before = space.flatMap(model.space)?.lastFocus
@@ -2142,7 +2220,7 @@ final class WindowObserver: @unchecked Sendable {
     let desktop = desktop(slide: slide, showing: space)
     let outcome = session.focus(id, desktop: desktop)
     if outcome != .ignored {
-      windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
+      windowLog.info("focused window \(id.number)")
     }
     switch outcome {
     case .ignored: return
@@ -2274,7 +2352,7 @@ final class WindowObserver: @unchecked Sendable {
     onChange(
       ObserverState(
         windows: windows, spaces: spaces, placement: setup.current?.placement,
-        moves: setup.moves,
+        moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer,
           pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,

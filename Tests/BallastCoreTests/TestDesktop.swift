@@ -85,6 +85,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   var failSaveAt: Int?
   var unnameable: Set<WindowID> = []
   var displaysChange = false
+  var comparisonFocus: WindowID?
+  func isCurrent() -> Bool { !displaysChange }
   /// Every state written, in order.
   private(set) var written: [RecoveryState] = []
   private(set) var activated: [WindowID] = []

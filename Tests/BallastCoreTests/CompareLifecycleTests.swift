@@ -1,0 +1,186 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+@Suite struct CompareLifecycleTests {
+  private let fixture = SpaceTransitionTests()
+  private let first = WindowID(pid: 10, number: 1)
+  private let sibling = WindowID(pid: 10, number: 2)
+  private let hidden = WindowID(pid: 20, number: 1)
+  private let remote = remoteWindow
+
+  @Test func callbacksBelongToOnePresentationAndEscapeOnlyCancelsPicking() throws {
+    var (spaces, desktop) = try fixture.start()
+    let before = try desktop.store.load()
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let old = try #require(spaces.comparison.id)
+    #expect(spaces.comparison.handlesEscape)
+    try spaces.updateComparison(.escape, id: old, desktop: desktop)
+    #expect(desktop.client.frames == frames && desktop.activated == [first])
+    #expect(throws: CompareRefusal.wrongPhase) {
+      try spaces.updateComparison(.dismiss, id: old, desktop: desktop)
+    }
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let current = try #require(spaces.comparison.id)
+    #expect(throws: CompareRefusal.wrongPhase) {
+      try spaces.updateComparison(.select(sibling), id: old, desktop: desktop)
+    }
+    try spaces.updateComparison(.select(remote), id: current, desktop: desktop)
+    let pair = spaces.comparison
+    let split = desktop.client.frames
+    #expect(!pair.handlesEscape)
+    try spaces.updateComparison(.escape, id: current, desktop: desktop)
+    for callback in [CompareSession.Callback.resize(80), .dismiss, .escape] {
+      #expect(throws: CompareRefusal.wrongPhase) {
+        try spaces.updateComparison(callback, id: old, desktop: desktop)
+      }
+    }
+    #expect(spaces.comparison == pair && desktop.client.frames == split)
+    #expect(desktop.reserved.count == 1)
+    try spaces.updateComparison(.dismiss, id: current, desktop: desktop)
+    #expect(desktop.activated == [first, remote, first])
+    #expect(spaces.comparison.phase == .idle && desktop.client.frames == frames)
+    #expect(desktop.reserved.count == 2 && desktop.reserved.last == .some(nil))
+    #expect(try desktop.store.load() == before)
+  }
+
+  @Test(arguments: [true, false])
+  func spaceNavigationReturnsPanesBeforeShowingDestination(active: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    if active { try spaces.selectComparison(remote, desktop: desktop) }
+    let (step, rollback) = spaces.beginAction(
+      .showSpaceAfter, context: ActionContext(resolution: spaces.setup.current?.resolution),
+      desktop: desktop)
+    #expect(step == .show(fixture.two) && desktop.client.frames == frames)
+    _ = try spaces.show(fixture.two, raise: true, rollback: rollback, desktop: desktop).get()
+    #expect(spaces.comparison.phase == .idle && spaces.model.focusTarget == hidden)
+    #expect(desktop.activated == (active ? [remote, hidden] : [hidden]))
+    #expect(spaces.concealer.concealed[first]?.restore == frames[first])
+    #expect(try desktop.store.load().shown == fixture.two.rawValue)
+  }
+
+  @Test func pairFocusAndTransientFocusNeverNavigateHome() throws {
+    var (spaces, desktop) = try fixture.start()
+    let model = spaces.model
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(hidden, desktop: desktop)
+    let pair = spaces.comparison
+    for focused in [first, nil, hidden, nil] {
+      desktop.comparisonFocus = focused
+      let ended = spaces.endComparisonIfFocusMoved(desktop: desktop)
+      #expect(!ended && spaces.comparison == pair)
+    }
+    let (step, _) = spaces.beginAction(
+      .focusWindow(hidden), context: ActionContext(), desktop: desktop)
+    #expect(step == .none && desktop.activated == [hidden, hidden])
+    #expect(spaces.model == model && !spaces.isShown(fixture.two))
+    #expect(spaces.comparison == pair && spaces.concealer.concealed[hidden] == nil)
+  }
+
+  @Test func displayEventDuringResizeDefersTheSecondWriteAndRejectsLateDismissal() throws {
+    var (spaces, desktop) = try fixture.start()
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    let id = try #require(spaces.comparison.id)
+    let moved = desktop.client.moved.count
+    desktop.client.beforeWrite = { [weak desktop] _ in desktop?.displaysChange = true }
+    #expect(throws: CompareRefusal.wrongPhase) {
+      try spaces.updateComparison(.resize(50), id: id, desktop: desktop)
+    }
+    #expect(desktop.client.moved.dropFirst(moved) == [first])
+    #expect(desktop.reserved.last == .some(nil) && spaces.comparison.id == nil)
+    #expect(spaces.pendingComparisonReturns == [first, remote])
+    desktop.client.beforeWrite = nil
+    desktop.displaysChange = false
+    #expect(throws: CompareRefusal.wrongPhase) {
+      try spaces.updateComparison(.dismiss, id: id, desktop: desktop)
+    }
+    spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(desktop.client.frames == frames && desktop.activated == [remote])
+  }
+
+  @Test(arguments: [CompareSession.Callback.resize(60), .dismiss, .select(remoteWindow)])
+  func focusDuringWritesWinsOverCompare(callback: CompareSession.Callback) throws {
+    var (spaces, desktop) = try fixture.start()
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let id = try #require(spaces.comparison.id)
+    if case .select = callback {
+      desktop.comparisonFocus = first
+    } else {
+      try spaces.selectComparison(remote, desktop: desktop)
+      desktop.comparisonFocus = remote
+    }
+    let activations = desktop.activated
+    desktop.client.beforeWrite = { [weak desktop] _ in desktop?.comparisonFocus = sibling }
+    try spaces.updateComparison(callback, id: id, desktop: desktop)
+    #expect(spaces.comparison.phase == .idle && desktop.client.frames == frames)
+    #expect(desktop.activated == activations && desktop.reserved.last == .some(nil))
+    let outcome = spaces.focus(sibling, desktop: desktop)
+    #expect(outcome == .focused && spaces.model.focusTarget == sibling)
+  }
+
+  @Test func laterFocusDuringSpaceNavigationSupersedesTheShortcut() throws {
+    var (spaces, desktop) = try fixture.start()
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    desktop.comparisonFocus = remote
+    desktop.client.beforeWrite = { [weak desktop] _ in desktop?.comparisonFocus = sibling }
+    let (step, _) = spaces.beginAction(
+      .showSpace(fixture.two), context: ActionContext(), desktop: desktop)
+    #expect(step == .none && spaces.isShown(fixture.one))
+    #expect(desktop.client.frames == frames && desktop.activated == [remote])
+    #expect(spaces.comparison.phase == .idle && desktop.reserved.last == .some(nil))
+  }
+
+  @Test func externalFocusOnHiddenSpaceReturnsThePairWithoutRaisingAnything() throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames[first]
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    desktop.comparisonFocus = hidden
+    spaces.endComparisonIfFocusMoved(desktop: desktop)
+    let outcome = spaces.focus(hidden, desktop: desktop)
+    guard case .switched(.success) = outcome else {
+      Issue.record("Expected the new foreground window’s Space to be shown")
+      return
+    }
+    #expect(spaces.model.focusTarget == hidden && spaces.isShown(fixture.two))
+    #expect(spaces.concealer.concealed[first]?.restore == home)
+    #expect(desktop.activated == [remote] && desktop.reserved.last == .some(nil))
+  }
+
+  @Test(arguments: [true, false])
+  func arrivalUsesItsRuleButOnlyActualFocusEndsCompare(active: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let newcomer = WindowID(pid: 30, number: 3)
+    desktop.client.frames[newcomer] = desktop.client.frames[remote]
+    try spaces.startComparison(focused: first, desktop: desktop)
+    if active { try spaces.selectComparison(hidden, desktop: desktop) }
+    let pair = spaces.comparison
+    let activations = desktop.activated
+    var recovery = Recovery()
+    spaces.apply(
+      WindowDelta(added: [newcomer]),
+      decisions: [newcomer: .place(space: fixture.three, floating: true)], fixed: [],
+      recovery: &recovery, key: desktop.key)
+    desktop.comparisonFocus = first
+    spaces.endComparisonIfFocusMoved(desktop: desktop)
+    _ = try spaces.showShown(desktop: desktop).get()
+    #expect(spaces.model.space(fixture.three)?.floating == [newcomer])
+    #expect(spaces.comparison == pair && !spaces.isComparing(newcomer))
+    desktop.comparisonFocus = newcomer
+    spaces.endComparisonIfFocusMoved(desktop: desktop)
+    let result = spaces.focus(newcomer, desktop: desktop)
+    #expect(result == .focused && spaces.model.focusTarget == newcomer)
+    #expect(spaces.comparison.phase == .idle && desktop.activated == activations)
+    #expect(spaces.concealer.concealed[hidden] != nil)
+  }
+}
+
+private let remoteWindow = WindowID(pid: 30, number: 1)

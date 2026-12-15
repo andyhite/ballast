@@ -2,6 +2,9 @@ import CoreGraphics
 
 public protocol CompareDesktop: SpaceDesktop {
   func setReservedSource(_ source: WindowFrame?)
+  /// Live foreground standard window, never a notification's possibly stale sender.
+  var comparisonFocus: WindowID? { get }
+  func isCurrent() -> Bool
 }
 
 extension FrameClient {
@@ -22,7 +25,7 @@ extension SpaceSession {
   }
 
   public func reservesLayout(_ space: SpaceID) -> Bool {
-    borrowed.contains { model.spaceID(containing: $0.window.id) == space }
+    comparison.id != nil && borrowed.contains { model.spaceID(containing: $0.window.id) == space }
   }
 
   public var pendingComparisonReturns: [WindowID] {
@@ -80,7 +83,7 @@ extension SpaceSession {
     try borrow(partner, into: next, desktop: desktop)
     try placePane(original.window, at: split.left, desktop: desktop)
     try placePane(window, at: split.right, desktop: desktop)
-    desktop.activate(window)
+    if !endComparisonIfFocusMoved(desktop: desktop) { desktop.activate(window) }
     return split
   }
 
@@ -125,6 +128,10 @@ extension SpaceSession {
   private mutating func placePane(_ id: WindowID, at target: CGRect, desktop: some CompareDesktop)
     throws(CompareRefusal)
   {
+    guard desktop.isCurrent() else {
+      interruptComparison(desktop: desktop)
+      throw .wrongPhase
+    }
     let client = desktop.client
     if concealer.concealed[id] != nil {
       let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
@@ -152,33 +159,66 @@ extension SpaceSession {
     throw .unavailable(id)
   }
 
+  /// Invalidate callbacks and remove the plate now; wait for settled screens before writing.
+  public mutating func interruptComparison(desktop: some CompareDesktop) {
+    let reserved = comparison.reservedSource
+    if comparison.end(.interrupted, in: model) != nil, reserved != nil {
+      desktop.setReservedSource(nil)
+    }
+  }
+
+  @discardableResult
+  public mutating func endComparisonIfFocusMoved(desktop: some CompareDesktop) -> Bool {
+    guard comparison.id != nil else { return false }
+    guard desktop.isCurrent() else {
+      interruptComparison(desktop: desktop)
+      return true
+    }
+    guard let id = desktop.comparisonFocus, !isComparing(id) else { return false }
+    endComparison(.activated(id), desktop: desktop)
+    return true
+  }
+
   /// Release the plate immediately. Each side independently leaves the recovery file only
   /// after a verified return or confirmed close. Retries never replay an activation.
   @discardableResult
-  public mutating func endComparison(_ exit: CompareSession.Exit, desktop: some CompareDesktop)
-    -> Bool
-  {
+  public mutating func endComparison(
+    _ exit: CompareSession.Exit, desktop: some CompareDesktop, revealingAll: Bool = false
+  ) -> Bool {
     let reserved = comparison.reservedSource
     let plan = comparison.end(exit, in: model)
     guard case .returning = comparison.phase else { return comparison.phase == .idle }
     if reserved != nil { desktop.setReservedSource(nil) }
     for index in borrowed.indices.reversed() {
-      let record = borrowed[index]
+      var record = borrowed[index]
       let id = record.window.id
-      if model.spaceID(containing: id) != nil {
-        guard desktop.key(id) == record.window, !desktop.isAppHidden(id.pid) else { continue }
+      if let space = model.spaceID(containing: id) {
+        guard desktop.isCurrent(), desktop.key(id) == record.window, !desktop.isAppHidden(id.pid)
+        else { continue }
+        // A retry can follow a Space switch or undock. The old visibility is no longer binding.
+        record.compareVisible = revealingAll || (isShown(space) && !overflowed.contains(id))
+        var screens = desktop.screens
+        if record.compareVisible == true, let display = setup.current?.display(of: space),
+          let screen = screens.first(where: { $0.id == display })
+        {
+          screens = [screen]
+        }
         // A failed reveal may have written a partial frame despite leaving the old hide.
         concealer.forget(id)
         guard
           case .success = concealer.adopt(
-            record, screens: desktop.screens, client: desktop.client)
+            record, screens: screens, client: desktop.client)
         else { continue }
       }
       borrowed.remove(at: index)
     }
     if borrowed.isEmpty { comparison.returned() }
     save(to: desktop)
-    if let id = plan?.activate, !isComparing(id) { desktop.activate(id) }
+    if let plan, let id = plan.activate, !isComparing(id), desktop.isCurrent(),
+      desktop.comparisonFocus.map({ $0 == id || $0 == plan.borrowed?.window }) ?? true
+    {
+      desktop.activate(id)
+    }
     return borrowed.isEmpty
   }
 }
