@@ -181,6 +181,71 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(record.restore == home[b2])
   }
 
+  @Test(arguments: [true, false])
+  func resumeDefersUserHidesOnTheNewlyShownMonitor(refusesWrites: Bool) throws {
+    var model = SpaceModel(configuration: config)
+    model.adopt(a1, into: one)
+    model.adopt(b2, into: two)
+    model.adopt(c1, into: three)
+    model.adopt(b1, into: three)
+    model.focus(a1)
+    var session = SpaceSession(model: model)
+    let client = ScriptedClient(home)
+    let desktop = ScriptedDesktop(client, screens: [screens[0]])
+    session.setup.displaysChanged([displays[0]], model: model, saved: config.mappings)
+    _ = try session.showShown(desktop: desktop).get()
+    desktop.hiddenApps = [c1.pid]
+    client.minimized = [b1]
+    var recovery = Recovery()
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer,
+      appHidden: { desktop.isAppHidden($0.pid) }, screens: desktop.screens, client: client)
+    #expect(kept == [b1, c1])
+    #expect(session.save(to: desktop))
+    let protected = try desktop.store.load().hidden
+    let moves = client.moved.count
+    if refusesWrites { client.writes = [b1: 0, c1: 0] }
+    desktop.screens = screens
+    let failed = session.resume(
+      focused: a1, displays: displays, saved: config.mappings, desktop: desktop)
+    #expect(failed == [])
+    let result = try session.showShown(desktop: desktop).get()
+    #expect(session.setup.visible == [.builtIn: one, .external(1): three])
+    #expect(result.concealed == [b2] && result.revealed.isEmpty)
+    #expect(client.moved.dropFirst(moves) == [b2])
+    #expect(Concealer.exposure(client.frames[b2]!, on: screens) == 0)
+    #expect(client.minimized == [b1] && desktop.isAppHidden(c1.pid))
+    #expect(session.stranded(desktop: desktop).isEmpty)
+    let saved = try desktop.store.load()
+    #expect(saved.hidden.filter { $0.window.id != b2 } == protected)
+
+    // Unhiding the app must not bring back the other app's minimized window.
+    client.writes = [:]
+    desktop.hiddenApps = []
+    #expect(session.stranded(desktop: desktop) == [c1])
+    let unhidden = try session.showShown(desktop: desktop).get()
+    #expect(unhidden.revealed == [c1] && client.frames[c1] == home[c1])
+    #expect(try desktop.store.load().hidden.map(\.window.id) == [b1, b2])
+    client.minimized = []
+    #expect(session.stranded(desktop: desktop) == [b1])
+    let scheduled = session.reflows.note(
+      b1, in: three, eligible: session.isRevealable(b1, desktop: desktop), shown: true,
+      settling: false)
+    #expect(scheduled)
+    let pending = session.reflows.take(settling: false)
+    #expect(pending == [three])
+    let space = try #require(session.model.space(three))
+    let pass = LayoutPass(
+      space: space, screen: screens[1].id, layout: .stack, state: SpaceLayoutState(),
+      input: LayoutInput(bounds: screens[1].visible, windows: space.windows))
+    let restored = try session.place(pass, desktop: desktop) { _ in }.get()
+    #expect(restored.revealed == [b1])
+    let frame = try #require(client.frames[b1])
+    #expect(screens[1].visible.contains(frame))
+    #expect(try desktop.store.load().hidden.map(\.window.id) == [b2])
+    #expect(session.model == model && desktop.activated.isEmpty)
+  }
+
   @Test func pausedQuitKeepsFailedHidesAndRetryLeavesCleanRecovery() throws {
     var (session, desktop) = try start()
     let model = session.model
@@ -333,8 +398,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
   @Test func aFailedRestoreKeepsTheStrandedWindowRecoverable() throws {
     var (session, desktop) = try start()
     let original = session.model
-    let visible: (Int32) -> Bool = { _ in false }
-    #expect(session.stranded(appHidden: visible) == [])
+    #expect(session.stranded(desktop: desktop) == [])
     desktop.client.writes = [a1: 1, a2: 0]
     let (_, rollback) = begin(.showSpace(two), &session)
     let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
@@ -345,15 +409,15 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(failure.window == a2 && failure.stranded == [a1])
     try expectDesktop(
       session, desktop, model: original, shows: one, hidden: [a1, b1, b2], activated: [])
-    #expect(session.stranded(appHidden: visible) == [a1])
+    #expect(session.stranded(desktop: desktop) == [a1])
     let trouble = TroubleState(
       cooling: [], concealer: session.concealer, pending: [a1],
-      stranded: session.stranded(appHidden: visible), name: { _ in "Notes" })
+      stranded: session.stranded(desktop: desktop), name: { _ in "Notes" })
     #expect(trouble.unresolved == [a1: "Notes"] && trouble.unresponsive.isEmpty)
 
     desktop.client.writes = [:]
     #expect((try? session.showShown(desktop: desktop).get())?.revealed == [a1])
-    #expect(session.stranded(appHidden: visible) == [])
+    #expect(session.stranded(desktop: desktop) == [])
   }
 
   @Test func anUnavailableDisplayLeavesEverythingAsItWas() throws {

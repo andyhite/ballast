@@ -155,7 +155,7 @@ import Testing
     }
     #expect(failure.stranded == [front])
     #expect(scene.session.model == old)
-    #expect(scene.session.stranded(appHidden: { _ in false }) == [front])
+    #expect(scene.session.stranded(desktop: scene.desktop) == [front])
     #expect(scene.desktop.activated.isEmpty)
     let saved = try scene.desktop.store.load()
     #expect(saved.hidden.contains { $0.window.id == front && $0.restore == frame })

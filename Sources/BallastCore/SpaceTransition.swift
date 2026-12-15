@@ -148,18 +148,18 @@ public struct SpaceSession: Sendable {
     }
   }
 
-  /// False for a window Ballast minimized in an app the user hid: unminimizing it would
-  /// unhide the app.
-  public func isRevealable(_ window: WindowID, appHidden: (Int32) -> Bool) -> Bool {
-    concealer.concealed[window]?.method != .minimized || !appHidden(window.pid)
+  /// Parking a window does not give Ballast ownership of a later user minimize.
+  public func isRevealable(_ window: WindowID, desktop: some SpaceDesktop) -> Bool {
+    guard !desktop.isAppHidden(window.pid) else { return false }
+    return concealer.concealed[window]?.method == .minimized
+      || desktop.client.isMinimized(window) == .success(false)
   }
 
-  /// Hidden windows a shown Space should be showing, such as one a rolled-back switch could
-  /// not put back. Overflow and minimized windows of a hidden app are hidden on purpose.
-  public func stranded(appHidden: (Int32) -> Bool) -> [WindowID] {
+  /// Windows a shown Space should be showing, excluding overflow and the user's own hides.
+  public func stranded(desktop: some SpaceDesktop) -> [WindowID] {
     concealer.concealed.keys.filter {
       !overflowed.contains($0) && isShown(model.spaceID(containing: $0))
-        && isRevealable($0, appHidden: appHidden)
+        && isRevealable($0, desktop: desktop)
     }
   }
 
@@ -227,7 +227,7 @@ public struct SpaceSession: Sendable {
     }
     let outgoing = plan.conceal.filter(desktop.isConcealable)
     let incoming = plan.reveal.filter {
-      !overflowed.contains($0) && isRevealable($0, appHidden: desktop.isAppHidden)
+      !overflowed.contains($0) && isRevealable($0, desktop: desktop)
     }
     guard
       let result = switchWindows(

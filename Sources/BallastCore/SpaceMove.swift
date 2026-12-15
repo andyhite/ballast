@@ -33,7 +33,7 @@ extension SpaceSession {
       var frames: [WindowID: CGRect] = [:]
       for window in space.windows where desktop.isConcealable(window) {
         if let hidden = concealer.concealed[window] {
-          if isRevealable(window, appHidden: desktop.isAppHidden) {
+          if isRevealable(window, desktop: desktop) {
             frames[window] = hidden.restore
           }
         } else {

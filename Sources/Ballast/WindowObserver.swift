@@ -282,6 +282,7 @@ final class WindowObserver: @unchecked Sendable {
       if let pid = self.observedPID(running), let app = self.apps[pid] {
         windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
         self.reconcile(app, alive: Self.aliveWindows())
+        if event == "unhidden" { self.appShown(app) }
         if event == "activated" { self.focus(app) }
       }
       self.refreshOutline()
@@ -779,9 +780,7 @@ final class WindowObserver: @unchecked Sendable {
       kAXApplicationHiddenNotification, kAXApplicationShownNotification:
       windowLog.info("\(app.info.name, privacy: .public): \(notification, privacy: .public)")
       reconcile(app, alive: Self.aliveWindows())
-      if notification == kAXApplicationShownNotification {
-        for id in app.windows.keys { noteFloatReturn(id) }
-      }
+      if notification == kAXApplicationShownNotification { appShown(app) }
       refreshOutline()
     case kAXFocusedWindowChangedNotification:
       reconcile(app, alive: Self.aliveWindows())
@@ -1151,10 +1150,13 @@ final class WindowObserver: @unchecked Sendable {
     guard !recovery.leftover.hidden.isEmpty else { return false }
     let client = axClient
     let taken = recovery.retry(
-      live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
+      live: { self.isLive($0) && !self.isAppHidden($0.pid) },
+      now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
       screens: screens, client: client)
     for (id, hidden) in taken
-    where hidden && isShown(model.spaceID(containing: id)) && isRevealable(id) {
+    where hidden && isShown(model.spaceID(containing: id))
+      && session.isRevealable(id, desktop: desktop())
+    {
       _ = concealer.reveal(id, screens: screens, client: client)
     }
     return !taken.isEmpty
@@ -1311,10 +1313,11 @@ final class WindowObserver: @unchecked Sendable {
       return nil
     }
     current = current.filter { id, _ in isTileable(id) }
-    // Windows the layout hid take part where they will come back to.
+    // A user restore can make a parked window eligible without changing the AX listing.
+    let desk = desktop()
     for id in space.windows
-    where (rollback != nil || overflowed.contains(id)) && concealer.concealed[id] != nil
-      && isConcealable(id)
+    where concealer.concealed[id] != nil && isConcealable(id)
+      && session.isRevealable(id, desktop: desk)
     {
       current[id] = concealer.concealed[id]?.restore
     }
@@ -1345,9 +1348,9 @@ final class WindowObserver: @unchecked Sendable {
     } else {
       slide = nil
     }
-    let desk = desktop(
+    let placement = desktop(
       slide: slide, showing: switching ? space.id : nil, tiles: pass.placed, current: current)
-    let result = session.place(pass, rollback: rollback, activate: activate, desktop: desk) {
+    let result = session.place(pass, rollback: rollback, activate: activate, desktop: placement) {
       revealed in
       for id in revealed { current[id] = try? client.frame(of: id).get() }
       applier.apply(
@@ -1375,7 +1378,7 @@ final class WindowObserver: @unchecked Sendable {
     if changed { windowLog.info("setup: \(String(describing: plan.targets.map(\.space)))") }
     let start = epoch.load(ordering: .relaxed)
     let client = axClient
-    for id in concealer.concealed.keys.sorted(by: byNumber) where isPresent(id) {
+    for id in concealer.concealed.keys.sorted(by: byNumber) where isConcealable(id) {
       guard !stale(since: start) else { return }
       if case .failure = concealer.repark(id, screens: screens, client: client) {
         windowLog.info("could not hide \(self.label(id), privacy: .public) again")
@@ -1506,6 +1509,16 @@ final class WindowObserver: @unchecked Sendable {
     if !settling { focusBefore = focusedWindow() }
   }
 
+  private func appShown(_ app: App) {
+    for id in app.windows.keys {
+      if concealer.concealed[id] != nil {
+        noteMinimize(id)
+      } else {
+        noteFloatReturn(id)
+      }
+    }
+  }
+
   /// Coming back from fullscreen or app hiding need not change the AX window list.
   private func noteFloatReturn(_ id: WindowID) {
     guard let space = model.spaceID(containing: id),
@@ -1517,11 +1530,26 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Some apps keep a minimized window in their Accessibility list, so no listing change
   /// starts a pass. One whose state differs from its Space's arrangement schedules one
-  /// reflow; Ballast's own hides are left out.
+  /// reflow. A window returning to an inactive Space may now cover a new display.
   private func noteMinimize(_ id: WindowID) {
-    guard timer != nil, concealer.concealed[id] == nil, let space = model.spaceID(containing: id),
-      session.reflows.note(
-        id, in: space, eligible: isTileable(id), shown: isShown(space), settling: settling)
+    guard timer != nil, !settling, let space = model.spaceID(containing: id) else { return }
+    let shown = isShown(space)
+    let eligible: Bool
+    if concealer.concealed[id] != nil {
+      guard isConcealable(id), session.isRevealable(id, desktop: desktop()) else { return }
+      if !shown {
+        if case .failure = concealer.repark(id, screens: screens, client: axClient) {
+          report { "Could not hide: \($0(id))" }
+        }
+        save()
+        return
+      }
+      eligible = true
+    } else {
+      eligible = isTileable(id)
+    }
+    guard
+      session.reflows.note(id, in: space, eligible: eligible, shown: shown, settling: settling)
     else { return }
     let pass = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.reflowDelay, 0, 0, 0
@@ -1811,24 +1839,18 @@ final class WindowObserver: @unchecked Sendable {
   /// Minimized ones are passed on; the concealer leaves them alone.
   private func isConcealable(_ id: WindowID) -> Bool {
     // A hide left by an earlier session stays as it is until the takeover resolves it.
-    guard isPresent(id), key(id) != nil, !hiddenByEarlierSession(id), let app = apps[id.pid],
-      let element = app.windows[id]
+    guard isPresent(id), key(id) != nil, !hiddenByEarlierSession(id),
+      let element = apps[id.pid]?.windows[id], !isAppHidden(id.pid)
     else {
       return false
     }
-    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
     let fullscreen: Bool? = attribute(element, "AXFullScreen")
-    return hidden != true && fullscreen != true
-  }
-
-  /// False for a window Ballast minimized in an app the user hid: unminimizing it would
-  /// unhide the app.
-  private func isRevealable(_ id: WindowID) -> Bool {
-    session.isRevealable(id, appHidden: isAppHidden)
+    return fullscreen != true
   }
 
   private func isAppHidden(_ pid: pid_t) -> Bool {
     guard let app = apps[pid] else { return false }
+    if app.info.running?.isHidden == true { return true }
     let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
     return hidden == true
   }
@@ -1996,7 +2018,7 @@ final class WindowObserver: @unchecked Sendable {
         moves: setup.moves,
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
-          stranded: session.stranded(appHidden: isAppHidden),
+          stranded: session.stranded(desktop: desktop()),
           name: { apps[$0]?.info.name ?? "pid \($0)" })))
     refreshOutline()
   }
