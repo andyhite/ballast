@@ -80,7 +80,9 @@ public struct WindowDrag: Equatable, Sendable {
     case .display(let target)?:
       return .run([move(to: target, from: space, displays)])
     case .tile(let target)?:
-      let others = frames.filter { $0.window != window }.map { ($0.window, $0.frame) }
+      // Floats are never Swap key targets, so a heading counts only tiles.
+      let others = frames.filter { $0.window != window && !floats.contains($0.window) }
+        .map { ($0.window, $0.frame) }
       let origin = frames.first { $0.window == window }?.frame ?? start
       if let heading = Heading.allCases.first(where: {
         WindowActions.nearest(from: origin, toward: $0, among: others) == target

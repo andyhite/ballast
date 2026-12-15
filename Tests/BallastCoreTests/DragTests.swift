@@ -88,6 +88,35 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
       drop(primary, by: CGPoint(x: 600, y: 500), at: CGPoint(x: 700, y: 700)) == .exchange(bottom))
   }
 
+  @Test func dropOnATileRunsTheSwapKeyThatReachesItPastANearerFloat() {
+    // The float sits nearer the primary's right edge than `top`, but Swap Right skips floats.
+    let near =
+      Array(frames.dropLast())
+      + [WindowFrame(float, CGRect(x: 520, y: 100, width: 200, height: 200))]
+    let start = frames[0].frame
+    let outcome = WindowDrag(
+      window: primary, start: start, end: start.offsetBy(dx: 600, dy: 0),
+      pointer: CGPoint(x: 900, y: 50)
+    ).resolve(
+      space: one, frames: near, floats: [float], floating: false, displays: displays,
+      spaceBar: bar)
+    #expect(outcome == .run([catalog("swap-right")]))
+    var model = model
+    model.focus(primary)
+    let step = WindowActions.plan(
+      .swap(.right), model: &model, context: ActionContext(frames: near))
+    #expect(step == .arrange)
+    #expect(model.space(one)?.windows == [top, primary, bottom, float])
+    // Dropped on the float itself: nothing exchanges.
+    let onFloat = WindowDrag(
+      window: primary, start: start, end: start.offsetBy(dx: 600, dy: 0),
+      pointer: CGPoint(x: 600, y: 200)
+    ).resolve(
+      space: one, frames: near, floats: [float], floating: false, displays: displays,
+      spaceBar: bar)
+    #expect(onFloat == .restore)
+  }
+
   @Test func widthAndHeightChangesRunTheResizeKeysByTheDraggedAmount() {
     // The pointer holds the left and bottom edges that moved.
     let outcome = drop(

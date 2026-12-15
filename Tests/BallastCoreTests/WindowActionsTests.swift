@@ -153,6 +153,45 @@ private let stackFrames = [
     #expect(WindowActions.plan(.swap(.left), model: &model, context: context) == .none)
   }
 
+  @Test func swapSkipsFloatsButFocusStillReachesThem() {
+    var (model, one, _) = twoSpaces()
+    model.adopt(notes, into: one)
+    model.setFloating(notes, true)
+    model.focus(finder1)
+    // The float is nearer finder1's right edge than safari is.
+    let floatFrame = WindowFrame(notes, CGRect(x: 520, y: 100, width: 200, height: 200))
+    let context = ActionContext(frames: stackFrames + [floatFrame])
+    #expect(WindowActions.plan(.swap(.right), model: &model, context: context) == .arrange)
+    #expect(model.space(one)?.windows == [safari, finder1, finder2, notes])
+    #expect(WindowActions.plan(.focus(.right), model: &model, context: context) == .focus(notes))
+
+    // A floating source swaps with nothing.
+    let floated = model.space(one)?.windows
+    #expect(WindowActions.plan(.swap(.left), model: &model, context: context) == .none)
+    #expect(model.space(one)?.windows == floated)
+
+    // A Space showing Floating swaps nothing, though focus still moves.
+    model.focus(finder1)
+    let floating = ActionContext(frames: context.frames, floatingLayout: true)
+    #expect(WindowActions.plan(.swap(.right), model: &model, context: floating) == .none)
+    #expect(model.space(one)?.windows == floated)
+    #expect(WindowActions.plan(.focus(.right), model: &model, context: floating) == .focus(notes))
+  }
+
+  @Test func swapWithOnlyAFloatTowardTheHeadingChangesNothing() {
+    var (model, one, _) = twoSpaces()
+    model.adopt(notes, into: one)
+    model.setFloating(notes, true)
+    model.focus(finder1)
+    // safari and finder2 overflowed: the float is the only window to the right.
+    let context = ActionContext(frames: [
+      stackFrames[0], WindowFrame(notes, CGRect(x: 520, y: 100, width: 200, height: 200)),
+    ])
+    #expect(WindowActions.plan(.swap(.right), model: &model, context: context) == .none)
+    #expect(model.space(one)?.windows == [finder1, safari, finder2, notes])
+    #expect(WindowActions.plan(.focus(.right), model: &model, context: context) == .focus(notes))
+  }
+
   @Test func floatTogglesTheFocusedWindow() {
     var (model, one, _) = twoSpaces()
     #expect(WindowActions.plan(.toggleFloat, model: &model, context: .init()) == .arrange)

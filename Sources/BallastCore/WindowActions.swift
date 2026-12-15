@@ -89,14 +89,17 @@ public struct ActionContext: Equatable, Sendable {
   public var displays: [SpaceID: CGRect]
   /// Assignments include the hidden Spaces on each display.
   public var resolution: SpaceResolution?
+  /// The focused Space shows the Floating layout: every window floats, so none swaps.
+  public var floatingLayout: Bool
 
   public init(
     frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:],
-    resolution: SpaceResolution? = nil
+    resolution: SpaceResolution? = nil, floatingLayout: Bool = false
   ) {
     self.frames = frames
     self.displays = displays
     self.resolution = resolution
+    self.floatingLayout = floatingLayout
   }
 }
 
@@ -166,7 +169,11 @@ public enum WindowActions {
       else { return .none }
       return .arrange
     case .swap(let heading):
-      guard let window, let target = neighbor(of: window, toward: heading, model, context),
+      // Only tiles swap: a float neither moves in order nor is a target, as for a drop.
+      guard let window, !context.floatingLayout, let space = model.space(focused),
+        !space.floating.contains(window),
+        let target = neighbor(
+          of: window, toward: heading, model, context, skipping: space.floating),
         model.swap(window, target)
       else { return .none }
       return .arrange
@@ -254,7 +261,8 @@ public enum WindowActions {
   }
 
   private static func neighbor(
-    of window: WindowID, toward heading: Heading, _ model: SpaceModel, _ context: ActionContext
+    of window: WindowID, toward heading: Heading, _ model: SpaceModel, _ context: ActionContext,
+    skipping skipped: Set<WindowID> = []
   ) -> WindowID? {
     guard let members = model.space(model.focusedSpace).map({ Set($0.windows) }) else {
       return nil
@@ -263,7 +271,8 @@ public enum WindowActions {
     guard let origin = frames.first(where: { $0.window == window })?.frame else { return nil }
     return nearest(
       from: origin, toward: heading,
-      among: frames.filter { $0.window != window }.map { ($0.window, $0.frame) })
+      among: frames.filter { $0.window != window && !skipped.contains($0.window) }
+        .map { ($0.window, $0.frame) })
   }
 
   private static func display(

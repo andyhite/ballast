@@ -390,7 +390,8 @@ final class WindowObserver: @unchecked Sendable {
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
-      resolution: setup.current?.resolution)
+      resolution: setup.current?.resolution,
+      floatingLayout: layout(of: model.focusedSpace) == .floating)
     let (step, rollback) = WindowActions.begin(
       action, model: &model, setup: setup, context: context)
     switch step {
