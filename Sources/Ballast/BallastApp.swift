@@ -588,11 +588,13 @@ final class Controller {
       let save = working.layoutSave(
         space, resolution: config.resolution(for: liveSetup), setup: liveSetup)
     else { return }
-    write({ try save.apply(to: &$0) }, destinations: [:]) { [weak self] in
-      guard let self else { return }
-      working.committed(save)
-      observer?.setWorking(working)
-    }
+    write(
+      { try save.apply(to: &$0) }, destinations: [:],
+      saved: { [weak self] in
+        guard let self else { return }
+        working.committed(save)
+        observer?.setWorking(working)
+      })
   }
 
   private func refreshDisplays() {

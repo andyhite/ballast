@@ -452,7 +452,9 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
       working.set(.track, for: mail, resolved: resolution.spaces[mail]!)
     }
 
-    var onDisk: Configuration { get throws { try Configuration.parse(Data(contentsOf: store.url)) } }
+    var onDisk: Configuration {
+      get throws { try Configuration.parse(Data(contentsOf: store.url)) }
+    }
 
     /// Save to This Setup for Code, built and held exactly as `Controller` builds and holds it.
     var layoutSave: WorkingLayouts.LayoutSave {
@@ -519,7 +521,8 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
 
     // Code shows Track now; Keep My Change still saves the Grid the user chose to save.
     files.working.set(
-      .track, for: files.code, resolved: files.running.resolution(for: docked).spaces[
+      .track, for: files.code,
+      resolved: files.running.resolution(for: docked).spaces[
         files.code]!)
     let kept = try files.keep(held)
     let reopened = try files.onDisk
@@ -538,8 +541,10 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     // Mail's Track stay.
     files.working.committed(save)
     let resolution = reopened.resolution(for: docked)
-    #expect(files.working.layout(of: files.code, resolved: resolution.spaces[files.code]!) == .track)
-    #expect(files.working.layout(of: files.mail, resolved: resolution.spaces[files.mail]!) == .track)
+    #expect(
+      files.working.layout(of: files.code, resolved: resolution.spaces[files.code]!) == .track)
+    #expect(
+      files.working.layout(of: files.mail, resolved: resolution.spaces[files.mail]!) == .track)
   }
 
   @Test func keepCommitsOnlyTheSavedTemporaryLayout() throws {
@@ -551,9 +556,11 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     let kept = try files.keep(held)
     files.working.committed(save)
     let resolution = kept.resolution(for: docked)
-    #expect(!files.working.hasUnsavedChanges(of: files.code, resolved: resolution.spaces[files.code]!))
+    #expect(
+      !files.working.hasUnsavedChanges(of: files.code, resolved: resolution.spaces[files.code]!))
     #expect(files.working.layout(of: files.code, resolved: resolution.spaces[files.code]!) == .grid)
-    #expect(files.working.hasUnsavedChanges(of: files.mail, resolved: resolution.spaces[files.mail]!))
+    #expect(
+      files.working.hasUnsavedChanges(of: files.mail, resolved: resolution.spaces[files.mail]!))
   }
 
   @Test func aHeldLayoutSaveIsNeverConsumedWithoutAWrite() throws {
