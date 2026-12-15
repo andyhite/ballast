@@ -26,6 +26,8 @@ Use Conventional Commits: `type(scope): summary` (scope optional). Write the sum
 
 Run `scripts/test-release` for release logic. Preview with `scripts/release --dry-run`. Append `--patch`, `--minor` or `--major` to preview or force a specific bump. NEVER hand-edit release versions or create release tags.
 
+Release candidates: `scripts/release {--dry-run | --publish} --rc` targets the next stable version as `vX.Y.Z-rc.N` with the next build number, publishes a GitHub prerelease that is never latest, and never advances stable version inference or the stable download. README documents selecting a candidate.
+
 Publish ONLY on explicit user approval, from clean `main` synced with GitHub on Apple Silicon. `scripts/release --publish` increments the version and build, commits `chore(release): vX.Y.Z`, pushes main, notarizes, and publishes `Ballast.dmg` with categorized notes. Retry a pending version commit without an override. Verify the [latest download](https://github.com/andyhite/ballast/releases/latest/download/Ballast.dmg) against the built DMG. Neither publishing nor notarization belongs in automated checks.
 
 ## Supervised interactive testing
