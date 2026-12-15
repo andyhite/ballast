@@ -1133,7 +1133,7 @@ final class WindowObserver: @unchecked Sendable {
   private func refreshOutline() {
     guard timer != nil, !settling else { return setOutline(nil) }
     guard drag == nil else { return }
-    let focused = focusedElement()
+    let focused = try? focusedElement().get()
     keyboardFocus.withLock { $0 = focused?.0 }
     let next = FocusOutline.frame(
       of: focused.map { id, element in
@@ -1751,27 +1751,45 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// The window that has keyboard focus, in any app.
-  private func focusedWindow() -> WindowID? { focusedElement()?.0 }
+  private func focusedWindow() -> WindowID? { try? focusedElement().get()?.0 }
 
   /// System-wide focus first, then the frontmost observed app's own answer. The window is
   /// matched to a tracked one by number: an app's reported pid can differ from its owner's.
-  private func focusedElement() -> (WindowID, AXUIElement)? {
+  private func focusedElement() -> Result<(WindowID, AXUIElement)?, FrameError> {
     let systemWide: AXUIElement? = attribute(
       AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
     let frontmost = NSWorkspace.shared.frontmostApplication.flatMap(observedPID)
       .flatMap { apps[$0]?.element }
+    var result: Result<(WindowID, AXUIElement)?, FrameError> = .failure(.rejected)
     for app in [systemWide, frontmost].compactMap({ $0 }) {
       // Some apps answer only through the focused descendant's window.
-      let descendant: () -> AXUIElement? = {
-        let focused: AXUIElement? = self.attribute(app, kAXFocusedUIElementAttribute)
-        return focused.flatMap { self.attribute($0, kAXWindowAttribute) }
+      let direct: Result<AXUIElement?, FrameError> = read(app, kAXFocusedWindowAttribute)
+      let window: AXUIElement
+      if case .success(let value?) = direct {
+        window = value
+      } else {
+        let focused: Result<AXUIElement?, FrameError> = read(app, kAXFocusedUIElementAttribute)
+        let descendant = focused.flatMap { element -> Result<AXUIElement?, FrameError> in
+          guard let element else { return .success(nil) }
+          return read(element, kAXWindowAttribute)
+        }
+        switch (direct, descendant) {
+        case (_, .success(let value?)): window = value
+        case (.failure(let error), _), (_, .failure(let error)):
+          result = .failure(error)
+          continue
+        case (.success, .success):
+          result = .success(nil)
+          continue
+        }
       }
-      guard let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute) ?? descendant()
-      else { continue }
-      guard let id = windowID(window, pid: Self.owner(window)) else { continue }
-      return (tracker.window(numbered: id.number, reported: id.pid), window)
+      guard let id = windowID(window, pid: Self.owner(window)) else {
+        result = .failure(.rejected)
+        continue
+      }
+      return .success((tracker.window(numbered: id.number, reported: id.pid), window))
     }
-    return nil
+    return result
   }
 
   /// Reveals every window Ballast hid, taking over first any hide an earlier session left. One
@@ -1987,7 +2005,7 @@ final class WindowObserver: @unchecked Sendable {
       let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
       windows.contains(where: { CFEqual($0, element) })
     else { return false }
-    let focused = focusedWindow()
+    let focused = focusedElement().map { $0?.0 }
     return selection.isCurrent(
       tracker: tracker, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
       focused: focused)
