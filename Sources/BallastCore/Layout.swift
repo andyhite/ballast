@@ -85,8 +85,9 @@ public struct Arrangement: Equatable, Sendable {
   public var floats: [WindowFrame] = []
   /// Tiled windows that do not fit, in Space order. They are off screen until focused.
   public var overflow: [WindowID] = []
-  /// The window that must be frontmost where windows overlap: Monocle's shown window or a
-  /// maximized one. Nil when nothing overlaps.
+  /// The window that must be in front where windows overlap: Monocle's shown window (or the
+  /// Space's focused float over it) or a maximized one. Nil when nothing overlaps. Stacking
+  /// only: it never decides which app is active.
   public var raised: WindowID?
 
   public init(workArea: CGRect) { self.workArea = workArea }
@@ -96,6 +97,14 @@ public struct Arrangement: Equatable, Sendable {
   public func frame(revealing window: WindowID) -> CGRect? {
     if let tile = (tiles + floats).first(where: { $0.window == window }) { return tile.frame }
     return overflow.contains(window) ? workArea : nil
+  }
+
+  /// Which of a pass's `raised` windows to bring forward within their own display, without
+  /// activating anything. A pass never activates an app: only an explicit focus or Space
+  /// switch does. It skips the `focused` window (already in front) and every other window of
+  /// its app, since raising one of those moves the app's key window away from the user.
+  public static func restack(_ raised: [WindowID], focused: WindowID?) -> [WindowID] {
+    raised.filter { $0.pid != focused?.pid }
   }
 }
 

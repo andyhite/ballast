@@ -73,16 +73,45 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(MonocleLayout.step(from: w[0], by: 1, in: []) == nil)
   }
 
-  @Test func floatingWindowsStayAndAreSkipped() {
-    var (m, id, w) = model(3)
-    m.setFloating(w[1], true)
+  /// Tiles A, B, C and a float F. Focusing F keeps the most recently focused tile under it,
+  /// with F in front; closing that tile falls back to the next most recent, then Space order.
+  @Test func aFocusedFloatStaysInFrontOfTheRecentTile() {
+    var (m, id, w) = model(4)
+    let (a, f, b, c) = (w[0], w[1], w[2], w[3])
+    m.setFloating(f, true)
     var state = SpaceLayoutState()
     state.toggleMonocle()
-    let r = state.arrange(input(m, id), focus: w[1])
-    #expect(r.tiles.map(\.window) == [w[0]], "a floating focus falls back to the first tile")
-    #expect(r.floats.map(\.window) == [w[1]])
-    #expect(r.overflow == [w[2]])
-    #expect(MonocleLayout.step(from: w[0], by: 1, in: input(m, id).tiled) == w[2])
+    func shown() -> Arrangement {
+      state.arrange(input(m, id), focus: m.focusTarget, recency: m.space(id)!.recency)
+    }
+    let order = m.space(id)!.windows
+
+    // Never focused: Space order picks the tile.
+    focus(f, &m, &state)
+    #expect(shown().tiles.map(\.window) == [a])
+    #expect(shown().raised == f)
+
+    focus(b, &m, &state)
+    #expect(shown().raised == b)
+    focus(f, &m, &state)
+    let r = shown()
+    #expect(r.tiles.map(\.window) == [b], "B stays under the focused float")
+    #expect(r.floats.map(\.window) == [f])
+    #expect(r.raised == f, "the focused float stays in front")
+    #expect(r.overflow == [a, c])
+    #expect(shown() == r, "a repeat pass changes nothing")
+
+    focus(c, &m, &state)
+    focus(a, &m, &state)
+    focus(f, &m, &state)
+    #expect(shown().tiles.map(\.window) == [a])
+    m.remove(a)
+    #expect(shown().tiles.map(\.window) == [c], "falls back to the next most recent tile")
+    #expect(shown().raised == f)
+    m.remove(c)
+    #expect(shown().tiles.map(\.window) == [b])
+    #expect(m.space(id)!.windows == order.filter { $0 != a && $0 != c }, "order is untouched")
+    #expect(MonocleLayout.step(from: b, by: 1, in: input(m, id).tiled) == b)
   }
 
   @Test func closingTheActiveWindow() {

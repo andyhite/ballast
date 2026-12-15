@@ -4,15 +4,18 @@ import CoreGraphics
 /// window waits in `overflow`, in Space order, until focus reaches it. Floating windows keep
 /// their own frames.
 public enum MonocleLayout {
-  /// `focus` is shown when it is a tiled window of the Space, else the first tiled window.
-  public static func arrange(_ input: LayoutInput, focus: WindowID?) -> Arrangement {
+  /// Shows `focus` when it is a tiled window of the Space, else the first tiled window in
+  /// `recency` (most recently focused first), else the first in Space order. A focused float
+  /// stays in front of the shown tile.
+  public static func arrange(_ input: LayoutInput, focus: WindowID?, recency: [WindowID] = [])
+    -> Arrangement
+  {
     var input = input
     if !input.preferences.monocleUseGaps { input.outerGap = 0 }
     var result = LayoutGeometry.arrangement(floating: input).0
     let tiled = input.tiled
-    guard let shown = focus.flatMap({ tiled.contains($0) ? $0 : nil }) ?? tiled.first else {
-      return result
-    }
+    let recent = (focus.map { [$0] } ?? []) + recency
+    guard let shown = recent.first(where: tiled.contains) ?? tiled.first else { return result }
     let area = result.workArea
     let minimum = input.minimum(of: shown)
     let width = (area.width * CGFloat(input.preferences.monocleWidth) / 100).rounded()
@@ -22,7 +25,8 @@ public enum MonocleLayout {
       height: min(area.height, max(height, minimum.height)))
     result.tiles = [WindowFrame(shown, LayoutGeometry.centered(size, in: area))]
     result.overflow = tiled.filter { $0 != shown }
-    result.raised = shown
+    let floated = focus.flatMap { f in result.floats.contains { $0.window == f } ? f : nil }
+    result.raised = floated ?? shown
     return result
   }
 
@@ -191,11 +195,14 @@ public struct SpaceLayoutState: Equatable, Sendable {
     if maximized != window { maximized = nil }
   }
 
-  /// Places the Space's windows with the current layout.
-  public func arrange(_ input: LayoutInput, focus: WindowID?) -> Arrangement {
+  /// Places the Space's windows with the current layout. `recency` is the Space's members,
+  /// most recently focused first; Monocle falls back through it when `focus` is not a tile.
+  public func arrange(_ input: LayoutInput, focus: WindowID?, recency: [WindowID] = [])
+    -> Arrangement
+  {
     var result: Arrangement
     switch layout {
-    case .monocle: return MonocleLayout.arrange(input, focus: focus)
+    case .monocle: return MonocleLayout.arrange(input, focus: focus, recency: recency)
     case .floating: result = FloatingLayout.arrange(input)
     case .grid: result = GridLayout.arrange(input)
     case .bsp: result = BSPLayout.arrange(input, sizing: bspSizing)

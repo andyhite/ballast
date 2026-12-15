@@ -350,6 +350,79 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     try show(2, hidden: [0, 3])
     try show(0, hidden: [2, 3])
   }
+
+  /// Monocle on the laptop, Stack on the monitor, two windows of one app across them. A pass,
+  /// in either display order, only restacks; it never brings the focused app's other window
+  /// forward. Only an explicit focus asks for activation.
+  @Test(arguments: [false, true])
+  func passesRestackWithoutActivatingABackgroundSpace(reversed: Bool) {
+    var model = SpaceModel(names: ["Laptop", "Monitor"])
+    let (laptopSpace, monitorSpace) = (model.spaceOrder[0], model.spaceOrder[1])
+    let (a, f, b) = (w(10, 1), w(30, 1), w(20, 1))  // a and x are one app
+    let (x, y) = (w(10, 2), w(40, 1))
+    for id in [a, f, b] { model.adopt(id, into: laptopSpace, floating: id == f) }
+    for id in [x, y] { model.adopt(id, into: monitorSpace) }
+    var states: [SpaceID: SpaceLayoutState] = [
+      laptopSpace: SpaceLayoutState(layout: .monocle), monitorSpace: SpaceLayoutState(),
+    ]
+    let order = model.spaces.map(\.windows)
+
+    /// One tile pass as `WindowObserver.tilePass` runs it: the arrangements and what it
+    /// restacks for the window macOS has focused.
+    func pass(focused: WindowID?) -> ([SpaceID: Arrangement], [WindowID]) {
+      var placed: [SpaceID: Arrangement] = [:]
+      var raised: [WindowID] = []
+      let targets = [(laptopSpace, 1 as UInt32), (monitorSpace, 20)]
+      for (id, display) in reversed ? targets.reversed() : targets {
+        let space = model.space(id)!
+        let input = LayoutInput(
+          bounds: screens[display]!.visible, reserved: EdgeInsets(), gap: 8,
+          windows: space.windows, floating: space.floating)
+        states[id]!.focusChanged(to: space.lastFocus)
+        let arrangement = states[id]!.arrange(
+          input, focus: space.lastFocus, recency: space.recency)
+        placed[id] = arrangement
+        if let window = arrangement.raised { raised.append(window) }
+      }
+      return (placed, Arrangement.restack(raised, focused: focused))
+    }
+
+    // B, then the float F on the laptop: B stays under F and nothing is raised over F.
+    model.focus(b)
+    model.focus(f)
+    var (placed, restacked) = pass(focused: f)
+    #expect(placed[laptopSpace]?.tiles.map(\.window) == [b])
+    #expect(placed[laptopSpace]?.raised == f)
+    #expect(restacked.isEmpty)
+
+    // Typing in x on the monitor: the laptop's Monocle window a, same app, is left alone.
+    model.focus(a)
+    model.focus(x)
+    (placed, restacked) = pass(focused: x)
+    #expect(placed[laptopSpace]?.tiles.map(\.window) == [a])
+    #expect(restacked.isEmpty, "a pass must not move the key window of the focused app")
+    // Typing in another app's window, the laptop keeps a in front without activating it.
+    model.focus(y)
+    (placed, restacked) = pass(focused: y)
+    #expect(restacked == [a])
+
+    // Repeated display notifications: no new setup and the same pass again.
+    var tracker = SetupTracker()
+    #expect(notify(&tracker, docked.displays, model: model, saved: [:]))
+    #expect(!notify(&tracker, docked.displays, model: model, saved: [:]))
+    #expect(!notify(&tracker, docked.displays.reversed(), model: model, saved: [:]))
+    let again = pass(focused: y)
+    #expect(again.0 == placed && again.1 == restacked)
+
+    // An explicit focus of b asks for b and the laptop then shows it.
+    let context = ActionContext(
+      displays: [laptopSpace: screens[1]!.frame, monitorSpace: screens[20]!.frame])
+    #expect(WindowActions.plan(.focusWindow(b), model: &model, context: context) == .focus(b))
+    (placed, _) = pass(focused: y)
+    #expect(placed[laptopSpace]?.tiles.map(\.window) == [b])
+    #expect(placed[laptopSpace]?.raised == b)
+    #expect(model.spaces.map(\.windows) == order, "stacking changes no membership or order")
+  }
 }
 
 /// Simulates an app that keeps its title bar on screen.

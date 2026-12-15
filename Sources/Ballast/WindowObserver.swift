@@ -422,9 +422,10 @@ final class WindowObserver: @unchecked Sendable {
     var report = FrameReport()
     var failures: [String] = []
     var changed = false
-    tile(target, raising: true, report: &report, failures: &failures) { state, input in
+    let raised = tile(target, report: &report, failures: &failures) { state, input in
       changed = adjust(&state, &input)
     }
+    restack(raised.map { [$0] } ?? [])
     if !failures.isEmpty { self.report(failures.joined(separator: "; ")) }
     publish()
     return changed
@@ -917,7 +918,8 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Tiles every shown Space with its layout on its own display. Writes nothing while the
-  /// displays settle or have no screens, and stops when they change again mid-pass.
+  /// displays settle or have no screens, and stops when they change again mid-pass. `raising`
+  /// brings each Space's front window forward on its display; a pass never activates an app.
   private func tilePass(raising: Bool = true) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
@@ -926,6 +928,7 @@ final class WindowObserver: @unchecked Sendable {
     let start = epoch.load(ordering: .relaxed)
     var report = FrameReport()
     var failures: [String] = []
+    var raised: [WindowID] = []
     followsFocus = false
     overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     for target in plan.targets {
@@ -933,8 +936,9 @@ final class WindowObserver: @unchecked Sendable {
         failures.append("displays changed, stopped")
         break
       }
-      tile(target, raising: raising, report: &report, failures: &failures)
+      if let id = tile(target, report: &report, failures: &failures) { raised.append(id) }
     }
+    if raising { restack(raised) }
     let summary = ([report.summary] + failures).joined(separator: "; ")
     windowLog.info("tile pass: \(summary, privacy: .public)")
     onReport("Last pass: \(summary)")
@@ -958,13 +962,13 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Arranges one shown Space on its display. Its windows on other screens move there.
-  /// `adjust` changes the sizing or a floating frame before arranging (a resize).
+  /// `adjust` changes the sizing or a floating frame before arranging (a resize). Returns the
+  /// window that must be in front on that display, for `restack`.
   private func tile(
-    _ target: PlacementPlan.Target, raising: Bool, report: inout FrameReport,
-    failures: inout [String],
+    _ target: PlacementPlan.Target, report: inout FrameReport, failures: inout [String],
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
-  ) {
-    guard let space = model.space(target.space) else { return }
+  ) -> WindowID? {
+    guard let space = model.space(target.space) else { return nil }
     let client = AXFrameClient(apps: apps)
     let now = ProcessInfo.processInfo.systemUptime
     let layout = layout(of: space.id)
@@ -979,7 +983,7 @@ final class WindowObserver: @unchecked Sendable {
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty else {
       placedFrames[space.id] = nil
-      return
+      return nil
     }
     if layout == .monocle || layout == .scrolling { followsFocus = true }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
@@ -999,7 +1003,7 @@ final class WindowObserver: @unchecked Sendable {
     state.focusChanged(to: space.lastFocus)
     adjust(&state, &input)
     if state.maximized != nil { followsFocus = true }
-    var arrangement = state.arrange(input, focus: space.lastFocus)
+    var arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
     state.follow(input, focus: space.lastFocus)
     layoutStates[key] = state
     if !arrangement.overflow.isEmpty { followsFocus = true }
@@ -1021,8 +1025,14 @@ final class WindowObserver: @unchecked Sendable {
     guard
       let switched = switchWindows(
         hiding: hide, showing: reveal, slide: slide, tiles: placed, current: current)
-    else { return failures.append("could not prepare the window switch") }
-    if let failure = switched.failure { return failures.append(describe(failure)) }
+    else {
+      failures.append("could not prepare the window switch")
+      return nil
+    }
+    if let failure = switched.failure {
+      failures.append(describe(failure))
+      return nil
+    }
     overflowed.subtract(switched.revealed)
     overflowed.formUnion(switched.concealed)
     for id in switched.revealed { current[id] = try? client.frame(of: id).get() }
@@ -1030,7 +1040,7 @@ final class WindowObserver: @unchecked Sendable {
       placed, current: current, now: ProcessInfo.processInfo.systemUptime, client: client,
       report: &report, animated: animate && slide == nil)
     startMotion()
-    if raising, let raised = arrangement.raised { raise(raised) }
+    return arrangement.raised
   }
 
   private struct LayoutKey: Hashable {
@@ -1395,13 +1405,23 @@ final class WindowObserver: @unchecked Sendable {
     "\(apps[id.pid]?.info.name ?? "pid \(id.pid)") #\(id.number)"
   }
 
-  /// Raises `id` and makes it its app's main window, so a window of an app that is already
-  /// frontmost (one with windows on two displays) still takes focus.
+  /// Raises `id`, makes it its app's main window and activates the app, so a window of an app
+  /// that is already frontmost (one with windows on two displays) still takes focus. Only an
+  /// explicit focus, Space switch or focus restore calls this; tile passes use `restack`.
   private func raise(_ id: WindowID) {
     guard let app = apps[id.pid], let element = app.windows[id] else { return }
     AXUIElementPerformAction(element, kAXRaiseAction as CFString)
     AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+  }
+
+  /// Brings each Space's front window forward on its display without activating its app,
+  /// skipping the focused app's windows (`Arrangement.restack`).
+  private func restack(_ raised: [WindowID]) {
+    for id in Arrangement.restack(raised, focused: focusedWindow()) {
+      guard let element = apps[id.pid]?.windows[id] else { continue }
+      AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    }
   }
 
   /// Listed by its app, so Accessibility can reach it.
@@ -1569,7 +1589,7 @@ final class WindowObserver: @unchecked Sendable {
     state.select(layout(of: space.id))
     state.windowsChanged(input)
     state.focusChanged(to: space.lastFocus)
-    let arrangement = state.arrange(input, focus: space.lastFocus)
+    let arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
     return SpaceSummary.preview(arrangement, focus: space.lastFocus)
   }
 

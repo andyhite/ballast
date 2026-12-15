@@ -25,7 +25,7 @@ public struct Space: Equatable, Sendable, Identifiable {
   public internal(set) var windows: [WindowID] = []
   public internal(set) var floating: Set<WindowID> = []
   /// Members, most recently focused first.
-  var recency: [WindowID] = []
+  public internal(set) var recency: [WindowID] = []
 
   /// The window to focus when this Space is shown.
   public var lastFocus: WindowID? { recency.first }
