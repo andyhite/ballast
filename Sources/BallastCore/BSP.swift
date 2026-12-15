@@ -38,7 +38,7 @@ public enum BSPLayout {
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     let tree = Tree(input, area: area, gap: gap, sizing: sizing)
     guard delta.isFinite, let j = input.tiled.firstIndex(of: window), j < tree.panes.count
     else { return sizing }
@@ -75,7 +75,12 @@ public enum BSPLayout {
     init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
       let minimums = input.tiled.map(input.minimum(of:))
       guard !minimums.isEmpty else { return }
-      let wide = area.width >= area.height
+      let wide =
+        switch input.preferences.bspFirstSplit {
+        case .automatic: area.width >= area.height
+        case .columns: true
+        case .rows: false
+        }
       let axis = { (i: Int) -> Axis in wide == i.isMultiple(of: 2) ? .columns : .rows }
 
       // The longest Space-order prefix whose subdivision fits, with each subtree's minimum.

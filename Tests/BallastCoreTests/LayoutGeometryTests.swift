@@ -74,6 +74,42 @@ func expectUsable(
     #expect(area == CGRect(x: 10, y: 40, width: 1420, height: 850))
   }
 
+  @Test func outerAndInnerGapsAreIndependent() {
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: laptop, reserved: menuBar, gap: 4, outerGap: 20)
+    #expect(gap == 4)
+    #expect(area == CGRect(x: 20, y: 50, width: 1400, height: 830))
+    let (flush, innerOnly) = LayoutGeometry.workArea(
+      bounds: laptop, reserved: menuBar, gap: 6, outerGap: 0)
+    #expect(innerOnly == 6)
+    #expect(flush == CGRect(x: 0, y: 30, width: 1440, height: 870))
+    let (_, zeroInner) = LayoutGeometry.workArea(
+      bounds: laptop, reserved: menuBar, gap: 0, outerGap: 12)
+    #expect(zeroInner == 0)
+  }
+
+  @Test func layoutInputOuterGapDefaultsToGapUntilSet() {
+    var input = LayoutInput(bounds: laptop, gap: 8, windows: [])
+    #expect(input.outerGap == 8)
+    input.gap = 3
+    #expect(input.outerGap == 3)
+    input.outerGap = 0
+    input.gap = 9
+    #expect(input.outerGap == 0)
+  }
+
+  @Test func tilesUseOuterGapAtEdgesAndInnerGapBetween() throws {
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), gap: 4, outerGap: 20,
+      windows: [WindowID(pid: 1, number: 1), WindowID(pid: 1, number: 2)])
+    let tiles = BSPLayout.arrange(input).tiles.map(\.frame)
+    try #require(tiles.count == 2)
+    #expect(tiles.map(\.minX).min() == 20 && tiles.map(\.maxX).max() == 980)
+    #expect(tiles.map(\.minY).min() == 20 && tiles.map(\.maxY).max() == 780)
+    let (a, b) = (tiles[0], tiles[1])
+    #expect(abs(b.minX - a.maxX) == 4 || abs(b.minY - a.maxY) == 4)
+  }
+
   @Test func reservedInsetsThatLeaveNoRoomAreDropped() {
     let (area, _) = LayoutGeometry.workArea(
       bounds: CGRect(x: 0, y: 0, width: 300, height: 200),

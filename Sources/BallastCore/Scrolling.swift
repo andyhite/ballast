@@ -5,13 +5,16 @@ import CoreGraphics
 /// to keep the focused column on screen. Columns outside the viewport go to `overflow`, to be
 /// concealed like another Space's windows, so no column ever spills onto a neighbouring display.
 public enum ScrollingLayout {
-  /// A new column's share of the work-area width.
-  public static let defaultWidth: CGFloat = 0.5
+  /// A column's share of the work-area width until the user resizes it.
+  static func defaultWidth(_ input: LayoutInput) -> CGFloat {
+    CGFloat(min(max(input.preferences.scrollingWidth, 20), 100)) / 100
+  }
 
   /// Column widths and the viewport. Widths belong to windows, so they follow reorders; the
   /// viewport is the first column it shows.
   public struct Sizing: Equatable, Sendable {
-    /// Each column's share of the work-area width, by window. Missing means `defaultWidth`.
+    /// Each resized column's share of the work-area width, by window. Missing means the
+    /// preferred default width.
     public fileprivate(set) var widths: [WindowID: CGFloat] = [:]
     /// The viewport's first column, and its position for when that window leaves the Space.
     public fileprivate(set) var first: WindowID?
@@ -24,7 +27,7 @@ public enum ScrollingLayout {
     /// longer tiled are dropped.
     public func scrolled(_ input: LayoutInput, focus: WindowID?) -> Sizing {
       let (area, gap) = LayoutGeometry.workArea(
-        bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+        bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
       let tiled = input.tiled
       var result = self
       result.widths = widths.filter { tiled.contains($0.key) }
@@ -56,7 +59,7 @@ public enum ScrollingLayout {
     /// minimum and at most the whole width.
     fileprivate func columns(_ input: LayoutInput, area: CGRect, gap: CGFloat) -> [CGFloat] {
       input.tiled.map { window in
-        let share = ((widths[window] ?? defaultWidth) * (area.width + gap) - gap).rounded()
+        let share = ((widths[window] ?? defaultWidth(input)) * (area.width + gap) - gap).rounded()
         return min(max(share, input.minimum(of: window).width), area.width)
       }
     }
@@ -91,7 +94,7 @@ public enum ScrollingLayout {
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, by delta: CGFloat
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     guard delta.isFinite, area.width > 0, let i = input.tiled.firstIndex(of: window) else {
       return sizing
     }

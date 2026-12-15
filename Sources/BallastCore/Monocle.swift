@@ -6,6 +6,8 @@ import CoreGraphics
 public enum MonocleLayout {
   /// `focus` is shown when it is a tiled window of the Space, else the first tiled window.
   public static func arrange(_ input: LayoutInput, focus: WindowID?) -> Arrangement {
+    var input = input
+    if !input.preferences.monocleUseGaps { input.outerGap = 0 }
     var result = LayoutGeometry.arrangement(floating: input).0
     let tiled = input.tiled
     guard let shown = focus.flatMap({ tiled.contains($0) ? $0 : nil }) ?? tiled.first else {
@@ -109,6 +111,16 @@ public struct SpaceLayoutState: Equatable, Sendable {
     }
   }
 
+  /// Applies changed layout preferences to this session's state: only what a preference
+  /// governs moves (Stack's split for `stackWidth`, Track's orientation for `trackRows`);
+  /// manual sizing, Track groups, Scrolling widths and everything else stay. Scrolling's
+  /// default width and the other options are read from `LayoutInput.preferences`.
+  public mutating func applyPreferences(_ new: LayoutPreferences, replacing old: LayoutPreferences)
+  {
+    if new.stackWidth != old.stackWidth { primaryRatio = CGFloat(new.stackWidth) / 100 }
+    if new.trackRows != old.trackRows { trackSizing.orientation = new.trackRows ? .rows : .columns }
+  }
+
   /// Enlarges `window` over the work area, or restores it when it is already maximized.
   /// Monocle already shows one window full size, so it ignores this.
   public mutating func toggleMaximize(_ window: WindowID) {
@@ -129,10 +141,12 @@ public struct SpaceLayoutState: Equatable, Sendable {
     guard delta.isFinite, input.windows.contains(window) else { return false }
     if input.floating.contains(window) || layout == .floating {
       let area = LayoutGeometry.workArea(
-        bounds: input.bounds, reserved: input.reserved, gap: input.gap
+        bounds: input.bounds, reserved: input.reserved, gap: input.gap,
+        outerGap: isMonocle && !input.preferences.monocleUseGaps ? 0 : input.outerGap
       ).area
       let before = LayoutGeometry.reachable(
-        input.frames[window], in: area, minimum: input.minimum(of: window))
+        input.frames[window], in: area, minimum: input.minimum(of: window),
+        keepInside: input.preferences.floatingKeepInside)
       let after = LayoutGeometry.resized(
         before, axis: axis, by: delta, minimum: input.minimum(of: window), in: area)
       input.frames[window] = after

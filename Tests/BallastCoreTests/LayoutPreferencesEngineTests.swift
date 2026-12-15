@@ -1,0 +1,124 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+private let screen = CGRect(x: 0, y: 0, width: 1200, height: 800)
+
+private func ids(_ n: Int) -> [WindowID] { (0..<n).map { WindowID(pid: 900, number: $0) } }
+
+private func input(
+  _ windows: [WindowID], floating: Set<WindowID> = [], frames: [WindowID: CGRect] = [:],
+  _ edit: (inout LayoutPreferences) -> Void = { _ in }
+) -> LayoutInput {
+  var prefs = LayoutPreferences()
+  edit(&prefs)
+  return LayoutInput(
+    bounds: screen, reserved: EdgeInsets(top: 30), gap: 10, outerGap: 20, windows: windows,
+    floating: floating, frames: frames, preferences: prefs)
+}
+
+@Suite struct LayoutPreferencesEngineTests {
+  @Test func stackWidthSetsPrimaryShare() {
+    let w = ids(3)
+    let narrow = StackLayout.arrange(input(w) { $0.stackWidth = 30 })
+    let wide = StackLayout.arrange(input(w) { $0.stackWidth = 70 })
+    #expect(narrow.tiles[0].frame.width < narrow.tiles[1].frame.width)
+    #expect(wide.tiles[0].frame.width > wide.tiles[1].frame.width)
+  }
+
+  @Test func floatingKeepInsideMovesWholeWindowIn() {
+    let w = ids(1)
+    let hanging = [w[0]: CGRect(x: 900, y: 500, width: 600, height: 500)]
+    let loose = FloatingLayout.arrange(input(w, frames: hanging))
+    #expect(loose.floats[0].frame == hanging[w[0]])
+    let kept = FloatingLayout.arrange(input(w, frames: hanging) { $0.floatingKeepInside = true })
+    #expect(kept.workArea.contains(kept.floats[0].frame))
+    let inside = [w[0]: CGRect(x: 100, y: 100, width: 300, height: 300)]
+    #expect(
+      FloatingLayout.arrange(input(w, frames: inside) { $0.floatingKeepInside = true })
+        .floats[0].frame == inside[w[0]])
+  }
+
+  @Test func monocleCanIgnoreOuterGapButKeepsBars() {
+    let w = ids(2)
+    let gapped = MonocleLayout.arrange(input(w), focus: w[0]).tiles[0].frame
+    let flush = MonocleLayout.arrange(input(w) { $0.monocleUseGaps = false }, focus: w[0])
+      .tiles[0].frame
+    #expect(gapped == CGRect(x: 20, y: 50, width: 1160, height: 730))
+    #expect(flush == CGRect(x: 0, y: 30, width: 1200, height: 770))
+  }
+
+  @Test func bspFirstSplitForcesAxis() {
+    let w = ids(2)
+    let cols = BSPLayout.arrange(input(w) { $0.bspFirstSplit = .columns }).tiles
+    let rows = BSPLayout.arrange(input(w) { $0.bspFirstSplit = .rows }).tiles
+    #expect(cols[0].frame.minY == cols[1].frame.minY)
+    #expect(rows[0].frame.minX == rows[1].frame.minX)
+    // A landscape display splits into columns on its own.
+    #expect(BSPLayout.arrange(input(w)).tiles[0].frame.minY == cols[1].frame.minY)
+  }
+
+  @Test func gridColumnsPrefersCountWithoutLosingTiles() {
+    let w = ids(6)
+    let auto = GridLayout.shape(input(w))
+    #expect(GridLayout.shape(input(w) { $0.gridColumns = 2 }).columns == 2)
+    #expect(GridLayout.shape(input(w) { $0.gridColumns = 8 }).columns == 6)
+    #expect(GridLayout.shape(input(w) { $0.gridColumns = 2 }).count == auto.count)
+    let tight = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 300, height: 800), windows: w,
+      minimums: Dictionary(uniqueKeysWithValues: w.map { ($0, CGSize(width: 140, height: 40)) }),
+      preferences: input(w) { $0.gridColumns = 5 }.preferences)
+    #expect(GridLayout.shape(tight).columns <= 2, "fit beats preference")
+    #expect(GridLayout.shape(tight).count == 6)
+  }
+
+  @Test func trackRowsFlipsOrientationOnlyWhenChanged() {
+    let w = ids(3)
+    var state = SpaceLayoutState(layout: .track)
+    let base = input(w)
+    let grouped = TrackLayout.group(state.trackSizing, base, window: w[1], toward: .previous)
+    state.setTrackSizing(grouped.sizing)
+    var rows = LayoutPreferences()
+    rows.trackRows = true
+    state.applyPreferences(rows, replacing: LayoutPreferences())
+    #expect(state.trackSizing.orientation == .rows)
+    #expect(state.trackSizing.groups(w) == [[w[0], w[1]], [w[2]]], "groups survive")
+    let tiles = state.arrange(input(w) { $0.trackRows = true }, focus: nil).tiles
+    #expect(tiles[0].frame.minX == tiles[2].frame.minX, "rows stack vertically")
+    state.applyPreferences(rows, replacing: rows)
+    #expect(state.trackSizing.orientation == .rows)
+  }
+
+  @Test func scrollingWidthDefaultsUnresizedColumnsOnly() {
+    let w = ids(3)
+    let base = input(w) { $0.scrollingWidth = 40 }
+    let sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), base, window: w[0], by: 100)
+    let tiles = ScrollingLayout.arrange(base, sizing: sizing, focus: w[0]).tiles
+    let fresh = ScrollingLayout.arrange(base, focus: w[1]).tiles
+    let wider = ScrollingLayout.arrange(
+      input(w) { $0.scrollingWidth = 50 }, sizing: sizing, focus: w[0]
+    ).tiles
+    #expect(tiles[0].frame.width > fresh[0].frame.width)
+    #expect(wider[0].frame.width == tiles[0].frame.width, "manual width kept")
+    #expect(wider[1].frame.width > tiles[1].frame.width, "default follows preference")
+  }
+
+  @Test func applyingPreferencesKeepsUnrelatedSessionState() {
+    let w = ids(4)
+    var state = SpaceLayoutState(layout: .stack, primaryRatio: 0.35)
+    state.setTrackSizing(
+      TrackLayout.group(state.trackSizing, input(w), window: w[1], toward: .previous).sizing)
+    state.setBSPSizing(BSPLayout.Sizing(ratios: [0.3]))
+    let before = state
+    var p = LayoutPreferences()
+    p.gridColumns = 3
+    p.monocleUseGaps = false
+    state.applyPreferences(p, replacing: LayoutPreferences())
+    #expect(state == before)
+    p.stackWidth = 65
+    state.applyPreferences(p, replacing: LayoutPreferences())
+    #expect(state.primaryRatio == 0.65)
+    #expect(state.bspSizing == before.bspSizing)
+    #expect(state.trackSizing == before.trackSizing)
+  }
+}

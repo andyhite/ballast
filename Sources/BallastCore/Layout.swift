@@ -17,8 +17,14 @@ public struct LayoutInput: Equatable, Sendable {
   /// The display's visible frame.
   public var bounds: CGRect
   public var reserved: EdgeInsets
-  /// Space around and between tiles.
+  /// Space between tiles.
   public var gap: CGFloat
+  private var outerOverride: CGFloat?
+  /// Space between tiles and the display edge or reserved bars. Follows `gap` until set.
+  public var outerGap: CGFloat {
+    get { outerOverride ?? gap }
+    set { outerOverride = newValue }
+  }
   /// Space order, floating windows included.
   public var windows: [WindowID]
   /// Windows the user floated; they keep their own frames in every layout.
@@ -27,19 +33,24 @@ public struct LayoutInput: Equatable, Sendable {
   public var minimums: [WindowID: CGSize]
   /// Current frames, where known. Floating windows keep theirs.
   public var frames: [WindowID: CGRect]
+  /// Per-layout settings.
+  public var preferences: LayoutPreferences
 
   public init(
     bounds: CGRect, reserved: EdgeInsets = EdgeInsets(), gap: CGFloat = 0,
+    outerGap: CGFloat? = nil,
     windows: [WindowID], floating: Set<WindowID> = [], minimums: [WindowID: CGSize] = [:],
-    frames: [WindowID: CGRect] = [:]
+    frames: [WindowID: CGRect] = [:], preferences: LayoutPreferences = LayoutPreferences()
   ) {
     self.bounds = bounds
     self.reserved = reserved
     self.gap = gap
+    self.outerOverride = outerGap
     self.windows = windows
     self.floating = floating
     self.minimums = minimums
     self.frames = frames
+    self.preferences = preferences
   }
 
   /// Windows the Space layout places, in Space order.
@@ -109,22 +120,24 @@ public enum LayoutGeometry {
 
   /// The rectangle tiles fill and the gap between them: `bounds` minus reserved insets
   /// and the outer gap, on whole points. The gap shrinks on tiny displays.
-  public static func workArea(bounds: CGRect, reserved: EdgeInsets, gap: CGFloat)
-    -> (area: CGRect, gap: CGFloat)
-  {
+  public static func workArea(
+    bounds: CGRect, reserved: EdgeInsets, gap: CGFloat, outerGap: CGFloat? = nil
+  ) -> (area: CGRect, gap: CGFloat) {
     let full = bounds.standardized
     var r = CGRect(
       x: full.minX + reserved.left, y: full.minY + reserved.top,
       width: full.width - reserved.left - reserved.right,
       height: full.height - reserved.top - reserved.bottom)
     if !keepsReserved(bounds: full, reserved: reserved) { r = full }
-    let gap = max(0, min(gap, (min(r.width, r.height) / 8).rounded(.down))).rounded(.down)
-    let minX = (r.minX + gap).rounded(.up)
-    let minY = (r.minY + gap).rounded(.up)
+    let limit = (min(r.width, r.height) / 8).rounded(.down)
+    let outer = max(0, min(outerGap ?? gap, limit)).rounded(.down)
+    let gap = max(0, min(gap, limit)).rounded(.down)
+    let minX = (r.minX + outer).rounded(.up)
+    let minY = (r.minY + outer).rounded(.up)
     let area = CGRect(
       x: minX, y: minY,
-      width: max(0, (r.maxX - gap).rounded(.down) - minX),
-      height: max(0, (r.maxY - gap).rounded(.down) - minY))
+      width: max(0, (r.maxX - outer).rounded(.down) - minX),
+      height: max(0, (r.maxY - outer).rounded(.down) - minY))
     return (area, gap)
   }
 
@@ -191,9 +204,11 @@ public enum LayoutGeometry {
 
   /// Leaves a reachable floating frame alone. Otherwise shrinks it to the work area and
   /// moves it fully inside. Reachable means its title bar is inside the work area
-  /// vertically and enough of its width is on screen to grab. A missing or empty frame
-  /// is centered.
-  public static func reachable(_ frame: CGRect?, in area: CGRect, minimum: CGSize) -> CGRect {
+  /// vertically and enough of its width is on screen to grab; with `keepInside`, the whole
+  /// frame must be inside. A missing or empty frame is centered.
+  public static func reachable(
+    _ frame: CGRect?, in area: CGRect, minimum: CGSize, keepInside: Bool = false
+  ) -> CGRect {
     guard let frame = frame?.standardized, frame.width > 0, frame.height > 0 else {
       let size = CGSize(
         width: min(area.width, max(minimum.width, (area.width * 0.6).rounded())),
@@ -203,8 +218,10 @@ public enum LayoutGeometry {
         width: size.width, height: size.height)
     }
     let overlap = min(frame.maxX, area.maxX) - max(frame.minX, area.minX)
-    if frame.minY >= area.minY, frame.minY + titleBar <= area.maxY,
-      overlap >= min(frame.width, visibleWidth)
+    if keepInside
+      ? area.contains(frame)
+      : frame.minY >= area.minY && frame.minY + titleBar <= area.maxY
+        && overlap >= min(frame.width, visibleWidth)
     {
       return frame
     }
@@ -235,10 +252,15 @@ public enum LayoutGeometry {
 
   /// Starts an arrangement with every floating window placed reachably.
   static func arrangement(floating input: LayoutInput) -> (Arrangement, gap: CGFloat) {
-    let (area, gap) = workArea(bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+    let (area, gap) = workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     var result = Arrangement(workArea: area)
     result.floats = input.windows.filter(input.floating.contains).map {
-      WindowFrame($0, reachable(input.frames[$0], in: area, minimum: input.minimum(of: $0)))
+      WindowFrame(
+        $0,
+        reachable(
+          input.frames[$0], in: area, minimum: input.minimum(of: $0),
+          keepInside: input.preferences.floatingKeepInside))
     }
     return (result, gap)
   }
@@ -248,7 +270,7 @@ public enum LayoutGeometry {
 public enum StackLayout {
   /// `primaryRatio` is the primary tile's share of the width (clamped so both sides keep
   /// their minimums). Secondary windows that do not fit the column overflow.
-  public static func arrange(_ input: LayoutInput, primaryRatio: CGFloat = 0.5) -> Arrangement {
+  public static func arrange(_ input: LayoutInput, primaryRatio: CGFloat? = nil) -> Arrangement {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let area = result.workArea
@@ -277,6 +299,7 @@ public enum StackLayout {
       result.tiles = [WindowFrame(primary, area)]
       return result
     }
+    let primaryRatio = primaryRatio ?? CGFloat(input.preferences.stackWidth) / 100
     let ratio = primaryRatio.isFinite ? min(max(primaryRatio, 0), 1) : 0.5
     let widths = LayoutGeometry.split(
       origin: area.minX, length: area.width, minimums: [primaryMin.width, columnMinWidth],
@@ -342,7 +365,9 @@ public enum GridLayout {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let tiled = input.tiled
-    let grid = Grid(tiled.map(input.minimum(of:)), area: result.workArea, gap: gap, sizing: sizing)
+    let grid = Grid(
+      tiled.map(input.minimum(of:)), area: result.workArea, gap: gap, sizing: sizing,
+      columns: input.preferences.gridColumns)
     result.tiles = zip(tiled, grid.cells).map { WindowFrame($0, $1) }
     result.overflow = Array(tiled.dropFirst(grid.shape.count))
     return result
@@ -350,8 +375,10 @@ public enum GridLayout {
 
   public static func shape(_ input: LayoutInput) -> Shape {
     let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
-    return Grid.shape(input.tiled.map(input.minimum(of:)), area: area, gap: gap)
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
+    return Grid.shape(
+      input.tiled.map(input.minimum(of:)), area: area, gap: gap,
+      columns: input.preferences.gridColumns)
   }
 
   /// Moves the divider after column or row `divider` by `delta` points (right or down),
@@ -360,8 +387,10 @@ public enum GridLayout {
     _ sizing: Sizing, _ input: LayoutInput, _ axis: Axis, divider: Int, by delta: CGFloat
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
-    let grid = Grid(input.tiled.map(input.minimum(of:)), area: area, gap: gap, sizing: sizing)
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
+    let grid = Grid(
+      input.tiled.map(input.minimum(of:)), area: area, gap: gap, sizing: sizing,
+      columns: input.preferences.gridColumns)
     var lengths = (axis == .columns ? grid.columns : grid.rows).map(\.length)
     let mins = axis == .columns ? grid.columnMinimums : grid.rowMinimums
     guard divider >= 0, divider + 1 < lengths.count, delta.isFinite else { return sizing }
@@ -382,8 +411,10 @@ public enum GridLayout {
     let columnMinimums, rowMinimums: [CGFloat]
     let cells: [CGRect]
 
-    init(_ minimums: [CGSize], area: CGRect, gap: CGFloat, sizing: Sizing) {
-      let shape = Grid.shape(minimums, area: area, gap: gap)
+    init(
+      _ minimums: [CGSize], area: CGRect, gap: CGFloat, sizing: Sizing, columns preferred: Int = 0
+    ) {
+      let shape = Grid.shape(minimums, area: area, gap: gap, columns: preferred)
       let (columnMinimums, rowMinimums, lastMinimums) = Grid.minimums(shape, minimums)
       let columns = LayoutGeometry.split(
         origin: area.minX, length: area.width, minimums: columnMinimums,
@@ -422,12 +453,15 @@ public enum GridLayout {
       return (columns, rows, last)
     }
 
-    /// The longest prefix of `minimums` that fits some grid, in its best shape: cells
-    /// closest to square, then fewest empty cells, then fewest columns.
-    static func shape(_ minimums: [CGSize], area: CGRect, gap: CGFloat) -> Shape {
+    /// The longest prefix of `minimums` that fits some grid, in its best shape: with a
+    /// `preferred` column count, the fewest columns away from it; then cells closest to
+    /// square, then fewest empty cells, then fewest columns. Preference never costs a tile.
+    static func shape(_ minimums: [CGSize], area: CGRect, gap: CGFloat, columns preferred: Int = 0)
+      -> Shape
+    {
       // ponytail: O(n³) search, fine for a Space's window count.
       for count in stride(from: minimums.count, through: 1, by: -1) {
-        var best: (shape: Shape, score: CGFloat)?
+        var best: (shape: Shape, score: (Int, CGFloat))?
         for columns in 1...count {
           let rows = (count + columns - 1) / columns
           let shape = Shape(columns: columns, rows: rows, count: count)
@@ -440,7 +474,10 @@ public enum GridLayout {
           else { continue }
           let aspect =
             (max(area.width, 1) / CGFloat(columns)) / (max(area.height, 1) / CGFloat(rows))
-          let score = abs(log(aspect)) + CGFloat(rows * columns - count) / CGFloat(count)
+          let distance = preferred > 0 ? abs(columns - preferred) : 0
+          let score = (
+            distance, abs(log(aspect)) + CGFloat(rows * columns - count) / CGFloat(count)
+          )
           if best == nil || score < best!.score { best = (shape, score) }
         }
         if let best { return best.shape }

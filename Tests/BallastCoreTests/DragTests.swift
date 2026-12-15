@@ -168,6 +168,7 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
   }
 
   @Test func dropOnItsOwnSpaceBarNamePutsItBack() {
+    #expect(target(top, by: CGPoint(x: -400, y: 0), at: CGPoint(x: 20, y: 40)) == nil)
     #expect(drop(top, by: CGPoint(x: -400, y: 0), at: CGPoint(x: 20, y: 40)) == .restore)
   }
 
@@ -205,5 +206,46 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(
       drop(float, by: CGPoint(x: 800, y: 0), at: CGPoint(x: 1500, y: 300), floating: true)
         == .run([catalog("follow-to-display-right")]))
+  }
+
+  func target(
+    _ window: WindowID, by offset: CGPoint = .zero, grow: CGSize = .zero, at pointer: CGPoint,
+    floating: Bool = false
+  ) -> DropTarget? {
+    let start = frames.first { $0.window == window }!.frame
+    let end = CGRect(
+      x: start.minX + offset.x, y: start.minY + offset.y, width: start.width + grow.width,
+      height: start.height + grow.height)
+    return WindowDrag(window: window, start: start, end: end, pointer: pointer).dropTarget(
+      space: one, frames: frames, floats: [float], floating: floating, displays: displays,
+      spaceBar: bar)
+  }
+
+  @Test func targetsMatchTheDropsTheyPreview() {
+    let swap = CGPoint(x: 600, y: 0)
+    #expect(target(primary, by: swap, at: CGPoint(x: 700, y: 50)) == .tile(top))
+    #expect(
+      target(primary, by: CGPoint(x: 600, y: 500), at: CGPoint(x: 700, y: 700)) == .tile(bottom))
+    #expect(
+      target(top, by: CGPoint(x: -400, y: 0), at: CGPoint(x: 70, y: 40))
+        == .spaceBar(two, bar[1].1))
+    #expect(
+      target(top, by: CGPoint(x: 600, y: 0), at: CGPoint(x: 1500, y: 100)) == .display(two))
+    // Incidental resize on a Space Bar name still previews the destination.
+    #expect(
+      target(
+        top, by: CGPoint(x: -400, y: 0), grow: CGSize(width: 0, height: 30),
+        at: CGPoint(x: 70, y: 40)) == .spaceBar(two, bar[1].1))
+  }
+
+  @Test func noTargetWhenTheDropResizesPutsBackOrDoesNothing() {
+    #expect(
+      target(top, grow: CGSize(width: 50, height: 0), at: CGPoint(x: 1050, y: 200)) == nil)
+    #expect(target(top, by: CGPoint(x: 5, y: 5), at: CGPoint(x: 700, y: 100)) == nil)
+    #expect(target(top, at: CGPoint(x: 700, y: 100)) == nil)
+    // Over a float, or dragging a float over a tile: no swap.
+    #expect(target(primary, by: CGPoint(x: 50, y: 0), at: CGPoint(x: 150, y: 650)) == nil)
+    let move = CGPoint(x: 600, y: -500)
+    #expect(target(float, by: move, at: CGPoint(x: 700, y: 50), floating: true) == nil)
   }
 }

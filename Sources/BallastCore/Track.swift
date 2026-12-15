@@ -151,7 +151,7 @@ public enum TrackLayout {
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap)
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     let plan = Plan(input, area: area, gap: gap, sizing: sizing)
     var result = plan.sizing
     guard delta.isFinite, let t = plan.lanes.firstIndex(where: { $0.items.contains(window) })

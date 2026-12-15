@@ -16,6 +16,16 @@ public enum DragOutcome: Equatable, Sendable {
   case keep
 }
 
+/// Where a hand drag would land, for live feedback and for the drop itself.
+public enum DropTarget: Equatable, Sendable {
+  /// Swap or exchange with this tile.
+  case tile(WindowID)
+  /// Send to this Space Bar destination, whose frame is given.
+  case spaceBar(SpaceID, CGRect)
+  /// Move into the Space shown on another display.
+  case display(SpaceID)
+}
+
 /// One drag of a managed window, read when the mouse button came up. All rectangles and the
 /// pointer are Accessibility coordinates.
 public struct WindowDrag: Equatable, Sendable {
@@ -52,41 +62,82 @@ public struct WindowDrag: Equatable, Sendable {
     displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
   ) -> DragOutcome {
     if FrameApplier.same(start, end) { return .none }
-    let width = end.width - start.width
-    let height = end.height - start.height
-    let resizesWidth = Self.dragsEdge(
-      startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
-      pointer: pointer.x)
-    let resizesHeight = Self.dragsEdge(
-      startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
-      pointer: pointer.y)
+    let (resizesWidth, resizesHeight) = resizedAxes()
     if resizesWidth || resizesHeight {
       if floating { return .keep }
       var actions: [WindowAction] = []
-      if resizesWidth { actions.append(.resize(.columns, by: width)) }
-      if resizesHeight { actions.append(.resize(.rows, by: height)) }
+      if resizesWidth { actions.append(.resize(.columns, by: end.width - start.width)) }
+      if resizesHeight { actions.append(.resize(.rows, by: end.height - start.height)) }
       return .run(actions)
     }
     let back: DragOutcome = floating ? .keep : .restore
-    if let target = spaceBar.first(where: { $0.1.contains(pointer) })?.0 {
-      return target == space ? back : .run([.send(to: target, follow: false)])
+    switch hit(
+      space: space, frames: frames, floats: floats, floating: floating, displays: displays,
+      spaceBar: spaceBar)
+    {
+    case .spaceBar(let target, _)?:
+      return .run([.send(to: target, follow: false)])
+    case .display(let target)?:
+      return .run([move(to: target, from: space, displays)])
+    case .tile(let target)?:
+      let others = frames.filter { $0.window != window }.map { ($0.window, $0.frame) }
+      let origin = frames.first { $0.window == window }?.frame ?? start
+      if let heading = Heading.allCases.first(where: {
+        WindowActions.nearest(from: origin, toward: $0, among: others) == target
+      }) {
+        return .run([.swap(heading)])
+      }
+      return .exchange(target)
+    case nil:
+      return back
+    }
+  }
+
+  /// What the drop would land on right now, or nil when it would resize, change nothing,
+  /// or put the window back. Shares `resolve`'s hit test, so the two agree.
+  public func dropTarget(
+    space: SpaceID, frames: [WindowFrame], floats: Set<WindowID>, floating: Bool,
+    displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
+  ) -> DropTarget? {
+    if FrameApplier.same(start, end) { return nil }
+    let (resizesWidth, resizesHeight) = resizedAxes()
+    if resizesWidth || resizesHeight { return nil }
+    return hit(
+      space: space, frames: frames, floats: floats, floating: floating, displays: displays,
+      spaceBar: spaceBar)
+  }
+
+  private func resizedAxes() -> (width: Bool, height: Bool) {
+    (
+      Self.dragsEdge(
+        startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
+        pointer: pointer.x),
+      Self.dragsEdge(
+        startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
+        pointer: pointer.y)
+    )
+  }
+
+  /// The pointer's destination for a move: Space Bar name, then another display, then a tile
+  /// the window may swap with (none under a float, or when the window floats).
+  private func hit(
+    space: SpaceID, frames: [WindowFrame], floats: Set<WindowID>, floating: Bool,
+    displays: [(SpaceID, CGRect)], spaceBar: [(SpaceID, CGRect)]
+  ) -> DropTarget? {
+    if let bar = spaceBar.first(where: { $0.1.contains(pointer) }) {
+      return bar.0 == space ? nil : .spaceBar(bar.0, bar.1)
     }
     if let target = displays.first(where: { $0.0 != space && $0.1.contains(pointer) })?.0 {
-      return .run([move(to: target, from: space, displays)])
+      return .display(target)
     }
-    // A float covering the pointer is what the window was dropped on: floats never swap.
-    let under = frames.filter { $0.window != window && $0.frame.contains(pointer) }
-    guard !floating, !under.contains(where: { floats.contains($0.window) }),
-      let target = under.first?.window
-    else { return back }
-    let others = frames.filter { $0.window != window }.map { ($0.window, $0.frame) }
-    let origin = frames.first { $0.window == window }?.frame ?? start
-    if let heading = Heading.allCases.first(where: {
-      WindowActions.nearest(from: origin, toward: $0, among: others) == target
-    }) {
-      return .run([.swap(heading)])
+    if floating { return nil }
+    var tile: WindowID?
+    for entry in frames where entry.window != window && entry.frame.contains(pointer) {
+      // A float covering the pointer is what the window was dropped on: floats never swap.
+      if floats.contains(entry.window) { return nil }
+      if tile == nil { tile = entry.window }
     }
-    return .exchange(target)
+    return tile.map(DropTarget.tile)
   }
 
   /// Send and Follow to the display toward a heading when that reaches `target`'s display,
