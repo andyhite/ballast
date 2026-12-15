@@ -33,10 +33,11 @@ struct RuleWindow: Identifiable, Sendable {
   let identifier: String?
 }
 
-/// What the menu shows.
+/// A single snapshot for the menu, bars and Overview.
 struct ObserverState: Sendable, Equatable {
   var windows: [WindowSummary] = []
   var spaces: [SpaceSummary] = []
+  var placement: DisplayPlacement?
   /// App trouble the menu and the diagnostic report share.
   var trouble = TroubleState()
 }
@@ -1875,7 +1876,7 @@ final class WindowObserver: @unchecked Sendable {
     }
     onChange(
       ObserverState(
-        windows: windows, spaces: spaces,
+        windows: windows, spaces: spaces, placement: setup.current?.placement,
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
           stranded: session.stranded(appHidden: isAppHidden),
