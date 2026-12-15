@@ -327,7 +327,8 @@ private struct EdgeDrag {
     var end = start
     let columns = axis == .columns
     switch (edge, columns) {
-    case (.leading, true): (end.origin.x, end.size.width) = (start.minX + offset, start.width - offset)
+    case (.leading, true):
+      (end.origin.x, end.size.width) = (start.minX + offset, start.width - offset)
     case (.trailing, true): end.size.width += offset
     case (.leading, false):
       (end.origin.y, end.size.height) = (start.minY + offset, start.height - offset)
