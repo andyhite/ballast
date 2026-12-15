@@ -34,6 +34,8 @@
 	<false/>
 	<key>SUFeedURL</key>
 	<string>https://github.com/andyhite/ballast/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>bqYq621wpgZZ9tJxbE+o/kbyuEj4iVYO22RBLh03vB4=</string>
 	<key>SURequireFeedBundleIdentifier</key>
 	<true/>
 	<key>SURequireSignedFeed</key>
