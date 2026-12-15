@@ -26,6 +26,20 @@ expect() {
   output=$(scripts/release --dry-run "$@")
   case "$output" in *"$expected"*) ;; *) echo "Expected $expected, got $output" >&2; exit 1 ;; esac
 }
+refuse() {
+  expected=$1
+  shift
+  if scripts/release --dry-run "$@" >/dev/null 2>.git/refused.log; then echo "Expected refusal: $expected" >&2; exit 1; fi
+  grep -qF -- "$expected" .git/refused.log || { cat .git/refused.log >&2; exit 1; }
+}
+absent() {
+  case "$output" in *"$1"*) echo "Unexpected $1 in $output" >&2; exit 1 ;; esac
+}
+publish() {
+  plutil -replace CFBundleShortVersionString -string "$1" "$plist"
+  plutil -replace CFBundleVersion -string "$2" "$plist"
+  record "chore(release): v$1"
+}
 plutil -replace CFBundleShortVersionString -string 0.9.9 "$plist"
 plutil -replace CFBundleVersion -string 41 "$plist"
 record 'feat: already shipped'
@@ -60,6 +74,54 @@ record 'chore: change format
 
 BREAKING CHANGE: remove legacy settings'
 expect '2.0.0 (build 43)'
+expect 'Asset: Ballast.dmg'
+expect 'GitHub: --latest'
+
+# Release candidates: numbered per target version, prereleases, never the stable download.
+expect '2.0.0-rc.1 (build 43)' --rc
+for text in 'Channel: prerelease, not latest' 'Asset: Ballast-2.0.0-rc.1-43.dmg' 'GitHub: --prerelease --latest=false'; do
+  case "$output" in *"$text"*) ;; *) echo "Missing $text" >&2; exit 1 ;; esac
+done
+absent 'Ballast.dmg'
+expect '1.1.0-rc.1 (build 43)' --minor --rc
+expect '1.0.1-rc.1 (build 43)' --rc --patch
+refuse usage --rc --rc
+refuse usage --local --rc
+publish 2.0.0-rc.1 43
+# Retry a candidate whose publish stopped after the version commit.
+expect '2.0.0-rc.1 (build 43)' --rc
+refuse 'scripts/release --publish --rc and no override' --rc --major
+refuse 'scripts/release --publish --rc and no override'
+git tag v2.0.0-rc.1
+expect 'No changes since v2.0.0-rc.1.' --rc
+# A candidate tag never advances stable inference; promoting it takes the next build.
+expect '1.0.0 (build 42) → 2.0.0 (build 44)'
+expect 'Asset: Ballast.dmg'
+record 'fix(ui): tidy menu'
+expect '2.0.0-rc.2 (build 44)' --rc
+absent '- v2.0.0-rc.1'
+publish 2.0.0-rc.2 44
+git tag v2.0.0-rc.2
+# Existing candidate tags elsewhere on origin still reserve their numbers.
+git tag v2.0.0-rc.10 "$(git commit-tree "$(git write-tree)" -m 'side candidate')"
+git tag v2.1.0-rc.5 "$(git commit-tree "$(git write-tree)" -m 'other target')"
+record 'fix: keep focus'
+expect '2.0.0-rc.11 (build 45)' --rc
+expect '1.0.0 (build 42) → 2.0.0 (build 45)'
+absent 'chore(release)'
+plutil -replace CFBundleVersion -string 50 "$plist"
+refuse 'Do not bump the build number manually' --rc
+git checkout -q -- "$plist"
+# A pending stable release is not retried as a candidate.
+publish 2.0.0 45
+expect '1.0.0 (build 42) → 2.0.0 (build 45)'
+refuse 'scripts/release --publish and no override' --rc
+git tag v2.0.0
+expect 'No releasable changes'
+record 'feat: add rules'
+expect '2.1.0-rc.6 (build 46)' --rc
+expect '2.0.0 (build 45) → 2.1.0 (build 46)'
+[ -z "$(git status --porcelain)" ]
 touch untracked
 if scripts/release --publish 2>error.log; then exit 1; fi
 grep -q 'Commit your changes' error.log

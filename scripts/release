@@ -4,15 +4,24 @@ set -eu
 set -o pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "scripts/release: $*" >&2; exit 1; }
+usage='usage: scripts/release [--local | {--dry-run | --publish} [--rc] [--patch | --minor | --major]]'
 mode=${1-}
 suffix=
 bump=
-case "$#:$mode:${2-}" in
-  0::|1:--publish:|1:--dry-run:) ;;
-  1:--local:) suffix=-local ;;
-  2:--publish:--patch|2:--publish:--minor|2:--publish:--major|\
-  2:--dry-run:--patch|2:--dry-run:--minor|2:--dry-run:--major) bump=${2#--} ;;
-  *) fail 'usage: scripts/release [--local | {--dry-run | --publish} [--patch | --minor | --major]]' ;;
+rc=no
+case "$mode" in
+  '') [ "$#" = 0 ] || fail "$usage" ;;
+  --local) [ "$#" = 1 ] || fail "$usage"; suffix=-local ;;
+  --dry-run|--publish)
+    shift
+    for option; do
+      case "$option" in
+        --rc) [ "$rc" = no ] || fail "$usage"; rc=yes ;;
+        --patch|--minor|--major) [ -z "$bump" ] || fail "$usage"; bump=${option#--} ;;
+        *) fail "$usage" ;;
+      esac
+    done ;;
+  *) fail "$usage" ;;
 esac
 
 if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
@@ -21,23 +30,34 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   current=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
   build=$(plutil -extract CFBundleVersion raw -o - "$plist")
   # GitHub creates release tags remotely; a publisher may not have fetched them.
-  ref=$(git ls-remote --refs --sort=-version:refname origin 'refs/tags/v*' |
-    awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print; }')
+  tags=$(git ls-remote --refs --sort=-version:refname origin 'refs/tags/v*')
+  # Only stable tags set the base version; release candidates never advance it.
+  ref=$(printf '%s\n' "$tags" | awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print; }')
   [ -n "$ref" ] || fail 'No release tag found on origin.'
   base=${ref%%[[:space:]]*}
   previous=${ref##*/v}
   git merge-base --is-ancestor "$base" "$revision" || fail "Fetch main and tags; v$previous must be in your history."
   last_build=$(git show "$base:$plist" | plutil -extract CFBundleVersion raw -o - -)
-  # A failed push or notarization can leave a version commit at HEAD.
-  resume=no
-  if [ "$current" != "$previous" ]; then
-    [ "$(git log -1 --format=%s)" = "chore(release): v$current" ] && [ -z "$bump" ] \
-      || fail "Expected version $previous. Retry a pending release without an override."
-    resume=yes
-    [ "$build" = "$((last_build + 1))" ] || fail 'Unexpected pending build number.'
-  else
-    [ "$build" = "$last_build" ] || fail 'Do not bump the build number manually.'
+  # Every release, candidate or stable, commits its version and build, so the plist holds the newest build issued.
+  published=$(printf '%s\n' "$tags" | awk -v ref="refs/tags/v$current" '$2 == ref { print $1 }')
+  case "$current" in *-rc.*) pending_rc=yes; retry='--publish --rc' ;; *) pending_rc=no; retry=--publish ;; esac
+  if [ -n "$published" ]; then
+    resume=no
+    git merge-base --is-ancestor "$published" "$revision" || fail "Fetch main and tags; v$current must be in your history."
+    [ "$build" = "$(git show "$published:$plist" | plutil -extract CFBundleVersion raw -o - -)" ] \
+      || fail 'Do not bump the build number manually.'
+    if [ "$rc" = yes ] && [ "$published" = "$revision" ]; then
+      echo "No changes since v$current."
+      exit 0
+    fi
     build=$((build + 1))
+  else
+    # A failed push or notarization can leave a version commit at HEAD.
+    [ "$(git log -1 --format=%s)" = "chore(release): v$current" ] && [ -z "$bump" ] && [ "$rc" = "$pending_rc" ] \
+      || fail "v$current is not on origin. Retry a pending release with scripts/release $retry and no override."
+    resume=yes
+    [ "$build" = "$(($(git show HEAD^:"$plist" | plutil -extract CFBundleVersion raw -o - -) + 1))" ] \
+      || fail 'Unexpected pending build number.'
   fi
   plan=$(git log --no-merges --format='%x1e%s%n%b' "$base..$revision" |
     awk -v version="$previous" -v bump="$bump" -v resume="$resume" -v current="$current" -f scripts/release-notes.awk)
@@ -46,9 +66,29 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     exit 0
   fi
   version=$(printf '%s\n' "$plan" | sed -n '1p')
+  if [ "$rc" = yes ] && [ "$resume" = no ]; then
+    candidate=$(printf '%s\n' "$tags" | awk -v prefix="refs/tags/v$version-rc." '
+      index($2, prefix) == 1 { n = substr($2, length(prefix) + 1); if (n ~ /^[0-9]+$/ && n + 0 > max) max = n + 0 }
+      END { print max + 1 }')
+    version=$version-rc.$candidate
+  fi
   tag=v$version
   notes=$(printf '%s\n' "$plan" | sed '1d')
-  printf 'Ballast %s (build %s) → %s (build %s)\n%s\n' "$previous" "$last_build" "$version" "$build" "$notes"
+  install='for Apple Silicon Macs running macOS 15 or later. Drag Ballast to Applications, open it, and grant Accessibility access from the menu bar.'
+  if [ "$rc" = yes ]; then
+    # Prereleases never become latest, so releases/latest/download/Ballast.dmg keeps serving the stable build.
+    channel='prerelease, not latest; the stable download stays on the latest stable release'
+    asset=Ballast-$version-$build.dmg
+    flags='--prerelease --latest=false'
+    intro="Release candidate for testing, not a stable release. Download **$asset** $install"
+  else
+    channel=latest
+    asset=Ballast.dmg
+    flags=--latest
+    intro="Download **$asset** $install"
+  fi
+  printf 'Ballast %s (build %s) → %s (build %s)\nChannel: %s\nAsset: %s\nGitHub: %s\n%s\n' \
+    "$previous" "$last_build" "$version" "$build" "$channel" "$asset" "$flags" "$notes"
   [ "$mode" = --publish ] || exit 0
 
   repo=andyhite/ballast
@@ -123,10 +163,11 @@ if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
     || fail 'The checkout changed during the build. Nothing published.'
-  ln "build/$name" "$work/Ballast.dmg"
-  gh release create "$tag" "$work/Ballast.dmg" --repo "$repo" --target "$revision" \
-    --latest --title "Ballast $version (build $build)" \
-    --notes "Download **Ballast.dmg** for Apple Silicon Macs running macOS 15 or later. Drag Ballast to Applications, open it, and grant Accessibility access from the menu bar.
+  ln "build/$name" "$work/$asset"
+  # $flags holds several options, so it stays unquoted.
+  gh release create "$tag" "$work/$asset" --repo "$repo" --target "$revision" \
+    $flags --title "Ballast $version (build $build)" \
+    --notes "$intro
 
 $notes"
 fi

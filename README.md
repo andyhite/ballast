@@ -162,8 +162,9 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
 | `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
 | `scripts/release` | Submits the signed DMG to Apple, staples the notarization ticket, and checks Gatekeeper before saving `build/Ballast-<version>-<build>.dmg`. |
-| `scripts/release --dry-run` | Previews the next version, build number, and release notes without modifying the checkout. |
+| `scripts/release --dry-run` | Previews the next version, build number, release channel, and release notes without modifying the checkout. |
 | `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg` on GitHub. |
+| `scripts/release {--dry-run \| --publish} --rc` | Previews or publishes the next numbered release candidate, `vX.Y.Z-rc.N`, as a GitHub prerelease. |
 
 To switch between development and production without changing signing identities, run `scripts/build --dev` with the release certificate in your keychain. Quit Ballast, then replace `/Applications/Ballast.app` with `build/Ballast.app`. If you previously used an ad-hoc build, macOS may ask you to grant permissions again. With multiple Developer IDs, set `BALLAST_CODESIGN_IDENTITY` to the full release certificate name.
 
@@ -181,5 +182,14 @@ For a DMG, install a **Developer ID Application** certificate and its private ke
 Use Conventional Commits. Since the latest `vX.Y.Z` tag on `origin`, `fix:` and `perf:` trigger a patch, `feat:` a minor, and `!` or a `BREAKING CHANGE:` footer a major (minor before 1.0). The highest bump wins. Other changes alone don’t trigger a release.
 
 Preview with `scripts/release --dry-run`, then run `scripts/release --publish` from a clean `main` checkout synced with GitHub on Apple Silicon with GitHub CLI authenticated. Append `--patch`, `--minor`, or `--major` to either command to override the inferred bump. Use `--major` to ship 1.0. If publishing stops after the version commit, retry `scripts/release --publish` without an override before adding more commits.
+
+Release candidates go through the same signing, notarization, stapling, and Gatekeeper checks as stable releases. Each one targets the next stable version, takes the next unused `-rc.N` for that version on `origin`, and commits the next build number, so builds keep increasing and the stable release that follows gets a higher build than every candidate. A candidate is published as a GitHub prerelease, never latest, with a versioned asset such as `Ballast-1.0.0-rc.1-43.dmg`. The stable download link and stable version inference ignore candidates, and any update feed must list stable releases only.
+
+To select a candidate:
+
+1. Preview with `scripts/release --dry-run --rc` (add `--major` for 1.0), then publish it with `scripts/release --publish --rc` and the same override. Retry a stopped candidate with `scripts/release --publish --rc` and no override.
+2. Identify the candidate under test by its tag and build, for example `v1.0.0-rc.2` build 44. Testers install it from its prerelease page.
+3. If testing finds a blocker, land the fix and publish the next candidate. Each one gets a new number and build.
+4. To ship the chosen candidate, publish stable from `main` while its release commit is still the head: `scripts/release --dry-run --rc` must report `No changes since v1.0.0-rc.N.`, and then `scripts/release --publish` (with `--major` for 1.0) releases the same code under the next build. If anything has landed since, publish and test a new candidate first.
 
 </details>

@@ -10,7 +10,7 @@ function section(title, items) {
 }
 NF && $1 != "" {
   subject = $1
-  if (subject ~ /^chore\(release\): v[0-9]+\.[0-9]+\.[0-9]+$/) next
+  if (subject ~ /^chore\(release\): v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$/) next
   message = subject
   sub(/^[[:alpha:]]+(\([^)]+\))?!?:[[:space:]]+/, "", message)
   item = "- " message "\n"
