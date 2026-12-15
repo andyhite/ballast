@@ -173,6 +173,10 @@ public struct MinimizeReflow: Equatable, Sendable {
     arranged[space] = windows.isEmpty ? nil : Set(windows)
   }
 
+  func included(_ window: WindowID, in space: SpaceID) -> Bool {
+    arranged[space]?.contains(window) == true
+  }
+
   /// Notes a minimize or restore of `window`. `eligible`: it can take part in the layout now
   /// (not minimized, fullscreen or in a hidden app). A shown Space needs a reflow when that
   /// differs from its last arrangement; a hidden Space when the window is back on screen, to
@@ -182,7 +186,7 @@ public struct MinimizeReflow: Equatable, Sendable {
     _ window: WindowID, in space: SpaceID, eligible: Bool, shown: Bool, settling: Bool
   ) -> Bool {
     guard !settling else { return false }
-    let changed = shown ? (arranged[space]?.contains(window) ?? false) != eligible : eligible
+    let changed = shown ? included(window, in: space) != eligible : eligible
     guard changed else { return false }
     defer { pending.insert(space) }
     return pending.isEmpty

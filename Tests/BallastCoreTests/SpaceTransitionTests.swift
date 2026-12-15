@@ -317,6 +317,87 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(session.model == model && desktop.activated.isEmpty)
   }
 
+  enum MonocleResume: CaseIterable {
+    case rejectedRead, rejectedWrite, stillOverflow, minimized, hiddenApp
+  }
+
+  @Test(arguments: MonocleResume.allCases)
+  func resumeChecksOverflowAgainstTheNewMonocleLayout(_ scenario: MonocleResume) throws {
+    var model = SpaceModel(configuration: config)
+    model.adopt(a1, into: one)
+    model.adopt(a2, into: one)
+    model.focus(a1)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+    let client = ScriptedClient(home)
+    let desktop = ScriptedDesktop(client, screens: screens)
+    var recovery = Recovery()
+
+    func tile() throws {
+      let space = try #require(session.model.space(one))
+      let members = space.windows.filter { session.isRevealable($0, desktop: desktop) }
+      guard !members.isEmpty else { return }
+      let pass = LayoutPass(
+        space: space, screen: screens[0].id, layout: .monocle, state: SpaceLayoutState(),
+        input: LayoutInput(bounds: screens[0].visible, windows: members))
+      _ = try session.place(pass, desktop: desktop) { _ in }.get()
+    }
+
+    func trouble() -> TroubleState {
+      TroubleState(
+        cooling: [], concealer: session.concealer, pending: [],
+        stranded: session.stranded(desktop: desktop), name: { "App \($0)" })
+    }
+
+    try tile()
+    #expect(session.overflowed == [a2])
+    let parked = try #require(client.frames[a2])
+    switch scenario {
+    case .rejectedRead: client.minimizedRejected = [a2]
+    case .rejectedWrite, .stillOverflow: client.writes[a2] = 0
+    case .minimized: client.minimized = [a2]
+    case .hiddenApp: desktop.hiddenApps = [a2.pid]
+    }
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &session.concealer,
+      appHidden: { desktop.isAppHidden($0.pid) }, screens: screens, client: client)
+    #expect(kept == [a2])
+    if scenario != .stillOverflow { session.remove(a1) }
+    let failed = session.resume(
+      focused: nil, displays: displays, saved: config.mappings, desktop: desktop)
+    #expect(failed == [])
+    _ = try session.showShown(desktop: desktop).get()
+    if scenario == .rejectedWrite {
+      #expect(throws: TransitionRefusal.self) { try tile() }
+    } else {
+      try tile()
+    }
+    #expect(client.frames[a2] == parked)
+    #expect(Concealer.exposure(parked, on: screens) == 0)
+    #expect(try desktop.store.load().hidden.map(\.window.id) == [a2])
+    #expect(desktop.activated.isEmpty)
+    #expect(client.moved == [a2])
+    guard scenario == .rejectedRead || scenario == .rejectedWrite else {
+      #expect(trouble().unresolved.isEmpty)
+      return
+    }
+
+    #expect(session.model.focusTarget == a2)
+    #expect(trouble().unresolved == [a2: "App 10"])
+    let notices = AppTrouble.notices(access: .running, trouble: trouble())
+    #expect(notices.first?.contains("Retry Restore") == true)
+    client.minimizedRejected = []
+    client.writes = [:]
+    #expect(session.stranded(desktop: desktop) == [a2])
+    _ = try session.showShown(desktop: desktop).get()
+    try tile()
+    let restored = try #require(client.frames[a2])
+    #expect(Concealer.isReachable(restored, on: screens))
+    #expect(try desktop.store.load().hidden.isEmpty)
+    #expect(trouble().unresolved.isEmpty)
+    #expect(session.model.focusTarget == a2 && desktop.activated.isEmpty)
+  }
+
   @Test func pausedQuitKeepsFailedHidesAndRetryLeavesCleanRecovery() throws {
     var (session, desktop) = try start()
     let model = session.model

@@ -113,6 +113,8 @@ public struct SpaceSession: Sendable {
     focused: WindowID?, displays: [DisplayDescriptor], saved: [DisplaySetup: SetupMapping],
     desktop: some SpaceDesktop
   ) -> [WindowID]? {
+    // Keep overflow parked until layout runs, but discard pre-pause layout membership.
+    reflows = MinimizeReflow()
     if let focused { model.focus(focused) }
     setup.displaysChanged(displays, model: model, saved: saved)
     setup.show(model.focusedSpace)
@@ -159,11 +161,12 @@ public struct SpaceSession: Sendable {
     hiddenByUser(window, desktop: desktop) == false
   }
 
-  /// Windows a shown Space should be showing, excluding overflow and the user's own hides.
+  /// Only a committed arrangement can confirm a parked window is intentional overflow.
   public func stranded(desktop: some SpaceDesktop) -> [WindowID] {
-    concealer.concealed.keys.filter {
-      !overflowed.contains($0) && isShown(model.spaceID(containing: $0))
-        && hiddenByUser($0, desktop: desktop) != true
+    concealer.concealed.keys.filter { window in
+      guard let space = model.spaceID(containing: window), isShown(space) else { return false }
+      if overflowed.contains(window), reflows.included(window, in: space) { return false }
+      return hiddenByUser(window, desktop: desktop) != true
     }
   }
 

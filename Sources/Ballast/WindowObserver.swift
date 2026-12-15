@@ -730,7 +730,6 @@ final class WindowObserver: @unchecked Sendable {
     reflowTimer = nil
     clearDrag()
     setOutline(nil)
-    session.reflows = MinimizeReflow()
     focusBefore = nil
     asleep = false
   }
