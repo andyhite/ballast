@@ -1766,7 +1766,8 @@ final class WindowObserver: @unchecked Sendable {
         WindowSummary(
           id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", title: titles[id] ?? "",
           space: space.id, active: id == space.lastFocus, listed: tracker.listed.contains(id),
-          concealed: concealer.concealed[id] != nil)
+          concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
+          maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id })
       }
     }
     let spaces = model.spaces.map {

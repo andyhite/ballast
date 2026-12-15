@@ -1,0 +1,384 @@
+import AppKit
+import BallastCore
+import SwiftUI
+
+/// The menu bar dropdown: problems with their next action first, then everyday actions that
+/// apply right now, then Settings and Quit. Window and Space lists live in the bars.
+struct BallastMenu: View {
+  let controller: Controller
+
+  private var running: Bool { controller.holdReason == nil && controller.gate.state == .running }
+
+  var body: some View {
+    Problems(controller: controller)
+    if running {
+      Everyday(controller: controller)
+      Divider()
+    }
+    Menu {
+      Command("Welcome Guide…", "book") { controller.showWelcome() }
+      Command("Interactive Tutorial…", "graduationcap") { controller.showTutorial() }
+    } label: {
+      Label("Help", systemImage: "questionmark.circle")
+    }
+    SettingsButton(title: "Settings…")
+    Menu {
+      Command("Open Config File", "doc.text") { controller.openConfigFile() }
+      Command("Reload Config", "arrow.clockwise") { controller.reload() }
+    } label: {
+      Label("Config File", systemImage: "doc.badge.gearshape")
+    }
+    Divider()
+    Button {
+      NSApp.terminate(nil)
+    } label: {
+      Label("Quit Ballast", systemImage: "power")
+    }
+    .keyboardShortcut("q")
+  }
+}
+
+/// A command with the icon that says what it does.
+private struct Command: View {
+  let title: String
+  let symbol: String
+  let action: () -> Void
+
+  init(_ title: String, _ symbol: String, action: @escaping () -> Void) {
+    self.title = title
+    self.symbol = symbol
+    self.action = action
+  }
+
+  var body: some View {
+    Button(action: action) { Label(title, systemImage: symbol) }
+  }
+}
+
+/// A command whose result is a state: the menu checks it while it holds.
+private struct Choice: View {
+  let title: String
+  let symbol: String
+  let on: Bool
+  let action: () -> Void
+
+  init(_ title: String, _ symbol: String, on: Bool, action: @escaping () -> Void) {
+    self.title = title
+    self.symbol = symbol
+    self.on = on
+    self.action = action
+  }
+
+  var body: some View {
+    Toggle(isOn: Binding(get: { on }, set: { _ in action() })) {
+      Label(title, systemImage: symbol)
+    }
+  }
+}
+
+private struct Note: View {
+  let text: String
+  let symbol: String
+
+  init(_ text: String, _ symbol: String = "exclamationmark.triangle") {
+    self.text = text
+    self.symbol = symbol
+  }
+
+  var body: some View { Label(text, systemImage: symbol) }
+}
+
+/// Permission, recovery and configuration trouble, each followed by what fixes it.
+private struct Problems: View {
+  let controller: Controller
+
+  private var hasProblems: Bool {
+    controller.heldEdit != nil || controller.holdReason != nil
+      || controller.gate.state != .running || controller.configError != nil
+      || !controller.shortcutConflicts.isEmpty
+  }
+
+  var body: some View {
+    if controller.heldEdit != nil {
+      Note("config.json changed before your change was saved")
+      Command("Keep My Change", "checkmark") { controller.resolveHeldEdit(keep: true) }
+      Command("Reload File", "arrow.clockwise") { controller.resolveHeldEdit(keep: false) }
+    }
+    switch controller.gate.state {
+    case .running: EmptyView()
+    case .needsPermission: Note("Ballast needs Accessibility permission to arrange windows")
+    case .suspended:
+      Note("Accessibility is off: turn it back on and windows return to their Spaces")
+    }
+    if controller.gate.state != .running, let action = controller.gate.guidance.action {
+      Command(action, "lock.shield") { controller.grant() }
+    }
+    if let reason = controller.holdReason {
+      Note("Ballast is not managing windows: \(reason)")
+      if controller.gate.isObserving {
+        Command("Restore Hidden Windows", "eye") { controller.restoreHidden() }
+        if let report = controller.report { Note(report, "info.circle") }
+      }
+    }
+    if let error = controller.configError { Note(error) }
+    if controller.holdReason != nil || controller.configError != nil {
+      Command("Reload Config", "arrow.clockwise") { controller.reload() }
+    }
+    ForEach(controller.shortcutConflicts, id: \.action) { conflict in
+      Note("\(controller.title(of: conflict.action)): \(conflict.detail)")
+    }
+    if !controller.shortcutConflicts.isEmpty {
+      SettingsButton(title: "Choose Another Key in Settings…", shortcut: false)
+    }
+    if hasProblems { Divider() }
+  }
+}
+
+private struct Everyday: View {
+  let controller: Controller
+
+  var body: some View {
+    let spaces = controller.state.spaces
+    Command("Tile Windows", "square.grid.2x2") { controller.perform(.tile) }
+    Command("Show All Windows", "eye") { controller.perform(.showAll) }
+    if let report = controller.report { Note(report, "info.circle") }
+    Divider()
+    SpacesMenu(controller: controller)
+    if let space = spaces.first(where: \.focused) {
+      LayoutMenu(controller: controller, space: space)
+    }
+    if let menu = WindowMenu(spaces: spaces, windows: controller.state.windows) {
+      WindowMenuItems(controller: controller, menu: menu)
+    }
+  }
+}
+
+private struct SpacesMenu: View {
+  let controller: Controller
+
+  var body: some View {
+    Menu {
+      ForEach(controller.state.spaces) { space in
+        Choice("Show \(space.name)", "rectangle.on.rectangle", on: space.shown) {
+          controller.perform(.showSpace(space.id))
+        }
+      }
+      Divider()
+      Command("Previous Space", "arrow.left") { controller.perform(.showSpaceBefore) }
+      Command("Next Space", "arrow.right") { controller.perform(.showSpaceAfter) }
+      Command("Last Used Space", "arrow.uturn.backward") {
+        controller.perform(.showPreviousSpace)
+      }
+      if WindowMenu.hasMultipleDisplays(controller.state.spaces) {
+        Divider()
+        Menu {
+          ForEach(Heading.allCases, id: \.self) { heading in
+            Command("Display \(heading.title)", heading.symbol) {
+              controller.perform(.focusDisplay(heading))
+            }
+          }
+        } label: {
+          Label("Go to Display", systemImage: "display")
+        }
+      }
+    } label: {
+      Label("Spaces", systemImage: "rectangle.3.group")
+    }
+  }
+}
+
+private struct LayoutMenu: View {
+  let controller: Controller
+  let space: SpaceSummary
+
+  var body: some View {
+    Menu {
+      ForEach(LayoutName.all, id: \.self) { layout in
+        Choice(layout.title, layout.symbol, on: space.layout == layout) {
+          controller.perform(.setLayout(layout, for: space.id))
+        }
+      }
+      if space.layout == .monocle {
+        Divider()
+        Command("Leave Monocle", "arrow.uturn.backward") { controller.perform(.toggleMonocle) }
+      }
+      if controller.unsavedLayout(of: space.id) != nil {
+        Divider()
+        Command("Save \(space.name) Layout to This Setup", "square.and.arrow.down") {
+          controller.perform(.saveLayout(space.id))
+        }
+      }
+    } label: {
+      Label("Layout for \(space.name)", systemImage: "rectangle.split.2x2")
+    }
+  }
+}
+
+private struct WindowMenuItems: View {
+  let controller: Controller
+  let menu: WindowMenu
+
+  var body: some View {
+    Menu {
+      Command(menu.floatTitle, menu.window.floating ? "square.split.2x1" : "macwindow.on.rectangle")
+      { controller.perform(.toggleFloat) }
+      Command(
+        menu.maximizeTitle,
+        menu.window.maximized
+          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+      ) { controller.perform(.toggleMaximize) }
+      Divider()
+      resize
+      if menu.showsSwap { swap }
+      focus
+      if menu.showsTrack { track }
+      if !menu.sendTargets.isEmpty || menu.multipleDisplays {
+        Divider()
+        send
+      }
+    } label: {
+      Label(menu.title, systemImage: "macwindow")
+    }
+  }
+
+  private var resize: some View {
+    Menu {
+      let step = WindowActions.resizeStep
+      Command("Wider", "arrow.left.and.right") { controller.perform(.resize(.columns, by: step)) }
+      Command("Narrower", "arrow.right.and.line.vertical.and.arrow.left") {
+        controller.perform(.resize(.columns, by: -step))
+      }
+      Command("Taller", "arrow.up.and.down") { controller.perform(.resize(.rows, by: step)) }
+      Command("Shorter", "arrow.down.and.line.horizontal.and.arrow.up") {
+        controller.perform(.resize(.rows, by: -step))
+      }
+    } label: {
+      Label("Resize", systemImage: "aspectratio")
+    }
+  }
+
+  private var swap: some View {
+    Menu {
+      ForEach(Heading.allCases, id: \.self) { heading in
+        Command("Swap \(heading.title)", heading.symbol) { controller.perform(.swap(heading)) }
+      }
+    } label: {
+      Label("Swap Places", systemImage: "arrow.left.arrow.right")
+    }
+  }
+
+  private var focus: some View {
+    Menu {
+      ForEach(Heading.allCases, id: \.self) { heading in
+        Command("Focus \(heading.title)", heading.symbol) { controller.perform(.focus(heading)) }
+      }
+      Divider()
+      Command("Next Window", "chevron.right") { controller.perform(.focusNext) }
+      Command("Previous Window", "chevron.left") { controller.perform(.focusPrevious) }
+    } label: {
+      Label("Focus Another Window", systemImage: "scope")
+    }
+  }
+
+  private var track: some View {
+    Menu {
+      Command("Group with Previous Track", "arrow.left.to.line") {
+        controller.perform(.groupTrack(.previous))
+      }
+      Command("Group with Next Track", "arrow.right.to.line") {
+        controller.perform(.groupTrack(.next))
+      }
+      Command("Split Out of Track", "rectangle.split.1x2") { controller.perform(.splitTrack) }
+      Command("Rotate Tracks", "rotate.right") { controller.perform(.rotateTracks) }
+    } label: {
+      Label("Tracks", systemImage: "rectangle.split.3x1")
+    }
+  }
+
+  @ViewBuilder private var send: some View {
+    if !menu.sendTargets.isEmpty {
+      Menu {
+        ForEach(menu.sendTargets) { space in
+          Command("Send to \(space.name)", "arrow.right.square") {
+            controller.perform(.send(to: space.id, follow: false))
+          }
+        }
+      } label: {
+        Label("Send to Space", systemImage: "arrow.right.square")
+      }
+      Menu {
+        ForEach(menu.sendTargets) { space in
+          Command("Send to \(space.name) and Follow", "arrow.right.circle") {
+            controller.perform(.send(to: space.id, follow: true))
+          }
+        }
+      } label: {
+        Label("Send to Space and Follow", systemImage: "arrow.right.circle")
+      }
+    }
+    if menu.multipleDisplays {
+      Menu {
+        ForEach(Heading.allCases, id: \.self) { heading in
+          Command("Send \(heading.title)", heading.symbol) {
+            controller.perform(.sendToDisplay(heading, follow: false))
+          }
+        }
+      } label: {
+        Label("Send to Display", systemImage: "display")
+      }
+      Menu {
+        ForEach(Heading.allCases, id: \.self) { heading in
+          Command("Send \(heading.title) and Follow", heading.symbol) {
+            controller.perform(.sendToDisplay(heading, follow: true))
+          }
+        }
+      } label: {
+        Label("Send to Display and Follow", systemImage: "display.and.arrow.down")
+      }
+    }
+  }
+}
+
+extension Heading {
+  fileprivate var symbol: String {
+    switch self {
+    case .left: "arrow.left"
+    case .right: "arrow.right"
+    case .up: "arrow.up"
+    case .down: "arrow.down"
+    }
+  }
+}
+
+extension LayoutName {
+  /// One icon per layout, drawn as the arrangement it makes.
+  fileprivate var symbol: String {
+    switch self {
+    case .stack: "rectangle.lefthalf.inset.filled"
+    case .floating: "macwindow.on.rectangle"
+    case .monocle: "rectangle.inset.filled"
+    case .bsp: "square.split.2x2"
+    case .grid: "square.grid.3x3"
+    case .track: "rectangle.split.1x2"
+    case .scrolling: "rectangle.split.3x1"
+    default: "rectangle"
+    }
+  }
+}
+
+/// Opens the Settings window and brings it forward; a menu bar app is not active by itself.
+struct SettingsButton: View {
+  @Environment(\.openSettings) private var openSettings
+  let title: String
+  var shortcut = true
+
+  var body: some View {
+    let button = Button {
+      NSApp.activate()
+      openSettings()
+    } label: {
+      Label(title, systemImage: "gearshape")
+    }
+    if shortcut { button.keyboardShortcut(",") } else { button }
+  }
+}

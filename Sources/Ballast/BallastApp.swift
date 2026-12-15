@@ -28,148 +28,7 @@ struct BallastApp: App {
       "Ballast",
       systemImage: controller.heldEdit == nil ? "square.split.2x1" : "exclamationmark.triangle"
     ) {
-      if controller.heldEdit != nil {
-        Text("config.json changed before your change was saved")
-        Button("Keep My Change") { controller.resolveHeldEdit(keep: true) }
-        Button("Reload File") { controller.resolveHeldEdit(keep: false) }
-        Divider()
-      }
-      Text(controller.status)
-      if let holdReason = controller.holdReason {
-        Text(holdReason)
-        if controller.gate.isObserving {
-          Button("Restore Hidden Windows") { controller.restoreHidden() }
-          if let report = controller.report { Text(report) }
-        } else if let action = controller.gate.guidance.action {
-          Button(action) { controller.grant() }
-        }
-      } else {
-        switch controller.gate.state {
-        case .needsPermission, .suspended:
-          if controller.gate.state == .suspended {
-            Text("Turn Accessibility back on to resume; windows return to their Spaces.")
-          }
-          if let action = controller.gate.guidance.action {
-            Button(action) { controller.grant() }
-          }
-        case .running:
-          Button("Tile Windows") { controller.perform(.tile) }
-          Button("Show All Windows") { controller.perform(.showAll) }
-          if let report = controller.report { Text(report) }
-          Menu("Spaces") {
-            let entries = SpaceBar.entries(
-              spaces: controller.state.spaces, windows: controller.state.windows)
-            ForEach(entries) { entry in
-              SpaceMenu(entry: entry, controller: controller)
-            }
-            Divider()
-            Button("Previous Space") { controller.perform(.showSpaceBefore) }
-            Button("Next Space") { controller.perform(.showSpaceAfter) }
-            Button("Last Used Space") { controller.perform(.showPreviousSpace) }
-            ForEach(Heading.allCases, id: \.self) { heading in
-              Button("Display \(heading.title)") { controller.perform(.focusDisplay(heading)) }
-            }
-          }
-          if let space = controller.state.spaces.first(where: \.focused) {
-            Menu("Layout") {
-              ForEach(LayoutName.all, id: \.self) { layout in
-                Button("\(space.layout == layout ? "✓ " : "")\(layout.title)") {
-                  controller.perform(.setLayout(layout, for: space.id))
-                }
-              }
-              Divider()
-              Button("Cycle Layout") { controller.perform(.cycleLayout) }
-              Button("Toggle Monocle") { controller.perform(.toggleMonocle) }
-              if controller.unsavedLayout(of: space.id) != nil {
-                Divider()
-                Button("Save to This Setup") { controller.perform(.saveLayout(space.id)) }
-              }
-            }
-          }
-          Menu("Focused Window") {
-            ForEach(Heading.allCases, id: \.self) { heading in
-              Button("Focus \(heading.title)") { controller.perform(.focus(heading)) }
-            }
-            Button("Focus Next") { controller.perform(.focusNext) }
-            Button("Focus Previous") { controller.perform(.focusPrevious) }
-            Divider()
-            ForEach(Heading.allCases, id: \.self) { heading in
-              Button("Swap \(heading.title)") { controller.perform(.swap(heading)) }
-            }
-            Divider()
-            let step = WindowActions.resizeStep
-            Button("Wider") { controller.perform(.resize(.columns, by: step)) }
-            Button("Narrower") { controller.perform(.resize(.columns, by: -step)) }
-            Button("Taller") { controller.perform(.resize(.rows, by: step)) }
-            Button("Shorter") { controller.perform(.resize(.rows, by: -step)) }
-            Button("Float or Tile") { controller.perform(.toggleFloat) }
-            Button("Maximize or Restore") { controller.perform(.toggleMaximize) }
-            Divider()
-            ForEach(Heading.allCases, id: \.self) { heading in
-              Button("Send to Display \(heading.title)") {
-                controller.perform(.sendToDisplay(heading, follow: false))
-              }
-            }
-            ForEach(Heading.allCases, id: \.self) { heading in
-              Button("Send and Follow to Display \(heading.title)") {
-                controller.perform(.sendToDisplay(heading, follow: true))
-              }
-            }
-          }
-          Menu("Track") {
-            Button("Group with Previous Track") { controller.perform(.groupTrack(.previous)) }
-            Button("Group with Next Track") { controller.perform(.groupTrack(.next)) }
-            Button("Split Out of Track") { controller.perform(.splitTrack) }
-            Button("Rotate Tracks") { controller.perform(.rotateTracks) }
-          }
-          Menu("Space Windows") {
-            let windows = controller.state.windows.filter {
-              $0.space == controller.state.spaces.first(where: \.focused)?.id
-            }
-            let labels = AppBar.labels(windows.map { ($0.app, $0.title) })
-            ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
-              Button("\(window.active ? "✓ " : "")\(labels[i])") {
-                controller.perform(.focusWindow(window.id))
-              }
-            }
-            if let i = windows.firstIndex(where: \.active) {
-              Divider()
-              Button("Move Earlier") { controller.perform(.reorder(windows[i].id, to: i - 1)) }
-              Button("Move Later") { controller.perform(.reorder(windows[i].id, to: i + 1)) }
-            }
-          }
-          Menu("Send Focused Window To") {
-            ForEach(controller.state.spaces) { space in
-              Button(space.name) { controller.perform(.send(to: space.id, follow: false)) }
-            }
-          }
-          Menu("Send and Follow") {
-            ForEach(controller.state.spaces) { space in
-              Button(space.name) { controller.perform(.send(to: space.id, follow: true)) }
-            }
-          }
-          Menu("Windows") {
-            ForEach(controller.state.windows) { window in
-              Text(
-                "\(window.app) #\(window.id.number)\(window.listed ? "" : " (not listed)")"
-                  + (window.concealed ? " (hidden)" : ""))
-            }
-          }
-        }
-      }
-      Divider()
-      Button("Welcome Guide…") { controller.showWelcome() }
-      Button("Interactive Tutorial…") { controller.showTutorial() }
-      SettingsButton()
-      Button("Open Config File") { controller.openConfigFile() }
-      Button("Reload Config") { controller.reload() }
-      if let error = controller.configError { Text(error) }
-      ForEach(controller.shortcutConflicts, id: \.action) { conflict in
-        Text("\(controller.title(of: conflict.action)): \(conflict.detail)")
-      }
-      Divider()
-      Button("Quit Ballast") { NSApp.terminate(nil) }
-        .keyboardShortcut("q")
+      BallastMenu(controller: controller)
     }
     Settings { SettingsView(controller: controller) }
   }
@@ -185,19 +44,6 @@ private final class BallastDelegate: NSObject, NSApplicationDelegate {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     controller.prepareForExit()
-  }
-}
-
-/// Opens the Settings window and brings it forward; a menu bar app is not active by itself.
-private struct SettingsButton: View {
-  @Environment(\.openSettings) private var openSettings
-
-  var body: some View {
-    Button("Settings…") {
-      NSApp.activate()
-      openSettings()
-    }
-    .keyboardShortcut(",")
   }
 }
 
@@ -639,15 +485,6 @@ final class Controller {
     liveSetup = placement.setup
     working.sync(setup: placement.setup)
     observer?.setWorking(working)
-  }
-
-  var status: String {
-    if holdReason != nil { return "Not managing windows" }
-    return switch gate.state {
-    case .needsPermission: "Accessibility permission needed"
-    case .running: "Observing \(state.windows.count) windows"
-    case .suspended: "Suspended: Accessibility was revoked"
-    }
   }
 
   /// The system prompt at most once per launch; otherwise the Accessibility settings pane.

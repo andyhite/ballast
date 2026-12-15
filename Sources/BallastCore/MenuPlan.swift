@@ -1,0 +1,33 @@
+/// What the menu bar menu offers for the focused Space's focus target, so only what applies
+/// is shown and each toggle names the action available now.
+public struct WindowMenu: Equatable, Sendable {
+  public let window: WindowSummary
+  public let layout: LayoutName
+  /// Every other Space, the destinations for sending the window.
+  public let sendTargets: [SpaceSummary]
+  /// More than one display holds Spaces, so display headings mean something.
+  public let multipleDisplays: Bool
+
+  /// Nil when the focused Space has no focus target: no window action has anything to act on.
+  public init?(spaces: [SpaceSummary], windows: [WindowSummary]) {
+    guard let space = spaces.first(where: \.focused),
+      let window = windows.first(where: { $0.space == space.id && $0.active })
+    else { return nil }
+    self.window = window
+    layout = space.layout
+    sendTargets = spaces.filter { $0.id != space.id }
+    multipleDisplays = Self.hasMultipleDisplays(spaces)
+  }
+
+  public static func hasMultipleDisplays(_ spaces: [SpaceSummary]) -> Bool {
+    Set(spaces.compactMap(\.screen)).count > 1
+  }
+
+  public var title: String { "Focused Window (\(window.app))" }
+  public var floatTitle: String { window.floating ? "Tile Window" : "Float Window" }
+  public var maximizeTitle: String { window.maximized ? "Restore Window Size" : "Maximize Window" }
+  /// Swapping places moves tiles only; floats and the Floating layout have none to exchange.
+  public var showsSwap: Bool { layout != .floating && !window.floating }
+  /// Track commands act only while the Space shows Track.
+  public var showsTrack: Bool { layout == .track }
+}

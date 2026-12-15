@@ -11,10 +11,14 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   public let active: Bool
   public let listed: Bool
   public let concealed: Bool
+  /// Floated by choice: not tiled by the layout.
+  public let floating: Bool
+  /// Enlarged over the work area for now.
+  public let maximized: Bool
 
   public init(
     id: WindowID, app: String, title: String = "", space: SpaceID, active: Bool = false,
-    listed: Bool = true, concealed: Bool = false
+    listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false
   ) {
     self.id = id
     self.app = app
@@ -23,6 +27,8 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
     self.active = active
     self.listed = listed
     self.concealed = concealed
+    self.floating = floating
+    self.maximized = maximized
   }
 }
 
