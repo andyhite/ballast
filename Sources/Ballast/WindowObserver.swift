@@ -1137,7 +1137,7 @@ final class WindowObserver: @unchecked Sendable {
     }
     let key = LayoutKey(space: space.id, screen: screen.id)
     var state = layoutState(for: key)
-    let first = state.layout == .scrolling ? state.scrollSizing.first : nil
+    let anchor = state.layout == .scrolling ? state.scrollSizing.anchor : nil
     state.select(layout)
     state.windowsChanged(input)
     // Focusing a different window ends a maximize; the pass after a focus change sees it.
@@ -1160,17 +1160,28 @@ final class WindowObserver: @unchecked Sendable {
     reflows.arranged(space.id, members)
     let hide = arrangement.overflow.filter { concealer.concealed[$0] == nil }
     let reveal = placed.map(\.window).filter(overflowed.contains)
+    // Any column that moves slides, not only ones entering or leaving the strip.
+    let moves = placed.contains { tile in
+      current[tile.window].map { !FrameApplier.same($0, tile.frame) } ?? false
+    }
     let slide =
-      animate && layout == .scrolling && (!hide.isEmpty || !reveal.isEmpty)
+      animate && layout == .scrolling && (!hide.isEmpty || !reveal.isEmpty || moves)
       ? WindowSlide(
-        from: first, to: state.scrollSizing.first, order: members, screen: screen)
+        from: anchor, to: state.scrollSizing.anchor, order: members, screen: screen)
       : nil
     var targets: [WindowID: CGRect] = [:]
     for tile in placed where reveal.contains(tile.window) { targets[tile.window] = tile.frame }
+    let desk = desktop(slide: slide, tiles: placed, current: current)
+    // The transition returns early with nothing to hide or show; a slide still plays.
+    if hide.isEmpty, reveal.isEmpty, slide != nil,
+      !willMove(hiding: [], showing: [], from: [], to: [], desk)
+    {
+      failures.append("could not prepare the window switch")
+      return nil
+    }
     guard
       let switched = session.switchWindows(
-        hiding: hide, showing: reveal, targets: targets,
-        desktop: desktop(slide: slide, tiles: placed, current: current))
+        hiding: hide, showing: reveal, targets: targets, desktop: desk)
     else {
       failures.append("could not prepare the window switch")
       return nil
@@ -1484,6 +1495,12 @@ final class WindowObserver: @unchecked Sendable {
           }
         }
         after = desktop.tiles
+      }
+      // An interrupted slide continues from where its proxies are drawn now.
+      let seen = DispatchQueue.main.sync { slides.presented() }
+      before = before.map { WindowFrame($0.window, seen[$0.window] ?? $0.frame) }
+      for (id, frame) in seen where !before.contains(where: { $0.window == id }) {
+        if after.contains(where: { $0.window == id }) { before.append(WindowFrame(id, frame)) }
       }
       let proxies = slide.proxies(from: before, to: after)
       let images: WindowSnapshots? =

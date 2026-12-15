@@ -31,7 +31,8 @@ struct WindowMotion: Sendable {
 public struct WindowSlide: Sendable {
   public struct Proxy: Sendable {
     public let start: WindowFrame
-    public let end: CGPoint
+    /// Where the proxy ends up; its size changes on the way when a column is resized.
+    public let end: CGRect
   }
 
   public let screen: ScreenArea
@@ -62,12 +63,12 @@ public struct WindowSlide: Sendable {
     }
     var result: [Proxy] = []
     for tile in before where tile.frame.intersects(screen.frame) {
-      let end = new[tile.window]?.origin ?? tile.frame.offsetBy(dx: dx, dy: 0).origin
+      let end = new[tile.window] ?? tile.frame.offsetBy(dx: dx, dy: 0)
       result.append(Proxy(start: tile, end: end))
     }
     for tile in after where old[tile.window] == nil && tile.frame.intersects(screen.frame) {
       let start = WindowFrame(tile.window, tile.frame.offsetBy(dx: -dx, dy: 0))
-      result.append(Proxy(start: start, end: tile.frame.origin))
+      result.append(Proxy(start: start, end: tile.frame))
     }
     return result
   }

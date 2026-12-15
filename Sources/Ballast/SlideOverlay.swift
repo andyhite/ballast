@@ -14,6 +14,9 @@ final class SlideOverlay {
   private var panel: NSPanel?
   private var snapshots: WindowSnapshots?
   private var displayed = 0
+  /// Each proxy's layer and the area they sit in, to read back where they are drawn.
+  private var plates: [(window: WindowID, layer: CALayer)] = []
+  private var plateArea = CGRect.zero
   private var requested = 0
   private let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
   private nonisolated let capture = Atomic<Bool>(false)
@@ -29,9 +32,22 @@ final class SlideOverlay {
       log.info("Slide used \(self.displayed) of \(self.requested) window snapshots")
     }
     snapshots = nil
+    plates = []
     panel?.orderOut(nil)
     panel?.contentView = nil
     panel = nil
+  }
+
+  /// Where each proxy is drawn right now, in screen coordinates. A slide that interrupts this
+  /// one starts from these, so the strip continues from where it is instead of jumping.
+  func presented() -> [WindowID: CGRect] {
+    var result: [WindowID: CGRect] = [:]
+    for (window, layer) in plates {
+      let f = (layer.presentation() ?? layer).frame
+      result[window] = CGRect(
+        x: f.minX + plateArea.minX, y: plateArea.maxY - f.maxY, width: f.width, height: f.height)
+    }
+    return result
   }
 
   func show(
@@ -69,6 +85,7 @@ final class SlideOverlay {
     guard let root = canvas.layer else { return }
     root.masksToBounds = true
     self.panel = panel
+    plateArea = area
     snapshots = captureEnabled ? images : nil
     displayed = 0
     requested = proxies.count
@@ -102,14 +119,24 @@ final class SlideOverlay {
         plate(layer, for: id)
       }
       root.addSublayer(layer)
+      plates.append((id, layer))
+      let end = proxy.end
+      let to = CGRect(
+        x: end.minX - area.minX, y: area.maxY - end.maxY, width: end.width, height: end.height)
       let motion = CABasicAnimation(keyPath: "position")
       motion.fromValue = layer.position
-      layer.position.x += proxy.end.x - frame.minX
-      layer.position.y -= proxy.end.y - frame.minY
-      motion.toValue = layer.position
+      motion.toValue = CGPoint(x: to.midX, y: to.midY)
       motion.duration = Self.duration
       motion.timingFunction = timing
+      let resize = CABasicAnimation(keyPath: "bounds.size")
+      resize.fromValue = layer.bounds.size
+      resize.toValue = to.size
+      resize.duration = Self.duration
+      resize.timingFunction = timing
+      layer.position = CGPoint(x: to.midX, y: to.midY)
+      layer.bounds.size = to.size
       layer.add(motion, forKey: "slide")
+      layer.add(resize, forKey: "resize")
     }
     if let destination { onSpaceSlide?(destination) }
     panel.orderFrontRegardless()

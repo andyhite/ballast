@@ -57,7 +57,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public private(set) var bspSizing = BSPLayout.Sizing()
   /// Track boundaries and sizes, kept the same way.
   public private(set) var trackSizing = TrackLayout.Sizing()
-  /// Scrolling column widths and viewport, kept the same way.
+  /// Scrolling column widths and focused column, kept the same way.
   public private(set) var scrollSizing = ScrollingLayout.Sizing()
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
@@ -83,7 +83,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public mutating func setScrollSizing(_ sizing: ScrollingLayout.Sizing) { scrollSizing = sizing }
 
   /// Call after each pass that arranged Scrolling (focus, windows or display changed), so
-  /// the viewport stays where it was shown and the next focus moves it only as far as needed.
+  /// the strip stays built around the column last shown when focus is on no tiled window.
   public mutating func follow(_ input: LayoutInput, focus: WindowID?) {
     scrollSizing = scrollSizing.scrolled(input, focus: focus)
   }

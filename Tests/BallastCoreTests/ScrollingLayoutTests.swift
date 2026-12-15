@@ -10,8 +10,8 @@ private let laptop = CGRect(x: 0, y: 0, width: 1440, height: 900)
 private let external = CGRect(x: 1440, y: 0, width: 2560, height: 1440)
 
 /// Shown windows of `result`, checked against the shared rules and the Scrolling ones:
-/// tiles are whole columns, left to right in Space order, a contiguous run of the strip,
-/// full work-area height, and the focused window is one of them.
+/// tiles left to right in Space order, a contiguous run of the strip, full work-area height,
+/// and the focused window is one of them.
 private func shown(
   _ result: Arrangement, _ input: LayoutInput, focus: WindowID?,
   sourceLocation: SourceLocation = #_sourceLocation
@@ -69,10 +69,9 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       let proxies = slide.proxies(from: [a], to: [b])
       let leaving = try #require(proxies.first { $0.start.window == a.window })
       let arriving = try #require(proxies.first { $0.start.window == b.window })
-      #expect(leaving.start.frame == external)
-      #expect(leaving.end == external.offsetBy(dx: sign * external.width, dy: 0).origin)
+      #expect(leaving.end == external.offsetBy(dx: sign * external.width, dy: 0))
       #expect(arriving.start.frame == external.offsetBy(dx: -sign * external.width, dy: 0))
-      #expect(arriving.end == external.origin)
+      #expect(arriving.end == external)
     }
     #expect(WindowSlide(from: ids[0], to: ids[0], order: ids, screen: display) == nil)
   }
@@ -88,7 +87,7 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       to: [WindowFrame(ids[1], left), WindowFrame(ids[2], right)])
     #expect(strip.map(\.start.window) == ids)
     for proxy in strip {
-      #expect(proxy.end.x == proxy.start.frame.minX - 720)
+      #expect(proxy.end.minX == proxy.start.frame.minX - 720)
       #expect(proxy.start.frame.size == left.size)
     }
   }
@@ -129,141 +128,139 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       state.follow(input, focus: focus)
     }
     #expect(backward.last!.first == ids[0])
-    // Moving within the viewport never scrolls it.
-    for (a, b) in zip(forward, forward.dropFirst()) where b.contains(a.last!) {
-      #expect(a.first == b.first || b.count > a.count)
-    }
     // Same focus, same input: same arrangement.
     #expect(state.arrange(input, focus: ids[0]) == state.arrange(input, focus: ids[0]))
   }
 
-  @Test func viewportMovesOnlyAsFarAsFocusNeeds() {
-    let ids = windows(6)
-    let input = LayoutInput(bounds: laptop, windows: ids)
-    var sizing = ScrollingLayout.Sizing()
-    // Two half-width columns fit: focusing 2 scrolls by one, then 1 stays shown.
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[0]).tiles.map(\.window) == [
-        ids[0], ids[1],
-      ])
-    sizing = sizing.scrolled(input, focus: ids[2])
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[2]).tiles.map(\.window) == [
-        ids[1], ids[2],
-      ])
-    sizing = sizing.scrolled(input, focus: ids[1])
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1]).tiles.map(\.window) == [
-        ids[1], ids[2],
-      ])
-    sizing = sizing.scrolled(input, focus: ids[5])
-    let end = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[5])
-    #expect(end.tiles.map(\.window) == [ids[4], ids[5]])
-    #expect(end.overflow == Array(ids[..<4]))
-    #expect(
-      end.tiles.map(\.frame) == [
-        CGRect(x: 0, y: 0, width: 720, height: 900), CGRect(x: 720, y: 0, width: 720, height: 900),
-      ])
+  @Test func stripsOfBothNeighboursFillToTheInnerAndEdgeGaps() {
+    let ids = windows(3)
+    let cases: [(bounds: CGRect, gap: CGFloat, outer: CGFloat)] = [
+      (laptop, 8, 8), (laptop, 8, 0), (laptop, 0, 0),
+      // Odd widths and gaps, and a display left of the primary.
+      (CGRect(x: 0, y: 0, width: 1001, height: 600), 8, 0),
+      (CGRect(x: 0, y: 0, width: 1000, height: 600), 7, 5),
+      (CGRect(x: -1011, y: 0, width: 1011, height: 600), 8, 5),
+    ]
+    for (bounds, gap, outer) in cases {
+      let input = LayoutInput(bounds: bounds, gap: gap, outerGap: outer, windows: ids)
+      let result = ScrollingLayout.arrange(input, focus: ids[1])
+      let area = result.workArea
+      #expect(shown(result, input, focus: ids[1]) == ids)
+      #expect(result.overflow.isEmpty)
+      let frames = result.tiles.map(\.frame)
+      #expect(frames[0].minX == area.minX)
+      #expect(frames[0].maxX + gap == frames[1].minX)
+      #expect(frames[1].maxX + gap == frames[2].minX)
+      #expect(frames[2].maxX == area.maxX)
+      // The focused column keeps its whole width, whatever the strips get.
+      #expect(abs(frames[1].width - ((area.width + gap) / 2 - gap)) <= 1)
+      #expect(abs(frames[0].width - frames[2].width) <= 1)
+      for frame in frames { #expect(frame.minX == frame.minX.rounded()) }
+    }
   }
 
-  /// Walks focus through every column and back, checking each step shows the pair starting
-  /// at the next of `firsts`, on whole points from the area's left edge, with the rest
-  /// overflowing. `widths` adding up to the area with the gap means the pair fills it exactly.
-  private func walk(
-    _ input: LayoutInput, sizing start: ScrollingLayout.Sizing, widths: [CGFloat],
-    firsts: [Int] = [0, 0, 1, 2, 3, 4, 4, 4, 3, 2, 1, 0],
-    sourceLocation: SourceLocation = #_sourceLocation
-  ) {
-    let ids = input.tiled
-    var sizing = start
-    for (focus, first) in zip(Array(ids.indices) + ids.indices.reversed(), firsts) {
-      sizing = sizing.scrolled(input, focus: ids[focus])
-      let result = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[focus])
-      let area = result.workArea
-      #expect(
-        shown(result, input, focus: ids[focus], sourceLocation: sourceLocation)
-          == [ids[first], ids[first + 1]], sourceLocation: sourceLocation)
-      #expect(
-        result.overflow == ids.filter { id in !result.tiles.contains { $0.window == id } },
-        sourceLocation: sourceLocation)
-      let frames = result.tiles.map(\.frame)
-      #expect(
-        frames.map(\.width) == [widths[first], widths[first + 1]], sourceLocation: sourceLocation)
-      #expect(frames[0].minX == area.minX, sourceLocation: sourceLocation)
-      #expect(frames[1].minX == frames[0].maxX + input.gap, sourceLocation: sourceLocation)
-      #expect(frames[1].maxX <= area.maxX, sourceLocation: sourceLocation)
-      for frame in frames {
-        #expect(frame.minX == frame.minX.rounded(), sourceLocation: sourceLocation)
+  @Test func stripsStayOnTheirOwnDisplay() {
+    let ids = windows(3)
+    let screens = [screen(1, laptop), screen(2, external)]
+    for display in screens {
+      let input = LayoutInput(bounds: display.visible, gap: 8, windows: ids)
+      let result = ScrollingLayout.arrange(input, focus: ids[1])
+      #expect(result.tiles.count == 3)
+      for tile in result.tiles {
+        #expect(display.visible.contains(tile.frame))
+        for other in screens where other.id != display.id {
+          #expect(!tile.frame.intersects(other.frame))
+        }
       }
     }
   }
 
-  @Test func twoHalfColumnsFillOddWorkAreasAndGaps() {
-    let ids = windows(6)
-    // 1001 + 8 splits into 504.5-point slots: one column takes the odd point.
-    let odd = LayoutInput(
-      bounds: CGRect(x: 0, y: 0, width: 1001, height: 600), gap: 8, outerGap: 0, windows: ids)
-    walk(odd, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
-    // An even area with an odd gap.
-    let even = LayoutInput(
-      bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), gap: 7, outerGap: 0, windows: ids)
-    walk(even, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
-    // Outer gaps on a display left of the primary leave the same 1001-point area.
-    let left = LayoutInput(
-      bounds: CGRect(x: -1011, y: 0, width: 1011, height: 600), gap: 8, outerGap: 5, windows: ids)
-    #expect(ScrollingLayout.arrange(left, focus: ids[0]).workArea.minX == -1006)
-    walk(left, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
-    // Resizing keeps whole-point widths: the resized pair fills the area, the pair after it
-    // leaves room, and the pair that no longer fits is never shown in either direction.
-    var sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), odd, window: ids[2], by: 100)
-    sizing = ScrollingLayout.resize(sizing, odd, window: ids[3], by: -101)
-    walk(
-      odd, sizing: sizing, widths: [497, 496, 597, 396, 497, 496],
-      firsts: [0, 0, 2, 2, 3, 4, 4, 4, 3, 2, 0, 0])
-  }
-
-  @Test func focusInsideAFittingRunKeepsItsFramesAndMinimumsStillForceOneColumn() {
+  @Test func endsShowOnlyTheirRealNeighbour() {
     let ids = windows(4)
-    let input = LayoutInput(
-      bounds: CGRect(x: 0, y: 0, width: 1001, height: 600), gap: 8, outerGap: 0, windows: ids)
-    var sizing = ScrollingLayout.Sizing().scrolled(input, focus: ids[0])
-    let before = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[0])
-    sizing = sizing.scrolled(input, focus: ids[1])
-    #expect(ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1]) == before)
-    // A real minimum wider than half the area leaves room for one column only.
-    let wide = LayoutInput(
-      bounds: input.bounds, gap: 8, outerGap: 0, windows: ids,
-      minimums: [ids[1]: CGSize(width: 600, height: 0)])
-    sizing = ScrollingLayout.Sizing().scrolled(wide, focus: ids[1])
-    let result = ScrollingLayout.arrange(wide, sizing: sizing, focus: ids[1])
-    #expect(shown(result, wide, focus: ids[1]) == [ids[1]])
-    #expect(result.tiles[0].frame.width == 600)
+    let input = LayoutInput(bounds: laptop, gap: 8, outerGap: 0, windows: ids)
+    let first = ScrollingLayout.arrange(input, focus: ids[0])
+    #expect(shown(first, input, focus: ids[0]) == [ids[0], ids[1]])
+    #expect(first.tiles[0].frame.minX == 0)
+    #expect(first.tiles[0].frame.width == 716)
+    #expect(first.tiles[1].frame.maxX == 1440)
+    #expect(first.overflow == [ids[2], ids[3]])
+    let last = ScrollingLayout.arrange(input, focus: ids[3])
+    #expect(shown(last, input, focus: ids[3]) == [ids[2], ids[3]])
+    #expect(last.tiles[1].frame.maxX == 1440)
+    #expect(last.tiles[1].frame.width == 716)
+    #expect(last.tiles[0].frame.minX == 0)
+    #expect(last.tiles[0].frame.maxX + 8 == last.tiles[1].frame.minX)
+    #expect(last.overflow == [ids[0], ids[1]])
+    // Next to an end the other neighbour is further out and stays away.
+    let second = ScrollingLayout.arrange(input, focus: ids[1])
+    #expect(shown(second, input, focus: ids[1]) == [ids[0], ids[1], ids[2]])
+    #expect(second.overflow == [ids[3]])
   }
 
-  @Test func focusFirstScrollsFocusedColumnToLeftEdgeAndBackfillsEnd() {
+  @Test func mixedWidthsKeepTheFocusedColumnWhole() {
+    let ids = windows(3)
+    let input = LayoutInput(bounds: laptop, gap: 8, outerGap: 0, windows: ids)
+    // Shares 0.3, 0.89 and 0.5: the middle one is 1280 of the 1440, leaving 144 for both.
+    var sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), input, window: ids[0], by: -288)
+    sizing = ScrollingLayout.resize(sizing, input, window: ids[1], by: 564)
+    let result = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1])
+    #expect(shown(result, input, focus: ids[1]) == ids)
+    #expect(result.tiles.map(\.frame.width) == [72, 1280, 72])
+    #expect(result.tiles.map(\.frame.minX) == [0, 80, 1368])
+    // No room for a strip of 40 or more on both sides: one strip, filling what is left.
+    sizing = ScrollingLayout.resize(sizing, input, window: ids[1], by: 100)
+    let tight = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1])
+    #expect(shown(tight, input, focus: ids[1]) == [ids[1], ids[2]])
+    #expect(tight.tiles.map(\.frame.width) == [1380, 52])
+    #expect(tight.overflow == [ids[0]])
+  }
+
+  @Test func aNeighbourNarrowerThanItsMinimumGivesItsRoomToTheOther() {
+    let ids = windows(3)
+    let input = LayoutInput(
+      bounds: laptop, gap: 8, outerGap: 0, windows: ids,
+      minimums: [ids[0]: CGSize(width: 600, height: 0)])
+    let result = ScrollingLayout.arrange(input, focus: ids[1])
+    #expect(shown(result, input, focus: ids[1]) == [ids[1], ids[2]])
+    #expect(result.overflow == [ids[0]])
+    #expect(result.tiles[0].frame.minX == 0)
+    #expect(result.tiles[1].frame.maxX == 1440)
+    // The strip is never narrower than the app allows.
+    for tile in result.tiles { #expect(tile.frame.width >= 40) }
+    // A window as wide as the display shows alone.
+    let sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), input, window: ids[1], by: 5000)
+    let alone = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1])
+    #expect(alone.tiles == [WindowFrame(ids[1], CGRect(x: 0, y: 0, width: 1440, height: 900))])
+    #expect(alone.overflow == [ids[0], ids[2]])
+  }
+
+  @Test func everyColumnShowsInFullWhenTheyAllFit() {
+    let ids = windows(3)
+    var input = LayoutInput(bounds: laptop, gap: 8, outerGap: 0, windows: ids)
+    input.preferences.scrollingWidth = 30
+    let result = ScrollingLayout.arrange(input, focus: ids[1])
+    #expect(result.tiles.map(\.window) == ids)
+    #expect(result.overflow.isEmpty)
+    let single = LayoutInput(bounds: laptop, gap: 8, outerGap: 0, windows: [ids[0]])
+    #expect(ScrollingLayout.arrange(single, focus: ids[0]).tiles.map(\.window) == [ids[0]])
+  }
+
+  @Test func focusFirstPutsTheFocusedColumnAtTheLeftEdgeBackfillingTheEnd() {
     let ids = windows(6)
     var input = LayoutInput(bounds: laptop, windows: ids)
     input.preferences.scrollingFocusFirst = true
-    var sizing = ScrollingLayout.Sizing()
-    sizing = sizing.scrolled(input, focus: ids[1])
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1]).tiles.map(\.window) == [
-        ids[1], ids[2],
-      ])
-    // Focus moving within the visible run still scrolls it to the first position.
-    sizing = sizing.scrolled(input, focus: ids[2])
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[2]).tiles.map(\.window) == [
-        ids[2], ids[3],
-      ])
-    // The last column cannot be first without leaving a gap, so the strip backfills.
-    sizing = sizing.scrolled(input, focus: ids[5])
-    #expect(
-      ScrollingLayout.arrange(input, sizing: sizing, focus: ids[5]).tiles.map(\.window) == [
-        ids[4], ids[5],
-      ])
-    // Without a tiled focus the viewport stays put.
+    let middle = ScrollingLayout.arrange(input, focus: ids[2])
+    #expect(middle.tiles.map(\.window) == [ids[2], ids[3]])
+    #expect(middle.tiles[0].frame.minX == 0)
+    #expect(middle.tiles[1].frame.maxX == 1440)
+    // The last column cannot be first without leaving a gap, so its neighbour shows before it.
+    let end = ScrollingLayout.arrange(input, focus: ids[5])
+    #expect(end.tiles.map(\.window) == [ids[4], ids[5]])
+    // Without a tiled focus the strip stays around the column last shown.
+    var sizing = ScrollingLayout.Sizing().scrolled(input, focus: ids[2])
     #expect(sizing.scrolled(input, focus: nil) == sizing)
+    sizing = sizing.scrolled(input, focus: WindowID(pid: 1, number: 99))
+    #expect(sizing.anchor == ids[2])
   }
 
   @Test func centerSplitsUnusedWidthKeepingExplicitWidths() {
@@ -298,6 +295,24 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     }
   }
 
+  @Test func slidingAStripCarriesItsNewSizeToo() throws {
+    let ids = windows(4)
+    let input = LayoutInput(bounds: laptop, gap: 8, outerGap: 0, windows: ids)
+    let before = ScrollingLayout.arrange(input, focus: ids[0])
+    let after = ScrollingLayout.arrange(input, focus: ids[1])
+    let slide = try #require(
+      WindowSlide(from: ids[0], to: ids[1], order: ids, screen: screen(1, laptop)))
+    let proxies = slide.proxies(from: before.tiles, to: after.tiles)
+    for tile in after.tiles {
+      // Every column that stays on screen ends at its new frame, size included.
+      #expect(proxies.first { $0.start.window == tile.window }?.end == tile.frame)
+    }
+    // The one concealed before comes in from beyond the strip's far side at its final size.
+    let incoming = try #require(proxies.first { $0.start.window == ids[2] })
+    #expect(incoming.start.frame.size == after.tiles[2].frame.size)
+    #expect(incoming.start.frame.minX > after.tiles[2].frame.minX)
+  }
+
   @Test func closingKeepsOrderAndFocusShown() {
     let ids = windows(6)
     var model = SpaceModel(names: ["One"])
@@ -308,12 +323,13 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       model.focus(focus)
       state.follow(input(), focus: focus)
     }
-    #expect(state.arrange(input(), focus: ids[3]).tiles.map(\.window) == [ids[2], ids[3]])
+    #expect(
+      state.arrange(input(), focus: ids[3]).tiles.map(\.window) == [ids[2], ids[3], ids[4]])
     // Close the viewport's first column, then the focused one.
     model.remove(ids[2])
     var focus = model.focusTarget
     var result = state.arrange(input(), focus: focus)
-    #expect(shown(result, input(), focus: focus) == [ids[3], ids[4]])
+    #expect(shown(result, input(), focus: focus) == [ids[1], ids[3], ids[4]])
     state.follow(input(), focus: focus)
     model.remove(ids[3])
     focus = model.focusTarget
@@ -372,9 +388,10 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     state.follow(small, focus: ids[6])
     let narrow = shown(state.arrange(small, focus: ids[6]), small, focus: ids[6])
     #expect(narrow.count < wide.count)
-    // And back: as many columns as before, starting where the laptop viewport did.
+    // And back: the wide display shows as many columns as before.
     state.follow(big, focus: ids[6])
-    #expect(wide == [ids[5], ids[6]])
+    // Two columns fit a wide display's room beside the focused one; one fills the laptop.
+    #expect(wide == [ids[6], ids[7]])
     #expect(shown(state.arrange(big, focus: ids[6]), big, focus: ids[6]) == [ids[6], ids[7]])
     // Floats are kept reachable and never become columns.
     let floated = LayoutInput(

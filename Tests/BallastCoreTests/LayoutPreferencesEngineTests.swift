@@ -154,14 +154,15 @@ private func input(
     let w = ids(3)
     let base = input(w) { $0.scrollingWidth = 40 }
     let sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), base, window: w[0], by: 100)
-    let tiles = ScrollingLayout.arrange(base, sizing: sizing, focus: w[0]).tiles
-    let fresh = ScrollingLayout.arrange(base, focus: w[1]).tiles
-    let wider = ScrollingLayout.arrange(
-      input(w) { $0.scrollingWidth = 50 }, sizing: sizing, focus: w[0]
-    ).tiles
-    #expect(tiles[0].frame.width > fresh[0].frame.width)
-    #expect(wider[0].frame.width == tiles[0].frame.width, "manual width kept")
-    #expect(wider[1].frame.width > tiles[1].frame.width, "default follows preference")
+    // A column's own width is read where it is focused: whole, whatever the strips get.
+    func width(_ i: Int, _ input: LayoutInput) -> CGFloat {
+      let tiles = ScrollingLayout.arrange(input, sizing: sizing, focus: w[i]).tiles
+      return tiles.first { $0.window == w[i] }!.frame.width
+    }
+    let wider = input(w) { $0.scrollingWidth = 50 }
+    #expect(width(0, base) > width(1, base))
+    #expect(width(0, wider) == width(0, base), "manual width kept")
+    #expect(width(1, wider) > width(1, base), "default follows preference")
   }
 
   @Test func applyingPreferencesKeepsUnrelatedSessionState() {

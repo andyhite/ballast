@@ -34,7 +34,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
   public var trackGroupSize = 1
   /// Scrolling window width, percent of the work area.
   public var scrollingWidth = 50
-  /// Scrolling puts the focused column first in the viewport when it can.
+  /// Scrolling puts the focused column at the left edge with a strip of the next one beside
+  /// it, instead of centring it between strips of both neighbours.
   public var scrollingFocusFirst = false
   /// Scrolling centres the visible columns in any unused width.
   public var scrollingCenter = false

@@ -125,7 +125,7 @@ struct LayoutSettings: View {
     case .scrolling:
       percent("Default column width", \.scrollingWidth, in: LayoutPreferences.scrollingWidthRange)
       Picker("When focus changes", selection: binding(\.scrollingFocusFirst)) {
-        Text("Scroll Only When Needed").tag(false)
+        Text("Center Focused Column").tag(false)
         Text("Show Focused Column First").tag(true)
       }
       Toggle("Center columns in unused space", isOn: binding(\.scrollingCenter))
