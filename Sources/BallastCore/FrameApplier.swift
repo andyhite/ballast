@@ -80,6 +80,12 @@ public protocol FrameClient {
   func frame(of window: WindowID) -> Result<CGRect, FrameError>
   /// Requests `target`; `current` lets the client skip unchanged components.
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  /// False while `pid`'s owner is left alone after a timeout (`OwnerGate`).
+  func isAvailable(_ pid: Int32) -> Bool
+}
+
+extension FrameClient {
+  public func isAvailable(_ pid: Int32) -> Bool { true }
 }
 
 public enum FrameOutcome: Equatable, Sendable {
@@ -121,14 +127,12 @@ public enum FrameChange: Equatable, Sendable {
 
 /// Applies layout frames to windows with bounded effort. Only changed frames are written,
 /// every write is verified by readback, an app that clamps is accepted rather than fought,
-/// and an unresponsive app is asked once per pass then left alone for `cooldown`.
+/// and an owner the client reports unavailable is not asked at all.
 public struct FrameApplier: Sendable {
   /// Frames within this many points of each other are equal.
   public static let tolerance: CGFloat = 1
   /// Writes per window per pass, retries included.
   public static let maxAttempts = 3
-  /// Seconds an unresponsive app is skipped before the next attempt.
-  public static let cooldown: Double = 5
 
   private struct Settled: Sendable {
     let target: CGRect
@@ -140,7 +144,6 @@ public struct FrameApplier: Sendable {
   /// The last frame Ballast verified per window; a notification at that frame is its own.
   private var applied: [WindowID: CGRect] = [:]
   private var motion: [WindowID: WindowMotion] = [:]
-  private var unresponsiveUntil: [Int32: Double] = [:]
   /// Sizes apps refused to go below, for `LayoutInput.minimums`.
   public private(set) var learnedMinimums: [WindowID: CGSize] = [:]
 
@@ -151,20 +154,20 @@ public struct FrameApplier: Sendable {
       && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
   }
 
-  /// Reads current frames. Windows of apps in cooldown, or that fail, are reported failed and
-  /// left out; an app that times out is not asked again this pass.
+  /// Reads current frames. Windows whose owner is unavailable, or that fail, are reported
+  /// failed and left out.
   public mutating func read(
-    _ windows: [WindowID], now: Double, client: some FrameClient, report: inout FrameReport
+    _ windows: [WindowID], client: some FrameClient, report: inout FrameReport
   ) -> [WindowID: CGRect] {
     var frames: [WindowID: CGRect] = [:]
     for window in windows {
-      if isCoolingDown(window.pid, now) {
+      if !client.isAvailable(window.pid) {
         report.outcomes[window] = .failed(.unresponsive)
         continue
       }
       switch client.frame(of: window) {
       case .success(let frame): frames[window] = frame
-      case .failure(let error): fail(window, error, now, &report)
+      case .failure(let error): fail(window, error, &report)
       }
     }
     return frames
@@ -179,7 +182,7 @@ public struct FrameApplier: Sendable {
       guard let frame = current[target.window] else { continue }
       let window = target.window
       let goal = target.frame.integral
-      if animated, !Self.same(frame, goal), !isCoolingDown(window.pid, now),
+      if animated, !Self.same(frame, goal), client.isAvailable(window.pid),
         !isSettled(window, goal: goal, frame: frame)
       {
         if motion[window]?.goal != goal || applied[window] != frame {
@@ -211,7 +214,7 @@ public struct FrameApplier: Sendable {
     finish: Bool = false, canMove: (WindowID) -> Bool = { _ in true }
   ) {
     for (window, move) in motion {
-      guard let frame = applied[window], canMove(window), !isCoolingDown(window.pid, now) else {
+      guard let frame = applied[window], canMove(window), client.isAvailable(window.pid) else {
         motion[window] = nil
         continue
       }
@@ -229,7 +232,7 @@ public struct FrameApplier: Sendable {
       switch written {
       case .failure(let error):
         motion[window] = nil
-        fail(window, error, now, &report)
+        fail(window, error, &report)
       case .success(let actual):
         applied[window] = actual
         if !Self.same(actual, next) {
@@ -255,7 +258,7 @@ public struct FrameApplier: Sendable {
       settle(window, at: frame, &report, .unchanged)
       return
     }
-    guard !isCoolingDown(window.pid, now) else {
+    guard client.isAvailable(window.pid) else {
       report.outcomes[window] = .failed(.unresponsive)
       return
     }
@@ -266,7 +269,7 @@ public struct FrameApplier: Sendable {
       }
       switch written {
       case .failure(let error):
-        fail(window, error, now, &report)
+        fail(window, error, &report)
         return
       case .success(let readback):
         frame = readback
@@ -301,14 +304,7 @@ public struct FrameApplier: Sendable {
     learnedMinimums[window] = nil
   }
 
-  private func isCoolingDown(_ pid: Int32, _ now: Double) -> Bool {
-    (unresponsiveUntil[pid] ?? -.infinity) > now
-  }
-
-  private mutating func fail(
-    _ window: WindowID, _ error: FrameError, _ now: Double, _ report: inout FrameReport
-  ) {
-    if error == .unresponsive { unresponsiveUntil[window.pid] = now + Self.cooldown }
+  private func fail(_ window: WindowID, _ error: FrameError, _ report: inout FrameReport) {
     report.outcomes[window] = .failed(error)
   }
 

@@ -765,6 +765,42 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(client.frames[notes1] == window && client.frames[notes2] == window)
   }
 
+  @Test func ownerCoolingDownIsSkippedWithoutCountingFailures() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (recovery, _) = relaunch(client)
+    var now = 0.0
+    let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
+    let listed = live([notes1, notes2, terminal])
+    var concealer = Concealer()
+    // Other work (a tile pass) timed out on Notes just before.
+    client.unresponsive = [notes1.pid]
+    _ = gated.frame(of: notes1)
+    // Show All while it cools down: nothing reaches Notes and its windows are reported.
+    now = 1
+    let kept = recovery.revealAll(
+      live: listed, now: now, concealer: &concealer, unminimizable: { _ in true },
+      screens: [laptop], client: gated)
+    #expect(kept == [notes1, notes2])
+    #expect(client.stateReads == [terminal] && client.frames[terminal] == window)
+    #expect(recovery.leftover.hidden.map(\.window) == [key(notes1), key(notes2)])
+    // Notes answers again but is not asked before the cooldown ends; the skipped tries are
+    // no failures, so nothing pushes its records' next try back.
+    client.unresponsive = []
+    client.stateReads = []
+    for t in [2.0, 3, 4, 4.9] {
+      now = t
+      #expect(
+        recovery.retry(
+          live: listed, now: t, concealer: &concealer, screens: [laptop], client: gated
+        ).isEmpty)
+    }
+    #expect(client.stateReads.isEmpty)
+    now = OwnerGate.cooldown
+    let taken = recovery.retry(
+      live: listed, now: now, concealer: &concealer, screens: [laptop], client: gated)
+    #expect(taken == [notes1: true, notes2: true] && recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func quitSavesWhatCouldNotBeShownForTheNextSession() throws {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, model) = relaunch(client)

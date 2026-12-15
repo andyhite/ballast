@@ -131,6 +131,38 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(tracker.windows == [editorA])
   }
 
+  /// A listing in which one window's details timed out is no answer at all: the window that
+  /// would be missing is neither unlisted nor closed, and the next listing after the cooldown
+  /// is taken whole.
+  @Test func partlyAnsweredListingIsNoAnswer() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var stalled: Set<WindowID> = []
+    var requests = 0
+    /// The list, then each window's role, as discovery reads them.
+    func listing() -> [WindowID]? {
+      gate.complete(20) {
+        [editorA, editorB].filter { id in
+          let role = gate.ask(20) { () -> Result<String, FrameError> in
+            requests += 1
+            return stalled.contains(id) ? .failure(.unresponsive) : .success("AXWindow")
+          }
+          return (try? role.get()) != nil
+        }
+      }
+    }
+    var tracker = WindowTracker()
+    tracker.reconcile(pid: 20, listed: listing(), alive: [editorA, editorB])
+    stalled = [editorB]
+    #expect(listing() == nil)
+    #expect(tracker.reconcile(pid: 20, listed: listing(), alive: []).isEmpty)
+    #expect(tracker.listed == [editorA, editorB] && tracker.windows == [editorA, editorB])
+    #expect(requests == 4)  // two answers, one timeout, then nothing while cooling down
+    stalled = []
+    now = OwnerGate.cooldown
+    #expect(listing() == [editorA, editorB])
+  }
+
   @Test func otherAppsWindowsAreUntouched() {
     var tracker = WindowTracker()
     tracker.reconcile(pid: 10, listed: [finderTab1], alive: [])

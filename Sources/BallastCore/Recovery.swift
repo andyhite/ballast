@@ -280,7 +280,9 @@ public struct Recovery: Sendable {
   /// `force`. Space membership and order are left alone. Returns the windows taken over: true
   /// for one still hidden, now held by `concealer` alone; false for one verifiably on a screen.
   /// A record that cannot be checked stays here and waits longer each time; the rest of its
-  /// owner's records wait with it, so an unresponsive app costs one timeout per try.
+  /// owner's records wait with it, so an unresponsive app costs one timeout per try. Records
+  /// of an owner the client reports unavailable (`OwnerGate`) are left for later, untried
+  /// and without counting a failure.
   public mutating func retry(
     live: (WindowKey) -> Bool, now: Double, force: Bool = false, concealer: inout Concealer,
     screens: [ScreenArea], client: some ConcealClient
@@ -299,7 +301,7 @@ public struct Recovery: Sendable {
         kept.append(record)
         continue
       }
-      guard force || (schedule[key]?.due ?? now) <= now else {
+      guard force || (schedule[key]?.due ?? now) <= now, client.isAvailable(key.pid) else {
         kept.append(record)
         continue
       }

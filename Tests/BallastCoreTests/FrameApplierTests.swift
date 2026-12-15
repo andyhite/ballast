@@ -37,13 +37,62 @@ private final class FakeClient: FrameClient {
   }
 }
 
+/// Accessibility for whole apps, as one owner sees it: every request is counted per owner,
+/// and a stalled owner times out on each one.
+private final class CountingAX: ConcealClient {
+  var frames: [WindowID: CGRect]
+  var stalled: Set<Int32> = []
+  var focused: [Int32: WindowID] = [:]
+  private(set) var requests: [Int32: Int] = [:]
+
+  init(_ frames: [WindowID: CGRect]) { self.frames = frames }
+
+  private func answer<T>(_ pid: Int32, _ reply: () -> Result<T, FrameError>) -> Result<
+    T, FrameError
+  > {
+    requests[pid, default: 0] += 1
+    return stalled.contains(pid) ? .failure(.unresponsive) : reply()
+  }
+
+  /// The owner's window list, as discovery asks for it.
+  func windows(of pid: Int32) -> Result<[WindowID], FrameError> {
+    answer(pid) { .success(frames.keys.filter { $0.pid == pid }.sorted { $0.number < $1.number }) }
+  }
+
+  func focusedWindow(of pid: Int32) -> Result<WindowID?, FrameError> {
+    answer(pid) { .success(focused[pid]) }
+  }
+
+  func raise(_ window: WindowID) -> Result<Void, FrameError> { answer(window.pid) { .success(()) } }
+
+  func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    answer(window.pid) { frames[window].map { .success($0) } ?? .failure(.rejected) }
+  }
+
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  {
+    answer(window.pid) {
+      frames[window] = target
+      return .success(())
+    }
+  }
+
+  func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    answer(window.pid) { .success(false) }
+  }
+
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
+    answer(window.pid) { .success(()) }
+  }
+}
+
 /// One Stack pass per screen, as the app runs it.
 private func pass(
-  _ applier: inout FrameApplier, _ client: FakeClient, screens: [ScreenArea],
+  _ applier: inout FrameApplier, _ client: some FrameClient, screens: [ScreenArea],
   windows: [WindowID], now: Double = 0
 ) -> FrameReport {
   var report = FrameReport()
-  let current = applier.read(windows, now: now, client: client, report: &report)
+  let current = applier.read(windows, client: client, report: &report)
   for (index, screen) in screens.enumerated() {
     let members = windows.filter {
       current[$0].flatMap { ScreenArea.index(of: $0, in: screens) } == index
@@ -172,18 +221,19 @@ private func pass(
     let client = FakeClient([editor: start, terminal: start])
     client.minimums[editor] = CGSize(width: 900, height: 0)
     client.unresponsive = [terminal.pid]
+    let gated = GatedClient(client, gate: OwnerGate(clock: { 0 }))
     var applier = FrameApplier()
     var report = FrameReport()
     let tiles = [editor, terminal].map { WindowFrame($0, goal) }
     applier.apply(
-      tiles, current: client.frames, now: 0, client: client, report: &report, animated: true)
-    applier.advance(now: 0.08, client: client, report: &report)
+      tiles, current: client.frames, now: 0, client: gated, report: &report, animated: true)
+    applier.advance(now: 0.08, client: gated, report: &report)
     #expect(!applier.isAnimating)
     #expect(applier.learnedMinimums[editor]?.width == 900)
     #expect(report.outcomes[terminal] == .failed(.unresponsive))
     let calls = client.calls
     applier.apply(
-      tiles, current: client.frames, now: 1, client: client, report: &report, animated: true)
+      tiles, current: client.frames, now: 1, client: gated, report: &report, animated: true)
     #expect(!applier.isAnimating && client.calls == calls)
   }
 
@@ -259,33 +309,117 @@ private func pass(
     }
   }
 
-  @Test func unresponsiveAppIsAskedOncePerPassAndRecovers() {
-    let client = FakeClient([
-      editor: CGRect(x: 100, y: 100, width: 500, height: 400),
-      WindowID(pid: 20, number: 202): CGRect(x: 120, y: 120, width: 500, height: 400),
-      terminal: CGRect(x: 200, y: 200, width: 500, height: 400),
+  /// Two windows of one hung app and a healthy app: discovery, focus, frames, raising and a
+  /// Space switch together cost the hung app one timeout per cooldown, never a closure or a
+  /// lost hide, and it is managed again once it answers.
+  @Test func stalledOwnerCostsOneTimeoutPerCooldownAcrossAllWork() throws {
+    let editor2 = WindowID(pid: 20, number: 202)
+    let start = CGRect(x: 100, y: 100, width: 500, height: 400)
+    let ax = CountingAX([
+      editor: start, editor2: start.offsetBy(dx: 20, dy: 20),
+      terminal: start.offsetBy(dx: 100, dy: 100),
     ])
-    let windows = [editor, WindowID(pid: 20, number: 202), terminal]
-    client.unresponsive = [20]
+    let laptop = [ScreenAreaTests.laptop]
+    var now = 0.0
+    var started: [Int32: Double] = [20: 1000, 30: 1000]
+    let gate = OwnerGate(clock: { now }, started: { started[$0] })
+    let client = GatedClient(ax, gate: gate)
+    var tracker = WindowTracker()
+    var model = SpaceModel(names: ["One", "Two"])
+    let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
     var applier = FrameApplier()
-    let stalled = pass(&applier, client, screens: screens, windows: windows, now: 0)
-    // One timed-out call for pid 20, then its other window is skipped; the terminal still tiles.
-    #expect(client.calls == 1 + 1 + 1 + 1)  // editor read, terminal read, write, readback
-    #expect(stalled.outcomes[editor] == .failed(.unresponsive))
-    #expect(stalled.outcomes[WindowID(pid: 20, number: 202)] == .failed(.unresponsive))
-    #expect(stalled.outcomes[terminal] == .moved)
+    var concealer = Concealer()
+    let alive: Set<WindowID> = [editor, editor2, terminal]
+    func discover() {
+      for pid: Int32 in [20, 30] {
+        let listed = gate.complete(pid) { try? gate.ask(pid) { ax.windows(of: pid) }.get() }
+        for id in tracker.reconcile(pid: pid, listed: listed, alive: alive).added {
+          model.adopt(id, into: id == editor2 ? two : one)
+        }
+      }
+    }
+    func focus() -> WindowID? { try? gate.ask(20) { ax.focusedWindow(of: 20) }.get() }
+    /// Also returns where the terminal was before the switch.
+    func work() -> (FrameReport, SwitchReport, CGRect?) {
+      discover()
+      discover()  // a second notification from the other window
+      _ = focus()
+      _ = focus()
+      let report = pass(&applier, client, screens: laptop, windows: [editor, terminal], now: now)
+      _ = gate.ask(20) { ax.raise(editor) }
+      let tiled = ax.frames[terminal]
+      // Showing Two hides One's windows and brings editor2 back.
+      let switched = concealer.switchSpaces(
+        conceal: [terminal, editor], reveal: [editor2], screens: laptop, client: client)
+      return (report, switched, tiled)
+    }
 
-    // Still cooling down: no calls to pid 20 at all.
-    client.calls = 0
-    client.unresponsive = []
-    _ = pass(&applier, client, screens: screens, windows: windows, now: 1)
-    #expect(client.calls == 1)  // terminal read only
+    // Healthy: everything is discovered and editor2 is hidden on Two.
+    discover()
+    #expect(tracker.windows == alive)
+    #expect(concealer.conceal(editor2, screens: laptop, client: client) == .success(true))
+    let hiddenRecord = concealer.concealed[editor2]
+    _ = pass(&applier, client, screens: laptop, windows: [editor, terminal], now: now)
 
-    // After the cooldown the failed moves are retried and succeed; the terminal makes room.
-    let recovered = pass(
-      &applier, client, screens: screens, windows: windows, now: FrameApplier.cooldown + 1)
-    #expect(recovered.outcomes.count == 3)
-    #expect(recovered.outcomes.values.allSatisfy { $0 == .moved })
+    // The editor hangs.
+    now = 10
+    ax.stalled = [20]
+    let before = ax.requests
+    let (report, switched, tiled) = work()
+    #expect(ax.requests[20, default: 0] - before[20, default: 0] == 1)
+    #expect(report.outcomes[editor] == .failed(.unresponsive))
+    #expect(report.outcomes[terminal] == .moved)
+    // Its windows are neither closed nor unlisted, and stay in their Spaces.
+    #expect(tracker.windows == alive && tracker.listed == alive)
+    #expect(model.space(one)?.windows == [editor, terminal])
+    #expect(model.space(two)?.windows == [editor2])
+    // The switch needed the editor: it failed whole, the terminal is back where it was and
+    // editor2's hide and restore frame are still recorded.
+    #expect(switched.failure?.window == editor)
+    #expect(switched.failure?.error == .frame(.unresponsive))
+    #expect(switched.concealed.isEmpty && switched.revealed.isEmpty)
+    #expect(ax.frames[terminal] == tiled)
+    #expect(Array(concealer.concealed.keys) == [editor2])
+    #expect(concealer.concealed[editor2] == hiddenRecord)
+    let state = RecoveryState(
+      model: model, shown: one, concealer: concealer,
+      key: { WindowKey(pid: $0.pid, started: 1000, number: $0.number) })
+    #expect(state.hidden.map(\.window.id) == [editor2])
+
+    // Still cooling down: nothing reaches the editor, the terminal keeps working.
+    now = 10 + OwnerGate.cooldown - 0.1
+    let cooling = ax.requests
+    let terminalBefore = ax.requests[30, default: 0]
+    _ = work()
+    #expect(ax.requests[20] == cooling[20])
+    #expect(ax.requests[30, default: 0] > terminalBefore)
+
+    // After the cooldown one request probes it; still hung, it waits another cooldown.
+    now = 10 + OwnerGate.cooldown
+    _ = work()
+    #expect(ax.requests[20, default: 0] - cooling[20, default: 0] == 1)
+
+    // It answers again: managed as before, without a new listing or adoption.
+    ax.stalled = []
+    ax.focused[20] = editor
+    now += OwnerGate.cooldown
+    let (recovered, shown, _) = work()
+    #expect(focus() == editor)
+    // The editor still holds its tile; the terminal makes room for it again.
+    #expect(recovered.outcomes[editor] == .unchanged)
+    #expect(recovered.outcomes[terminal] == .moved)
+    #expect(shown.failure == nil && shown.revealed == [editor2])
+    #expect(Set(shown.concealed) == [editor, terminal])
+    #expect(tracker.windows == alive && model.space(two)?.windows == [editor2])
+
+    // A hang, then the app is relaunched under the same pid: the new process is asked at once.
+    ax.stalled = [20]
+    _ = gate.ask(20) { ax.raise(editor) }
+    #expect(!gate.isAvailable(20))
+    ax.stalled = []
+    started[20] = 2000
+    #expect(gate.isAvailable(20))
+    #expect(try gate.ask(20) { ax.windows(of: 20) }.get() == [editor, editor2])
   }
 
   @Test func distinguishesOwnWritesFromHandDrags() {

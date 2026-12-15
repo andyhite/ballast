@@ -83,6 +83,10 @@ final class WindowObserver: @unchecked Sendable {
   private var model = SpaceModel(configuration: .defaults)
   private var timer: CFRunLoopTimer?
   private var applier = FrameApplier()
+  /// Every Accessibility request goes through it: one timeout leaves that owner alone for a
+  /// cooldown, so other apps keep working.
+  private let gate = OwnerGate(
+    clock: { ProcessInfo.processInfo.systemUptime }, started: WindowObserver.processStart)
   private var motionTimer: CFRunLoopTimer?
   private var motionEpoch: UInt64 = 0
   private var reduceMotion = false
@@ -347,7 +351,8 @@ final class WindowObserver: @unchecked Sendable {
         apps[pid] = app
       }
       let restored = state.restoreHidden(
-        screens: screens, started: { apps[$0]?.started }, client: AXFrameClient(apps: apps))
+        screens: screens, started: { apps[$0]?.started },
+        client: GatedClient(AXFrameClient(apps: apps), gate: self.gate))
       let kept = state.hidden.count
       if !restored.isEmpty {
         do {
@@ -570,7 +575,7 @@ final class WindowObserver: @unchecked Sendable {
     let app = App(info: info, element: element, observer: observer)
     apps[info.pid] = app
     for name in Self.appNotifications {
-      AXObserverAddNotification(observer, element, name as CFString, refcon)
+      send(element) { AXObserverAddNotification(observer, element, name as CFString, refcon) }
     }
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
     reconcile(app, alive: alive)
@@ -578,6 +583,7 @@ final class WindowObserver: @unchecked Sendable {
 
   private func forget(_ pid: pid_t) {
     guard let app = apps.removeValue(forKey: pid) else { return }
+    gate.forget(pid)
     CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(app.observer), .defaultMode)
   }
 
@@ -605,7 +611,9 @@ final class WindowObserver: @unchecked Sendable {
       refreshOutline()
     case kAXTitleChangedNotification:
       guard let id = windowID(element, pid: app.info.pid), app.windows[id] != nil else { return }
-      let title: String = attribute(element, kAXTitleAttribute) ?? ""
+      let read: Result<String?, FrameError> = self.read(element, kAXTitleAttribute)
+      guard case .success(let value) = read else { return }
+      let title = value ?? ""
       guard titles[id] != title else { return }
       titles[id] = title
       publish()
@@ -619,7 +627,7 @@ final class WindowObserver: @unchecked Sendable {
         return
       }
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
-      guard case .success(let frame) = Self.readFrame(element) else {
+      guard case .success(let frame) = gatedFrame(element) else {
         return logWindow(app, element, notification)
       }
       // Own writes and parking are expected, and while displays settle macOS moves windows
@@ -771,7 +779,7 @@ final class WindowObserver: @unchecked Sendable {
     let id = drag.window
     guard isPresent(id), concealer.concealed[id] == nil,
       let space = model.spaceID(containing: id).flatMap(model.space), isShown(space.id),
-      case .success(let end) = AXFrameClient(apps: apps).frame(of: id)
+      case .success(let end) = axClient.frame(of: id)
     else { return }
     drag.end = end
     drag.pointer = pointer
@@ -813,7 +821,7 @@ final class WindowObserver: @unchecked Sendable {
           managed: model.spaceID(containing: id) != nil,
           concealed: concealer.concealed[id] != nil || overflowed.contains(id),
           minimized: minimized == true, fullscreen: fullscreen == true,
-          frame: try? Self.readFrame(element).get())
+          frame: try? gatedFrame(element).get())
       })
     setOutline(focused.flatMap { id, _ in next.map { WindowFrame(id, $0) } })
   }
@@ -837,35 +845,50 @@ final class WindowObserver: @unchecked Sendable {
     publish()
   }
 
+  /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
+  /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
   private func reconcile(_ app: App, alive: Set<WindowID>?) {
     if let alive, !app.ignored.isEmpty { app.ignored.formIntersection(alive) }
     var decisions: [WindowID: Adoption] = [:]
     var fixed: Set<WindowID> = []
-    let listed = standardWindows(app)?.compactMap { id, element -> WindowID? in
-      if app.windows[id] != nil { return id }
-      guard !app.ignored.contains(id) else { return nil }
-      let title: String? = attribute(element, kAXTitleAttribute)
-      let bundleID = app.info.bundleID
-      let needsIdentifier = config.appRules.contains {
-        $0.bundleID == bundleID && $0.match?.field == .identifier
+    var ignored: Set<WindowID> = []
+    var found: [WindowID: (element: AXUIElement, title: String)] = [:]
+    let listed = gate.complete(app.info.pid) {
+      standardWindows(app)?.compactMap { id, element -> WindowID? in
+        if app.windows[id] != nil { return id }
+        guard !app.ignored.contains(id) else { return nil }
+        let title: String? = attribute(element, kAXTitleAttribute)
+        let bundleID = app.info.bundleID
+        let needsIdentifier = config.appRules.contains {
+          $0.bundleID == bundleID && $0.match?.field == .identifier
+        }
+        let identifier: String? =
+          needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
+        let resizable = isResizable(element)
+        if !resizable { fixed.insert(id) }
+        let decision = config.adoption(
+          of: bundleID, resizable: resizable, title: title, identifier: identifier)
+        // A title change must not bring an ignored window under management.
+        if decision == .ignore, model.spaceID(containing: id) == nil, !hiddenByEarlierSession(id) {
+          ignored.insert(id)
+          return nil
+        }
+        decisions[id] = decision
+        found[id] = (element, title ?? "")
+        for name in Self.windowNotifications {
+          send(element) {
+            AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+          }
+        }
+        return id
       }
-      let identifier: String? = needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
-      let resizable = isResizable(element)
-      if !resizable { fixed.insert(id) }
-      let decision = config.adoption(
-        of: bundleID, resizable: resizable, title: title, identifier: identifier)
-      // A title change must not bring an ignored window under management.
-      if decision == .ignore, model.spaceID(containing: id) == nil, !hiddenByEarlierSession(id) {
-        app.ignored.insert(id)
-        return nil
+    }
+    if listed != nil {
+      app.ignored.formUnion(ignored)
+      for (id, window) in found {
+        app.windows[id] = window.element
+        titles[id] = window.title
       }
-      decisions[id] = decision
-      app.windows[id] = element
-      titles[id] = title ?? ""
-      for name in Self.windowNotifications {
-        AXObserverAddNotification(app.observer, element, name as CFString, refcon)
-      }
-      return id
     }
     let delta = tracker.reconcile(pid: app.info.pid, listed: listed, alive: alive)
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
@@ -915,9 +938,13 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Windows macOS lets Ballast resize. A refused or unanswered check counts as resizable.
   private func isResizable(_ element: AXUIElement) -> Bool {
-    var settable: DarwinBoolean = true
-    let result = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
-    return result != .success || settable.boolValue
+    let settable = gate.ask(Self.owner(element)) { () -> Result<Bool, FrameError> in
+      var settable: DarwinBoolean = true
+      let result = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
+      if result == .cannotComplete { return .failure(.unresponsive) }
+      return .success(result != .success || settable.boolValue)
+    }
+    return (try? settable.get()) ?? true
   }
 
   /// Arrange new windows on the focused Space or their rule's destination. Startup and
@@ -934,7 +961,7 @@ final class WindowObserver: @unchecked Sendable {
   /// still hidden stays hidden unless its Space is shown. True when any record was resolved.
   private func retryRecovery() -> Bool {
     guard !recovery.leftover.hidden.isEmpty else { return false }
-    let client = AXFrameClient(apps: apps)
+    let client = axClient
     let taken = recovery.retry(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
       screens: screens, client: client)
@@ -981,7 +1008,7 @@ final class WindowObserver: @unchecked Sendable {
     var report = FrameReport()
     let focused = outline?.window
     applier.advance(
-      now: ProcessInfo.processInfo.systemUptime, client: AXFrameClient(apps: apps),
+      now: ProcessInfo.processInfo.systemUptime, client: axClient,
       report: &report, finish: finish
     ) { id in
       !self.stale(since: self.motionEpoch) && self.drag?.window != id
@@ -1055,12 +1082,11 @@ final class WindowObserver: @unchecked Sendable {
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard let space = model.space(target.space) else { return nil }
-    let client = AXFrameClient(apps: apps)
-    let now = ProcessInfo.processInfo.systemUptime
+    let client = axClient
     let layout = layout(of: space.id)
     let screen = target.screen
     let candidates = space.windows.filter { isPresent($0) && concealer.concealed[$0] == nil }
-    var current = applier.read(candidates, now: now, client: client, report: &report)
+    var current = applier.read(candidates, client: client, report: &report)
       .filter { id, _ in isTileable(id) }
     // Windows the layout hid take part where they will come back to.
     for id in space.windows where overflowed.contains(id) && isConcealable(id) {
@@ -1149,7 +1175,7 @@ final class WindowObserver: @unchecked Sendable {
     guard let plan = plan() else { return windowLog.info("no screens yet: nothing written") }
     if changed { windowLog.info("setup: \(String(describing: plan.targets.map(\.space)))") }
     let start = epoch.load(ordering: .relaxed)
-    let client = AXFrameClient(apps: apps)
+    let client = axClient
     for id in concealer.concealed.keys.sorted(by: byNumber) where isPresent(id) {
       guard !stale(since: start) else { return }
       if case .failure = concealer.repark(id, screens: screens, client: client) {
@@ -1378,11 +1404,8 @@ final class WindowObserver: @unchecked Sendable {
       }
       guard let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute) ?? descendant()
       else { continue }
-      var number: CGWindowID = 0
-      var pid: pid_t = 0
-      guard axWindowNumber(window, &number) == .success, number != 0 else { continue }
-      AXUIElementGetPid(window, &pid)
-      return (tracker.window(numbered: Int(number), reported: pid), window)
+      guard let id = windowID(window, pid: Self.owner(window)) else { continue }
+      return (tracker.window(numbered: id.number, reported: id.pid), window)
     }
     return nil
   }
@@ -1397,7 +1420,7 @@ final class WindowObserver: @unchecked Sendable {
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
       unminimizable: { !self.isAppHidden($0.pid) }, screens: screens,
-      client: AXFrameClient(apps: apps))
+      client: axClient)
     save()
     report(
       kept.isEmpty
@@ -1412,7 +1435,7 @@ final class WindowObserver: @unchecked Sendable {
     destination: SpaceID? = nil, tiles: [WindowFrame] = [], current: [WindowID: CGRect] = [:]
   ) -> SwitchReport? {
     guard !outgoing.isEmpty || !incoming.isEmpty else { return SwitchReport() }
-    let client = AXFrameClient(apps: apps)
+    let client = axClient
     let start = epoch.load(ordering: .relaxed)
     var originals: [WindowID: CGRect] = [:]
     var before: [WindowFrame] = []
@@ -1529,9 +1552,13 @@ final class WindowObserver: @unchecked Sendable {
   /// explicit focus, Space switch or focus restore calls this; tile passes use `restack`.
   private func raise(_ id: WindowID) {
     guard let app = apps[id.pid], let element = app.windows[id] else { return }
-    AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-    AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+    send(element) {
+      AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+    }
+    send(app.element) {
+      AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
   }
 
   /// Brings each Space's front window forward on its display without activating its app,
@@ -1539,7 +1566,7 @@ final class WindowObserver: @unchecked Sendable {
   private func restack(_ raised: [WindowID]) {
     for id in Arrangement.restack(raised, focused: focusedWindow()) {
       guard let element = apps[id.pid]?.windows[id] else { continue }
-      AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+      send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
     }
   }
 
@@ -1612,12 +1639,18 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  /// Standard windows before applying ignore rules, or nil if the app did not answer.
+  /// Standard windows before applying ignore rules, or nil if the app did not answer. Within
+  /// `gate.complete`, a window left out because its role read timed out voids the listing.
   private func standardWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
-    var value: CFTypeRef?
-    let result = AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
-    if result == .cannotComplete || result == .notImplemented { return nil }
-    guard result == .success, let elements = value as? [AXUIElement] else { return [] }
+    let list = gate.ask(app.info.pid) { () -> Result<[AXUIElement]?, FrameError> in
+      var value: CFTypeRef?
+      let result = AXUIElementCopyAttributeValue(
+        app.element, kAXWindowsAttribute as CFString, &value)
+      if result == .cannotComplete { return .failure(.unresponsive) }
+      if result == .notImplemented { return .success(nil) }
+      return .success(result == .success ? (value as? [AXUIElement]) ?? [] : [])
+    }
+    guard case .success(let elements?) = list else { return nil }
     return elements.compactMap { element in
       guard let id = windowID(element, pid: app.info.pid) else { return nil }
       let candidate = WindowCandidate(
@@ -1633,17 +1666,57 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
-    var number: CGWindowID = 0
-    guard axWindowNumber(element, &number) == .success, number != 0 else { return nil }
+    let number = gate.ask(pid) { () -> Result<CGWindowID, FrameError> in
+      var number: CGWindowID = 0
+      let result = axWindowNumber(element, &number)
+      if result == .cannotComplete { return .failure(.unresponsive) }
+      return result == .success ? .success(number) : .failure(.rejected)
+    }
+    guard case .success(let number) = number, number != 0 else { return nil }
     return WindowID(pid: pid, number: Int(number))
   }
 
-  private func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
-    var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
-      return nil
+  /// The process that answers for `element`; a local lookup, no request.
+  private static func owner(_ element: AXUIElement) -> pid_t {
+    var pid: pid_t = 0
+    AXUIElementGetPid(element, &pid)
+    return pid
+  }
+
+  /// Frames, hiding and recovery through the gate.
+  private var axClient: GatedClient<AXFrameClient> {
+    GatedClient(AXFrameClient(apps: apps), gate: gate)
+  }
+
+  private func gatedFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
+    gate.ask(Self.owner(element)) { Self.readFrame(element) }
+  }
+
+  /// One request whose only failure that matters is a timeout, through the gate.
+  private func send(_ element: AXUIElement, _ request: () -> AXError) {
+    _ = gate.ask(Self.owner(element)) { () -> Result<Void, FrameError> in
+      request() == .cannotComplete ? .failure(.unresponsive) : .success(())
     }
-    return value as? T
+  }
+
+  /// One attribute through the gate. A `nil` value: the element has no such attribute or
+  /// value. Rejected: the element is gone or refused. Unresponsive: its owner timed out now or
+  /// is cooling down.
+  private func read<T>(_ element: AXUIElement, _ name: String) -> Result<T?, FrameError> {
+    gate.ask(Self.owner(element)) { () -> Result<T?, FrameError> in
+      var value: CFTypeRef?
+      switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+      case .success: return .success(value as? T)
+      case .cannotComplete: return .failure(.unresponsive)
+      case .attributeUnsupported, .noValue: return .success(nil)
+      default: return .failure(.rejected)
+      }
+    }
+  }
+
+  /// An attribute's value, `nil` on any failure; callers that must tell a timeout use `read`.
+  private func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
+    try? read(element, name).get()
   }
 
   private func logWindow(_ app: App, _ element: AXUIElement, _ event: String) {
@@ -1755,12 +1828,17 @@ final class WindowObserver: @unchecked Sendable {
       // reverts programmatic frames; switch it off for the write only.
       let enhancedUI = "AXEnhancedUserInterface" as CFString
       var enhanced: CFTypeRef?
-      let wasEnhanced =
-        AXUIElementCopyAttributeValue(app.element, enhancedUI, &enhanced) == .success
-        && (enhanced as? Bool) == true
-      if wasEnhanced { AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanFalse) }
+      let read = AXUIElementCopyAttributeValue(app.element, enhancedUI, &enhanced)
+      if read == .cannotComplete { return .failure(.unresponsive) }
+      let wasEnhanced = read == .success && (enhanced as? Bool) == true
+      // Restored even after a timeout: assistive tech depends on it. At most two timeouts.
       defer {
         if wasEnhanced { AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanTrue) }
+      }
+      if wasEnhanced,
+        AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanFalse) == .cannotComplete
+      {
+        return .failure(.unresponsive)
       }
       var origin = target.origin
       var size = target.size
