@@ -346,6 +346,23 @@ final class WindowObserver: @unchecked Sendable {
       done()
     }
   }
+  /// Before an update replaces Ballast: shows every window Ballast hid and stops observing,
+  /// as quitting does. `done` gets, on the worker thread, the windows still hidden that hold
+  /// the update back, or nil when nothing was being observed.
+  func restoreForUpdate(then done: @escaping @Sendable ([String]?) -> Void) {
+    perform {
+      guard self.timer != nil else { return done(nil) }
+      self.cancelSlide()
+      self.advanceMotion(finish: true)
+      let held = self.recovery.revealForUpdate(
+        live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
+        concealer: &self.concealer, unminimizable: { !self.isAppHidden($0.pid) },
+        screens: self.screens, client: self.axClient)
+      let labels = held.map(self.label)
+      self.end()
+      done(labels)
+    }
+  }
   /// Emergency restore while nothing is observed: shows every window the recovery state says
   /// Ballast hid and drops only those records. No window is adopted and no Space membership
   /// or order changes, so the session that resumes after a repair still has them. `done`

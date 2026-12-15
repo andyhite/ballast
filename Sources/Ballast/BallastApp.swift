@@ -63,12 +63,17 @@ private enum MenuBarIcon {
 }
 
 @MainActor
-private final class BallastDelegate: NSObject, NSApplicationDelegate {
+private final class BallastDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
   lazy var controller = Controller()
-  /// Bundled updater, created stopped: it never checks, downloads or installs until updates are
-  /// tied to the quit path that restores hidden windows.
-  let updater = SPUStandardUpdaterController(
-    startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+  /// Bundled updater, created stopped: it never checks, downloads or installs until started.
+  /// An update that relaunches Ballast first shows every hidden window (`prepareForUpdate`).
+  private(set) var updater: SPUStandardUpdaterController?
+
+  override init() {
+    super.init()
+    updater = SPUStandardUpdaterController(
+      startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     controller.observePermissions()
@@ -76,6 +81,21 @@ private final class BallastDelegate: NSObject, NSApplicationDelegate {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     controller.prepareForExit()
+  }
+
+  func updater(
+    _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+    untilInvokingBlock installHandler: @escaping () -> Void
+  ) -> Bool {
+    controller.prepareForUpdate(install: installHandler)
+    return true
+  }
+
+  /// The cycle ended without replacing Ballast: cancelled, failed or dismissed.
+  func updater(
+    _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?
+  ) {
+    controller.updateCancelled()
   }
 }
 
@@ -660,6 +680,59 @@ final class Controller {
       DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
     }
     return .terminateLater
+  }
+
+  /// An update ready to replace and relaunch Ballast, and why it waits, if it does.
+  private(set) var update = UpdateRelaunch()
+  /// Sparkle's go-ahead for that update, kept while it waits.
+  @ObservationIgnored private var installUpdateNow: (() -> Void)?
+
+  /// Sparkle is ready to replace Ballast and relaunch it; `install` lets it go ahead. Every
+  /// hidden window is shown first, as on quit. When any stays hidden the update waits,
+  /// management resumes with its recovery records, and the menu offers Install Update.
+  func prepareForUpdate(install: @escaping () -> Void) {
+    installUpdateNow = install
+    installUpdate()
+  }
+
+  /// Tries the waiting update again.
+  func installUpdate() {
+    guard installUpdateNow != nil, update.requested() == .restore else { return }
+    guard gate.isObserving, holdReason == nil, let observer else {
+      return handle(update.restored(unmanagedRestoration()))
+    }
+    stopWatching()
+    observer.restoreForUpdate { kept in
+      DispatchQueue.main.async {
+        let restoration = kept.map { $0.isEmpty ? .shown : UpdateRelaunch.Restoration.hidden($0) }
+        self.handle(self.update.restored(restoration ?? self.unmanagedRestoration()))
+      }
+    }
+  }
+
+  /// The update cycle ended without replacing Ballast.
+  func updateCancelled() { handle(update.cancelled()) }
+
+  private func unmanagedRestoration() -> UpdateRelaunch.Restoration {
+    UpdateRelaunch.unmanaged(
+      access: gate.isObserving, held: holdReason, recorded: try? RecoveryStore().load())
+  }
+
+  private func handle(_ step: UpdateRelaunch.Step) {
+    switch step {
+    case .install:
+      let install = installUpdateNow
+      installUpdateNow = nil
+      install?()
+    case .resume:
+      // Restarts from the state the restore saved: Space order and unresolved records.
+      if gate.isObserving {
+        stopWatching()
+        startObserving()
+      }
+    case .restore, .wait: break
+    }
+    if update.phase == .idle { installUpdateNow = nil }
   }
 
   /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa

@@ -97,7 +97,7 @@ private struct Problems: View {
   private var hasProblems: Bool {
     controller.heldEdit != nil || controller.holdReason != nil
       || controller.gate.state != .running || controller.configError != nil
-      || controller.configNotice != nil
+      || controller.configNotice != nil || controller.update.deferral != nil
       || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
   }
 
@@ -122,6 +122,10 @@ private struct Problems: View {
         Command("Restore Hidden Windows", "eye") { controller.restoreHidden() }
         if let report = controller.report { Note(report, "info.circle") }
       }
+    }
+    if let deferral = controller.update.deferral {
+      Note(deferral, "arrow.down.circle")
+      Command("Install Update", "arrow.down.circle") { controller.installUpdate() }
     }
     ForEach(controller.troubles, id: \.self) { Note($0) }
     if let error = controller.configError { Note(error) }

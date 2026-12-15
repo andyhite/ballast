@@ -1012,3 +1012,192 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(model.space(two)?.floating == [notes1])
   }
 }
+
+/// An update that replaces and relaunches Ballast, driven the way the app drives it: the
+/// lifecycle asks for a restore, the session shows its windows and saves what quit saves,
+/// and the outcome decides between installing and resuming.
+@Suite struct UpdateRelaunchTests {
+  let window = CGRect(x: 100, y: 100, width: 800, height: 600)
+  let config = Configuration.defaults
+
+  /// A running session: terminal on the shown Space One, notes1 and notes2 parked on Two.
+  private func session(_ client: FakeClient) -> (SpaceModel, Concealer) {
+    var model = SpaceModel(configuration: config)
+    let (one, two) = (model.spaceOrder[0], model.spaceOrder[1])
+    model.adopt(terminal, into: one)
+    for id in [notes1, notes2] { model.adopt(id, into: two) }
+    var concealer = Concealer()
+    for id in [notes1, notes2] { _ = concealer.conceal(id, screens: [laptop], client: client) }
+    #expect(concealer.concealed.count == 2)
+    return (model, concealer)
+  }
+
+  /// Shows every window for the update and returns the lifecycle's next step, with the
+  /// recovery state ending observation saves.
+  private func restore(
+    _ lifecycle: inout UpdateRelaunch, _ model: SpaceModel, _ concealer: inout Concealer,
+    _ recovery: inout Recovery, client: some ConcealClient,
+    unminimizable: (WindowID) -> Bool = {
+      _ in true
+    }
+  ) -> (UpdateRelaunch.Step, RecoveryState) {
+    let held = recovery.revealForUpdate(
+      live: { _ in true }, now: 0, concealer: &concealer, unminimizable: unminimizable,
+      screens: [laptop], client: client)
+    let saved = RecoveryState(
+      model: model, shown: model.spaceOrder[0], concealer: concealer,
+      carried: recovery.leftover, key: { key($0) })
+    let restoration: UpdateRelaunch.Restoration =
+      held.isEmpty ? .shown : .hidden(held.map { "pid \($0.pid) #\($0.number)" })
+    return (lifecycle.restored(restoration), saved)
+  }
+
+  /// The session that starts from `saved` (after a relaunch, or management resuming), with
+  /// every window listed again in reverse.
+  private func resume(_ saved: RecoveryState) -> (Recovery, SpaceModel) {
+    var recovery = Recovery(saved)
+    var model = SpaceModel(configuration: config)
+    if let shown = recovery.shown { model.focusSpace(shown) }
+    for id in [notes2, notes1, terminal] { _ = recovery.place(id, key: key(id), in: &model) }
+    return (recovery, model)
+  }
+
+  @Test func restoredSessionInstallsAndRelaunchesIntoTheSameSpaces() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (model, concealer) = session(client)
+    var recovery = Recovery()
+    var lifecycle = UpdateRelaunch()
+    #expect(lifecycle.requested() == .restore)
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: client)
+    #expect(step == .install && lifecycle.phase == .installing && lifecycle.deferral == nil)
+    #expect(client.frames.values.allSatisfy { $0 == window } && concealer.concealed.isEmpty)
+    #expect(saved.hidden.isEmpty)
+    #expect(saved.spaces.map(\.id) == config.spaceOrder.map(\.rawValue))
+
+    // The relaunched build starts from that state and the same configuration.
+    let (_, relaunched) = resume(saved)
+    let (one, two) = (relaunched.spaceOrder[0], relaunched.spaceOrder[1])
+    #expect(relaunched.spaceOrder == config.spaceOrder)
+    #expect(relaunched.focusedSpace == one)
+    #expect(relaunched.space(one)?.windows == [terminal])
+    #expect(relaunched.space(two)?.windows == [notes1, notes2])
+  }
+
+  @Test func unavailableOwnerDefersTheUpdateAndKeepsItsRecords() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (model, concealer) = session(client)
+    var recovery = Recovery()
+    var now = 0.0
+    let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
+    // Notes timed out on other work just before: it is cooling down.
+    client.unresponsive = [notes1.pid]
+    _ = gated.frame(of: notes1)
+    client.unresponsive = []
+    client.frameWrites = []
+    now = 1
+    var lifecycle = UpdateRelaunch()
+    _ = lifecycle.requested()
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: gated)
+    #expect(step == .resume)
+    #expect(client.frameWrites.isEmpty)
+    #expect(lifecycle.deferral?.contains("pid 20 #201, pid 20 #202") == true)
+    #expect(lifecycle.deferral?.contains("Show All Windows") == true)
+    #expect(saved.hidden.map(\.window) == [key(notes1), key(notes2)])
+    #expect(saved.hidden.allSatisfy { $0.restore == window && $0.parked != nil })
+    #expect(saved.spaces[1].windows == [key(notes1), key(notes2)])
+
+    // Management resumes from the saved state; once Notes answers, Install Update retries.
+    var (resumed, resumedModel) = resume(saved)
+    #expect(resumedModel.space(resumedModel.spaceOrder[1])?.windows == [notes1, notes2])
+    var relaunchConcealer = Concealer()
+    #expect(lifecycle.requested() == .restore)
+    let (retry, after) = restore(
+      &lifecycle, resumedModel, &relaunchConcealer, &resumed, client: client)
+    #expect(retry == .install && after.hidden.isEmpty)
+    #expect(client.frames[notes1] == window && client.frames[notes2] == window)
+  }
+
+  @Test func accessibilityLostDuringTheRestoreDefersTheUpdate() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (model, concealer) = session(client)
+    var recovery = Recovery()
+    // Every Accessibility request now fails.
+    client.unresponsive = [notes1.pid, terminal.pid]
+    var lifecycle = UpdateRelaunch()
+    _ = lifecycle.requested()
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: client)
+    #expect(step == .resume && lifecycle.deferral != nil)
+    #expect(saved.hidden.map(\.window) == [key(notes1), key(notes2)])
+    #expect(saved.spaces[1].windows == [key(notes1), key(notes2)])
+  }
+
+  @Test func accessibilityAlreadyLostDefersOnlyWhileHidesAreRecorded() {
+    let client = FakeClient([notes1: window, notes2: window])
+    let recorded = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    var lifecycle = UpdateRelaunch()
+    _ = lifecycle.requested()
+    let restoration = UpdateRelaunch.unmanaged(access: false, held: nil, recorded: recorded)
+    #expect(restoration == .noAccess)
+    #expect(lifecycle.restored(restoration) == .resume)
+    #expect(lifecycle.deferral?.contains("Accessibility access") == true)
+    // Held with access, or an unreadable record: the update waits too.
+    #expect(
+      UpdateRelaunch.unmanaged(access: true, held: "config.json is invalid", recorded: recorded)
+        == .held("config.json is invalid"))
+    #expect(UpdateRelaunch.unmanaged(access: false, held: nil, recorded: nil) == .noAccess)
+    // Nothing hidden: nothing to show, so the retry installs.
+    var empty = recorded
+    empty.hidden = []
+    #expect(lifecycle.requested() == .restore)
+    #expect(
+      lifecycle.restored(UpdateRelaunch.unmanaged(access: false, held: nil, recorded: empty))
+        == .install)
+  }
+
+  @Test func cancelledUpdateResumesManagementAndInstallsNothing() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (model, concealer) = session(client)
+    var recovery = Recovery()
+    var lifecycle = UpdateRelaunch()
+    #expect(lifecycle.requested() == .restore)
+    #expect(lifecycle.requested() == .wait)
+    // Called off while the windows are being shown.
+    #expect(lifecycle.cancelled() == .wait)
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: client)
+    #expect(step == .resume && lifecycle.phase == .idle && lifecycle.deferral == nil)
+    let (_, resumed) = resume(saved)
+    #expect(resumed.space(resumed.spaceOrder[1])?.windows == [notes1, notes2])
+
+    // Called off after the go-ahead (the installer failed): management resumes.
+    _ = lifecycle.requested()
+    #expect(lifecycle.restored(.shown) == .install)
+    #expect(lifecycle.cancelled() == .resume && lifecycle.phase == .idle)
+    // Called off while waiting: the deferral goes; management never stopped for it.
+    _ = lifecycle.requested()
+    #expect(lifecycle.restored(.noAccess) == .resume)
+    #expect(lifecycle.cancelled() == .wait && lifecycle.deferral == nil)
+  }
+
+  @Test func userMinimizesAndHiddenAppsStayAsTheyAreAndDoNotHoldTheUpdate() {
+    let client = FakeClient([notes1: window, clamper: window])
+    var state = crashedSession([notes1], screens: [laptop], client: client)
+    // The user minimized notes1 after it was parked; an earlier build minimized clamper,
+    // whose app the user has hidden.
+    client.minimized = [notes1, clamper]
+    state.hidden.append(RecoveryRecord(window: key(clamper), restore: window, minimized: true))
+    var recovery = Recovery(state)
+    var model = SpaceModel(names: ["One", "Two"])
+    for id in [notes1, clamper] { _ = recovery.place(id, key: key(id), in: &model) }
+    var concealer = Concealer()
+    var lifecycle = UpdateRelaunch()
+    _ = lifecycle.requested()
+    let (step, saved) = restore(
+      &lifecycle, model, &concealer, &recovery, client: client,
+      unminimizable: { $0.pid != clamper.pid })
+    #expect(step == .install)
+    #expect(client.minimized == [notes1, clamper] && client.minimizeCalls.isEmpty)
+    // clamper's record carries to the relaunched session.
+    #expect(
+      saved.hidden == [RecoveryRecord(window: key(clamper), restore: window, minimized: true)])
+  }
+}
