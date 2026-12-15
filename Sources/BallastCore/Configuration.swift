@@ -26,12 +26,16 @@ public struct Configuration: Codable, Equatable, Sendable {
   public var windowSnapshots = false
   /// Where the Space Bar and App Bar sit on each display; global across setups.
   public var barPlacement = BarPlacement.centered
+  /// Smoked glass tint of both bars in percent, `barTintRange`.
+  public var barTint: Int = defaultBarTint
   public var layouts = LayoutPreferences()
 
   public static let gapRange = 0...64
   public static let defaultGap = 8
   public static let borderWidthRange = 1...8
   public static let defaultBorderWidth = 2
+  public static let barTintRange = 0...60
+  public static let defaultBarTint = 25
 
   public init(
     spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
@@ -60,6 +64,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     borderWidth = try c.decodeIfPresent(Int.self, forKey: .borderWidth) ?? Self.defaultBorderWidth
     windowSnapshots = try c.decodeIfPresent(Bool.self, forKey: .windowSnapshots) ?? false
     barPlacement = try c.decodeIfPresent(BarPlacement.self, forKey: .barPlacement) ?? .centered
+    barTint = try c.decodeIfPresent(Int.self, forKey: .barTint) ?? Self.defaultBarTint
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
   }
 
@@ -337,6 +342,10 @@ public struct Configuration: Codable, Equatable, Sendable {
     if !Self.borderWidthRange.contains(borderWidth) {
       let r = Self.borderWidthRange
       issue("borderWidth", "enter a value from \(r.lowerBound) to \(r.upperBound)")
+    }
+    if !Self.barTintRange.contains(barTint) {
+      let r = Self.barTintRange
+      issue("barTint", "enter a value from \(r.lowerBound) to \(r.upperBound)")
     }
     for (name, value, range) in [
       ("stackWidth", layouts.stackWidth, LayoutPreferences.stackWidthRange),

@@ -83,21 +83,24 @@ private struct IslandMaterial: NSViewRepresentable {
 }
 
 private struct Island: ViewModifier {
+  let strength: Int
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var opaque
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14)
     let island = content.frame(height: 28).padding(3)
+    let tint = (scheme == .dark ? Color.black : Color.white).opacity(Double(strength) / 100)
     if #available(macOS 26, *) {
-      island.glassEffect(.regular, in: shape)
+      island.glassEffect(.regular.tint(strength == 0 ? nil : tint), in: shape)
     } else {
       island
         .background {
           if opaque {
             shape.fill(Color(nsColor: .windowBackgroundColor))
           } else {
-            IslandMaterial()
+            IslandMaterial().overlay { shape.fill(tint) }
           }
         }
         .overlay {
@@ -105,6 +108,31 @@ private struct Island: ViewModifier {
             .allowsHitTesting(false)
         }
     }
+  }
+}
+
+/// Keep white text on the focused Space by limiting accent luminance to 5:1 contrast.
+private struct BarSelection {
+  let fill: Color
+  let ink: Color
+  let border: Color
+
+  init(accented: Bool, in environment: EnvironmentValues) {
+    if accented {
+      let color = Color.accentColor.resolve(in: environment)
+      let luminance =
+        0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+      let scale = 0.16 / max(0.16, luminance)
+      fill = Color(
+        .sRGBLinear, red: Double(color.linearRed * scale), green: Double(color.linearGreen * scale),
+        blue: Double(color.linearBlue * scale))
+      ink = .white
+    } else {
+      let dark = environment.colorScheme == .dark
+      fill = Color(white: dark ? 0.8 : 0.28)
+      ink = dark ? .black : .white
+    }
+    border = ink.opacity(environment.colorSchemeContrast == .increased ? 1 : 0.2)
   }
 }
 
@@ -147,7 +175,7 @@ struct BarView: View {
       Color.clear.overlay(alignment: centered ? .trailing : .leading) {
         if !entries.isEmpty {
           SpaceBarRow(entries: entries, screen: screen, controller: controller, target: target)
-            .modifier(Island())
+            .modifier(Island(strength: controller.barTint))
         }
       }
       Color.clear.overlay(alignment: centered ? .leading : .trailing) {
@@ -157,7 +185,7 @@ struct BarView: View {
             destination: { controller.spaceBarTarget(on: screen, at: $0) },
             perform: controller.perform
           )
-          .modifier(Island())
+          .modifier(Island(strength: controller.barTint))
         }
       }
     }
@@ -177,35 +205,37 @@ private struct SpaceBarRow: View {
   let target: SpaceID?
   @Namespace private var selection
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.self) private var environment
 
   var body: some View {
     let destination = controller.slidingTo
     let selected =
       entries.first(where: { $0.id == destination })?.id ?? entries.first(where: \.space.shown)?.id
+    let focused = destination ?? entries.first(where: \.space.focused)?.id
+    let colors = BarSelection(accented: focused == selected, in: environment)
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 2) {
         ForEach(entries) { entry in
           let space = entry.space
-          let focused = destination.map { $0 == space.id } ?? space.focused
-          let tint = focused ? Color.accentColor : Color.primary
+          let current = selected == space.id
+          let ink: Color = current ? colors.ink : .primary
           Button {
             controller.perform(.showSpace(entry.id))
           } label: {
             HStack(spacing: 6) {
-              Miniature(entry: entry, tint: tint)
+              Miniature(entry: entry, tint: ink)
               Text(space.name)
                 .lineLimit(1)
                 .frame(maxWidth: 120)
-                .foregroundStyle(entry.apps.isEmpty && selected != space.id ? .secondary : .primary)
+                .foregroundStyle(entry.apps.isEmpty && !current ? Color.secondary : ink)
             }
             .padding(.horizontal, 9)
           }
           .background {
-            if space.id == selected {
+            if current {
               RoundedRectangle(cornerRadius: 11)
-                .fill(tint.opacity(focused ? 0.18 : 0.1))
-                .strokeBorder(tint.opacity(contrast == .increased ? 0.8 : 0.28))
+                .fill(colors.fill)
+                .strokeBorder(colors.border)
                 .matchedGeometryEffect(id: "shown", in: selection)
             }
           }
@@ -259,7 +289,7 @@ private struct Miniature: View {
         let frame = tile.frame.applying(
           CGAffineTransform(scaleX: size.width, y: size.height))
         let rect = frame.insetBy(dx: min(0.8, frame.width / 4), dy: min(0.8, frame.height / 4))
-        let tileColor = tint.opacity(tile.window == active ? 0.94 : 0.42)
+        let tileColor = tint.opacity(tile.window == active ? 1 : 0.45)
         context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(tileColor))
       }
     }
@@ -341,7 +371,7 @@ private struct AppBar: View {
   let perform: (WindowAction) -> Void
   @State private var centers: [WindowID: CGFloat] = [:]
   @GestureState private var drag: (id: WindowID, offset: CGFloat)?
-  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.self) private var environment
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -368,7 +398,8 @@ private struct AppBar: View {
   }
 
   private func items(_ labels: [String], named: Bool) -> some View {
-    HStack(spacing: 2) {
+    let colors = BarSelection(accented: false, in: environment)
+    return HStack(spacing: 2) {
       ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
         Button {
           perform(.focusWindow(window.id))
@@ -381,17 +412,16 @@ private struct AppBar: View {
                 .truncationMode(.middle)
                 .frame(width: 112, alignment: .leading)
                 .fontWeight(.semibold)
+                .foregroundStyle(colors.ink)
             }
           }
           .padding(.horizontal, 7)
         }
         .background {
           let shape = RoundedRectangle(cornerRadius: 11)
-          shape.fill(.primary.opacity(window.active ? 0.12 : 0))
-            .strokeBorder(
-              .primary.opacity(window.active ? (contrast == .increased ? 0.8 : 0.2) : 0)
-            )
-            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: window.active)
+          shape.fill(colors.fill.opacity(window.active ? 1 : 0))
+            .strokeBorder(colors.border.opacity(window.active ? 1 : 0))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.active)
         }
         .help("\(window.app): \(labels[i])")
         .accessibilityLabel("\(window.app), \(labels[i])")

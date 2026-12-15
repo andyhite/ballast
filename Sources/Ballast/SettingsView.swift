@@ -115,8 +115,41 @@ private struct SpaceSettings: View {
           Text("Edges").tag(Configuration.BarPlacement.edges)
         }
         .pickerStyle(.segmented)
+        let range = Configuration.barTintRange
+        let percent = "\(controller.barTint)%"
+        LabeledContent("Bar tint") {
+          HStack {
+            Slider(
+              value: Binding(
+                get: { Double(controller.barTint) },
+                set: { v in
+                  let tint = Int(v.rounded())
+                  if controller.barTintPreview != nil {
+                    controller.barTintPreview = tint
+                  } else {
+                    controller.edit { $0.barTint = tint }
+                  }
+                }),
+              in: Double(range.lowerBound)...Double(range.upperBound),
+              step: 1,
+              onEditingChanged: { editing in
+                if editing {
+                  controller.barTintPreview = controller.config.barTint
+                } else if let tint = controller.barTintPreview {
+                  controller.barTintPreview = nil
+                  if tint != controller.config.barTint { controller.edit { $0.barTint = tint } }
+                }
+              }
+            )
+            .frame(width: 200)
+            .accessibilityLabel("Bar tint")
+            .accessibilityValue(percent)
+            Text(percent)
+              .monospacedDigit().frame(width: 40, alignment: .trailing)
+          }
+        }
       } footer: {
-        Text("Where the Space Bar and App Bar sit on every display. Applies to all display setups.")
+        Text("Both bars use a black tint in Dark Mode and a white tint in Light Mode.")
       }
       Section {
         HStack(spacing: 12) {
@@ -143,6 +176,7 @@ private struct SpaceSettings: View {
         Text("Drag a handle to reorder Spaces. Names and order apply to all display setups.")
       }
     }
+    .onDisappear { controller.barTintPreview = nil }
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
   }
 }
