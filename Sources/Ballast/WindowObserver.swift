@@ -397,7 +397,9 @@ final class WindowObserver: @unchecked Sendable {
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
       resolution: setup.current?.resolution)
-    switch WindowActions.plan(action, model: &model, context: context) {
+    let (step, rollback) = WindowActions.begin(
+      action, model: &model, setup: setup, context: context)
+    switch step {
     case .none:
       publish()
     case .focus(let id):
@@ -406,9 +408,9 @@ final class WindowObserver: @unchecked Sendable {
       raise(id)
       publish()
     case .show(let space):
-      switchSpace(to: space, raise: true)
-    case .send(let id, let from, let position, let to, let follow):
-      send(id, from: from, at: position, to: to, follow: follow)
+      switchSpace(to: space, raise: true, rollback: rollback)
+    case .send(let id, let from, _, let to, let follow):
+      send(id, from: from, to: to, follow: follow, rollback: rollback)
     case .arrange:
       tilePass()
     case .resize(let id, let axis, let delta):
@@ -1163,14 +1165,19 @@ final class WindowObserver: @unchecked Sendable {
   }
 
   /// Shows `target` on its display, concealing what it replaces there, all or nothing. On
-  /// failure every display shows what it showed before and the reason is reported.
-  private func switchSpace(to target: SpaceID, raise: Bool) {
+  /// failure every display shows what it showed before, the model is put back as `rollback`
+  /// (default: as it is now) holds it and the reason is reported.
+  private func switchSpace(to target: SpaceID, raise: Bool, rollback: ActionRollback? = nil) {
     guard let to = model.space(target) else { return }
-    guard !settling else { return report("Displays are changing: stayed") }
-    let (visible, before) = (setup.visible, model)
-    let from = model.space(before.focusedSpace)?.name ?? ""
+    let rollback = rollback ?? ActionRollback(model: model, setup: setup)
+    let from = rollback.model.space(rollback.model.focusedSpace)?.name ?? ""
+    func stay(_ text: String) {
+      rollback.restore(&model, &setup)
+      report(text)
+    }
+    guard !settling else { return stay("Displays are changing: stayed") }
     guard setup.show(target) else {
-      return report("Stayed on \(from): no display to show \(to.name) on")
+      return stay("Stayed on \(from): no display to show \(to.name) on")
     }
     var slide: WindowSlide?
     if animate, let arrangement = setup.current,
@@ -1178,14 +1185,12 @@ final class WindowObserver: @unchecked Sendable {
       let screen = screens.first(where: { $0.id == arrangement.display(of: target) })
     {
       slide = WindowSlide(
-        from: visible[role], to: target, order: model.spaceOrder, screen: screen)
+        from: rollback.visible[role], to: target, order: model.spaceOrder, screen: screen)
     }
     model.focusSpace(target)
-    guard let result = showShownSpaces(failure: "Stayed on \(from)", slide: slide) else {
-      for space in visible.values { setup.show(space) }
-      model = before
-      return publish()
-    }
+    guard
+      let result = showShownSpaces(failure: "Stayed on \(from)", slide: slide, rollback: rollback)
+    else { return }
     // A hidden Space may have gained windows or new gaps since its last layout.
     overflowed.subtract(result.revealed)
     followsFocus = false
@@ -1196,45 +1201,44 @@ final class WindowObserver: @unchecked Sendable {
 
   /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,
   /// all or nothing. The windows about to be hidden are saved first; with no saved record
-  /// nothing is hidden. Nil when nothing changed; the reason is reported after `failure`.
-  private func showShownSpaces(failure prefix: String, slide: WindowSlide? = nil) -> SwitchReport? {
-    guard let plan = plan() else {
-      report("\(prefix): no screens to place windows on")
+  /// nothing is hidden. Nil when nothing changed; `rollback` is restored, then the reason is
+  /// reported after `failure` (which saves what was hidden).
+  private func showShownSpaces(
+    failure prefix: String, slide: WindowSlide? = nil, rollback: ActionRollback? = nil
+  ) -> SwitchReport? {
+    func fail(_ reason: String) -> SwitchReport? {
+      rollback?.restore(&model, &setup)
+      report("\(prefix): \(reason)")
       return nil
     }
+    guard let plan = plan() else { return fail("no screens to place windows on") }
     let outgoing = plan.conceal.filter(isConcealable)
     let incoming = plan.reveal.filter { !overflowed.contains($0) && isRevealable($0) }
     guard
       let result = switchWindows(
         hiding: outgoing, showing: incoming, slide: slide, destination: model.focusedSpace)
-    else {
-      report("\(prefix): could not prepare the window switch")
-      return nil
-    }
+    else { return fail("could not prepare the window switch") }
+    if let failure = result.failure { return fail(describe(failure)) }
     save()
-    if let failure = result.failure {
-      report("\(prefix): \(describe(failure))")
-      return nil
-    }
     return result
   }
 
   /// Finishes a send the model already made: hides the window when its new Space is not
-  /// shown, else arranges it there, putting it back if that fails. With `follow` its Space is
-  /// shown and it keeps focus; without, focus returns to the source's next window when the
-  /// source is shown and has one.
+  /// shown, else arranges it there. On failure the model is put back as `rollback` holds it,
+  /// so the source's focus history is as it was. With `follow` its Space is shown and it
+  /// keeps focus; without, focus returns to the source's next window when the source is
+  /// shown and has one.
   private func send(
-    _ id: WindowID, from: SpaceID, at position: Int, to target: SpaceID, follow: Bool
+    _ id: WindowID, from: SpaceID, to target: SpaceID, follow: Bool, rollback: ActionRollback
   ) {
     let name = model.space(target)?.name ?? ""
     let outgoing = !isShown(target) && isConcealable(id) ? [id] : []
     guard let result = switchWindows(hiding: outgoing, showing: isShown(target) ? [id] : []) else {
-      model.move(id, to: from, at: position)
+      rollback.restore(&model, &setup)
       return report("Kept \(label(id)) where it was: could not save recovery state")
     }
     if let failure = result.failure {
-      model.move(id, to: from, at: position)
-      save()
+      rollback.restore(&model, &setup)
       return report("Kept \(label(id)) where it was: \(describe(failure))")
     }
     save()
@@ -1536,10 +1540,11 @@ final class WindowObserver: @unchecked Sendable {
       let id = windowID(window, pid: app.info.pid)
     else { return }
     let before = model.spaceID(containing: id).flatMap(model.space)?.lastFocus
+    let rollback = ActionRollback(model: model, setup: setup)
     guard model.focus(id) else { return }
     windowLog.info("\(app.info.name, privacy: .public): focused \(id.number)")
     if !isShown(model.focusedSpace) {
-      switchSpace(to: model.focusedSpace, raise: false)
+      switchSpace(to: model.focusedSpace, raise: false, rollback: rollback)
     } else if followsFocus, before != id {
       tilePass()
     } else {

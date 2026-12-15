@@ -100,9 +100,36 @@ public struct ActionContext: Equatable, Sendable {
   }
 }
 
+/// What an action may change before the desktop confirms it: the model (focused and previous
+/// Space, each Space's focus history, order, membership and floats) and the Space each display
+/// shows. Taken before the model changes, so a failed switch or send puts all of it back.
+/// Hidden-window records are not part of it: what the desktop did stays recorded.
+public struct ActionRollback: Equatable, Sendable {
+  public let model: SpaceModel
+  public let visible: [ScreenRole: SpaceID]
+
+  public init(model: SpaceModel, setup: SetupTracker) {
+    self.model = model
+    visible = setup.visible
+  }
+
+  public func restore(_ model: inout SpaceModel, _ setup: inout SetupTracker) {
+    model = self.model
+    for space in visible.values { setup.show(space) }
+  }
+}
+
 public enum WindowActions {
   /// Points one Wider, Narrower, Taller or Shorter step resizes by.
   public static let resizeStep: CGFloat = 50
+
+  /// `plan`, with the state to put back if the desktop cannot carry the step out.
+  public static func begin(
+    _ action: WindowAction, model: inout SpaceModel, setup: SetupTracker, context: ActionContext
+  ) -> (ActionStep, ActionRollback) {
+    let rollback = ActionRollback(model: model, setup: setup)
+    return (plan(action, model: &model, context: context), rollback)
+  }
 
   /// Applies `action` to `model` and returns what the desktop must do. The model changes only
   /// in focus, window order, floating and membership: no Space is ever created or removed
