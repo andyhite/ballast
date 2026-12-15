@@ -61,6 +61,9 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public private(set) var scrollSizing = ScrollingLayout.Sizing()
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
+  /// Logical frames floating windows had before they were maximized, kept until the first
+  /// pass after the maximize ends puts them back. Session state, never saved.
+  private var unmaximized: [WindowID: CGRect] = [:]
   /// The layout Monocle was toggled from; nil unless Monocle is a session choice.
   private var previous: LayoutName?
 
@@ -133,10 +136,26 @@ public struct SpaceLayoutState: Equatable, Sendable {
   }
 
   /// Enlarges `window` over the work area, or restores it when it is already maximized.
+  /// `frame` is the window's logical frame now (the animation's destination, not an
+  /// intermediate frame); a floating window gets it back once the maximize ends.
   /// Monocle already shows one tile at a time, so it ignores this.
-  public mutating func toggleMaximize(_ window: WindowID) {
+  public mutating func toggleMaximize(_ window: WindowID, frame: CGRect? = nil) {
     guard !isMonocle else { return }
     maximized = maximized == window ? nil : window
+    if maximized == window { unmaximized[window] = frame }
+  }
+
+  /// Call before arranging each pass: a floating window whose maximize has ended gets the
+  /// frame it had before, which `arrange` keeps reachable on the current work area. Saved
+  /// frames of windows that left the pass (closed, new identity) or no longer float go.
+  public mutating func restoreFrames(in input: inout LayoutInput) {
+    for (window, frame) in unmaximized where window != maximized {
+      if input.windows.contains(window), input.floating.contains(window) || layout == .floating {
+        input.frames[window] = frame
+      }
+      unmaximized[window] = nil
+    }
+    if let window = maximized, !input.windows.contains(window) { unmaximized[window] = nil }
   }
 
   /// Grows `window` by `delta` points along `axis` (`.columns` is width; negative shrinks),

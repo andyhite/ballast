@@ -244,4 +244,130 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(big.tiles.first { $0.window == w[2] }?.frame == usable)
     #expect(usable.minY >= bars.top && usable.maxY <= bounds.maxY - bars.bottom)
   }
+
+  @Test func floatGetsItsFrameBackAfterRepeatedMaximizeCycles() {
+    let w = windows(3)
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    var i = LayoutInput(
+      bounds: laptop, reserved: bars, gap: 8, windows: w, floating: [w[1]],
+      frames: [w[1]: original])
+    var state = SpaceLayoutState()
+    let plain = pass(&state, &i, focus: w[1])
+    #expect(parts(plain.float(w[1])) == parts(original))
+
+    for cycle in 0..<3 {
+      state.toggleMaximize(w[1], frame: i.frames[w[1]])
+      let big = pass(&state, &i, focus: w[1])
+      #expect(parts(big.float(w[1])) == parts(big.workArea), "cycle \(cycle) enlarges")
+      #expect(big.tiles == plain.tiles, "tiles keep their frames")
+      // A pass while maximized reads the enlarged frame back as the current one.
+      #expect(parts(pass(&state, &i, focus: w[1]).float(w[1])) == parts(big.workArea))
+
+      state.toggleMaximize(w[1], frame: i.frames[w[1]])
+      let back = pass(&state, &i, focus: w[1])
+      #expect(parts(back.float(w[1])) == parts(original), "cycle \(cycle) restores")
+      #expect(back == plain)
+    }
+  }
+
+  @Test func floatingSpaceWindowGetsItsFrameBackWhenFocusMovesAway() {
+    let w = windows(2)
+    let a = CGRect(x: 301, y: 97, width: 600, height: 400)
+    let b = CGRect(x: 40, y: 420, width: 500, height: 300)
+    var i = LayoutInput(
+      bounds: laptop, reserved: bars, gap: 8, windows: w, frames: [w[0]: a, w[1]: b])
+    var state = SpaceLayoutState(layout: .floating)
+    _ = pass(&state, &i, focus: w[0])
+
+    state.toggleMaximize(w[0], frame: i.frames[w[0]])
+    let big = pass(&state, &i, focus: w[0])
+    #expect(parts(big.float(w[0])) == parts(big.workArea))
+
+    let after = pass(&state, &i, focus: w[1])
+    #expect(state.maximized == nil)
+    #expect(parts(after.float(w[0])) == parts(a))
+    #expect(parts(after.float(w[1])) == parts(b), "other windows keep their frames")
+    #expect(parts(pass(&state, &i, focus: w[1]).float(w[0])) == parts(a), "and stay restored")
+  }
+
+  @Test func interruptedAnimationsUseTheLogicalFrame() {
+    let w = windows(1)
+    let original = CGRect(x: 211, y: 137, width: 600, height: 400)
+    var i = LayoutInput(bounds: laptop, reserved: bars, gap: 8, windows: w, frames: [w[0]: original])
+    var state = SpaceLayoutState(layout: .floating)
+    _ = pass(&state, &i, focus: w[0])
+
+    state.toggleMaximize(w[0], frame: original)
+    _ = pass(&state, &i, focus: w[0])
+    // Restored mid-way through the enlarge animation: the screen shows a frame in between.
+    i.frames[w[0]] = CGRect(x: 100, y: 80, width: 1000, height: 650)
+    state.toggleMaximize(w[0], frame: i.frames[w[0]])
+    #expect(parts(pass(&state, &i, focus: w[0]).float(w[0])) == parts(original))
+
+    // Maximized again mid-way back: the app passes the animation's destination.
+    i.frames[w[0]] = CGRect(x: 150, y: 100, width: 900, height: 600)
+    state.toggleMaximize(w[0], frame: original)
+    _ = pass(&state, &i, focus: w[0])
+    state.toggleMaximize(w[0], frame: i.frames[w[0]])
+    #expect(parts(pass(&state, &i, focus: w[0]).float(w[0])) == parts(original))
+  }
+
+  @Test func savedFramesClearWhenTheyNoLongerApply() {
+    let w = windows(3)
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    let moved = CGRect(x: 500, y: 300, width: 400, height: 300)
+    var i = LayoutInput(
+      bounds: laptop, reserved: bars, gap: 8, windows: w, floating: [w[2]],
+      frames: [w[2]: original])
+    var state = SpaceLayoutState()
+
+    // Closed while maximized: a window that comes back with that id keeps its own frame.
+    state.toggleMaximize(w[2], frame: original)
+    _ = pass(&state, &i, focus: w[2])
+    var closed = i
+    closed.windows = [w[0], w[1]]
+    _ = pass(&state, &closed, focus: w[0])
+    i.frames[w[2]] = moved
+    #expect(parts(pass(&state, &i, focus: w[2]).float(w[2])) == parts(moved))
+
+    // Tiled while maximized: the restore is the tile, and a later float keeps its frame.
+    state.toggleMaximize(w[2], frame: i.frames[w[2]])
+    _ = pass(&state, &i, focus: w[2])
+    i.floating = []
+    state.toggleMaximize(w[2])
+    let tiled = pass(&state, &i, focus: w[2])
+    #expect(tiled == StackLayout.arrange(i, primaryRatio: 0.5))
+    i.floating = [w[2]]
+    i.frames[w[2]] = moved
+    #expect(parts(pass(&state, &i, focus: w[2]).float(w[2])) == parts(moved))
+
+    // A tiled maximize restores the layout's tile, not the frame it was given.
+    i.floating = []
+    let plain = pass(&state, &i, focus: w[0])
+    state.toggleMaximize(w[0], frame: original)
+    _ = pass(&state, &i, focus: w[0])
+    state.toggleMaximize(w[0])
+    #expect(pass(&state, &i, focus: w[0]) == plain)
+  }
+}
+
+/// One tile pass the way the app runs it; the result becomes the next pass's current frames.
+private func pass(_ state: inout SpaceLayoutState, _ input: inout LayoutInput, focus: WindowID?)
+  -> Arrangement
+{
+  state.focusChanged(to: focus)
+  state.restoreFrames(in: &input)
+  let result = state.arrange(input, focus: focus)
+  for placed in result.tiles + result.floats { input.frames[placed.window] = placed.frame }
+  return result
+}
+
+/// All four rectangle components, so a mismatch names the one that moved.
+func parts(_ r: CGRect?) -> [CGFloat] {
+  guard let r else { return [] }
+  return [r.minX, r.minY, r.width, r.height]
+}
+
+extension Arrangement {
+  func float(_ window: WindowID) -> CGRect? { floats.first { $0.window == window }?.frame }
 }

@@ -311,4 +311,40 @@ func expectUsable(
     let restacked = StackLayout.arrange(input)
     #expect(restacked == stacked)
   }
+
+  @Test func restoredFloatFollowsReachabilityAfterDisplayOrInsetChange() {
+    let w = windows(2)
+    let original = CGRect(x: 900, y: 610, width: 600, height: 400)
+    let small = CGRect(x: 0, y: 0, width: 1024, height: 640)
+    var centered = LayoutPreferences()
+    centered.floatingCenterOnRecovery = true
+    let cases: [(CGRect, EdgeInsets, LayoutPreferences, CGRect)] = [
+      (small, menuBar, LayoutPreferences(), CGRect(x: 416, y: 232, width: 600, height: 400)),
+      (small, menuBar, centered, CGRect(x: 212, y: 135, width: 600, height: 400)),
+      (
+        laptop, EdgeInsets(top: 30, bottom: 300), LayoutPreferences(),
+        CGRect(x: 832, y: 192, width: 600, height: 400)
+      ),
+    ]
+    for (bounds, reserved, preferences, expected) in cases {
+      var input = LayoutInput(
+        bounds: laptop, reserved: menuBar, gap: 8, windows: w,
+        frames: [w[0]: original, w[1]: CGRect(x: 20, y: 60, width: 300, height: 200)],
+        preferences: preferences)
+      var state = SpaceLayoutState(layout: .floating)
+      state.toggleMaximize(w[0], frame: original)
+      state.restoreFrames(in: &input)
+      let big = state.arrange(input, focus: w[0])
+      #expect(parts(big.floats[0].frame) == parts(big.workArea))
+
+      // The display shrinks while maximized; the enlarged frame is what the next pass reads.
+      input.frames[w[0]] = big.workArea
+      (input.bounds, input.reserved) = (bounds, reserved)
+      state.focusChanged(to: w[1])
+      state.restoreFrames(in: &input)
+      let restored = state.arrange(input, focus: w[1])
+      #expect(parts(restored.floats[0].frame) == parts(expected))
+      expectUsable(restored, input)
+    }
+  }
 }

@@ -431,7 +431,7 @@ final class WindowObserver: @unchecked Sendable {
     adjustFocused { state, input in
       switch action {
       case .toggleMaximize:
-        state.toggleMaximize(id)
+        state.toggleMaximize(id, frame: input.frames[id])
       case .rotateTracks:
         var sizing = state.trackSizing
         sizing.orientation = sizing.orientation == .columns ? .rows : .columns
@@ -728,11 +728,12 @@ final class WindowObserver: @unchecked Sendable {
     var members = space.windows.filter { frames[$0] != nil && isPresent($0) }
     members.append(drag.window)
     frames[drag.window] = drag.end
-    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    var input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
     var state = layoutState(for: LayoutKey(space: id, screen: screen.id))
     state.select(layout(of: id))
     state.windowsChanged(input)
     state.focusChanged(to: drag.window)
+    state.restoreFrames(in: &input)
     return state.arrange(input, focus: drag.window).frame(revealing: drag.window)
   }
 
@@ -1059,6 +1060,7 @@ final class WindowObserver: @unchecked Sendable {
     // Focusing a different window ends a maximize; the pass after a focus change sees it.
     state.focusChanged(to: space.lastFocus)
     adjust(&state, &input)
+    state.restoreFrames(in: &input)
     if state.maximized != nil { followsFocus = true }
     var arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
     state.follow(input, focus: space.lastFocus)
@@ -1641,11 +1643,12 @@ final class WindowObserver: @unchecked Sendable {
       return true
     }
     guard !members.isEmpty else { return [] }
-    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    var input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
     var state = layoutState(for: LayoutKey(space: space.id, screen: screen.id))
     state.select(layout(of: space.id))
     state.windowsChanged(input)
     state.focusChanged(to: space.lastFocus)
+    state.restoreFrames(in: &input)
     let arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
     return SpaceSummary.preview(arrangement, focus: space.lastFocus)
   }
