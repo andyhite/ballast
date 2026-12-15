@@ -36,10 +36,8 @@ struct RuleWindow: Identifiable, Sendable {
 struct ObserverState: Sendable, Equatable {
   var windows: [WindowSummary] = []
   var spaces: [SpaceSummary] = []
-  /// Apps Ballast is leaving alone after a timeout, by app name.
-  var unresponsive: [String] = []
-  /// One app name per window Ballast hid but could not verify back on screen.
-  var unresolved: [String] = []
+  /// App trouble the menu and the diagnostic report share.
+  var trouble = TroubleState()
 }
 
 /// Owns every Accessibility call on a dedicated thread with its own run loop, so an unresponsive
@@ -1824,10 +1822,9 @@ final class WindowObserver: @unchecked Sendable {
     onChange(
       ObserverState(
         windows: windows, spaces: spaces,
-        unresponsive: gate.cooling.map { apps[$0]?.info.name ?? "pid \($0)" }.sorted(),
-        unresolved: concealer.concealed.filter { $0.value.method == .unverified }.keys.map {
-          apps[$0.pid]?.info.name ?? "pid \($0.pid)"
-        }.sorted()))
+        trouble: TroubleState(
+          cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
+          name: { apps[$0]?.info.name ?? "pid \($0)" })))
     refreshOutline()
   }
 

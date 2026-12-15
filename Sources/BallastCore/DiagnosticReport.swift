@@ -3,6 +3,7 @@ import Foundation
 /// A problem the report may name. A closed set: free-text errors can quote paths, titles and
 /// other private values, so the report states only which kind of problem exists.
 public enum DiagnosticIssue: String, CaseIterable, Sendable {
+  case accessibilityOff = "Ballast is not managing windows: Accessibility access is off"
   case managementHeld = "Ballast is not managing windows until Reload Config succeeds"
   case configurationRejected = "The last reload or Settings save was refused"
   case editHeld = "A Settings change is waiting on a changed config.json"
@@ -13,7 +14,7 @@ public enum DiagnosticIssue: String, CaseIterable, Sendable {
 /// Everything the report may read. Each field is a number, a flag or a value from a closed set;
 /// the version strings are printed only when they are plain version numbers.
 /// Window titles, app names, Space names, paths, app rules and raw configuration never reach it
-/// as text: they are only counted.
+/// as text: they are only counted. App trouble is counted by owner and window identity.
 public struct DiagnosticSnapshot: Sendable {
   public var appVersion: String
   public var systemVersion: String
@@ -24,11 +25,12 @@ public struct DiagnosticSnapshot: Sendable {
   public var spaces: [SpaceSummary]
   public var windows: [WindowSummary]
   public var issues: [DiagnosticIssue]
+  public var trouble: TroubleState
 
   public init(
     appVersion: String, systemVersion: String, architecture: String, accessibility: ManagerState,
     displays: [DisplayDescriptor], configuration: Configuration, spaces: [SpaceSummary],
-    windows: [WindowSummary], issues: [DiagnosticIssue]
+    windows: [WindowSummary], issues: [DiagnosticIssue], trouble: TroubleState = TroubleState()
   ) {
     self.appVersion = appVersion
     self.systemVersion = systemVersion
@@ -39,6 +41,7 @@ public struct DiagnosticSnapshot: Sendable {
     self.spaces = spaces
     self.windows = windows
     self.issues = issues
+    self.trouble = trouble
   }
 }
 
@@ -55,6 +58,8 @@ public enum DiagnosticReport {
 
   /// The most Space lines printed; the rest are counted.
   static let maxSpaceLines = 32
+  /// Trouble counts above this print as `more than` it.
+  static let maxCount = 99
 
   public static func text(for snapshot: DiagnosticSnapshot) -> String {
     var out = [
@@ -62,8 +67,8 @@ public enum DiagnosticReport {
       "Counts and settings only: no window titles, app names, Space names, paths, user names "
         + "or file contents.",
       "",
-      "App: Ballast \(version(snapshot.appVersion))",
-      "macOS: \(version(snapshot.systemVersion))",
+      "App: Ballast \(appVersion(snapshot.appVersion))",
+      "macOS: \(systemVersion(snapshot.systemVersion))",
       "Architecture: \(architecture(snapshot.architecture))",
       "Accessibility: \(access(snapshot.accessibility))",
       "",
@@ -75,8 +80,20 @@ public enum DiagnosticReport {
     out += liveLines(snapshot)
     out += [""]
     out += ["Problems:"]
-    let issues = DiagnosticIssue.allCases.filter(snapshot.issues.contains)
-    out += issues.isEmpty ? ["  none"] : issues.map { "  \($0.rawValue)" }
+    let running = snapshot.accessibility == .running
+    let issues = DiagnosticIssue.allCases.filter {
+      $0 == .accessibilityOff ? !running : snapshot.issues.contains($0)
+    }
+    var problems = issues.map { "  \($0.rawValue)" }
+    // App state is stale while Accessibility is off; that issue already says so.
+    if running, !snapshot.trouble.unresponsive.isEmpty {
+      problems.append("  Apps not responding: \(count(snapshot.trouble.unresponsive.count))")
+    }
+    if running, !snapshot.trouble.unresolved.isEmpty {
+      problems.append(
+        "  Windows that may still be hidden: \(count(snapshot.trouble.unresolved.count))")
+    }
+    out += problems.isEmpty ? ["  none"] : problems
     return out.joined(separator: "\n") + "\n"
   }
 
@@ -92,9 +109,20 @@ public enum DiagnosticReport {
     }
   }
 
-  /// A version number such as `0.3.0 (7)` and nothing else; any other text becomes `unknown`.
-  static func version(_ value: String) -> String {
-    value.wholeMatch(of: /[0-9]+(\.[0-9]+){0,3}( \([0-9]+\))?/) == nil ? "unknown" : value
+  /// A Ballast version such as `0.3.0 (7)` or the candidate `1.0.0-rc.2 (44)`, and nothing
+  /// else; any other text becomes `unknown`.
+  static func appVersion(_ value: String) -> String {
+    value.wholeMatch(of: /[0-9]+(\.[0-9]+){0,3}(-rc\.[0-9]+)?( \([0-9]+\))?/) == nil
+      ? "unknown" : value
+  }
+
+  /// A macOS version such as `15.2.0` and nothing else.
+  static func systemVersion(_ value: String) -> String {
+    value.wholeMatch(of: /[0-9]+(\.[0-9]+){0,2}/) == nil ? "unknown" : value
+  }
+
+  private static func count(_ n: Int) -> String {
+    n > maxCount ? "more than \(maxCount)" : "\(n)"
   }
 
   private static func architecture(_ value: String) -> String {
@@ -160,7 +188,8 @@ public enum DiagnosticReport {
   }
 
   private static func liveLines(_ snapshot: DiagnosticSnapshot) -> [String] {
-    guard !snapshot.spaces.isEmpty else {
+    // After a suspension the last session's windows are history, not current state.
+    guard snapshot.accessibility == .running, !snapshot.spaces.isEmpty else {
       return ["Live state: not available (Ballast is not tracking windows)"]
     }
     let windows = snapshot.windows

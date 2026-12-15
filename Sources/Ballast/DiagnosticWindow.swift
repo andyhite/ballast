@@ -27,7 +27,8 @@ extension Controller {
       appVersion: build.isEmpty ? version : "\(version) (\(build))",
       systemVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
       architecture: architecture, accessibility: gate.state, displays: ActiveDisplays.snapshot(),
-      configuration: config, spaces: state.spaces, windows: state.windows, issues: issues)
+      configuration: config, spaces: state.spaces, windows: state.windows, issues: issues,
+      trouble: state.trouble)
   }
 }
 

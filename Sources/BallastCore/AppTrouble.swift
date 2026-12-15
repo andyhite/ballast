@@ -1,3 +1,35 @@
+/// App-level trouble Ballast already knows about, keyed by identity: owners cooling down after
+/// a timeout, and windows that may still be hidden. The menu and the diagnostic report both
+/// read this one value, so they cannot disagree.
+public struct TroubleState: Equatable, Sendable {
+  /// Owners cooling down, by pid, with their app name. Two apps sharing a name stay two.
+  public var unresponsive: [Int32: String]
+  /// Windows that may still be hidden, each once, with their app name.
+  public var unresolved: [WindowID: String]
+
+  public init(unresponsive: [Int32: String] = [:], unresolved: [WindowID: String] = [:]) {
+    self.unresponsive = unresponsive
+    self.unresolved = unresolved
+  }
+
+  /// Built from state already held; no owner is asked anything.
+  /// - Parameters:
+  ///   - cooling: owners `OwnerGate` is leaving alone.
+  ///   - concealer: its uncertain hides count; verified parking is intentional and does not.
+  ///   - pending: windows that are back but whose earlier-session hide is not taken over yet.
+  ///   - name: an owner's app name, for the menu only.
+  public init(
+    cooling: [Int32], concealer: Concealer, pending: [WindowID], name: (Int32) -> String
+  ) {
+    self.init()
+    for pid in cooling { unresponsive[pid] = name(pid) }
+    for (id, hide) in concealer.concealed where hide.method == .unverified {
+      unresolved[id] = name(id.pid)
+    }
+    for id in pending { unresolved[id] = name(id.pid) }
+  }
+}
+
 /// The menu's notices for app-level trouble while Accessibility is on: an app that stopped
 /// answering, and windows Ballast hid but could not verify back on screen. Built only from
 /// state Ballast already holds, so showing it never asks an app anything or prompts. Names
@@ -7,30 +39,26 @@ public enum AppTrouble {
   /// Apps named in one notice before the rest are counted.
   static let namedLimit = 3
 
-  /// - Parameters:
-  ///   - access: while not running, observation is off and any app state is stale, so the
-  ///     permission guidance is the whole story.
-  ///   - unresponsive: apps Ballast is leaving alone after a timeout.
-  ///   - unresolved: one app name per window that may still be hidden.
-  public static func notices(
-    access: ManagerState, unresponsive: [String], unresolved: [String]
-  ) -> [String] {
+  /// - Parameter access: while not running, observation is off and any app state is stale,
+  ///   so the permission guidance is the whole story.
+  public static func notices(access: ManagerState, trouble: TroubleState) -> [String] {
     guard access == .running else { return [] }
     var notices: [String] = []
-    if !unresponsive.isEmpty {
+    if !trouble.unresponsive.isEmpty {
       notices.append(
-        "Not responding: \(names(unresponsive)). Ballast leaves it alone and retries by itself.")
+        "Not responding: \(names(trouble.unresponsive.values)). "
+          + "Ballast leaves it alone and retries by itself.")
     }
-    if !unresolved.isEmpty {
-      let count = unresolved.count
+    if !trouble.unresolved.isEmpty {
+      let count = trouble.unresolved.count
       notices.append(
-        "\(count) window\(count == 1 ? "" : "s") from \(names(unresolved)) may still be hidden. "
-          + "Choose Show All Windows.")
+        "\(count) window\(count == 1 ? "" : "s") from \(names(trouble.unresolved.values)) "
+          + "may still be hidden. Choose Show All Windows.")
     }
     return notices
   }
 
-  private static func names(_ apps: [String]) -> String {
+  private static func names(_ apps: some Sequence<String>) -> String {
     let unique = Set(apps).sorted()
     guard unique.count > namedLimit else { return unique.joined(separator: ", ") }
     return unique.prefix(namedLimit).joined(separator: ", ")

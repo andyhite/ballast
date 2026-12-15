@@ -12,7 +12,8 @@ private let ids = SpaceModel(names: ["One", "Two"]).spaceOrder
 
 private func snapshot(
   spaces: Bool = true, displays: [DisplayDescriptor]? = nil, issues: [DiagnosticIssue] = [],
-  version: String = "0.3.0 (7)"
+  version: String = "0.3.0 (7)", system: String = "15.2.0", access: ManagerState = .running,
+  trouble: TroubleState = TroubleState()
 ) -> DiagnosticSnapshot {
   var config = Configuration(
     spaces: [
@@ -53,21 +54,27 @@ private func snapshot(
         space: ids[1], concealed: true),
     ] : []
   return DiagnosticSnapshot(
-    appVersion: version, systemVersion: "15.2.0", architecture: "arm64", accessibility: .running,
+    appVersion: version, systemVersion: system, architecture: "arm64", accessibility: access,
     displays: displays ?? [
       DisplayDescriptor(
         id: 11, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982)),
       DisplayDescriptor(
         id: 12, isBuiltIn: false, frame: DisplayFrame(x: 1512, y: 0, width: 2560, height: 1440)),
-    ], configuration: config, spaces: live, windows: windows, issues: issues)
+    ], configuration: config, spaces: live, windows: windows, issues: issues, trouble: trouble)
 }
 
 @Suite struct DiagnosticReportTests {
   @Test func containsNoSeededSensitiveValue() {
+    let trouble = TroubleState(
+      unresponsive: [42: "SecretApp", 99: "jdoe"],
+      unresolved: [WindowID(pid: 42, number: 1): "SecretApp", WindowID(pid: 99, number: 7): "jdoe"])
     let text = DiagnosticReport.text(
-      for: snapshot(issues: DiagnosticIssue.allCases))
+      for: snapshot(issues: DiagnosticIssue.allCases, trouble: trouble))
     for secret in secrets { #expect(!text.contains(secret), "leaked \(secret)") }
     #expect(!text.contains("#123456"))
+    #expect(!text.contains("pid") && !text.contains("42") && !text.contains("99"))
+    #expect(text.contains("Apps not responding: 2"))
+    #expect(text.contains("Windows that may still be hidden: 2"))
   }
 
   @Test func versionStringsCannotCarryPathsOrNames() {
@@ -76,6 +83,73 @@ private func snapshot(
     #expect(!text.contains("hunter2"))
     #expect(!text.contains("jdoe"))
     #expect(text.contains("App: Ballast unknown"))
+  }
+
+  @Test func releaseCandidatesKeepTheirSuffixAndBuild() {
+    for accepted in ["1.0.0-rc.2 (44)", "1.0.0-rc.2", "0.3.0 (7)", "0.3.0", "1.0.0-rc.12 (130)"] {
+      #expect(DiagnosticReport.text(for: snapshot(version: accepted)).contains(
+        "App: Ballast \(accepted)\n"))
+    }
+    for rejected in [
+      "1.0.0-beta.1 (44)", "1.0.0-rc (44)", "1.0.0-rc.x", "1.0.0-rc.2-rc.3", "1.0.0-rc.2 (44",
+      "1.0.0-rc.2 (/Users/jdoe)", "1.0.0-rc.2\n(44)", "1.0.0-rc.2 (44)\nhunter2", "-rc.2",
+      "1..0", "1.0.0 (44) (45)", "", "v1.0.0",
+    ] {
+      let text = DiagnosticReport.text(for: snapshot(version: rejected))
+      #expect(text.contains("App: Ballast unknown\n"), "accepted \(rejected)")
+    }
+  }
+
+  @Test func macOSVersionStaysStrict() {
+    #expect(DiagnosticReport.text(for: snapshot(system: "15.2.0")).contains("macOS: 15.2.0\n"))
+    #expect(DiagnosticReport.text(for: snapshot(system: "26")).contains("macOS: 26\n"))
+    for rejected in ["15.2.0-rc.1", "15.2.0 (24C101)", "15.2.0 (7)", "15.2.0.1", "/Users/jdoe"] {
+      #expect(
+        DiagnosticReport.text(for: snapshot(system: rejected)).contains("macOS: unknown\n"),
+        "accepted \(rejected)")
+    }
+  }
+
+  @Test func troubleIsCountedByIdentityAndBounded() {
+    // Two different apps both named Safari stay two owners; one window is counted once.
+    let shared = TroubleState(
+      unresponsive: [7: "Safari", 8: "Safari"],
+      unresolved: [WindowID(pid: 7, number: 1): "Safari", WindowID(pid: 8, number: 1): "Safari"])
+    let text = DiagnosticReport.text(for: snapshot(issues: [.shortcutConflicts], trouble: shared))
+    #expect(
+      text.hasSuffix(
+        "Problems:\n  \(DiagnosticIssue.shortcutConflicts.rawValue)\n  Apps not responding: 2\n"
+          + "  Windows that may still be hidden: 2\n"))
+    #expect(!text.contains("Safari"))
+
+    var many = TroubleState()
+    for pid in Int32(1)...150 {
+      many.unresponsive[pid] = "App"
+      many.unresolved[WindowID(pid: pid, number: 1)] = "App"
+    }
+    let bounded = DiagnosticReport.text(for: snapshot(trouble: many))
+    #expect(bounded.contains("Apps not responding: more than 99\n"))
+    #expect(bounded.contains("Windows that may still be hidden: more than 99\n"))
+    #expect(!bounded.contains("150"))
+  }
+
+  @Test func clearedTroubleLeavesNoProblem() {
+    #expect(DiagnosticReport.text(for: snapshot()).hasSuffix("Problems:\n  none\n"))
+  }
+
+  @Test func offOrSuspendedAccessIsAProblemAndHidesTheStaleSession() {
+    let trouble = TroubleState(
+      unresponsive: [7: "Safari"], unresolved: [WindowID(pid: 7, number: 1): "Safari"])
+    for access in [ManagerState.suspended, .needsPermission] {
+      let text = DiagnosticReport.text(for: snapshot(access: access, trouble: trouble))
+      #expect(text.contains("Live state: not available"))
+      #expect(!text.contains("Windows: 2"))
+      #expect(!text.contains("Problems:\n  none"))
+      #expect(text.contains(DiagnosticIssue.accessibilityOff.rawValue))
+      #expect(!text.contains("Apps not responding") && !text.contains("may still be hidden"))
+    }
+    let running = DiagnosticReport.text(for: snapshot(issues: [.accessibilityOff]))
+    #expect(!running.contains(DiagnosticIssue.accessibilityOff.rawValue))
   }
 
   @Test func statesTheAllowlistedFacts() {

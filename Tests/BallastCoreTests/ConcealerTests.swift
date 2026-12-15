@@ -765,6 +765,75 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(client.frames[notes1] == window && client.frames[notes2] == window)
   }
 
+  @Test func troubleCountsPendingThenClearsOnceTakenOverAndNeverCountsParking() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (recovery, _) = relaunch(client)
+    let listed = live([notes1, notes2, terminal])
+    var concealer = Concealer()
+    func trouble(cooling: [Int32] = []) -> TroubleState {
+      TroubleState(
+        cooling: cooling, concealer: concealer, pending: recovery.pending(live: listed),
+        name: { $0 == notes1.pid ? "Notes" : "Terminal" })
+    }
+    // Back but not taken over yet: all three may be off screen.
+    #expect(trouble().unresolved.count == 3)
+    // A window that is not listed yet is no current problem.
+    #expect(recovery.pending(live: live([terminal])) == [terminal])
+
+    // Notes times out: its two windows stay pending; terminal is now intentionally parked.
+    client.unresponsive = [notes1.pid]
+    _ = recovery.retry(
+      live: listed, now: 0, concealer: &concealer, screens: [laptop], client: client)
+    #expect(concealer.concealed[terminal] != nil)
+    var now = trouble(cooling: [notes1.pid, notes1.pid])
+    #expect(now.unresponsive == [notes1.pid: "Notes"])
+    #expect(now.unresolved == [notes1: "Notes", notes2: "Notes"])
+    #expect(
+      AppTrouble.notices(access: .running, trouble: now) == [
+        "Not responding: Notes. Ballast leaves it alone and retries by itself.",
+        "2 windows from Notes may still be hidden. Choose Show All Windows.",
+      ])
+    // Suspended: the stale session is not presented as current.
+    #expect(AppTrouble.notices(access: .suspended, trouble: now).isEmpty)
+
+    // Notes answers; the due retry takes both over, still parked on their hidden Space.
+    client.unresponsive = []
+    _ = recovery.retry(
+      live: listed, now: 4, concealer: &concealer, screens: [laptop], client: client)
+    #expect(concealer.concealed.count == 3)
+    now = trouble()
+    #expect(now == TroubleState())
+    #expect(AppTrouble.notices(access: .running, trouble: now).isEmpty)
+  }
+
+  @Test func aWindowPendingAndUncertainAtOnceCountsOnceUntilBothResolve() {
+    var recovery = Recovery(
+      crashedSession([notes1], screens: [laptop], client: FakeClient([notes1: window])))
+    // The window is back on screen; this session's hide of it cannot be verified.
+    let client = FakeClient([notes1: window])
+    client.failAt[notes1] = [.read: [1, 2]]
+    var concealer = Concealer()
+    _ = concealer.switchSpaces(conceal: [notes1], reveal: [], screens: [laptop], client: client)
+    #expect(concealer.concealed[notes1]?.method == .unverified)
+    func trouble() -> TroubleState {
+      TroubleState(
+        cooling: [], concealer: concealer, pending: recovery.pending(live: live([notes1])),
+        name: { _ in "Notes" })
+    }
+    #expect(trouble().unresolved == [notes1: "Notes"])
+
+    // A verified reveal resolves this session's hide; the earlier record still waits.
+    client.failAt = [:]
+    #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
+    #expect(trouble().unresolved == [notes1: "Notes"])
+    // Taking it over finds it on screen: nothing is left to report.
+    #expect(
+      recovery.retry(
+        live: live([notes1]), now: 0, concealer: &concealer, screens: [laptop], client: client)
+        == [notes1: false])
+    #expect(trouble() == TroubleState())
+  }
+
   @Test func ownerCoolingDownIsSkippedWithoutCountingFailures() {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, _) = relaunch(client)

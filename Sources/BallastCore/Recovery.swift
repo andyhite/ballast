@@ -239,6 +239,12 @@ public struct Recovery: Sendable {
   /// The Space shown when the state was saved.
   public var shown: SpaceID? { leftover.shown.map(SpaceID.init(rawValue:)) }
 
+  /// Windows that are back (`live`) but whose earlier-session hide is not taken over yet, so
+  /// they may still be off screen. Reads only what is recorded.
+  public func pending(live: (WindowKey) -> Bool) -> [WindowID] {
+    leftover.hidden.filter { live($0.window) }.map(\.window.id)
+  }
+
   /// Puts a newly seen window back in its saved Space, ahead of windows adopted since and
   /// behind the saved windows that preceded it, floating or tiled as saved. A window that
   /// cannot be resized always floats. With no saved float state (an older file) it takes
