@@ -293,7 +293,8 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
   @Test func interruptedAnimationsUseTheLogicalFrame() {
     let w = windows(1)
     let original = CGRect(x: 211, y: 137, width: 600, height: 400)
-    var i = LayoutInput(bounds: laptop, reserved: bars, gap: 8, windows: w, frames: [w[0]: original])
+    var i = LayoutInput(
+      bounds: laptop, reserved: bars, gap: 8, windows: w, frames: [w[0]: original])
     var state = SpaceLayoutState(layout: .floating)
     _ = pass(&state, &i, focus: w[0])
 
