@@ -961,17 +961,28 @@ final class WindowObserver: @unchecked Sendable {
   /// The window that has keyboard focus, in any app.
   private func focusedWindow() -> WindowID? { focusedElement()?.0 }
 
+  /// System-wide focus first, then the frontmost observed app's own answer. The window is
+  /// matched to a tracked one by number: an app's reported pid can differ from its owner's.
   private func focusedElement() -> (WindowID, AXUIElement)? {
-    guard
-      let app: AXUIElement = attribute(
-        AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
-      let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute)
-    else { return nil }
-    var pid: pid_t = 0
-    guard AXUIElementGetPid(window, &pid) == .success,
-      let id = windowID(window, pid: pid)
-    else { return nil }
-    return (id, window)
+    let systemWide: AXUIElement? = attribute(
+      AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
+    let frontmost = NSWorkspace.shared.frontmostApplication.flatMap(observedPID)
+      .flatMap { apps[$0]?.element }
+    for app in [systemWide, frontmost].compactMap({ $0 }) {
+      // Some apps answer only through the focused descendant's window.
+      let descendant: () -> AXUIElement? = {
+        let focused: AXUIElement? = self.attribute(app, kAXFocusedUIElementAttribute)
+        return focused.flatMap { self.attribute($0, kAXWindowAttribute) }
+      }
+      guard let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute) ?? descendant()
+      else { continue }
+      var number: CGWindowID = 0
+      var pid: pid_t = 0
+      guard axWindowNumber(window, &number) == .success, number != 0 else { continue }
+      AXUIElementGetPid(window, &pid)
+      return (tracker.window(numbered: Int(number), reported: pid), window)
+    }
+    return nil
   }
 
   /// Reveals every window Ballast hid. One Ballast minimized in an app the user hid stays

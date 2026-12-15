@@ -54,6 +54,12 @@ public struct WindowTracker: Equatable, Sendable {
 
   public var windows: Set<WindowID> { Set(misses.keys) }
 
+  /// The tracked window with WindowServer `number`, else one owned by `reported`. Numbers are
+  /// unique across processes, while Accessibility can report a pid other than the owner's.
+  public func window(numbered number: Int, reported: Int32) -> WindowID {
+    misses.keys.first { $0.number == number } ?? WindowID(pid: reported, number: number)
+  }
+
   /// A regular app can report -1 even when WindowServer knows its process. Match the
   /// running application itself, not a name or bundle ID shared with other processes.
   public static func ownerPID(

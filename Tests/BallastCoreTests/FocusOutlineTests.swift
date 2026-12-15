@@ -8,6 +8,30 @@ private let frame = CGRect(x: 100, y: 60, width: 800, height: 600)
   #expect(FocusOutline.frame(of: .init(managed: true, frame: frame)) == frame)
 }
 
+/// Discord on display 2: its process reports pid -1 but WindowServer owns the window as 123.
+/// The focused window must resolve to the tracked one, so the outline follows it.
+@Test func focusedWindowWithAMismatchedPidResolvesToTheTrackedWindow() {
+  let discord = WindowID(pid: 123, number: 77)
+  let messages = WindowID(pid: 50, number: 76)
+  var tracker = WindowTracker()
+  var model = SpaceModel(names: ["One", "Two"])
+  model.apply(tracker.reconcile(pid: 50, listed: [messages], alive: [messages, discord]))
+  model.apply(tracker.reconcile(pid: 123, listed: [discord], alive: [messages, discord]))
+  let onDisplay2 = CGRect(x: 5040, y: 58, width: 1680, height: 1832)
+  for reported: Int32 in [-1, 0, 999] {
+    let id = tracker.window(numbered: 77, reported: reported)
+    #expect(id == discord)
+    let focused = FocusOutline.Focused(
+      managed: model.spaceID(containing: id) != nil, frame: onDisplay2)
+    #expect(FocusOutline.frame(of: focused) == onDisplay2)
+  }
+  #expect(tracker.window(numbered: 76, reported: 50) == messages)
+  // A window Ballast never tracked (an excluded app, a panel) keeps its reported owner: no ring.
+  let untracked = tracker.window(numbered: 90, reported: -1)
+  #expect(untracked == WindowID(pid: -1, number: 90))
+  #expect(model.spaceID(containing: untracked) == nil)
+}
+
 @Test(arguments: [
   FocusOutline.Focused?.none,
   .init(managed: false, frame: frame),
