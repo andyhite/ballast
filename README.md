@@ -22,7 +22,7 @@ Keep your editor beside a browser at your desk. Unplug your monitor and switch t
 
 **[Download Ballast for Mac](https://github.com/andyhite/ballast/releases/latest/download/Ballast.dmg)** · Apple Silicon · macOS 15 Sequoia or later
 
-1. Open **Ballast.dmg** and drag **Ballast** to **Applications**.
+1. Open **Ballast.dmg** and drag **Ballast** to **Applications**, or install with Homebrew: `brew install --cask andyhite/tap/ballast`. If Homebrew requires trust, [review the cask](https://github.com/andyhite/homebrew-tap/blob/HEAD/Casks/ballast.rb), run `brew trust --cask andyhite/tap/ballast`, and retry the install.
 2. Open Ballast from Applications. Look for the split rectangle in the menu bar. Ballast has no Dock icon.
 3. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
 4. Optional: to start Ballast when you log in, turn on **Settings → General → Launch at Login**. It’s off until you turn it on. If macOS asks for approval, choose **Open Login Items Settings** and allow Ballast.
@@ -188,6 +188,8 @@ The rule follows [observations of the shared tab bar in Finder, Terminal, and Te
 
 **Update:** Choose **Check for Updates…** from the menu bar, or **Check Now** in **Settings → General → Updates**. Ballast asks GitHub for the latest signed release and says what it found: up to date, a new version, offline, or an update it refused because its signature didn’t verify. A new version opens a window with its release notes; nothing downloads or installs until you choose **Install Update**. Ballast only installs updates signed with its own key, for this app.
 
+With Homebrew, you can also quit Ballast and run `brew upgrade --cask andyhite/tap/ballast`. A general `brew upgrade` skips self-updating apps by default.
+
 To check once a day without asking, turn on **Settings → General → Check for Updates Automatically**. It’s off until you turn it on, and checking by hand works either way. An update found in the background doesn’t open a window over your work: the menu shows **Ballast X is available**, and **Check for Updates…** brings it up.
 
 Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, for example because Accessibility access was turned off, the update waits, tiling carries on, and the menu says why with an **Install Update** command to try again.
@@ -196,7 +198,12 @@ You can still update by hand: choose **Quit Ballast**, download the [latest rele
 
 macOS keeps Ballast’s Accessibility access across an update when both copies have the same code requirement. To check before replacing, open the new DMG and compare `codesign --display --requirements - /Applications/Ballast.app` with `codesign --display --requirements - /Volumes/Ballast/Ballast.app`. Matching `designated =>` lines keep access. Different lines mean you’ll grant access again.
 
-**Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. If Ballast still appears in **System Settings → General → Login Items**, remove it there. Ballast’s updater is part of the app and runs only while Ballast is open or installing an update you chose, so deleting the app removes it; Ballast installs no background services. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`, then run `defaults delete io.github.andyhite.ballast` to remove the update preferences and delete `~/Library/Caches/io.github.andyhite.ballast` to remove downloaded updates.
+**Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows.
+
+- **Homebrew:** Run `brew uninstall --cask ballast` to keep your settings, or `brew uninstall --zap --cask ballast` to erase settings, recovery data, update preferences and cached downloads too.
+- **DMG:** Delete `/Applications/Ballast.app`. To erase saved data too, delete `~/.config/ballast`, `~/Library/Application Support/Ballast` and `~/Library/Caches/io.github.andyhite.ballast`, then run `defaults delete io.github.andyhite.ballast`.
+
+For either method, remove Ballast from the Accessibility list. If it still appears in **System Settings → General → Login Items**, remove it there. Deleting the app removes its updater; Ballast installs no background services.
 
 <details>
 <summary>Developer reference: signing and packaging</summary>
@@ -212,7 +219,7 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/release --local` | Builds a Developer ID–signed, timestamped DMG for the current Mac architecture and verifies the app inside it. Skips notarization, so the DMG is for local testing only. |
 | `scripts/release` | Submits the signed DMG to Apple, requires an `Accepted` result, staples and validates the ticket, and checks Gatekeeper on the DMG and the app inside it before saving `build/Ballast-<version>-<build>.dmg`. |
 | `scripts/release --dry-run` | Previews the next version, build number, release channel, and release notes without modifying the checkout. |
-| `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg`, the versioned `Ballast-<version>-<build>.dmg` and the signed update feed `appcast.xml` on GitHub. |
+| `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg`, the versioned `Ballast-<version>-<build>.dmg` and the signed update feed `appcast.xml` on GitHub. After stable publication, updates `Casks/ballast.rb` in `andyhite/homebrew-tap` using the authenticated `gh` account, which needs write access to the tap. |
 | `scripts/release {--dry-run \| --publish} --rc` | Previews or publishes the next numbered release candidate, `vX.Y.Z-rc.N`, as a GitHub prerelease. |
 
 To switch between development and production without changing signing identities, run `scripts/build --dev` with the release certificate in your keychain. Quit Ballast, then replace `/Applications/Ballast.app` with `build/Ballast.app`. If you previously used an ad-hoc build, macOS may ask you to grant permissions again. With multiple Developer IDs, set `BALLAST_CODESIGN_IDENTITY` to the full release certificate name.

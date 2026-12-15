@@ -12,6 +12,7 @@ sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/scripts" "$sandbox/Resources"
 cp scripts/release scripts/release-notes.awk scripts/output.sh scripts/github-release.py "$sandbox/scripts/"
+cp -R Casks "$sandbox/"
 cp Resources/Info.plist "$sandbox/Resources/"
 cd "$sandbox"
 git init -q -b main
@@ -20,7 +21,7 @@ git config user.email test@example.invalid
 git remote add origin .
 plist=Resources/Info.plist
 record() {
-  git update-index --add "$plist" scripts/release scripts/release-notes.awk scripts/output.sh scripts/github-release.py
+  git update-index --add "$plist" Casks/ballast.rb scripts/release scripts/release-notes.awk scripts/output.sh scripts/github-release.py
   tree=$(git write-tree)
   if parent=$(git rev-parse --verify -q HEAD); then set -- "$1" -p "$parent"; fi
   git update-ref HEAD "$(git commit-tree "$tree" -m "$@")"
@@ -85,7 +86,9 @@ expect 'Feed: appcast.xml offering Ballast-2.0.0-43.dmg at releases/latest/downl
 expect 'GitHub: --latest'
 
 # Release candidates: numbered per target version, prereleases, never the stable download.
+expect 'Homebrew: Update andyhite/tap/ballast to 2.0.0'
 expect '2.0.0-rc.1 (build 43)' --rc
+absent 'Homebrew:'
 for text in 'Channel: prerelease, not latest' 'Asset: Ballast-2.0.0-rc.1-43.dmg' 'GitHub: --prerelease --latest=false' \
   'Feed: unchanged; candidates never enter the stable feed'; do
   case "$output" in *"$text"*) ;; *) fail "Missing $text" ;; esac
@@ -195,6 +198,12 @@ save() { jq "$@" "$db" >"$db.new"; mv "$db.new" "$db"; }
 once() { [ ! -e ".git/github/once-$1-$2" ] && : >".git/github/once-$1-$2"; }
 bad() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
 case "$1 $2" in
+  "api repos/andyhite/homebrew-tap/git/trees/HEAD?recursive=1")
+    if [ -f .git/github/ballast.rb ]; then echo existing; fi ;;
+  "api repos/andyhite/homebrew-tap/contents/Casks/ballast.rb")
+    [ "$3 $4" = "--method PUT" ]
+    if [ -f .git/github/ballast.rb ]; then [ "${11}" = sha=existing ]; fi
+    printf "%s" "${9#content=}" | base64 -D >.git/github/ballast.rb ;;
   "api repos/andyhite/ballast/commits/main") git rev-parse HEAD ;;
   "api repos/andyhite/ballast/releases?per_page=100")
     [ -z "${GH_LIST_FAIL-}" ] || bad
@@ -260,6 +269,7 @@ check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
 passes env LEGACY_IMAGES=yes scripts/release --local
 passes scripts/release --publish --rc
 check '[ ! -e .git/appcast.log ]'
+check '[ ! -e .git/github/ballast.rb ]'
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0-rc.6\" and .prerelease and (.latest | not) and (.draft | not))] | length")" = 1 ]'
 check '[ "$(releases ".[0].assets | map(.name) | join(\" \")")" = Ballast-2.1.0-rc.6-46.dmg ]'
 check 'git rev-parse -q --verify refs/tags/v2.1.0-rc.6 >/dev/null'
@@ -276,6 +286,7 @@ check 'grep -q "ERROR.*No public release created" .git/run.log && ! grep -q "Pub
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0\" and .draft)] | length")" = 1 ]'
 check '! git rev-parse -q --verify refs/tags/v2.1.0 >/dev/null'
 check '[ "$(releases "[.[] | select(.latest)] | length")" = 0 ]'
+check '[ ! -e .git/github/ballast.rb ]'
 passes scripts/release --publish
 check 'grep -q "Published Ballast 2.1.0 (build 47)" .git/run.log && grep -q "releases/download/v2.1.0/Ballast.dmg" .git/run.log'
 check '[ "$(grep -c delete .git/github/log)" = 2 ]'
@@ -286,6 +297,9 @@ id=$(releases '.[] | select(.tag_name == "v2.1.0") | .id')
 check '[ "$(releases ".[] | select(.id == $id) | .assets | map(.name) | sort | join(\" \")")" = "Ballast-2.1.0-47.dmg Ballast.dmg appcast.xml" ]'
 assets=.git/github/assets/$id
 cmp -s "$assets/Ballast.dmg" "$assets/Ballast-2.1.0-47.dmg"
+grep -Fxq '  version "2.1.0"' .git/github/ballast.rb
+digest=$(shasum -a 256 <"$assets/Ballast.dmg" | awk '{print $1}')
+grep -Fxq "  sha256 \"$digest\"" .git/github/ballast.rb
 "$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/appcast.xml" >/dev/null
 feed=$(cat "$assets/appcast.xml")
 for text in '<sparkle:version>47</sparkle:version>' '<sparkle:shortVersionString>2.1.0</sparkle:shortVersionString>' \

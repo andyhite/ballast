@@ -120,6 +120,9 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   detail Asset: "$asset"
   detail Feed: "$feed"
   detail GitHub: "$flags"
+  if [ "$rc" = no ]; then
+    detail Homebrew: "Update andyhite/tap/ballast to $version with the SHA-256 of Ballast.dmg after publication"
+  fi
   if [ -n "$notes" ]; then
     printf '%s\n' "$notes" | awk -v bold="$ui_bold" -v reset="$ui_reset" '
       /^## / { print "  " bold $0 reset; next }
@@ -270,4 +273,17 @@ $notes" "$rc" "$@"
   ok "Published Ballast $version (build $build) on GitHub"
   detail Release "https://github.com/$repo/releases/tag/$tag"
   detail Download "https://github.com/$repo/releases/download/$tag/$asset"
+  if [ "$rc" = no ]; then
+    step 'Updating andyhite/tap/ballast'
+    tap=repos/andyhite/homebrew-tap
+    cask=Casks/ballast.rb
+    digest=$(shasum -a 256 <"$work/$asset" | awk '{print $1}')
+    content=$(sed -e "s/^  version .*/  version \"$version\"/" \
+      -e "s/^  sha256 .*/  sha256 \"$digest\"/" "$cask" | base64 | tr -d '\n')
+    sha=$(gh api "$tap/git/trees/HEAD?recursive=1" --jq '.tree[] | select(.path == "Casks/ballast.rb") | .sha')
+    set -- -f "message=Update Ballast to $version" -f "content=$content"
+    if [ -n "$sha" ]; then set -- "$@" -f "sha=$sha"; fi
+    gh api "$tap/contents/$cask" --method PUT --silent "$@" \
+      || fail "Ballast $version is public, but the tap update failed. Check $cask in andyhite/homebrew-tap before retrying the tap update."
+  fi
 fi
