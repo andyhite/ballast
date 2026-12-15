@@ -3,6 +3,16 @@ import BallastCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension TilingMode {
+  func diagnosticSession(_ state: ObserverState) -> DiagnosticSnapshot.Session {
+    switch self {
+    case .active: .active(spaces: state.spaces, windows: state.windows, trouble: state.trouble)
+    case .restoring: .restoring
+    case .paused(let kept): .paused(notRestored: kept.count)
+    }
+  }
+}
+
 extension Controller {
   /// The report's inputs. Free-text errors are reduced to the closed `DiagnosticIssue` set here.
   func diagnosticSnapshot() -> DiagnosticSnapshot {
@@ -27,8 +37,7 @@ extension Controller {
       appVersion: build.isEmpty ? version : "\(version) (\(build))",
       systemVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
       architecture: architecture, accessibility: gate.state, displays: ActiveDisplays.snapshot(),
-      configuration: config, spaces: state.spaces, windows: state.windows, issues: issues,
-      trouble: state.trouble)
+      configuration: config, session: tiling.diagnosticSession(state), issues: issues)
   }
 }
 

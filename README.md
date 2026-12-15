@@ -39,6 +39,8 @@ Ballast is signed with a Developer ID and notarized by Apple, so it opens withou
 
 Choose **Pause Tiling** in the menu bar to move windows freely without quitting. Ballast brings back windows it moved offscreen, but leaves hidden apps and minimized windows alone. If any window stays offscreen, the menu names it and Ballast keeps its recovery record. Unhide its app or restore it from the Dock if needed, then choose **Retry Restore**.
 
+While paused, **Help → Diagnostic Report** shows how many windows Ballast couldn’t restore, without naming them. It omits the window and Space lists from before the pause. Open a new report after **Retry Restore** to see the updated count.
+
 The pause icon replaces the split rectangle. Ballast stops moving and focusing windows, hides both bars and releases its management shortcuts. The menu, Settings, Help, permission checks, updates and Quit still work. To use one key in both directions, assign **Pause or Resume Tiling** in **Settings → Shortcuts → Windows** (`toggle-tiling`, unbound by default).
 
 Choose **Resume Tiling** to arrange windows on the displays connected now. Surviving windows keep their Spaces and order. Ballast drops closed windows, applies rules to new ones and follows the focused window when possible. Restoring Accessibility access doesn’t end a manual pause. Quitting or installing an update does: pause lasts only until Ballast relaunches and never changes your saved settings.

@@ -711,6 +711,8 @@ final class Controller {
       restoreForPause(observer)
       refreshBars()
     } else {
+      // Resume is asynchronous. Don't show the pre-pause snapshot before the first publication.
+      state = ObserverState()
       report = nil
       slides.setCaptureEnabled(config.windowSnapshots)
       watchWorkspace(observer)

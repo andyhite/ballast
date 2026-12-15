@@ -1,9 +1,111 @@
 import BallastCore
+import CoreGraphics
 import Testing
 
 @testable import Ballast
 
+private final class PauseClient: ConcealClient {
+  var rect = CGRect(x: 100, y: 100, width: 500, height: 400)
+  var responsive = true
+  var probes = 0
+
+  func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    probes += 1
+    return responsive ? .success(rect) : .failure(.unresponsive)
+  }
+
+  func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
+  {
+    rect = target
+    return .success(())
+  }
+
+  func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    probes += 1
+    return responsive ? .success(false) : .failure(.unresponsive)
+  }
+
+  func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
+}
+
 @Suite struct TilingModeTests {
+  @Test func diagnosticsFollowPauseRetriesAndResume() throws {
+    let client = PauseClient()
+    let home = client.rect
+    let frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    let screens = [ScreenArea(id: 1, frame: frame, visible: frame, primaryHeight: 800)]
+    let window = WindowID(pid: 987_654, number: 17)
+    let space = SpaceModel(names: ["Private Space"]).spaceOrder[0]
+    var state = ObserverState(
+      windows: [
+        WindowSummary(id: window, app: "Editor", title: "Taxes", space: space, concealed: true)
+      ],
+      spaces: [
+        SpaceSummary(
+          id: space, name: "Private Space", screen: 1, shown: false, focused: false, layout: .grid)
+      ])
+    var access = AccessGate()
+    _ = access.update(trusted: true)
+    var recovery = Recovery()
+    var concealer = Concealer()
+    let parked = try concealer.conceal(window, screens: screens, client: client).get()
+    try #require(parked)
+    let label = "Editor #17 — /Users/private/Taxes pid 987654"
+    func restore() -> TilingMode {
+      let kept = recovery.revealForPause(
+        live: { _ in true }, concealer: &concealer, appHidden: { _ in false },
+        screens: screens, client: client)
+      return .paused(kept.map { _ in label })
+    }
+    func report(_ mode: TilingMode) -> String {
+      let probes = client.probes
+      let text = DiagnosticReport.text(
+        for: DiagnosticSnapshot(
+          appVersion: "1", systemVersion: "15", architecture: "arm64", accessibility: access.state,
+          displays: [], configuration: .defaults, session: mode.diagnosticSession(state), issues: []))
+      #expect(client.probes == probes)
+      for secret in ["Editor", "Taxes", "Private Space", "987654", "/Users"] {
+        #expect(!text.contains(secret))
+      }
+      return text
+    }
+
+    #expect(report(.active).hasSuffix("Problems:\n  none\n"))
+    client.responsive = false
+    for _ in 0..<2 {
+      #expect(report(.restoring).hasSuffix("Problems:\n  Window restoration in progress\n"))
+      let paused = restore()
+      #expect(paused == .paused([label]))
+      let text = report(paused)
+      #expect(text.contains("Accessibility: granted"))
+      #expect(text.contains("Live state: not available (tiling paused)"))
+      #expect(!text.contains("Windows: 1") && !text.contains("Space 1:"))
+      #expect(text.hasSuffix("Problems:\n  Windows not restored: 1\n"))
+    }
+
+    state.trouble = TroubleState(unresponsive: [window.pid: label], unresolved: [window: label])
+    let many = TilingMode.paused(Array(repeating: label, count: 120))
+    #expect(report(many).hasSuffix("Problems:\n  Windows not restored: more than 99\n"))
+    client.responsive = true
+    let recovered = restore()
+    #expect(recovered == .paused([]))
+    #expect(client.rect == home)
+    #expect(report(recovered).hasSuffix("Problems:\n  none\n"))
+    _ = access.update(trusted: false)
+    #expect(report(recovered).contains(DiagnosticIssue.accessibilityOff.rawValue))
+    _ = access.update(trusted: true)
+    let resumed = try #require(recovered.toggled(access: access, update: UpdateRelaunch()))
+    state.windows = [WindowSummary(id: window, app: "Editor", space: space)]
+    state.trouble = TroubleState()
+    #expect(report(resumed).hasSuffix("Problems:\n  none\n"))
+    state.trouble = TroubleState(unresponsive: [window.pid: label])
+    let text = report(resumed)
+    #expect(text.contains("Windows: 1 (floating 0, hidden 0)"))
+    #expect(text.contains("Apps not responding: 1"))
+    #expect(!text.contains("Windows that may still be hidden"))
+    #expect(!text.contains("Windows not restored"))
+  }
+
   @Test func pauseKeepsOnlyResumeAndNeverOverridesAccess() throws {
     var access = AccessGate()
     let update = UpdateRelaunch()

@@ -13,7 +13,7 @@ private let ids = SpaceModel(names: ["One", "Two"]).spaceOrder
 private func snapshot(
   spaces: Bool = true, displays: [DisplayDescriptor]? = nil, issues: [DiagnosticIssue] = [],
   version: String = "0.3.0 (7)", system: String = "15.2.0", access: ManagerState = .running,
-  trouble: TroubleState = TroubleState()
+  trouble: TroubleState = TroubleState(), name: WindowName? = nil
 ) -> DiagnosticSnapshot {
   var config = Configuration(
     spaces: [
@@ -48,7 +48,7 @@ private func snapshot(
     ? [
       WindowSummary(
         id: WindowID(pid: 42, number: 1), app: "SecretApp", title: "Quarterly Taxes.xlsx",
-        space: ids[0], floating: true),
+        name: name, space: ids[0], floating: true),
       WindowSummary(
         id: WindowID(pid: 43, number: 2), app: "SecretApp", title: "/Users/jdoe/Private",
         space: ids[1], concealed: true),
@@ -60,7 +60,8 @@ private func snapshot(
         id: 11, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982)),
       DisplayDescriptor(
         id: 12, isBuiltIn: false, frame: DisplayFrame(x: 1512, y: 0, width: 2560, height: 1440)),
-    ], configuration: config, spaces: live, windows: windows, issues: issues, trouble: trouble)
+    ], configuration: config, session: .active(spaces: live, windows: windows, trouble: trouble),
+    issues: issues)
 }
 
 @Suite struct DiagnosticReportTests {
@@ -68,17 +69,15 @@ private func snapshot(
     let trouble = TroubleState(
       unresponsive: [42: "SecretApp", 99: "jdoe"],
       unresolved: [WindowID(pid: 42, number: 1): "SecretApp", WindowID(pid: 99, number: 7): "jdoe"])
-    var data = snapshot(issues: DiagnosticIssue.allCases, trouble: trouble)
+    let data = snapshot(issues: DiagnosticIssue.allCases, trouble: trouble)
     var tracker = WindowTracker()
-    let id = data.windows[0].id
+    let id = WindowID(pid: 42, number: 1)
     tracker.reconcile(pid: id.pid, listed: [id], alive: nil)
     let name = try #require(tracker.name(of: id))
     tracker.rename(name, to: "Private nickname")
     let before = DiagnosticReport.text(for: data)
-    data.windows[0] = WindowSummary(
-      id: id, app: "SecretApp", title: "Quarterly Taxes.xlsx", name: tracker.name(of: id),
-      space: ids[0], floating: true)
-    let text = DiagnosticReport.text(for: data)
+    let text = DiagnosticReport.text(
+      for: snapshot(issues: DiagnosticIssue.allCases, trouble: trouble, name: tracker.name(of: id)))
     #expect(text == before)
     for secret in secrets { #expect(!text.contains(secret), "leaked \(secret)") }
     #expect(!text.contains("#123456"))
@@ -196,9 +195,10 @@ private func snapshot(
   @Test func listsAtMostAFixedNumberOfSpaces() {
     var s = snapshot()
     let many = SpaceModel(names: (0..<50).map(String.init)).spaceOrder
-    s.spaces = many.map {
+    let spaces = many.map {
       SpaceSummary(id: $0, name: "n", screen: 1, shown: false, focused: false, layout: .stack)
     }
+    s.session = .active(spaces: spaces, windows: [], trouble: TroubleState())
     let text = DiagnosticReport.text(for: s)
     #expect(text.contains("Space 32:"))
     #expect(!text.contains("Space 33:"))

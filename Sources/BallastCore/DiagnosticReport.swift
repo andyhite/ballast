@@ -16,21 +16,26 @@ public enum DiagnosticIssue: String, CaseIterable, Sendable {
 /// Window titles, app names, Space names, paths, app rules and raw configuration never reach it
 /// as text: they are only counted. App trouble is counted by owner and window identity.
 public struct DiagnosticSnapshot: Sendable {
+  /// The observer stops publishing during a manual pause, even with Accessibility granted.
+  public enum Session: Sendable {
+    case active(spaces: [SpaceSummary], windows: [WindowSummary], trouble: TroubleState)
+    case restoring
+    case paused(notRestored: Int)
+  }
+
   public var appVersion: String
   public var systemVersion: String
   public var architecture: String
   public var accessibility: ManagerState
   public var displays: [DisplayDescriptor]
   public var configuration: Configuration
-  public var spaces: [SpaceSummary]
-  public var windows: [WindowSummary]
+  public var session: Session
   public var issues: [DiagnosticIssue]
-  public var trouble: TroubleState
 
   public init(
     appVersion: String, systemVersion: String, architecture: String, accessibility: ManagerState,
-    displays: [DisplayDescriptor], configuration: Configuration, spaces: [SpaceSummary],
-    windows: [WindowSummary], issues: [DiagnosticIssue], trouble: TroubleState = TroubleState()
+    displays: [DisplayDescriptor], configuration: Configuration, session: Session,
+    issues: [DiagnosticIssue]
   ) {
     self.appVersion = appVersion
     self.systemVersion = systemVersion
@@ -38,10 +43,8 @@ public struct DiagnosticSnapshot: Sendable {
     self.accessibility = accessibility
     self.displays = displays
     self.configuration = configuration
-    self.spaces = spaces
-    self.windows = windows
+    self.session = session
     self.issues = issues
-    self.trouble = trouble
   }
 }
 
@@ -77,22 +80,30 @@ public enum DiagnosticReport {
     out += [""]
     out += configurationLines(snapshot.configuration)
     out += [""]
-    out += liveLines(snapshot)
-    out += [""]
-    out += ["Problems:"]
     let running = snapshot.accessibility == .running
     let issues = DiagnosticIssue.allCases.filter {
       $0 == .accessibilityOff ? !running : snapshot.issues.contains($0)
     }
     var problems = issues.map { "  \($0.rawValue)" }
-    // App state is stale while Accessibility is off; that issue already says so.
-    if running, !snapshot.trouble.unresponsive.isEmpty {
-      problems.append("  Apps not responding: \(count(snapshot.trouble.unresponsive.count))")
+    switch snapshot.session {
+    case .restoring:
+      out.append("Live state: not available (pausing tiling)")
+      problems.append("  Window restoration in progress")
+    case .paused(let notRestored):
+      out.append("Live state: not available (tiling paused)")
+      if notRestored > 0 {
+        problems.append("  Windows not restored: \(count(notRestored))")
+      }
+    case .active(let spaces, let windows, let trouble):
+      out += liveLines(spaces: running ? spaces : [], windows: windows)
+      if running, !trouble.unresponsive.isEmpty {
+        problems.append("  Apps not responding: \(count(trouble.unresponsive.count))")
+      }
+      if running, !trouble.unresolved.isEmpty {
+        problems.append("  Windows that may still be hidden: \(count(trouble.unresolved.count))")
+      }
     }
-    if running, !snapshot.trouble.unresolved.isEmpty {
-      problems.append(
-        "  Windows that may still be hidden: \(count(snapshot.trouble.unresolved.count))")
-    }
+    out += ["", "Problems:"]
     out += problems.isEmpty ? ["  none"] : problems
     return out.joined(separator: "\n") + "\n"
   }
@@ -187,24 +198,22 @@ public enum DiagnosticReport {
     ]
   }
 
-  private static func liveLines(_ snapshot: DiagnosticSnapshot) -> [String] {
-    // After a suspension the last session's windows are history, not current state.
-    guard snapshot.accessibility == .running, !snapshot.spaces.isEmpty else {
+  private static func liveLines(spaces: [SpaceSummary], windows: [WindowSummary]) -> [String] {
+    guard !spaces.isEmpty else {
       return ["Live state: not available (Ballast is not tracking windows)"]
     }
-    let windows = snapshot.windows
     var lines = [
       "Live state:",
       "  Windows: \(windows.count) (floating \(windows.filter(\.floating).count), "
         + "hidden \(windows.filter(\.concealed).count))",
     ]
-    for (i, space) in snapshot.spaces.prefix(maxSpaceLines).enumerated() {
+    for (i, space) in spaces.prefix(maxSpaceLines).enumerated() {
       let count = windows.filter { $0.space == space.id }.count
       lines.append(
         "  Space \(i + 1): \(layout(space.layout.rawValue)), \(count) "
           + "\(count == 1 ? "window" : "windows")\(space.shown ? ", shown" : "")")
     }
-    let more = snapshot.spaces.count - maxSpaceLines
+    let more = spaces.count - maxSpaceLines
     if more > 0 { lines.append("  … \(more) more Spaces") }
     return lines
   }
