@@ -14,14 +14,24 @@ import Testing
 
   @Test func confirmedReportOpensTheFormOnce() {
     var opened: [URL] = []
-    let outcome = BugReport.report(confirm: { true }, open: { opened.append($0); return true })
+    let outcome = BugReport.report(
+      confirm: { true },
+      open: {
+        opened.append($0)
+        return true
+      })
     #expect(outcome == .opened)
     #expect(opened == [BugReport.formURL])
   }
 
   @Test func cancellingOpensNothing() {
     var opens = 0
-    let outcome = BugReport.report(confirm: { false }, open: { _ in opens += 1; return true })
+    let outcome = BugReport.report(
+      confirm: { false },
+      open: { _ in
+        opens += 1
+        return true
+      })
     #expect(outcome == .cancelled)
     #expect(opens == 0)
   }
