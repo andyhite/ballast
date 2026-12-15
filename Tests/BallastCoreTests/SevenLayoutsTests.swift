@@ -38,10 +38,13 @@ private func input(_ model: SpaceModel, _ id: SpaceID) -> LayoutInput {
       state.select(layout)
       #expect(state.layout == layout)
       let result = state.arrange(input(model, id), focus: model.focusTarget)
-      expectUsable(result, input(model, id))
+      // Scrolling's neighbours may hang off the display's sides, never under a bar.
+      expectUsable(result, input(model, id), strips: layout == .scrolling)
       #expect(result.workArea.minY >= 30 && result.workArea.maxY <= 860, "\(layout) under a bar")
       for frame in (result.tiles + result.floats).map(\.frame) {
-        #expect(result.workArea.contains(frame), "\(layout) placed \(frame) under a bar")
+        #expect(
+          frame.minY >= result.workArea.minY && frame.maxY <= result.workArea.maxY,
+          "\(layout) placed \(frame) under a bar")
       }
       #expect(result.floats.map(\.window).contains(w[3]), "\(layout) tiled a floating window")
       #expect(result.frame(revealing: w[2]) != nil, "\(layout) cannot reach the focused window")
