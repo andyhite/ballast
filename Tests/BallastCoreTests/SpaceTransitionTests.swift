@@ -1277,6 +1277,144 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(a1, desktop)
   }
 
+  @Test(arguments: [false, true])
+  func aRetryWaitsForThePendingHideToTransferAfterRestart(send: Bool) throws {
+    var (session, desktop) = try start()
+    session.model.setFloating(a1, true)
+    let client = desktop.client
+    func attempt() -> TransitionResult {
+      if !send { return session.show(two, raise: true, desktop: desktop) }
+      let (_, rollback) = begin(.send(to: two, follow: false), &session)
+      return session.send(
+        a1, from: one, to: two, follow: false, rollback: rollback, desktop: desktop
+      ).sent
+    }
+
+    client.ignoresMoves = [a1]
+    client.blindAfterMove = [a1]
+    let first = attempt()
+    guard case .failure(.failed(let failure)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(failure.stranded == [a1])
+    expectUncertainA1(session, desktop)
+    heal(desktop)
+
+    var recovery = Recovery(try desktop.store.load())
+    var fresh = SpaceModel(configuration: config)
+    for id in all { try #require(recovery.place(id, key: desktop.key(id)!, in: &fresh)) }
+    fresh.focus(a1)
+    session = SpaceSession(model: fresh)
+    session.setup.displaysChanged(displays, model: fresh, saved: config.mappings)
+    func takeover(_ now: Double) -> [WindowID: Bool] {
+      let taken = recovery.retry(
+        live: { desktop.key($0.id) == $0 }, now: now, concealer: &session.concealer,
+        screens: screens, client: client)
+      desktop.carried = recovery
+      return taken
+    }
+    client.minimizedRejected = [a1]
+    #expect(takeover(0) == [b1: true, b2: true])
+    _ = try session.showShown(desktop: desktop).get()
+    client.minimizedRejected = []
+    #expect(takeover(1).isEmpty)
+    let saved = try desktop.store.load()
+    let moves = client.moved
+    let setup = session.setup
+    let second = attempt()
+    guard case .failure(.failed(let pending)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(pending.window == a1 && pending.stranded == [a1])
+    #expect(pending.error == .awaitingRecovery)
+    #expect(session.model == fresh && session.setup == setup)
+    #expect(client.frames[a1] == home[a1] && client.moved == moves && desktop.activated.isEmpty)
+    #expect(try desktop.store.load() == saved)
+    let original = RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!)
+    #expect(recovery.leftover.hidden == [original])
+
+    #expect(takeover(4) == [a1: false])
+    #expect(try attempt().get().concealed.contains(a1))
+    #expect(Concealer.exposure(client.frames[a1]!, on: screens) == 0)
+    try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test func deferredHidesBlockOnlyTransitionsThatNeedTheWindow() throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    let saved = try desktop.store.load()
+    let key = try #require(desktop.key(a1))
+    var carried = RecoveryState()
+    carried.hidden = [RecoveryRecord(window: key, restore: home[a1]!)]
+    desktop.carried = Recovery(carried)
+    guard case .switched(.failure(.failed(let failure))) = session.focus(b1, desktop: desktop)
+    else {
+      Issue.record("focus committed without hiding the outgoing window")
+      return
+    }
+    #expect(failure.stranded == [a1] && session.model == original)
+
+    // Exercise both an explicit overflow and the observer's filtered layout input.
+    for members in [[a1, a2], [a2]] {
+      let (_, rollback) = begin(.focusWindow(a2), &session)
+      let pass = LayoutPass(
+        space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
+        state: SpaceLayoutState(),
+        input: LayoutInput(bounds: screens[0].visible, windows: members, frames: home))
+      let result = session.place(pass, rollback: rollback, activate: true, desktop: desktop) { _ in
+        Issue.record("applied an unverified overflow")
+      }
+      guard case .failure(.failed(let pending)) = result else {
+        throw RefusalMissing(result: "\(result)")
+      }
+      #expect(pending.stranded == [a1] && session.model == original)
+      #expect(session.overflowed.isEmpty && session.placedFrames.isEmpty)
+    }
+    #expect(desktop.activated.isEmpty && desktop.client.frames[a1] == home[a1])
+
+    // A healthy sibling of the same owner can still be sent independently.
+    session.model.focus(a2)
+    let (_, rollback) = begin(.send(to: two, follow: false), &session)
+    let sent = session.send(
+      a2, from: one, to: two, follow: false, rollback: rollback, desktop: desktop)
+    #expect(try sent.sent.get().concealed == [a2])
+    #expect(try desktop.store.load().hidden.count == saved.hidden.count + 2)
+    #expect(desktop.client.frames[a1] == home[a1] && !desktop.client.moved.contains(c1))
+  }
+
+  @Test func aDeferredMonitorHideDoesNotBlockTheLaptop() throws {
+    var (session, desktop) = try start()
+    let original = session.setup
+    var carried = RecoveryState()
+    carried.hidden = [RecoveryRecord(window: desktop.key(c1)!, restore: home[c1]!)]
+    desktop.carried = Recovery(carried)
+    let move = session.moveSpace(toDisplayOf: three, desktop: desktop)
+    guard case .failure(.failed(let failure)) = move else {
+      throw RefusalMissing(result: "\(move)")
+    }
+    #expect(failure.stranded == [c1] && session.setup == original)
+    #expect(try session.show(two, raise: true, desktop: desktop).get().concealed == [a1, a2])
+    #expect(!desktop.client.moved.contains(c1) && session.isShown(three))
+    #expect(try desktop.store.load().hidden.contains(carried.hidden[0]))
+  }
+
+  @Test func aDeferredHideMatchesOnlyTheLiveWindowOnThisDesktop() throws {
+    var (session, desktop) = try start()
+    var carried = RecoveryState()
+    let reused = WindowKey(pid: a2.pid, started: 2, number: a2.number)
+    carried.hidden = [
+      RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!),
+      RecoveryRecord(window: reused, restore: home[a2]!),
+    ]
+    desktop.carried = Recovery(carried)
+    desktop.fullscreen = [a1]
+    let result = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(result.concealed == [a2] && desktop.client.frames[a1] == home[a1])
+    let records = try desktop.store.load().hidden
+    #expect(records.contains(carried.hidden[0]) && records.contains(carried.hidden[1]))
+    #expect(records.contains { $0.window == desktop.key(a2) && $0.parked != nil })
+  }
+
   @Test func aClampedRollbackOfAReverifiedParkKeepsTheOriginal() throws {
     var (session, desktop) = try start()
     let client = desktop.client

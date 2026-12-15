@@ -117,6 +117,17 @@ extension SpaceSession {
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
     var hide = pass.windowsToHide(concealer.concealed)
+    if let failure = desktop.deferredHide(where: { id in
+      if hide.contains(id) { return true }
+      // The observer leaves recovery-owned windows out of layout input. An omitted
+      // tile could be the outgoing column, not a user-minimized window.
+      guard pass.state.layout != .floating, !pass.members.contains(id),
+        let current = model.space(space)
+      else { return false }
+      return current.windows.contains(id) && !current.floating.contains(id)
+    }) {
+      return refuse(failure, rollback, desktop)
+    }
     if let rollback {
       guard let focus = model.focusTarget, pass.placed.contains(where: { $0.window == focus })
       else {
@@ -127,6 +138,9 @@ extension SpaceSession {
         guard setup.show(space) else { return refuse(.noDisplay, rollback, desktop) }
         guard let plan = plan(screens: desktop.screens) else {
           return refuse(.noScreens, rollback, desktop)
+        }
+        if let failure = desktop.deferredHide(in: plan, rollback: rollback) {
+          return refuse(failure, rollback, desktop)
         }
         hide += plan.conceal.filter {
           guard let old = model.spaceID(containing: $0) else { return false }

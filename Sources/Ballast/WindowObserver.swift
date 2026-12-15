@@ -1857,6 +1857,7 @@ final class WindowObserver: @unchecked Sendable {
 
     func key(_ window: WindowID) -> WindowKey? { observer.key(window) }
     func isConcealable(_ window: WindowID) -> Bool { observer.isConcealable(window) }
+    func isOnDesktop(_ window: WindowID) -> Bool { observer.isOnDesktop(window) }
     func isAppHidden(_ pid: Int32) -> Bool { observer.isAppHidden(pid) }
     func destination(of window: WindowID) -> CGRect? { observer.applier.destination(window) }
     func persist(_ state: RecoveryState) -> Bool { observer.persist(state) }
@@ -1992,6 +1993,7 @@ final class WindowObserver: @unchecked Sendable {
       case .noSafeSpot: "the window could not be moved off-screen"
       case .notRestored: "it did not come back on screen"
       case .unprepared: "it was un-minimized as the switch started"
+      case .awaitingRecovery: "its previous move is still being checked"
       }
     let action =
       switch failure.step {
@@ -2091,8 +2093,11 @@ final class WindowObserver: @unchecked Sendable {
   /// Minimized ones are passed on; the concealer leaves them alone.
   private func isConcealable(_ id: WindowID) -> Bool {
     // A hide left by an earlier session stays as it is until the takeover resolves it.
-    guard isPresent(id), key(id) != nil, !hiddenByEarlierSession(id),
-      let element = apps[id.pid]?.windows[id], !isAppHidden(id.pid)
+    key(id) != nil && !hiddenByEarlierSession(id) && isOnDesktop(id)
+  }
+
+  private func isOnDesktop(_ id: WindowID) -> Bool {
+    guard isPresent(id), let element = apps[id.pid]?.windows[id], !isAppHidden(id.pid)
     else {
       return false
     }

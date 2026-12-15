@@ -105,10 +105,15 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
     guard !unnameable.contains(window) else { return nil }
     return WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  /// Fullscreen windows and windows of apps the user hid: never hidden by Ballast.
+  /// Windows excluded from moves, including those still owned by recovery.
   var unconcealable: Set<WindowID> = []
   func isConcealable(_ window: WindowID) -> Bool {
-    !unconcealable.contains(window) && !isAppHidden(window.pid)
+    !unconcealable.contains(window) && isOnDesktop(window)
+      && !carried.leftover.hidden.contains { $0.window == key(window) }
+  }
+  var fullscreen: Set<WindowID> = []
+  func isOnDesktop(_ window: WindowID) -> Bool {
+    !fullscreen.contains(window) && !isAppHidden(window.pid)
   }
   func isAppHidden(_ pid: Int32) -> Bool { hiddenApps.contains(pid) }
   func destination(of window: WindowID) -> CGRect? { nil }

@@ -15,6 +15,8 @@ public protocol SpaceDesktop {
   func key(_ window: WindowID) -> WindowKey?
   /// Windows Ballast may hide: present, nameable, not fullscreen, app not hidden by the user.
   func isConcealable(_ window: WindowID) -> Bool
+  /// Still on this desktop, even if an earlier session's hide prevents moving it.
+  func isOnDesktop(_ window: WindowID) -> Bool
   func isAppHidden(_ pid: Int32) -> Bool
   /// Where a window is animating to, if it is.
   func destination(of window: WindowID) -> CGRect?
@@ -31,6 +33,30 @@ public protocol SpaceDesktop {
   func moveFailed()
   /// Raises the exact window and activates its app. False if either refused.
   @discardableResult func activate(_ window: WindowID) -> Bool
+}
+
+extension SpaceDesktop {
+  /// Recovery owns the original until takeover. Don't probe the window again during
+  /// backoff or count a window excluded for that reason as already parked.
+  func deferredHide(where required: (WindowID) -> Bool) -> TransitionRefusal? {
+    for record in carried.leftover.hidden where record.parked == nil && !record.minimized {
+      let id = record.window.id
+      guard required(id), key(id) == record.window, isOnDesktop(id) else { continue }
+      return .failed(
+        SwitchFailure(window: id, step: .conceal, error: .awaitingRecovery, stranded: [id]))
+    }
+    return nil
+  }
+
+  func deferredHide(in plan: PlacementPlan, rollback: ActionRollback?) -> TransitionRefusal? {
+    deferredHide { id in
+      guard plan.conceal.contains(id) else { return false }
+      // Switching one display need not wait for a different, already inactive Space.
+      guard let rollback else { return true }
+      guard let old = rollback.model.spaceID(containing: id) else { return false }
+      return rollback.visible.values.contains(old)
+    }
+  }
 }
 
 /// Why a transition did not commit. The model and shown Spaces are as they were before it.
@@ -290,6 +316,9 @@ public struct SpaceSession: Sendable {
     guard let plan = plan(screens: desktop.screens) else {
       return refuse(.noScreens, rollback, desktop)
     }
+    if let failure = desktop.deferredHide(in: plan, rollback: rollback) {
+      return refuse(failure, rollback, desktop)
+    }
     var outgoing = plan.conceal.filter { !isComparing($0) && desktop.isConcealable($0) }
     var incoming: [WindowID] = []
     for id in plan.reveal where !isComparing(id) {
@@ -356,6 +385,9 @@ public struct SpaceSession: Sendable {
     _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
     rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil
   ) -> (sent: TransitionResult, followed: TransitionResult?) {
+    if !isShown(target), let failure = desktop.deferredHide(where: { $0 == window }) {
+      return (refuse(failure, rollback, desktop), nil)
+    }
     let outgoing = !isShown(target) && desktop.isConcealable(window) ? [window] : []
     guard
       let result = switchWindows(

@@ -70,6 +70,13 @@ extension SpaceSession {
         concealed: Set(concealer.concealed.keys), uncertain: concealer.uncertain)
     else { return .failure(.noScreens) }
 
+    if let failure = desktop.deferredHide(where: { id in
+      guard let space = model.spaceID(containing: id) else { return false }
+      if plan.conceal.contains(id) { return isShown(space) }
+      return !isShown(space) || setup.current?.display(of: space) != arrangement.display(of: space)
+    }) {
+      return refuse(failure, nil, desktop)
+    }
     var move = PreparedMove(hide: plan.conceal.filter(desktop.isConcealable))
     for destination in plan.targets {
       let id = destination.space

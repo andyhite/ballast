@@ -32,6 +32,8 @@ public enum ConcealError: Error, Equatable, Sendable {
   /// The window had no saved restore frame (it was minimized when the switch was prepared)
   /// and is no longer minimized: hiding it now could strand it. Nothing was written.
   case unprepared
+  /// An earlier session's hide has not been checked against the live window yet.
+  case awaitingRecovery
 }
 
 public struct SwitchFailure: Equatable, Sendable {
