@@ -95,7 +95,10 @@ expect '1.1.0-rc.1 (build 43)' --minor --rc
 expect '1.0.1-rc.1 (build 43)' --rc --patch
 refuse usage --rc --rc
 refuse usage --local --rc
+refuse 'already tagged' --rebuild
 publish 2.0.0-rc.1 43
+refuse usage --rebuild --major
+refuse usage --rebuild --rebuild
 # Retry a candidate whose publish stopped after the version commit.
 expect '2.0.0-rc.1 (build 43)' --rc
 refuse 'scripts/release --publish --rc and no override' --rc --major
@@ -288,4 +291,25 @@ signature=$(printf '%s\n' "$feed" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".
 # Rerunning after a publish adds no release.
 passes scripts/release --publish
 check 'grep -q "No releasable changes" .git/run.log && [ "$(releases length)" = 2 ]'
+
+# A merge interrupted an unpublished release. Require opt-in and sign a new build.
+publish 2.2.0 48
+record 'fix: preserve selection after wake'
+refuse 'scripts/release --publish --rebuild'
+refuse 'no override' --rc --rebuild
+expect '2.2.0 (build 49)' --rebuild
+absent '2.3.0'
+expect 'preserve selection after wake' --rebuild
+plutil -replace CFBundleVersion -string 50 "$plist"
+refuse 'Unexpected pending build number' --rebuild
+plutil -replace CFBundleVersion -string 48 "$plist"
+export GH_INTERRUPT=appcast.xml
+fails 'Uploading v2.2.0 stopped' scripts/release --publish --rebuild
+unset GH_INTERRUPT
+expect '2.2.0 (build 49)' --rebuild
+passes scripts/release --publish --rebuild
+check '[ "$(git rev-parse v2.2.0)" = "$(git rev-parse HEAD)" ]'
+check '[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = 49 ]'
+check '[ "$(releases ".[-1].assets[].name" | grep -cF Ballast-2.2.0-49.dmg)" = 1 ]'
+refuse 'already tagged' --rebuild
 ok 'Release checks passed.'

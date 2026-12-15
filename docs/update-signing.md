@@ -46,7 +46,7 @@ Installed copies read `https://github.com/andyhite/ballast/releases/latest/downl
 3. The script uploads both DMGs and `appcast.xml` into a private draft release and checks each uploaded file's size and SHA-256 against the local files. Only then does it publish the draft as latest, so the feed and its DMG go public together.
 4. Confirm the feed: `curl -L https://github.com/andyhite/ballast/releases/latest/download/appcast.xml` shows the new build and a `sparkle-signatures` comment.
 
-If an upload stops or a file arrives damaged, the draft stays private and the live feed is unchanged. Rerun the same command: it deletes the leftover draft and publishes one release. Never upload or edit `appcast.xml` by hand; any change breaks its signature, and installed copies then reject it.
+If an upload stops or a file arrives damaged, the draft stays private and the live feed is unchanged. Retry `scripts/release --publish` without a version override. If `main` advanced, preview with `scripts/release --dry-run --rebuild`, then use `scripts/release --publish --rebuild` to include the new commits in a fresh build of the pending version. The script replaces the leftover draft. Never upload or edit `appcast.xml` by hand; any change breaks its signature.
 
 ## If the key is lost
 

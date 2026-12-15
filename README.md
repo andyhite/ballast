@@ -195,7 +195,9 @@ A passing `scripts/check`, `scripts/package` or `scripts/verify` shows that the 
 
 Use Conventional Commits. Since the latest `vX.Y.Z` tag on `origin`, `fix:` and `perf:` trigger a patch, `feat:` a minor, and `!` or a `BREAKING CHANGE:` footer a major (minor before 1.0). The highest bump wins. Other changes alone don’t trigger a release.
 
-Preview with `scripts/release --dry-run`, then run `scripts/release --publish` from a clean `main` checkout synced with GitHub on Apple Silicon with GitHub CLI authenticated. Append `--patch`, `--minor`, or `--major` to either command to override the inferred bump. Use `--major` to ship 1.0. If publishing stops after the version commit, retry `scripts/release --publish` without an override before adding more commits.
+Preview with `scripts/release --dry-run`, then run `scripts/release --publish` from a clean `main` checkout synced with GitHub on Apple Silicon with GitHub CLI authenticated. Append `--patch`, `--minor`, or `--major` to either command to override the inferred bump. Use `--major` to ship 1.0.
+
+If publishing stops after the version commit, retry without a version override. If more commits landed, review `scripts/release --dry-run --rebuild` first. Run `scripts/release --publish --rebuild` to include those changes under the same unpublished version with a new build number. Keep `--rc` for a pending candidate. An already tagged release cannot be rebuilt.
 
 Release candidates go through the same signing, notarization, stapling, and Gatekeeper checks as stable releases. Each one targets the next stable version, takes the next unused `-rc.N` for that version on `origin`, and commits the next build number, so builds keep increasing and the stable release that follows gets a higher build than every candidate. A candidate is published as a GitHub prerelease, never latest, with a versioned asset such as `Ballast-1.0.0-rc.1-43.dmg`. The stable download link, stable version inference and the update feed ignore candidates.
 

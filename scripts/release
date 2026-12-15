@@ -6,11 +6,12 @@ set -eu
 set -o pipefail
 cd "$(dirname "$0")/.."
 . scripts/output.sh
-usage='usage: scripts/release [--local | {--dry-run | --publish} [--rc] [--patch | --minor | --major]]'
+usage='usage: scripts/release [--local | {--dry-run | --publish} [--rc] [--rebuild | --patch | --minor | --major]]'
 mode=${1-}
 suffix=
 bump=
 rc=no
+rebuild=no
 case "$mode" in
   '') [ "$#" = 0 ] || fail "$usage" ;;
   --local) [ "$#" = 1 ] || fail "$usage"; suffix=-local ;;
@@ -19,12 +20,14 @@ case "$mode" in
     for option; do
       case "$option" in
         --rc) [ "$rc" = no ] || fail "$usage"; rc=yes ;;
+        --rebuild) [ "$rebuild" = no ] || fail "$usage"; rebuild=yes ;;
         --patch|--minor|--major) [ -z "$bump" ] || fail "$usage"; bump=${option#--} ;;
         *) fail "$usage" ;;
       esac
     done ;;
   *) fail "$usage" ;;
 esac
+[ "$rebuild" = no ] || [ -z "$bump" ] || fail "$usage"
 
 case "$mode" in
   --dry-run) step 'Ballast · Release preview' ;;
@@ -51,6 +54,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   published=$(printf '%s\n' "$tags" | awk -v ref="refs/tags/v$current" '$2 == ref { print $1 }')
   case "$current" in *-rc.*) pending_rc=yes; retry='--publish --rc' ;; *) pending_rc=no; retry=--publish ;; esac
   if [ -n "$published" ]; then
+    [ "$rebuild" = no ] || fail "v$current is already tagged. --rebuild is only for an unpublished version."
     resume=no
     git merge-base --is-ancestor "$published" "$revision" || fail "Fetch main and tags; v$current must be in your history."
     [ "$build" = "$(git show "$published:$plist" | plutil -extract CFBundleVersion raw -o - -)" ] \
@@ -61,16 +65,25 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     fi
     build=$((build + 1))
   else
-    # A failed push or notarization can leave a version commit at HEAD.
-    if [ "$(git log -1 --format=%s)" != "chore(release): v$current" ]; then
-      fail "v$current has no release tag on origin and HEAD is no longer its version commit. Review the pending release before retrying. Nothing published."
-    fi
+    # Only resume a real version commit since the stable tag, never a hand-edited plist.
+    pending=$(git log -1 --format=%H --grep='^chore(release): v' "$base..$revision" -- "$plist")
+    [ -n "$pending" ] && [ "$(git log -1 --format=%s "$pending")" = "chore(release): v$current" ] \
+      && [ "$(git show "$pending:$plist" | plutil -extract CFBundleShortVersionString raw -o - -)" = "$current" ] \
+      || fail "Cannot find the pending v$current version commit. Check the release history."
+    [ "$build" = "$(git show "$pending:$plist" | plutil -extract CFBundleVersion raw -o - -)" ] \
+      && [ "$build" = "$(($(git show "$pending^:$plist" | plutil -extract CFBundleVersion raw -o - -) + 1))" ] \
+      || fail 'Unexpected pending build number.'
     [ -z "$bump" ] && [ "$rc" = "$pending_rc" ] \
       || fail "v$current is not on origin. Retry with scripts/release $retry and no override."
-    warn "Resuming v$current (build $build) without another version bump."
     resume=yes
-    [ "$build" = "$(($(git show HEAD^:"$plist" | plutil -extract CFBundleVersion raw -o - -) + 1))" ] \
-      || fail 'Unexpected pending build number.'
+    if [ "$pending" = "$revision" ]; then
+      rebuild=no
+      warn "Resuming v$current (build $build) without another version bump."
+    else
+      [ "$rebuild" = yes ] || fail "New commits landed after v$current. Review them, then run scripts/release $retry --rebuild to include them in build $((build + 1)). Nothing published."
+      build=$((build + 1))
+      warn "Rebuilding unpublished v$current from current HEAD as build $build."
+    fi
   fi
   plan=$(git log --no-merges --format='%x1e%s%n%b' "$base..$revision" |
     awk -v version="$previous" -v bump="$bump" -v resume="$resume" -v current="$current" -f scripts/release-notes.awk)
@@ -129,7 +142,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   esac
   remote=$(gh api "repos/$repo/commits/main" --jq .sha)
   if [ "$remote" != "$revision" ]; then
-    [ "$resume" = yes ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
+    [ "$resume" = yes ] && [ "$rebuild" = no ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
       || fail 'Sync main with GitHub before publishing.'
   fi
 fi
@@ -158,7 +171,7 @@ if [ "$mode" = --publish ]; then
   step "Preparing $tag on main"
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'Checkout changed during release planning.'
-  if [ "$resume" = no ]; then
+  if [ "$resume" = no ] || [ "$rebuild" = yes ]; then
     plutil -replace CFBundleShortVersionString -string "$version" "$plist"
     plutil -replace CFBundleVersion -string "$build" "$plist"
     run git commit --only -m "chore(release): $tag" -- "$plist"
