@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="142" viewBox="0 0 1050 142">
+  <title>Seven ways to arrange a Space</title>
+  <rect width="1050" height="142" rx="18" fill="#2c2c2e"/>
+  <g fill="#ccc">
+    <g transform="translate(20 20)"><rect width="64" height="72" rx="5" fill="#0a84ff"/><rect x="69" width="41" height="34" rx="5"/><rect x="69" y="38" width="41" height="34" rx="5"/></g>
+    <g transform="translate(170 20)"><rect width="53" height="34" rx="5" fill="#0a84ff"/><rect x="57" width="53" height="34" rx="5"/><rect y="38" width="53" height="34" rx="5"/><rect x="57" y="38" width="53" height="34" rx="5"/></g>
+    <g transform="translate(320 20)"><rect width="53" height="72" rx="5" fill="#0a84ff"/><rect x="57" width="53" height="34" rx="5"/><rect x="57" y="38" width="25" height="34" rx="5"/><rect x="86" y="38" width="24" height="34" rx="5"/></g>
+    <g transform="translate(470 20)"><rect width="110" height="72" rx="5" fill="#0a84ff"/></g>
+    <g transform="translate(620 20)"><rect width="34" height="72" rx="5"/><rect x="38" width="34" height="34" rx="5" fill="#0a84ff"/><rect x="38" y="38" width="34" height="34" rx="5"/><rect x="76" width="34" height="72" rx="5"/></g>
+    <g transform="translate(770 20)"><rect width="44" height="72" rx="5" fill="#0a84ff"/><rect x="48" width="44" height="72" rx="5"/><path d="M110 0h-9q-5 0-5 5v62q0 5 5 5h9" opacity=".55"/></g>
+    <g transform="translate(920 20)"><rect width="68" height="46" rx="5"/><rect x="42" y="26" width="68" height="46" rx="5" fill="#0a84ff" stroke="#2c2c2e" stroke-width="4"/></g>
+  </g>
+  <g fill="#fff" font-family="Helvetica, Arial, sans-serif" font-size="19" text-anchor="middle">
+    <text x="75" y="122">Stack</text><text x="225" y="122">Grid</text><text x="375" y="122">BSP</text><text x="525" y="122">Monocle</text><text x="675" y="122">Track</text><text x="825" y="122">Scrolling</text><text x="975" y="122">Floating</text>
+  </g>
+</svg>

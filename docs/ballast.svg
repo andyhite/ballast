@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 454" width="1080" height="454" font-family="Helvetica, Arial, sans-serif">
+  <title>Ballast in Stack layout</title>
+  <desc>Three windows share a desktop: a sailboat illustration on the left, a code editor and a chart on the right. Space and window controls sit above the tiles.</desc>
+  <defs>
+    <linearGradient id="desktop" x2="1" y2="1"><stop stop-color="#68686d"/><stop offset=".55" stop-color="#343437"/><stop offset="1" stop-color="#505054"/></linearGradient>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#849ab8"/><stop offset=".64" stop-color="#d3dbe6"/><stop offset="1" stop-color="#f4e9da"/></linearGradient>
+    <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#7793b2"/><stop offset="1" stop-color="#334157"/></linearGradient>
+    <g id="lights"><circle r="5" fill="#ff7369"/><circle cx="17" r="5" fill="#ffca61"/><circle cx="34" r="5" fill="#5dd994"/></g>
+    <clipPath id="picture"><rect x="40" y="119" width="588" height="295" rx="8"/></clipPath>
+  </defs>
+  <rect width="1080" height="454" rx="22" fill="url(#desktop)"/>
+  <g stroke="#fff" stroke-opacity=".14" fill="#000" fill-opacity=".25">
+    <rect x="240" y="16" width="290" height="44" rx="16"/><rect x="550" y="16" width="268" height="44" rx="16"/>
+    <rect x="246" y="22" width="88" height="32" rx="11" fill="#076ed6" fill-opacity="1" stroke-opacity=".2"/>
+    <rect x="556" y="22" width="175" height="32" rx="11" fill="#ccc" fill-opacity="1" stroke="#000" stroke-opacity=".2"/>
+  </g>
+  <g font-size="16" fill="#fff">
+    <path d="M257 31h10v14h-10z"/><path d="M269 31h7v6h-7zm0 8h7v6h-7z" opacity=".45"/>
+    <text x="283" y="44">Work</text>
+    <path d="M348 31h18v14h-18z" opacity=".45"/><text x="373" y="44">Notes</text>
+    <rect x="439" y="31" width="18" height="14" rx="2" fill="none" stroke="white" stroke-dasharray="3 2" opacity=".6"/><text x="464" y="44" opacity=".65">Music</text>
+    <rect x="568" y="28" width="20" height="20" rx="5" fill="#edf2fc"/><path d="M570 44l6-9 5 5 5-3v7" fill="#42628a"/>
+    <text x="598" y="44" fill="#000" font-weight="600">Coast.svg</text><rect x="747" y="28" width="20" height="20" rx="5" fill="#1c1c1e"/><path d="M752 34l5 4-5 4m6 0h5" stroke="white" stroke-width="2" fill="none"/>
+    <rect x="782" y="28" width="20" height="20" rx="5" fill="#0a84ff"/><path d="M787 44v-6m5 6V32m5 12v-9" stroke="white" stroke-width="2"/>
+  </g>
+  <g fill="#1c1c1e" stroke="#ffffff" stroke-opacity=".25">
+    <rect x="24" y="78" width="620" height="352" rx="16" stroke="#0a84ff" stroke-width="3" stroke-opacity="1"/>
+    <rect x="660" y="78" width="396" height="168" rx="16"/><rect x="660" y="262" width="396" height="168" rx="16"/>
+  </g>
+  <use href="#lights" x="47" y="100"/><use href="#lights" x="683" y="100"/><use href="#lights" x="683" y="284"/>
+  <g clip-path="url(#picture)">
+    <rect x="40" y="119" width="588" height="192" fill="url(#sky)"/>
+    <circle cx="429" cy="235" r="51" fill="#fffaf1"/>
+    <path fill="#95a2b5" d="M40 228l78-17 72 38 60-12 108 48 99-12 73-42 44 12 54-35v108H40z"/>
+    <path fill="#596b84" d="M40 190q51 10 117 61l47 8 91 40H40zm588 47l-49 6-60 32-61 22h170z"/>
+    <path fill="#344257" d="M40 236l75 12 32 24 47 8 41 22H40zm588 20l-41 21-40 8-32 19h113z"/>
+    <path fill="url(#sea)" d="M40 296h588v118H40z"/>
+    <path fill="#f7f2ea" opacity=".86" d="M374 296h107l-60 6 54 4-83 5 45-6zm32 22h68l-45 4 29 4h-72zm-15 21h50l-24 4 34 3h-79zm24 20h46l-34 4zm-9 11h33l-20 3z"/>
+    <path fill="#fff" d="M301 183v132l-81 5q62-71 81-137z"/><path fill="#c8d3e2" d="M308 214l58 103-58-3z"/>
+    <path fill="#1c2531" d="M211 326l165-5-24 17H234z"/><path fill="#b8cadf" d="M207 338h169l-144 5zm-91 21h100l-67 4zm189 17h88l-51 3zm172-57h79l-38 3z"/>
+    <path fill="#283446" d="M40 371q118 32 259 21t329-26v48H40z"/>
+    <path d="M173 176q9-3 15 5 3-9 13-9m-45 23q6-2 11 3 3-6 9-6" stroke="#344257" stroke-width="3" fill="none"/>
+  </g>
+  <g stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M687 135h43m-43 80h12" stroke="#92bfff"/><path d="M748 135h91m-127 20h35m-35 40h56" stroke="#e5e5ea"/>
+    <path d="M765 155h115m-86 20h47m-54 20h113" stroke="#8e8e93"/><path d="M712 175h63m84 0h62" stroke="#64a9ff"/>
+  </g>
+  <path d="M685 320h346m-346 39h346m-346 39h346" stroke="#38383a"/>
+  <path d="M685 383q36 0 60-22t56-1 62-3 63-11 59-9 46-23v84H685z" fill="#0a84ff" opacity=".14"/>
+  <path d="M685 383q36 0 60-22t56-1 62-3 63-11 59-9 46-23" fill="none" stroke="#0a84ff" stroke-width="4"/>
+  <circle cx="1031" cy="314" r="6" fill="#0a84ff"/>
+</svg>

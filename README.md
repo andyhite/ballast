@@ -1,136 +1,182 @@
-# Ballast
+<h1 align="center">Ballast</h1>
 
-A tiling window manager for macOS 15 or later. Ballast runs from the menu bar.
+<p align="center"><strong>A native macOS tiling window manager that remembers how you work on each display.</strong></p>
 
-## Build and package
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#layouts">Layouts</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
-From the checkout root, with Xcode selected (`xcode-select -p`):
+![Illustration of Ballast in Stack layout: artwork on the left, code and a chart on the right, with Space and window controls above.](docs/ballast.svg)
 
-```sh
-scripts/package
-```
+Keep your editor beside a browser at your desk. Unplug your monitor and switch to scrolling columns on your laptop. Ballast remembers the layout you chose for each setup, so the same windows stay together, in the same order.
 
-This builds `build/Ballast.app`, verifies it, and zips it into `build/Ballast-<version>-<build>.zip`. Then it unpacks the zip into a temporary folder and verifies that copy as well. It never installs or launches the app.
-
-| Command | What it does |
-| --- | --- |
-| `scripts/build` | Builds `build/Ballast.app` in release mode and signs it |
-| `scripts/verify [app]` | Checks the bundle identifier (`io.github.andyhite.ballast`), the version against `Resources/Info.plist`, the executable and the signature. Exits nonzero on any mismatch. |
-| `scripts/package` | Build, verify, zip, then verify the unzipped copy |
-
-The version comes from `Resources/Info.plist`. `CFBundleShortVersionString` is the release version and `CFBundleVersion` is the build number. Raise both before you hand out a new build.
-
-### Signing
-
-macOS links the Accessibility permission to the app's code signature. Which signature you use decides whether the permission survives a rebuild.
-
-- **Ad-hoc (default).** `scripts/build` signs with `-`. Use this for local testing only. Every rebuild gets a new signature, so macOS treats each one as a new app. After you replace the app, remove Ballast from System Settings → Privacy & Security → Accessibility and grant permission again.
-- **Stable identity.** Sign with a certificate from your keychain. Replacement builds then keep the Accessibility permission:
-
-  ```sh
-  security find-identity -p codesigning          # list the identities you can use
-  BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
-  ```
-
-  An Apple Development or Developer ID certificate works. So does a self-signed code-signing certificate made in Keychain Access → Certificate Assistant → Create a Certificate. Sign every build you hand out with the same identity.
-
-`scripts/verify` reports which kind of signature an app has. Notarization is not set up. If you copy a build to another Mac, Gatekeeper will block its first launch. Open it with Control-click → Open.
+- **Make room automatically.** Open a window and Ballast tiles it alongside the others. Close it and the remaining windows fill the gap.
+- **See what’s open.** Each display has a Space Bar for switching workspaces and an App Bar with one icon per window, even when several belong to the same app.
+- **Move windows your way.** Swap tiles with the keyboard, drag a window onto another tile, or drop its icon on a different Space.
 
 ## Install
 
-1. Unzip `Ballast-<version>-<build>.zip`.
-2. Move `Ballast.app` to `/Applications`.
-3. Open it. A Ballast icon appears in the menu bar; Ballast has no Dock icon.
+**macOS 15 Sequoia or later · Xcode with Swift 6 · Accessibility permission**
 
-To replace a build, choose **Quit Ballast** from the menu first. Then put the new app in its place and open it. If you opened a second copy, the new copy quits and the running one stays.
+Ballast currently builds from source. The download contains the project, not a prebuilt app.
 
-## First run
+1. Install [Xcode](https://apps.apple.com/app/xcode/id497799835) and open it once to finish setup.
+2. [Download the source ZIP](https://github.com/andyhite/ballast/archive/refs/heads/main.zip) and unzip it in Downloads.
+3. In Terminal, run:
 
-1. Click the menu bar icon and choose **Grant Accessibility…**.
-2. Turn Ballast on in System Settings → Privacy & Security → Accessibility.
-3. Ballast starts managing windows automatically. The menu shows “Observing N windows”.
+   ```sh
+   cd ~/Downloads/ballast-main
+   scripts/build && open build
+   ```
 
-Ballast starts on launch if it has Accessibility permission and checks again every two seconds. If you revoke permission, Ballast stops managing windows and cannot bring back hidden ones. Grant permission again to restart management, then choose **Show All Windows** or **Quit Ballast** to bring them back.
+4. Drag **Ballast.app** from the Finder window to **Applications**, then open it. Look for the split rectangle in the menu bar. Ballast has no Dock icon.
+5. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
 
-On the first launch Ballast writes a default configuration to `~/.config/ballast/config.json`.
+### Try it with three windows
 
-## Editing your setup
+1. Open three windows on the same display. Choose **Layout → Stack** from the Ballast menu to give one window most of the screen.
+2. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>G</kbd> to give the windows equal space in a grid. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>S</kbd> to switch back.
+3. Choose **Layout → Save to This Setup** to keep a changed layout for this Space and display setup. If the option is absent, the current layout already matches the saved one.
 
-- **Settings…** (⌘,) has five tabs: **Spaces**, **Windows**, **Layouts**, **App Rules** and **Shortcuts**. Ballast checks and saves changes to the config file.
-- In **App Rules**, choose a windowed app by name. Ballast lists running and installed apps, excluding background services and menu-bar agents. Use **All Windows** for a default, or pick a known window to copy its title or accessibility identifier. Edit the text to match just part of it. Ballast uses the first matching window rule in the list, then the app default. Matches ignore case and run only when Ballast first sees a standard window. Later title changes and manual moves don’t trigger rules.
-- Apps with an **All Windows** rule are dimmed in the picker. Click **+** beside a saved rule to add a window-specific exception for that app.
-- **Spaces** lets you choose a display and a saved layout for each Space, even for a setup that isn’t connected. Drag a handle on the left to reorder Spaces, or right-click it to move a Space up or down. Names and order apply to every setup.
-- **Windows** sets the gaps between tiles (`innerGap`) and around the layout (`outerGap`) independently. Both default to 8 points and accept 0–64. Choose an active border color (`borderColor`, `#RRGGBB`) or use the system accent. Thickness (`borderWidth`) is 1–8 points, plus 2 with Increase Contrast.
-- **Layouts** lets you preview and change one layout at a time. Defaults apply to every display setup. Selecting a layout here doesn’t switch your Space. **Reset** restores only the selected layout’s defaults.
-- **Open Config File** opens the JSON file in your default editor. After you edit it, choose **Reload Config**. Ballast refuses a file that does not parse, fails validation, or removes a Space that still holds windows. The menu then shows why, and the running configuration stays as it was. To remove a Space that holds windows, use Settings, which asks where they go.
-- If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
-- A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
+## Layouts
 
-Each display has two floating bars below the menu bar. They use Liquid Glass on macOS 26 or later and a blurred background on earlier versions. In **Settings → Spaces**, choose **Centered** (the default) to keep the gap between them at the center of the display, or **Edges** to move them to opposite ends. **Bar tint** (`barTint`, 0–60%) adds black in Dark Mode and white in Light Mode. It defaults to 25%. Set it to 0% for untinted glass.
+![Layout diagrams, from left to right: Stack, Grid, BSP, Monocle, Track, Scrolling, and Floating.](docs/layouts.svg)
 
-- **Space Bar:** Click a miniature or name to switch Spaces. The accent marks the focused display; a dashed outline means the Space is empty. Right-click for its windows and layout.
-- **App Bar:** Each icon represents one window in Space order. The selected window shows its title when space permits. Hover for the full title, click to focus, or drag to reorder. Drop an icon on another Space to send that window there.
+Choose a layout from the menu or press **Control + Option** with the key below. Use **Settings → Layouts** to preview and adjust defaults without switching your current Space.
 
-Drag a window by its title bar. The solid outline follows the window. A dashed highlight marks the tile to swap with, the Space Bar destination to send to, or the landing area on another display. The tile highlight stays behind the window you’re dragging. Release to commit the move.
-
-Ballast animates tile moves and resizes. Scrolling columns and Spaces slide in the direction of travel: go forward to bring windows in from the right, or back to bring them in from the left. Turn on **System Settings → Accessibility → Display → Reduce motion** for instant changes.
-
-Space switches and scrolling move temporary panels instead of resizing windows at the edge of a display. By default, each panel shows its app icon. To see window contents instead, turn on **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only for the transition. If permission is off or a snapshot isn’t ready, Ballast uses the app icon.
-
-### Layout defaults
-
-| Layout | What you can change |
-| --- | --- |
-| Stack | Put the primary window on the left or right and set its width. |
-| Floating | Keep windows fully on screen or just keep their title bars reachable. Move off-screen windows to the nearest edge or center them. This also applies to individual windows you float. |
-| Monocle | Set the centered window’s width and height and choose whether to use the screen edge gap. |
-| BSP | Choose the first split direction and how much of each split goes to its first pane. Dividers you move keep their proportions. |
-| Grid | Choose a preferred column count and stretch the last row or align it with the columns above. Keeping windows visible takes priority. |
-| Track | Choose rows or columns and group 1–6 consecutive windows per track. Tracks you group, split or resize by hand keep their arrangement. |
-| Scrolling | Set the default column width, scroll only when needed or bring the focused column first, and center columns in unused space. Resized columns keep their widths. |
+| Layout | Key | When to use it |
+| :--- | :---: | :--- |
+| **Stack** | S | Keep a large editor on one side and stack reference windows on the other. |
+| **Grid** | G | Compare windows side by side. Set the column count and decide whether to stretch the last row. |
+| **BSP** | B | Split the screen into smaller panes. Drag a divider to set the proportions. |
+| **Monocle** | M | Focus on one window at a time. Set its width and height for comfortable reading. |
+| **Track** | T | Group related windows in rows or columns and resize them together. |
+| **Scrolling** | C | Keep wide columns on a small screen. The view scrolls as you move focus. |
+| **Floating** | ⇧ F | Place windows freely across the whole Space. To float just one window, use **⌃⌥ F**. |
 
 ## Shortcuts
 
-In Settings → Shortcuts, choose a category to change or clear a key. Upgrading keeps your saved keys. **Restore Default Shortcuts** replaces all categories with the defaults below. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
+**⌃ Control · ⌥ Option · ⇧ Shift · ⌘ Command**
 
-| Keys | Action |
-| --- | --- |
-| ⌃⌥ Arrows | Focus a window in that direction |
-| ⌃⌥⇧ Arrows | Swap with a window in that direction |
-| ⌃⌥ N / P | Focus next / previous |
-| ⌃⌥ 1–9 | Show Space 1–9 |
-| ⌃⌥⇧ 1–9 | Send the focused window to Space 1–9 |
-| ⌃⌥⌘ 1–9 | Send to Space 1–9 and follow |
-| ⌃⌥⌘ ← / → | Previous / next Space on the focused display, stopping at either end |
-| ⌃⌥ \` | Return to the last used Space |
-| ⌃⌥ S / M / B / G / T / C | Stack / Monocle / BSP / Grid / Track / Scrolling layout |
-| ⌃⌥⇧ F | Floating layout for the whole Space |
-| ⌃⌥ Space | Cycle layout |
-| ⌃⌥ Z | Toggle Monocle |
-| ⌃⌥ Return | Maximize or restore |
-| ⌃⌥ F | Float or tile the focused window |
-| ⌃⌥⇧⌘ ← / → / ↑ / ↓ | Narrower / wider / shorter / taller (hold the keys to repeat) |
-| ⌥⌘ ← / → | Group with the previous / next track |
-| ⌃⌥ \\ | Split out of track |
-| ⌃⌥⇧ T | Rotate tracks |
-| ⌃⌥ , / . | Focus the display on the left / right |
-| ⌃⌥⇧ , / . | Send to the display on the left / right |
-| ⌃⌥ R | Tile windows |
+| Action | Default shortcut |
+| :--- | :--- |
+| Focus a window in a direction | ⌃⌥ Arrow |
+| Swap with a neighboring window | ⌃⌥⇧ Arrow |
+| Previous / next Space on this display | ⌃⌥⌘ ← / → |
+| Switch to a numbered Space | ⌃⌥ 1–9 |
+| Send a window to a Space | ⌃⌥⇧ 1–9 |
+| Send a window and follow it | ⌃⌥⌘ 1–9 |
+| Cycle layouts | ⌃⌥ Space |
 
-## Recovery
+Ballast starts with four Spaces. Number keys map to the first nine configured Spaces. Previous and next stop at either end of the focused display’s list.
 
-Switching Spaces moves the outgoing windows off-screen without minimizing them. An empty Space shows no managed windows on its display. If a window refuses to move off-screen, Ballast rolls back the switch and names the window in the menu. If windows go missing:
+<details>
+<summary>More shortcuts: resizing, displays, and tracks</summary>
 
-- **Show All Windows** (in the menu) brings back every hidden window.
-- **Quit Ballast** shows every hidden window and stops managing windows. Open Ballast again to resume.
+| Action | Default shortcut |
+| :--- | :--- |
+| Focus next / previous window | ⌃⌥ N / P |
+| Return to the last used Space | ⌃⌥ <kbd>`</kbd> |
+| Toggle Monocle | ⌃⌥ Z |
+| Maximize or restore | ⌃⌥ Return |
+| Make narrower / wider / shorter / taller | ⌃⌥⇧⌘ ← / → / ↑ / ↓ (hold to repeat) |
+| Focus the display to the left / right | ⌃⌥ , / . |
+| Send to the display to the left / right | ⌃⌥⇧ , / . |
+| Group with the previous / next track | ⌥⌘ ← / → |
+| Split out of a track | ⌃⌥ <kbd>\</kbd> |
+| Rotate tracks | ⌃⌥⇧ T |
+| Tile windows | ⌃⌥ R |
 
-Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, reopen it. Ballast reads this file automatically so **Show All Windows** and **Quit Ballast** can bring those windows back.
+</details>
 
-## Uninstall
+## Settings
 
-1. Choose **Quit Ballast** from the menu. This shows any hidden windows.
-2. Delete `/Applications/Ballast.app`.
-3. Remove the permission: `tccutil reset Accessibility io.github.andyhite.ballast`, or remove Ballast from System Settings → Privacy & Security → Accessibility.
-4. Optionally, delete your configuration and recovery state: `rm -rf ~/.config/ballast ~/Library/Application\ Support/Ballast`.
+Choose **Settings…** from the menu bar. You can configure Ballast without editing a file.
 
-Ballast installs no login items, background services or updaters.
+| Tab | What you can change |
+| :--- | :--- |
+| **Spaces** | Name and reorder Spaces. Assign each a display and layout for each setup, even when disconnected. Center the two bars or move them to opposite edges. |
+| **Windows** | Adjust gaps, the active window’s border, and transition previews. |
+| **Layouts** | Tune each layout’s defaults across all display setups. Reset one layout without touching the others. |
+| **App Rules** | Choose where new windows open. Set a default for an app and add exceptions by window title or Accessibility identifier. |
+| **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. |
+
+<details>
+<summary>Using the bars and dragging windows</summary>
+
+- **Space Bar:** Click a name or miniature to switch Spaces. A dashed outline marks an empty Space. Right-click to see its windows and layout.
+- **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. Drop an icon on a Space to move the window there.
+- **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it.
+
+In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
+
+</details>
+
+<details>
+<summary>Matching windows with app rules</summary>
+
+Choose a running or installed app. Select **All Windows** for an app-wide default, or pick a known window to copy its title or identifier. Shorten the text to match part of it. Use **+** beside a saved rule to add an exception.
+
+Ballast checks window rules in order, ignoring case. The first match wins; otherwise the app default applies. Rules run when Ballast first sees a standard window. Renaming or moving it later won’t send it back.
+
+</details>
+
+<details>
+<summary>Motion and optional Screen Recording access</summary>
+
+Ballast shows app icons during Space switches and scrolling. To preview window contents instead, enable **Settings → Windows → Use Window Snapshots** and allow Screen Recording. Snapshots stay in memory only during the transition. If a snapshot isn’t available, Ballast uses the icon.
+
+For instant changes, enable **System Settings → Accessibility → Display → Reduce motion**.
+
+</details>
+
+<details>
+<summary>Editing the JSON configuration</summary>
+
+Ballast creates `~/.config/ballast/config.json` on first launch. Choose **Open Config File**, edit and save, then choose **Reload Config**. If the file is invalid or removes a Space that still contains windows, Ballast keeps the running configuration and explains the problem in the menu. Remove occupied Spaces in Settings so you can choose where their windows go.
+
+If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top.
+
+</details>
+
+## Troubleshooting
+
+**Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Show All Windows** to bring them back, or **Quit Ballast** to restore them and stop tiling. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
+
+**Ballast stopped tiling.** Check Accessibility access. If you revoked it, grant it again before restoring hidden windows. When Ballast is running, the menu shows how many windows it’s observing.
+
+**A shortcut doesn’t work.** If macOS or another app already uses the key, Ballast names the conflict in the menu. Assign a different key in **Settings → Shortcuts**.
+
+## Updates and removal
+
+**Update:** Choose **Quit Ballast**, build the new version, replace the app in Applications, and reopen it. Local builds use ad-hoc signing by default. After replacing one, remove Ballast from the Accessibility list and grant access again.
+
+**Uninstall:** Choose **Quit Ballast** first to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no login items, background services, or updaters.
+
+<details>
+<summary>Developer reference: signing and packaging</summary>
+
+Run these commands from the project root with Xcode selected (`xcode-select -p`).
+
+| Command | Result |
+| :--- | :--- |
+| `scripts/build` | Builds and signs `build/Ballast.app` in release mode. |
+| `scripts/verify [app]` | Checks the bundle ID, version, executable, and signature. |
+| `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
+
+To keep Accessibility grants across rebuilds, sign each build with the same identity from your keychain:
+
+```sh
+security find-identity -p codesigning
+BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
+```
+
+Replace the example with your identity. The scripts do not notarize the app. macOS may block a downloaded copy on another Mac. For a build you trust, see [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445).
+
+Set `CFBundleShortVersionString` and `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist) before packaging a new release.
+
+</details>
