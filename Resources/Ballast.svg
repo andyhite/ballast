@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Ballast</title>
+  <defs>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#faf9f6"/><stop offset="1" stop-color="#e1e5ee"/>
+    </linearGradient>
+    <linearGradient id="blue" x2="0" y2="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(1 28)">
+      <stop stop-color="#428bff"/><stop offset=".52" stop-color="#1762e6"/><stop offset="1" stop-color="#104ec4"/>
+    </linearGradient>
+    <path id="base" d="M384 100H640C742 100 794 100 844 138Q924 198 924 328V696Q924 826 844 886C794 924 742 924 640 924H384C282 924 230 924 180 886Q100 826 100 696V328Q100 198 180 138C230 100 282 100 384 100Z"/>
+    <g id="stack">
+      <rect width="17" height="28" rx="3.5"/>
+      <rect x="20" width="12" height="12.5" rx="3"/>
+      <rect x="20" y="15.5" width="12" height="12.5" rx="3"/>
+    </g>
+  </defs>
+  <use href="#base" y="16" fill="#192643" opacity=".09"/>
+  <use href="#base" y="8" fill="#acb2be"/>
+  <use href="#base" fill="url(#porcelain)" stroke="#fff" stroke-width="4"/>
+  <g transform="translate(208 246) scale(19)">
+    <use href="#stack" y=".55" fill="#113e94" opacity=".12"/>
+    <use href="#stack" y=".23" fill="#0d43ac"/>
+    <use href="#stack" fill="url(#blue)"/>
+  </g>
+</svg>

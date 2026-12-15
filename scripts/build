@@ -12,7 +12,8 @@ bin="$(swift build -c release --show-bin-path)/Ballast"
 
 app=build/Ballast.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp Resources/Ballast.icns "$app/Contents/Resources/"
 cp "$bin" "$app/Contents/MacOS/Ballast"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null

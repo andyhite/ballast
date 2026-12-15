@@ -22,6 +22,9 @@ build=$(key "$plist" CFBundleVersion)
   && [ "$build" = "$(key Resources/Info.plist CFBundleVersion)" ] \
   || fail "version $version ($build) differs from Resources/Info.plist"
 
+icon=$(key "$plist" CFBundleIconFile)
+cmp -s Resources/Ballast.icns "$app/Contents/Resources/$icon" || fail "missing or incorrect app icon"
+
 exe="$app/Contents/MacOS/$(key "$plist" CFBundleExecutable)"
 [ -f "$exe" ] && [ -x "$exe" ] || fail "executable $exe is missing or not executable"
 file "$exe" | grep -q 'Mach-O.*executable' || fail "$exe is not a Mach-O executable"

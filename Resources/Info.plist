@@ -6,6 +6,8 @@
 	<string>Ballast</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.andyhite.ballast</string>
+	<key>CFBundleIconFile</key>
+	<string>Ballast.icns</string>
 	<key>CFBundleName</key>
 	<string>Ballast</string>
 	<key>CFBundlePackageType</key>
@@ -13,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.17</string>
 	<key>CFBundleVersion</key>
-	<string>19</string>
+	<string>20</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSMultipleInstancesProhibited</key>
