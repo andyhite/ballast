@@ -27,6 +27,8 @@ public enum WindowAction: Equatable, Sendable {
   case showSpace(SpaceID)
   /// Shows the Space at a 0-based position in Space order.
   case showSpaceAt(Int)
+  /// Steps through Spaces on the focused display, stopping at either end.
+  case showSpaceBefore, showSpaceAfter
   /// Shows the Space focused before the current one; repeating toggles back.
   case showPreviousSpace
   /// Moves the focused window to a Space. Without `follow`, focus stays at the source.
@@ -83,10 +85,16 @@ public struct ActionContext: Equatable, Sendable {
   public var frames: [WindowFrame]
   /// Each shown Space and its display's frame.
   public var displays: [SpaceID: CGRect]
+  /// Assignments include the hidden Spaces on each display.
+  public var resolution: SpaceResolution?
 
-  public init(frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:]) {
+  public init(
+    frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:],
+    resolution: SpaceResolution? = nil
+  ) {
     self.frames = frames
     self.displays = displays
+    self.resolution = resolution
   }
 }
 
@@ -145,6 +153,17 @@ public enum WindowActions {
     case .showSpaceAt(let position):
       let order = model.spaceOrder
       return order.indices.contains(position) ? .show(order[position]) : .none
+    case .showSpaceBefore, .showSpaceAfter:
+      guard let resolution = context.resolution, let role = resolution.spaces[focused]?.role,
+        var index = model.spaces.firstIndex(where: { $0.id == focused })
+      else { return .none }
+      let step = action == .showSpaceAfter ? 1 : -1
+      while model.spaces.indices.contains(index + step) {
+        index += step
+        let id = model.spaces[index].id
+        if resolution.spaces[id]?.role == role { return .show(id) }
+      }
+      return .none
     case .showPreviousSpace:
       return model.previousSpace.flatMap(model.space).map { ActionStep.show($0.id) } ?? .none
     case .send(let target, let follow):

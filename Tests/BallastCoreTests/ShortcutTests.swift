@@ -62,6 +62,32 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       "a direct layout key is a temporary choice, never a save")
   }
 
+  @Test func spaceArrowsFollowTheFocusedDisplayInCurrentOrder() throws {
+    let config = Configuration.defaults
+    var model = SpaceModel(configuration: config)
+    let ids = model.spaceOrder
+    let context = ActionContext(
+      resolution: config.resolution(for: DisplaySetup(hasBuiltIn: false, externalCount: 2)))
+    func press(_ key: String) throws -> ActionStep {
+      let binding = try #require(config.shortcuts.first { KeyCombo($0.keys) == combo(key) })
+      let action = try #require(ShortcutAction.named(binding.action))
+      return WindowActions.plan(action.action, model: &model, context: context)
+    }
+
+    // The other display was last used. Its Spaces must not be part of either step.
+    model.focusSpace(ids[1])
+    model.focusSpace(ids[0])
+    #expect(try press("ctrl+opt+cmd+left") == .none)
+    #expect(try press("ctrl+opt+cmd+right") == .show(ids[2]))
+    #expect(try press("ctrl+opt+`") == .show(ids[1]))
+    model.focusSpace(ids[2])
+    #expect(try press("ctrl+opt+cmd+right") == .none)
+    #expect(try press("ctrl+opt+cmd+left") == .show(ids[0]))
+    model.moveSpace(ids[2], to: 0)
+    #expect(try press("ctrl+opt+cmd+right") == .show(ids[0]))
+    #expect(try press("ctrl+opt+cmd+left") == .none)
+  }
+
   @Test func validationReportsConflictsUnknownActionsAndBadKeys() {
     var config = Configuration.defaults
     config.shortcuts = [
@@ -153,13 +179,13 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     let defaults = Dictionary(
       uniqueKeysWithValues: Configuration.defaults.shortcuts.map { ($0.action, $0.keys) })
     let arrows: [(String, String, UInt32, CGFloat)] = [
-      ("grow-width", "ctrl+opt+cmd+right", 0x7C, WindowActions.resizeStep),
-      ("shrink-width", "ctrl+opt+cmd+left", 0x7B, -WindowActions.resizeStep),
+      ("grow-width", "ctrl+opt+shift+cmd+right", 0x7C, WindowActions.resizeStep),
+      ("shrink-width", "ctrl+opt+shift+cmd+left", 0x7B, -WindowActions.resizeStep),
     ]
     for (name, keys, code, delta) in arrows {
       let key = try #require(defaults[name].flatMap(KeyCombo.init))
       #expect(key == combo(keys) && key.keyCode == code)
-      #expect(key.modifiers.rawValue == 0x1900, "Carbon controlKey | optionKey | cmdKey")
+      #expect(key.modifiers == [.control, .option, .shift, .command])
       #expect(ShortcutAction.named(name)?.action == .resize(.columns, by: delta))
     }
 

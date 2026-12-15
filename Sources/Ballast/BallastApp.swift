@@ -46,7 +46,9 @@ struct BallastApp: App {
             SpaceMenu(entry: entry, controller: controller)
           }
           Divider()
-          Button("Previous Space") { controller.perform(.showPreviousSpace) }
+          Button("Previous Space") { controller.perform(.showSpaceBefore) }
+          Button("Next Space") { controller.perform(.showSpaceAfter) }
+          Button("Last Used Space") { controller.perform(.showPreviousSpace) }
           ForEach(Heading.allCases, id: \.self) { heading in
             Button("Display \(heading.title)") { controller.perform(.focusDisplay(heading)) }
           }

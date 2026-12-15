@@ -132,7 +132,9 @@ public struct ShortcutAction: Equatable, Sendable {
       .init("group-track-next", "Group with Next Track", .groupTrack(.next)),
       .init("split-track", "Split Out of Track", .splitTrack),
       .init("rotate-tracks", "Rotate Tracks", .rotateTracks),
-      .init("previous-space", "Previous Space", .showPreviousSpace),
+      .init("focus-space-previous", "Previous Space", .showSpaceBefore),
+      .init("focus-space-next", "Next Space", .showSpaceAfter),
+      .init("previous-space", "Last Used Space", .showPreviousSpace),
     ]
     all += Heading.allCases.map {
       .init("focus-display-\($0)", "Display \($0.title)", .focusDisplay($0))
@@ -184,28 +186,26 @@ public struct ShortcutAction: Equatable, Sendable {
     return nil
   }
 
-  /// The one set of default keys: Control-Option with letters for layouts, h/j/k/l to focus
-  /// and plus Shift to swap, plus Command and an arrow to resize, digits for the first nine
-  /// Spaces. Control-Option-Shift-arrows stay free: macOS uses them.
+  /// First run and Restore Default Shortcuts use the same bindings.
   public static func defaults(spaces: [Configuration.SpaceEntry]) -> [Configuration.Shortcut] {
     var keys: [(String, String)] = [
-      ("layout-stack", "s"), ("layout-floating", "f"), ("layout-monocle", "m"),
+      ("layout-stack", "s"), ("layout-floating", "shift+f"), ("layout-monocle", "m"),
       ("layout-bsp", "b"), ("layout-grid", "g"), ("layout-track", "t"),
       ("layout-scrolling", "c"), ("cycle-layout", "space"), ("toggle-monocle", "z"),
-      ("maximize", "return"), ("toggle-float", "shift+f"),
+      ("maximize", "return"), ("toggle-float", "f"),
       ("focus-next", "n"), ("focus-previous", "p"),
-      ("grow-width", "cmd+right"), ("shrink-width", "cmd+left"),
-      ("grow-height", "cmd+down"), ("shrink-height", "cmd+up"),
-      ("group-track-previous", "["), ("group-track-next", "]"), ("split-track", "\\"),
+      ("focus-space-previous", "cmd+left"), ("focus-space-next", "cmd+right"),
+      ("grow-width", "shift+cmd+right"), ("shrink-width", "shift+cmd+left"),
+      ("grow-height", "shift+cmd+down"), ("shrink-height", "shift+cmd+up"),
+      ("split-track", "\\"),
       ("rotate-tracks", "shift+t"), ("previous-space", "`"),
       ("focus-display-left", ","), ("focus-display-right", "."),
       ("send-to-display-left", "shift+,"), ("send-to-display-right", "shift+."),
       ("tile", "r"),
     ]
-    let vim: [Heading: String] = [.left: "h", .down: "j", .up: "k", .right: "l"]
     for heading in Heading.allCases {
-      keys.append(("focus-\(heading)", vim[heading]!))
-      keys.append(("swap-\(heading)", "shift+\(vim[heading]!)"))
+      keys.append(("focus-\(heading)", "\(heading)"))
+      keys.append(("swap-\(heading)", "shift+\(heading)"))
     }
     for (i, space) in spaces.prefix(9).enumerated() {
       keys.append(("focus-space-\(space.id)", "\(i + 1)"))
@@ -213,6 +213,10 @@ public struct ShortcutAction: Equatable, Sendable {
       keys.append(("follow-to-space-\(space.id)", "cmd+\(i + 1)"))
     }
     return keys.map { Configuration.Shortcut(action: $0.0, keys: "ctrl+opt+\($0.1)") }
+      + [
+        .init(action: "group-track-previous", keys: "opt+cmd+left"),
+        .init(action: "group-track-next", keys: "opt+cmd+right"),
+      ]
   }
 }
 

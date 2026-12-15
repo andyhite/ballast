@@ -80,24 +80,27 @@ Drag a window by its title bar. The solid outline follows the window. A dashed h
 
 ## Shortcuts
 
-All default keys use ⌃⌥ (Control-Option). In Settings → Shortcuts, choose a category to change or clear a key. **Restore Default Shortcuts** resets all categories. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
+In Settings → Shortcuts, choose a category to change or clear a key. Upgrading keeps your saved keys. **Restore Default Shortcuts** replaces all categories with the defaults below. If macOS or another app already uses a key, the menu names it, and that action stays unbound.
 
 | Keys | Action |
 | --- | --- |
-| ⌃⌥ H / J / K / L | Focus left / down / up / right |
-| ⌃⌥⇧ H / J / K / L | Swap left / down / up / right |
+| ⌃⌥ Arrows | Focus a window in that direction |
+| ⌃⌥⇧ Arrows | Swap with a window in that direction |
 | ⌃⌥ N / P | Focus next / previous |
 | ⌃⌥ 1–9 | Show Space 1–9 |
 | ⌃⌥⇧ 1–9 | Send the focused window to Space 1–9 |
 | ⌃⌥⌘ 1–9 | Send to Space 1–9 and follow |
-| ⌃⌥ \` | Previous Space |
-| ⌃⌥ S / F / M / B / G / T / C | Stack / Floating / Monocle / BSP / Grid / Track / Scrolling layout |
+| ⌃⌥⌘ ← / → | Previous / next Space on the focused display, stopping at either end |
+| ⌃⌥ \` | Return to the last used Space |
+| ⌃⌥ S / M / B / G / T / C | Stack / Monocle / BSP / Grid / Track / Scrolling layout |
+| ⌃⌥⇧ F | Floating layout for the whole Space |
 | ⌃⌥ Space | Cycle layout |
 | ⌃⌥ Z | Toggle Monocle |
 | ⌃⌥ Return | Maximize or restore |
-| ⌃⌥⇧ F | Float or tile |
-| ⌃⌥⌘ ← / → / ↑ / ↓ | Narrower / wider / shorter / taller (hold the keys to repeat) |
-| ⌃⌥ [ / ] / \\ | Group with previous track / group with next track / split out of track |
+| ⌃⌥ F | Float or tile the focused window |
+| ⌃⌥⇧⌘ ← / → / ↑ / ↓ | Narrower / wider / shorter / taller (hold the keys to repeat) |
+| ⌥⌘ ← / → | Group with the previous / next track |
+| ⌃⌥ \\ | Split out of track |
 | ⌃⌥⇧ T | Rotate tracks |
 | ⌃⌥ , / . | Focus the display on the left / right |
 | ⌃⌥⇧ , / . | Send to the display on the left / right |

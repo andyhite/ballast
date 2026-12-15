@@ -424,7 +424,7 @@ private struct ShortcutSettings: View {
       case .focus, .focusNext, .focusPrevious, .focusWindow, .reorder, .swap, .resize,
         .toggleFloat, .toggleMaximize, .tile, .showAll:
         self = .windows
-      case .showSpace, .showSpaceAt, .showPreviousSpace, .send:
+      case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send:
         self = .spaces
       case .focusDisplay, .sendToDisplay:
         self = .displays

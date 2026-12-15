@@ -293,7 +293,8 @@ final class WindowObserver: @unchecked Sendable {
     let targets = plan()?.targets ?? []
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
-      displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }))
+      displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
+      resolution: setup.current?.resolution)
     switch WindowActions.plan(action, model: &model, context: context) {
     case .none:
       publish()
