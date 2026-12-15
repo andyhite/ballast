@@ -7,6 +7,7 @@ import SwiftUI
 @main
 struct BallastApp: App {
   @NSApplicationDelegateAdaptor(BallastDelegate.self) private var delegate
+  @AppStorage("showLayoutInMenuBar") private var showLayoutInMenuBar = false
   private var controller: Controller { delegate.controller }
 
   init() {
@@ -32,6 +33,9 @@ struct BallastApp: App {
         Image(nsImage: MenuBarIcon.stack).accessibilityLabel("Ballast")
       } else {
         Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast")
+      }
+      if showLayoutInMenuBar, let title = controller.state.spaces.menuBarLayoutTitle {
+        Text(verbatim: title)
       }
     }
     Settings { SettingsView(controller: controller) }

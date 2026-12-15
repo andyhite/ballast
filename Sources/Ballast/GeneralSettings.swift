@@ -21,6 +21,7 @@ struct MainAppLoginItem: LoginItemService {
 struct GeneralSettings: View {
   let controller: Controller
   @Environment(\.scenePhase) private var scenePhase
+  @AppStorage("showLayoutInMenuBar") private var showLayoutInMenuBar = false
 
   var body: some View {
     let login = controller.launchAtLogin
@@ -44,6 +45,9 @@ struct GeneralSettings: View {
         Text("Startup")
       } footer: {
         Text("Off by default. You can also change this in System Settings → General → Login Items.")
+      }
+      Section("Menu Bar") {
+        Toggle("Show the active Space’s layout next to the icon", isOn: $showLayoutInMenuBar)
       }
       Section {
         let updates = controller.updates

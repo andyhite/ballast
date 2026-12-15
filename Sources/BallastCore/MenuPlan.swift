@@ -1,3 +1,7 @@
+extension Array where Element == SpaceSummary {
+  package var menuBarLayoutTitle: String? { first(where: \.focused)?.layout.title }
+}
+
 /// What the menu bar menu offers for the focused Space's focus target, so only what applies
 /// is shown and each toggle names the action available now.
 public struct WindowMenu: Equatable, Sendable {

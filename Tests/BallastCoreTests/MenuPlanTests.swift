@@ -20,6 +20,14 @@ private func window(
 }
 
 @Suite struct MenuPlanTests {
+  @Test func menuBarFollowsTheFocusedDisplayEvenWithoutWindows() {
+    let other = SpaceSummary(
+      id: ids[0], name: "One", screen: 1, shown: true, focused: false, layout: .stack)
+    #expect([other].menuBarLayoutTitle == nil)
+    #expect([other, space(1, focused: true, screen: 2, layout: .bsp)].menuBarLayoutTitle == "BSP")
+    #expect([space(0, focused: true), space(1, screen: 2)].menuBarLayoutTitle == "Stack")
+  }
+
   @Test func noFocusTargetOffersNoWindowActions() {
     let spaces = [space(0, focused: true), space(1)]
     #expect(WindowMenu(spaces: spaces, windows: []) == nil)

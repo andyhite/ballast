@@ -106,7 +106,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 
 | Tab | What you can change |
 | :--- | :--- |
-| **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. Turn **Check for Updates Automatically** on or off and check now. |
+| **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. Under **Menu Bar**, show the active Space’s layout name next to the Ballast icon. Turn **Check for Updates Automatically** on or off and check now. |
 | **Spaces** | Name and reorder Spaces. Assign each a display and layout for each setup, even when disconnected. Center the two bars or move them to opposite edges. |
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
 | **Layouts** | Choose and reorder the layouts in **Cycle Layout**. Direct shortcuts still reach every layout. Tune or reset each layout’s defaults across display setups. |
