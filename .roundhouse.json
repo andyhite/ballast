@@ -4,7 +4,8 @@
 	"route": {
 		"tiers": {
 			"light": "anthropic/claude-sonnet-5-5:medium",
-			"heavy": "openai-codex/gpt-6.3-astra:high"
+			"heavy": "openai-codex/gpt-6.3-astra:high",
+			"standard": "openai-codex/gpt-6.3-astra:low"
 		}
 	}
 }
