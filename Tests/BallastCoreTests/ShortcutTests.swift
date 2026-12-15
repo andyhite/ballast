@@ -136,12 +136,12 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(registry.bindings == ["b": combo("ctrl+opt+b")])
     #expect(live() == [combo("ctrl+opt+b")])
 
-    // Removed bindings are unregistered; pause and quit leave nothing.
+    // Removed bindings are unregistered; losing permission and quitting leave nothing.
     #expect(update(["c": combo("ctrl+opt+c")]).isEmpty)
     #expect(live() == [combo("ctrl+opt+c")])
     registry.removeAll(unregister: os.unregister)
     #expect(os.live.isEmpty && registry.entries.isEmpty)
-    // Resume registers again from nothing.
+    // Restoring permission registers again from nothing.
     #expect(update(["c": combo("ctrl+opt+c")]).isEmpty)
     #expect(live() == [combo("ctrl+opt+c")])
     #expect(registry.action(for: registry.entries.keys.first!) == "c")

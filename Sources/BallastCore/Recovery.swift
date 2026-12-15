@@ -35,7 +35,7 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
   }
 }
 
-/// The least Ballast needs to give windows back after a crash, a pause or lost permission:
+/// The least Ballast needs to give windows back after a crash or lost permission:
 /// each Space's window order, the shown Space and every window Ballast hid. Kept apart from
 /// the editable configuration; not a backup of anything else.
 public struct RecoveryState: Codable, Equatable, Sendable {

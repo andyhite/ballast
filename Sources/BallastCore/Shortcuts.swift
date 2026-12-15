@@ -275,7 +275,7 @@ public struct HotKeyRegistry<Handle> {
     return refused
   }
 
-  /// Unregisters everything: pause, quit and lost permission leave nothing behind.
+  /// Unregisters everything on quit or loss of permission.
   public mutating func removeAll(unregister: (Handle) -> Void) {
     for entry in entries.values { unregister(entry.handle) }
     entries = [:]
