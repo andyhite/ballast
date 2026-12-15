@@ -5,9 +5,25 @@ cd "$(dirname "$0")/.."
 fail() { echo "scripts/release: $*" >&2; exit 1; }
 case "$#:${1-}" in
   0:) suffix= ;;
+  1:--publish) suffix= ;;
   1:--local) suffix=-local ;;
-  *) fail 'usage: scripts/release [--local]' ;;
+  *) fail 'usage: scripts/release [--local | --publish]' ;;
 esac
+
+if [ "${1-}" = --publish ]; then
+  repo=andyhite/ballast
+  revision=$(git rev-parse HEAD)
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] || fail 'Commit your changes before publishing.'
+  [ "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$revision" ] \
+    || fail 'Publish only from the current GitHub main commit.'
+  [ "$(uname -m)" = arm64 ] || fail 'The public download requires Apple Silicon.'
+  tag=v$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)
+  tags=$(gh api "repos/$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
+  if printf '%s\n' "$tags" | grep -Fxq "refs/tags/$tag"; then
+    fail "$tag already exists. Increment the release version."
+  fi
+fi
 
 identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
 identity=${BALLAST_CODESIGN_IDENTITY:-$identities}
@@ -54,3 +70,13 @@ hdiutil detach "$work/mount"
 mounted=
 mv "$dmg" "build/$name"
 echo "Verified build/$name"
+
+if [ "${1-}" = --publish ]; then
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
+    || fail 'The checkout changed during the build. Nothing published.'
+  ln "build/$name" "$work/Ballast.dmg"
+  gh release create "$tag" "$work/Ballast.dmg" --repo "$repo" --target "$revision" \
+    --latest --title "Ballast $version (build $build)" --generate-notes \
+    --notes "Download **Ballast.dmg** for Apple Silicon Macs running macOS 15 or later. Drag Ballast to Applications, open it, and grant Accessibility access from the menu bar."
+fi

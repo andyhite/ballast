@@ -20,21 +20,11 @@ Keep your editor beside a browser at your desk. Unplug your monitor and switch t
 
 ## Install
 
-**macOS 15 Sequoia or later · Xcode with Swift 6 · Accessibility permission**
+**[Download Ballast for Mac](https://github.com/andyhite/ballast/releases/latest/download/Ballast.dmg)** · Apple Silicon · macOS 15 Sequoia or later
 
-Ballast currently builds from source. The download contains the project, not a prebuilt app.
-
-1. Install [Xcode](https://apps.apple.com/app/xcode/id497799835) and open it once to finish setup.
-2. [Download the source ZIP](https://github.com/andyhite/ballast/archive/refs/heads/main.zip) and unzip it in Downloads.
-3. In Terminal, run:
-
-   ```sh
-   cd ~/Downloads/ballast-main
-   scripts/build && open build
-   ```
-
-4. Drag **Ballast.app** from the Finder window to **Applications**, then open it. Look for the split rectangle in the menu bar. Ballast has no Dock icon.
-5. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
+1. Open **Ballast.dmg** and drag **Ballast** to **Applications**.
+2. Open Ballast from Applications. Look for the split rectangle in the menu bar. Ballast has no Dock icon.
+3. Click the icon, choose **Grant Accessibility…**, and enable **Ballast** in **System Settings → Privacy & Security → Accessibility**. Ballast uses this permission to move and resize windows. It starts tiling automatically when you grant access.
 
 ### Try it with three windows
 
@@ -153,7 +143,7 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 ## Updates and removal
 
-**Update:** Choose **Quit Ballast**, build the new version, replace the app in Applications, and reopen it. Local builds use ad-hoc signing by default. After replacing one, remove Ballast from the Accessibility list and grant access again.
+**Update:** Choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again.
 
 **Uninstall:** Choose **Quit Ballast** first to restore hidden windows. Delete `/Applications/Ballast.app` and remove Ballast from the Accessibility list. To erase saved settings and recovery data too, delete `~/.config/ballast` and `~/Library/Application Support/Ballast`. Ballast installs no login items, background services, or updaters.
 
@@ -169,6 +159,7 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
 | `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
 | `scripts/release` | Submits the signed DMG to Apple, staples the notarization ticket, and checks Gatekeeper before saving `build/Ballast-<version>-<build>.dmg`. |
+| `scripts/release --publish` | Notarizes and verifies the DMG, then creates the `v<version>` GitHub release with generated notes and `Ballast.dmg` as the latest download. |
 
 To keep Accessibility grants across rebuilds, sign each build with the same identity from your keychain:
 
@@ -179,8 +170,8 @@ BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
 
 Replace the example with your identity. The ZIP is for local testing, not notarized distribution.
 
-For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. Only `scripts/release` without `--local` uploads the disk image to Apple. Neither command publishes it.
+For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. Use `--local` to skip submission to Apple.
 
-Set `CFBundleShortVersionString` and `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist) before packaging a new release.
+To publish, update `CFBundleShortVersionString` and `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist), commit and push to `main`, then run `scripts/release --publish` from a clean checkout on Apple Silicon with GitHub CLI authenticated. Only `--publish` creates a public release.
 
 </details>
