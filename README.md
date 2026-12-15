@@ -95,7 +95,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
 | **Layouts** | Tune each layout’s defaults across all display setups. Reset one layout without touching the others. |
 | **App Rules** | Choose where new windows open. Set a default for an app and add exceptions by window title or Accessibility identifier. |
-| **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. If macOS or another app holds a key you choose, Ballast keeps your choice, keeps the previous key working and says which key works in the menu and Settings. An action has no working key only when there is no previous key to keep. **Reload Config** tries the key again. |
+| **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. If macOS or another app holds a key you choose, Ballast keeps your choice, keeps the previous key working and says which key works in the menu, Settings and the Interactive Tutorial. An action has no working key only when there is no previous key to keep. **Reload Config** tries the key again. |
 
 <details>
 <summary>Using the bars and dragging windows</summary>

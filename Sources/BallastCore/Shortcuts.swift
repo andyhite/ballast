@@ -232,6 +232,9 @@ public struct HotKeyRegistry<Handle> {
   /// Live registrations by the ID handed to `register`.
   public private(set) var entries: [UInt32: Entry] = [:]
   private var nextID: UInt32 = 1
+  /// What each action was bound to when `removeAll` turned the keys off, so an action whose
+  /// new key is still refused when they come back gets its working key again.
+  private var released: [String: KeyCombo] = [:]
 
   public init() {}
 
@@ -245,8 +248,9 @@ public struct HotKeyRegistry<Handle> {
   /// Makes the registrations match `wanted` (action to combo). A combo registered already
   /// stays registered and only takes its new action. Every new combo is registered before
   /// any old one is dropped; one `register` refuses (macOS or another app holds it) is
-  /// returned, and its action keeps its working combo when no other action took that.
-  /// Then every combo no longer used is unregistered.
+  /// returned, and its action keeps its working combo (also the one it had before
+  /// `removeAll`) when no other action took that. Then every combo no longer used is
+  /// unregistered.
   @discardableResult
   public mutating func update(
     _ wanted: [String: KeyCombo], register: (KeyCombo, UInt32) -> Handle?,
@@ -266,10 +270,21 @@ public struct HotKeyRegistry<Handle> {
         refused[action] = combo
       }
     }
-    let taken = Set(next.values.map(\.combo))
+    var taken = Set(next.values.map(\.combo))
     for (id, entry) in old where refused[entry.action] != nil && !taken.contains(entry.combo) {
       next[id] = entry
+      taken.insert(entry.combo)
     }
+    for (action, combo) in released.sorted(by: { $0.key < $1.key })
+    where refused[action] != nil && !taken.contains(combo)
+      && !next.values.contains(where: { $0.action == action })
+    {
+      guard let handle = register(combo, nextID) else { continue }
+      next[nextID] = Entry(combo: combo, action: action, handle: handle)
+      nextID += 1
+      taken.insert(combo)
+    }
+    released = [:]
     for (id, entry) in old where next[id] == nil { unregister(entry.handle) }
     entries = next
     return refused
@@ -283,8 +298,10 @@ public struct HotKeyRegistry<Handle> {
     }
   }
 
-  /// Unregisters everything on quit or loss of permission.
+  /// Unregisters everything while Ballast's keys are off (recording, the tutorial, loss of
+  /// permission) or on quit. A second call while off keeps what the first remembered.
   public mutating func removeAll(unregister: (Handle) -> Void) {
+    if !entries.isEmpty { released = bindings }
     for entry in entries.values { unregister(entry.handle) }
     entries = [:]
   }

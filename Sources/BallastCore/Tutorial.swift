@@ -195,21 +195,51 @@ public struct Tutorial: Equatable, Sendable {
   /// Starts again from the first lesson on a fresh sample desktop.
   public mutating func replay() { self = Tutorial() }
 
-  /// The key the user's configuration binds to `lesson`'s action; nil when unbound.
-  public static func shortcut(for lesson: Lesson, in shortcuts: [Configuration.Shortcut])
-    -> KeyCombo?
-  {
-    shortcuts.first { $0.action == lesson.shortcutName }.flatMap { KeyCombo($0.keys) }
+  /// The key that runs `lesson`'s action now: the configured key, or while macOS or another
+  /// app holds that key, the previous key that still works. Nil when no key runs it.
+  public static func shortcut(
+    for lesson: Lesson, in shortcuts: [Configuration.Shortcut], conflicts: [ShortcutConflict] = []
+  ) -> KeyCombo? {
+    let configured = configuredKey(lesson.shortcutName, in: shortcuts)
+    guard let refused = conflict(lesson.shortcutName, configured, conflicts) else {
+      return configured
+    }
+    return refused.effective
   }
 
-  /// The sample action a key press runs, from the user's own shortcuts. A key that shows a
-  /// configured Space shows the sample Space at the same position; other actions naming a
-  /// configured Space have no sample counterpart and run nothing.
-  public static func action(for combo: KeyCombo, in configuration: Configuration)
-    -> WindowAction?
-  {
+  /// The guide's line naming the key to press, the key the user asked for when another app
+  /// holds it, or that no key runs the action. Shown and read aloud as is.
+  public static func keyPrompt(
+    for lesson: Lesson, title: String, in shortcuts: [Configuration.Shortcut],
+    conflicts: [ShortcutConflict] = []
+  ) -> String {
+    let refused = conflict(
+      lesson.shortcutName, configuredKey(lesson.shortcutName, in: shortcuts), conflicts)
+    switch (shortcut(for: lesson, in: shortcuts, conflicts: conflicts), refused) {
+    case (let key?, nil): return "Press \(key.symbols) (\(title))."
+    case (let key?, let refused?): return "Press \(key.symbols) (\(title)). \(refused.detail)"
+    case (nil, let refused?):
+      return "\(title) has no working shortcut: \(refused.requested.symbols) is used by macOS "
+        + "or another app. Set another in Settings, or use the way below."
+    case (nil, nil): return "\(title) has no shortcut. Set one in Settings, or use the way below."
+    }
+  }
+
+  /// The sample action a key press runs, from the keys that work now: the user's own
+  /// shortcuts, with a key another app holds replaced by the previous key that still works.
+  /// A key that shows a configured Space shows the sample Space at the same position; other
+  /// actions naming a configured Space have no sample counterpart and run nothing.
+  public static func action(
+    for combo: KeyCombo, in configuration: Configuration, conflicts: [ShortcutConflict] = []
+  ) -> WindowAction? {
+    let shortcuts = configuration.shortcuts
     guard
-      let name = configuration.shortcuts.first(where: { KeyCombo($0.keys) == combo })?.action,
+      let name = conflicts.first(where: {
+        $0.effective == combo && $0.requested == configuredKey($0.action, in: shortcuts)
+      })?.action
+        ?? shortcuts.first(where: {
+          KeyCombo($0.keys) == combo && conflict($0.action, combo, conflicts) == nil
+        })?.action,
       let action = ShortcutAction.named(name)?.action
     else { return nil }
     switch action {
@@ -218,5 +248,18 @@ public struct Tutorial: Equatable, Sendable {
     case .send, .sendWindow, .setLayout, .saveLayout: return nil
     default: return action
     }
+  }
+
+  private static func configuredKey(_ action: String, in shortcuts: [Configuration.Shortcut])
+    -> KeyCombo?
+  {
+    shortcuts.first { $0.action == action }.flatMap { KeyCombo($0.keys) }
+  }
+
+  /// The conflict reported for `action`'s configured key; one for a key since changed is stale.
+  private static func conflict(
+    _ action: String, _ configured: KeyCombo?, _ conflicts: [ShortcutConflict]
+  ) -> ShortcutConflict? {
+    conflicts.first { $0.action == action && $0.requested == configured }
   }
 }

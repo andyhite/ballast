@@ -65,7 +65,8 @@ final class TutorialWindow: NSObject, NSWindowDelegate {
   /// Runs a key the user bound in Ballast on the sample; every other key reaches the window.
   private func handle(_ event: NSEvent) -> Bool {
     guard event.window === window, let combo = KeyCombo(event: event),
-      let action = Tutorial.action(for: combo, in: controller.config)
+      let action = Tutorial.action(
+        for: combo, in: controller.config, conflicts: controller.shortcutConflicts)
     else { return false }
     session.tutorial.perform(action)
     return true
@@ -103,7 +104,6 @@ private struct TutorialView: View {
 
   private func guide(_ lesson: Tutorial.Lesson) -> some View {
     let all = Tutorial.Lesson.allCases
-    let shortcut = Tutorial.shortcut(for: lesson, in: controller.config.shortcuts)
     let title = controller.title(of: lesson.shortcutName)
     return VStack(alignment: .leading, spacing: 8) {
       Text("Step \(all.firstIndex(of: lesson)! + 1) of \(all.count)")
@@ -113,14 +113,13 @@ private struct TutorialView: View {
         .accessibilityAddTraits(.isHeader)
       Text(lesson.instruction)
         .fixedSize(horizontal: false, vertical: true)
-      if let shortcut {
-        Text("Press \(shortcut.symbols) (\(title)).")
-          .font(.headline)
-          .accessibilityLabel("Shortcut for \(title): \(shortcut.symbols)")
-      } else {
-        Text("\(title) has no shortcut. Set one in Settings, or use the way below.")
-          .font(.headline)
-      }
+      Text(
+        Tutorial.keyPrompt(
+          for: lesson, title: title, in: controller.config.shortcuts,
+          conflicts: controller.shortcutConflicts)
+      )
+      .font(.headline)
+      .fixedSize(horizontal: false, vertical: true)
       Text(lesson.alternative)
         .font(.callout)
         .foregroundStyle(.secondary)

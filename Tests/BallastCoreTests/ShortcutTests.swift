@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 /// A registrar standing in for macOS: refuses `taken`, records what is live.
-private final class FakeRegistrar {
+final class FakeRegistrar {
   var taken: Set<KeyCombo> = []
   var live: [Int: KeyCombo] = [:]
   var registrations = 0
@@ -171,6 +171,19 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(update(["c": combo("ctrl+opt+c")]).isEmpty)
     #expect(live() == [combo("ctrl+opt+c")])
     #expect(registry.action(for: registry.entries.keys.first!) == "c")
+
+    // Keys turned off (recording, the tutorial, lost permission), even twice, are no conflict;
+    // when they come back the action keeps its working key while the new one is refused.
+    os.taken = [combo("ctrl+opt+y")]
+    registry.removeAll(unregister: os.unregister)
+    registry.removeAll(unregister: os.unregister)
+    let resumed = update(["c": combo("ctrl+opt+y")])
+    #expect(registry.bindings == ["c": combo("ctrl+opt+c")])
+    #expect(
+      registry.conflicts(resumed) == [
+        .init(action: "c", requested: combo("ctrl+opt+y"), effective: combo("ctrl+opt+c"))
+      ])
+    #expect(live() == [combo("ctrl+opt+c")])
   }
 
   @Test func heldResizeStopsAtTheConstraint() {

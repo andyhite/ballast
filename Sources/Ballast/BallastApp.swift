@@ -240,7 +240,8 @@ final class Controller {
   private(set) var liveSetup: DisplaySetup?
   private(set) var working = WorkingLayouts()
   /// Shortcuts macOS or another app refused at the last registration, each with the old key it
-  /// still has. Empty while Ballast's keys are off (recording, no permission, held, quitting).
+  /// still has. Empty while Ballast's keys are off (recording, no permission, held, quitting);
+  /// kept while the tutorial is key, since it teaches the keys that work once it resigns.
   private(set) var shortcutConflicts: [ShortcutConflict] = []
   /// The action whose key Settings is recording; Ballast's own keys are off meanwhile.
   private(set) var recording: String?
@@ -473,7 +474,7 @@ final class Controller {
   /// register.
   private func registerShortcuts() {
     guard gate.state == .running, holdReason == nil, recording == nil, !tutorialKeys else {
-      return releaseShortcuts()
+      return releaseShortcuts(keepConflicts: tutorialKeys)
     }
     let before = hotKeys.bindings
     shortcutConflicts = hotKeys.update(config.shortcuts)
@@ -481,11 +482,11 @@ final class Controller {
     for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
   }
 
-  /// Turns Ballast's keys off. Nothing is registered, so nothing is reported as refused.
-  private func releaseShortcuts() {
+  /// Turns Ballast's keys off. Nothing is registered, so nothing new is reported as refused.
+  private func releaseShortcuts(keepConflicts: Bool = false) {
     held.stop()
     hotKeys.removeAll()
-    shortcutConflicts = []
+    if !keepConflicts { shortcutConflicts = [] }
   }
 
   func shortcutConflict(for action: String) -> ShortcutConflict? {
