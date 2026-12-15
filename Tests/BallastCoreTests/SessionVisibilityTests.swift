@@ -124,6 +124,64 @@ private enum Exclusion: CaseIterable {
     #expect(rig.desktop.activated.isEmpty)
   }
 
+  @Test func cancellationDuringAClampedHideStopsParkingRetries() throws {
+    var rig = try rig()
+    let client = rig.desktop.client
+    let before = rig.session.model
+    for id in [r1, r2] { client.redirectNext[id] = home[id]?.offsetBy(dx: 100, dy: 0) }
+    var current = true
+    client.onWrite = { _ in current = false }
+    _ = rig.restoration.restore(
+      rig.arrivals, completeApps: [fingerprint(10), fingerprint(20), fingerprint(30)],
+      now: Date(timeIntervalSince1970: 10), session: &rig.session, desktop: rig.desktop,
+      isCurrent: { current })
+    #expect(client.moved.count == 2)
+    #expect(client.frames == home)
+    #expect(rig.session.model == before)
+    #expect(rig.session.concealer.concealed.isEmpty)
+    #expect(rig.desktop.activated.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func cancellationDuringRevealKeepsTheOriginalHides(legacy: Bool) throws {
+    var rig = try rig()
+    let client = rig.desktop.client
+    for id in [r1, r2] { rig.session.model.move(id, to: two) }
+    if legacy {
+      client.minimized.insert(r1)
+      client.allowUnminimize = true
+      let record = RecoveryRecord(
+        window: try #require(rig.desktop.key(r1)), restore: try #require(home[r1]), minimized: true)
+      _ = try rig.session.concealer.adopt(record, screens: rig.desktop.screens, client: client)
+        .get()
+      client.frames[r1] = home[r1]?.offsetBy(dx: 100, dy: 0)
+    }
+    _ = try rig.session.showShown(desktop: rig.desktop).get()
+    let before = rig.session.model
+    let hints = rig.arrivals.dropFirst().map {
+      SessionHint(
+        id: UUID(), identity: $0.identity, space: one, floating: false,
+        lastSeen: Date(timeIntervalSince1970: 0))
+    }
+    var restoration = SessionRestoration(hints: hints)
+    var current = true
+    client.beforeWrite = { _ in current = false }
+    _ = restoration.restore(
+      rig.arrivals, completeApps: [fingerprint(10), fingerprint(20), fingerprint(30)],
+      now: Date(timeIntervalSince1970: 10), session: &rig.session, desktop: rig.desktop,
+      isCurrent: { current })
+    #expect(!current)
+    #expect(rig.session.model == before)
+    let saved = try rig.desktop.store.load()
+    #expect(Set(saved.hidden.map(\.window.id)) == [r1, r2])
+    for id in [r1, r2] {
+      let frame = try #require(client.frames[id])
+      #expect(!Concealer.isReachable(frame, on: rig.desktop.screens))
+      #expect(rig.session.concealer.concealed[id]?.restore == home[id])
+    }
+    #expect(rig.desktop.activated.isEmpty)
+  }
+
   @Test func refusedVisibilityRestoresTheModelAndRetryKeepsRecoveryFrames() throws {
     var rig = try rig()
     let old = rig.session.model

@@ -104,7 +104,12 @@ final class SessionDiscovery {
     }
     guard store.generation == token else { return nil }
     let result = restoration.restore(
-      arrivals, completeApps: batch.completeApps, now: now, session: &session, desktop: desktop)
+      arrivals, completeApps: batch.completeApps, now: now, session: &session, desktop: desktop,
+      isCurrent: { store.generation == token })
+    guard store.generation == token else {
+      reset()
+      return result
+    }
     // Discovery events invalidate this immediately. Refresh long-lived evidence even if
     // the app never creates another window; a save alone cannot renew its seven days.
     refresh =

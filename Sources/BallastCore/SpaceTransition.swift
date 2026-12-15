@@ -77,6 +77,8 @@ public enum TransitionRefusal: Error, Equatable, Sendable {
   case notPrepared
   /// The desktop refused; the switch was rolled back except `stranded` windows.
   case failed(SwitchFailure)
+  /// A provisional placement was invalidated. Any window that refused rollback is listed.
+  case cancelled(stranded: [WindowID])
   /// The final recovery write failed. Any window that refused rollback is listed.
   case notSaved(stranded: [WindowID])
 }
@@ -288,7 +290,7 @@ public struct SpaceSession: Sendable {
     hiding candidates: [WindowID], showing incoming: [WindowID],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
     committed: ActionRollback? = nil,
-    desktop: some SpaceDesktop
+    desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
   ) -> SwitchReport? {
     var outgoing: [WindowID] = []
     for id in candidates {
@@ -359,12 +361,12 @@ public struct SpaceSession: Sendable {
     }
     // A user minimize skipped above has no pending record, even if it ends mid-switch.
     let hiding = before.count == outgoing.count ? outgoing : before.map(\.window)
-    guard desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
+    guard isCurrent(), desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
     else { return nil }
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
       restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized,
-      repairs: repairs)
+      repairs: repairs, isCurrent: isCurrent)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }
@@ -372,9 +374,9 @@ public struct SpaceSession: Sendable {
   /// Hides the windows of Spaces no display shows and shows the shown Spaces' hidden ones,
   /// all or nothing, then saves. On failure the model and shown Spaces go back as `rollback`
   /// holds them (when given) and that is saved.
-  public mutating func showShown(rollback: ActionRollback? = nil, desktop: some SpaceDesktop)
-    -> TransitionResult
-  {
+  public mutating func showShown(
+    rollback: ActionRollback? = nil, desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
+  ) -> TransitionResult {
     guard let plan = plan(screens: desktop.screens) else {
       return refuse(.noScreens, rollback, desktop)
     }
@@ -392,12 +394,19 @@ public struct SpaceSession: Sendable {
     }
     guard
       let result = switchWindows(
-        hiding: outgoing, showing: incoming, committed: rollback, desktop: desktop)
+        hiding: outgoing, showing: incoming, committed: rollback, desktop: desktop,
+        isCurrent: isCurrent)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = result.failure { return refuse(.failed(failure), rollback, desktop) }
+    // Eligibility and persistence can both outlive consent, even with no visibility writes.
+    if isCurrent() { save(to: desktop) }
+    guard isCurrent() else {
+      let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])
+      desktop.moveFailed()
+      return refuse(.cancelled(stranded: stranded), rollback, desktop)
+    }
     // A hidden Space may have gained windows or new gaps since its last layout.
     overflowed.subtract(result.revealed)
-    save(to: desktop)
     return .success(result)
   }
 

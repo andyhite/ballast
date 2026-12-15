@@ -36,6 +36,10 @@ final class Desktop: CompareDesktop, ConcealClient {
   var refused: WindowID?
   var minimumWidths: [WindowID: CGFloat] = [:]
   var beforeActivation: (() -> Void)?
+  var beforeEligibility: (() -> Void)?
+  var onWrite: (() -> Void)?
+  var onPersist: (() -> Void)?
+  var unconcealable: Set<WindowID> = []
   var refusesFocus = false
   var selection: OverviewSelection?
   var current: Bool {
@@ -58,10 +62,15 @@ final class Desktop: CompareDesktop, ConcealClient {
   func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
     tracker.listed.contains(window) ? allowsPlacement(window) : .success(false)
   }
-  func canRecordHide(_ window: WindowID) -> Bool { key(window) != nil }
+  func canRecordHide(_ window: WindowID) -> Bool {
+    beforeEligibility?()
+    beforeEligibility = nil
+    return !unconcealable.contains(window) && key(window) != nil
+  }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
   func persist(_ state: RecoveryState) -> Bool {
+    onPersist?()
     saved = state
     return true
   }
@@ -89,6 +98,7 @@ final class Desktop: CompareDesktop, ConcealClient {
       frames[window]?.size.width = max(target.width, minimum)
     }
     moves.append(window)
+    onWrite?()
     return .success(())
   }
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { .success(false) }

@@ -365,4 +365,65 @@ private final class Run {
     #expect(run.collections == (clear ? 2 : 1))
     #expect(run.session.model.space(ordinary)?.windows == [a])
   }
+
+  fileprivate enum Phase: CaseIterable {
+    case eligibility, fullscreen, firstHide, lastHide, finalSave, refusedRollback
+  }
+
+  @Test(arguments: [true, false], Phase.allCases)
+  fileprivate func optOutRollsBackPlacement(clear: Bool, phase: Phase) throws {
+    let store = try launch([hint(a), hint(b)])
+    let run = Run(store: store)
+    run.list([a, b])
+    let before = run.session.model
+    let frames = run.desk.frames
+    let token = try #require(store.generation)
+    let invalidate = { #expect(clear ? store.clear() : store.setEnabled(false)) }
+    switch phase {
+    case .eligibility, .fullscreen:
+      if phase == .fullscreen { run.desk.unconcealable = [a, b] }
+      run.desk.beforeEligibility = invalidate
+    case .firstHide, .lastHide, .refusedRollback:
+      let target = phase == .firstHide ? 1 : 2
+      run.desk.onWrite = { [weak desk = run.desk] in
+        guard let desk, desk.moves.count == target else { return }
+        if phase == .refusedRollback { desk.refused = desk.moves.first }
+        invalidate()
+      }
+    case .finalSave:
+      run.desk.onPersist = { [weak desk = run.desk] in
+        guard desk?.moves.count == 2 else { return }
+        invalidate()
+      }
+    }
+    _ = run.discovery.reconcile(session: &run.session, desktop: run.desk) {
+      .init(
+        identities: Dictionary(
+          uniqueKeysWithValues: run.desk.tracker.listed.map { (run.desk.key($0)!, identity($0)) }),
+        completeApps: [app])
+    }
+    run.discovery.checkpoint(run.session.model)
+    #expect(store.generation != token)
+    #expect(run.session.model == before)
+    #expect(run.order.isEmpty)
+    #expect(run.desk.activated.isEmpty)
+    let saved = try #require(run.desk.saved)
+    let space = saved.spaces.first { $0.id == ordinary.rawValue }
+    #expect(space?.windows.map(\.id) == [a, b])
+    if phase == .eligibility || phase == .fullscreen { #expect(run.desk.moves.isEmpty) }
+    if phase == .firstHide { #expect(Set(run.desk.moves).count == 1) }
+    if phase == .refusedRollback {
+      let stuck = try #require(run.desk.refused)
+      #expect(run.session.concealer.concealed[stuck]?.restore == frames[stuck])
+      #expect(saved.hidden.map(\.window.id) == [stuck])
+      #expect(saved.hidden.first?.restore == frames[stuck])
+    } else {
+      #expect(run.desk.frames == frames)
+      #expect(run.session.concealer.concealed.isEmpty)
+      #expect(saved.hidden.isEmpty)
+    }
+    let other = try launch()
+    #expect(clear ? store.generation != nil : store.generation == nil)
+    #expect(other.load(try #require(other.generation)).isEmpty)
+  }
 }

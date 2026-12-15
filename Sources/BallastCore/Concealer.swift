@@ -32,6 +32,8 @@ public enum ConcealError: Error, Equatable, Sendable {
   /// The window had no saved restore frame (it was minimized when the switch was prepared)
   /// and is no longer minimized: hiding it now could strand it. Nothing was written.
   case unprepared
+  /// The placement was invalidated before a visibility write.
+  case cancelled
   /// An earlier session's hide has not been checked against the live window yet.
   case awaitingRecovery
 }
@@ -154,7 +156,7 @@ public struct Concealer: Sendable {
   /// A failed repair must not put a previously hidden window back on screen.
   mutating func conceal(
     _ window: WindowID, restore intended: CGRect?, prepared: Bool = true, wasHidden: Bool = false,
-    screens: [ScreenArea], client: some ConcealClient
+    screens: [ScreenArea], client: some ConcealClient, isCurrent: () -> Bool = { true }
   ) -> Result<Bool, ConcealError> {
     let record = concealed[window]
     if let record, record.method != .unverified { return .success(true) }
@@ -176,6 +178,12 @@ public struct Concealer: Sendable {
     }
     var current = original
     for spot in Self.parkingSpots(for: original, on: screens) {
+      guard isCurrent() else {
+        if !wasHidden && current != original {
+          putBack(window, restore, from: .success(current), client: client)
+        }
+        return .failure(.cancelled)
+      }
       switch client.setFrame(spot, current: current, of: window).flatMap({
         client.frame(of: window)
       }) {
@@ -206,7 +214,7 @@ public struct Concealer: Sendable {
   /// even when the tile is a strip hanging mostly off the display.
   mutating func reveal(
     _ window: WindowID, at start: CGRect?, exact: Bool = false, screens: [ScreenArea],
-    client: some ConcealClient
+    client: some ConcealClient, isCurrent: () -> Bool = { true }
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
     let target = start ?? Self.reachable(record.restore, on: screens)
@@ -215,6 +223,7 @@ public struct Concealer: Sendable {
     case .parked(let parked):
       current = parked
     case .minimized:
+      guard isCurrent() else { return .failure(.cancelled) }
       let shown = client.unminimize(window).flatMap { client.isMinimized(window) }
         .flatMap { minimized in minimized ? .failure(.rejected) : client.frame(of: window) }
       switch shown {
@@ -229,6 +238,13 @@ public struct Concealer: Sendable {
     }
     if !FrameApplier.same(current, target) {
       guard client.isAvailable(window.pid) else { return .failure(.frame(.unresponsive)) }
+      guard isCurrent() else {
+        // A legacy unminimize already changed visibility. Allow rollback to repark it.
+        if record.method == .minimized {
+          concealed[window] = Concealment(method: .unverified, restore: record.restore)
+        }
+        return .failure(.cancelled)
+      }
       let write = client.setFrame(target, current: current, of: window)
       switch write.flatMap({ client.frame(of: window) }) {
       case .failure(let error):
@@ -279,14 +295,14 @@ public struct Concealer: Sendable {
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
-    unprepared: Set<WindowID> = [], repairs: Set<WindowID> = []
+    unprepared: Set<WindowID> = [], repairs: Set<WindowID> = [], isCurrent: () -> Bool = { true }
   ) -> SwitchReport {
     var report = SwitchReport()
     report.repairs = repairs
     for window in outgoing {
       switch conceal(
         window, restore: restoreFrames[window], prepared: !unprepared.contains(window),
-        wasHidden: repairs.contains(window), screens: screens, client: client)
+        wasHidden: repairs.contains(window), screens: screens, client: client, isCurrent: isCurrent)
       {
       case .success(true): report.concealed.append(window)
       case .success(false): continue
@@ -302,11 +318,11 @@ public struct Concealer: Sendable {
       let repairing = repairs.contains(window) && (target == nil || target == record.restore)
       if !repairing { report.prior[window] = record.restore }
       if case .failure(let error) = reveal(
-        window, at: target, exact: repairing, screens: screens, client: client)
-      {
+        window, at: target, exact: repairing, screens: screens, client: client, isCurrent: isCurrent
+      ) {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
-        // A targeted reveal may have moved before readback failed or found the wrong display.
-        if target != nil, !repairs.contains(window),
+        // A targeted reveal or legacy unminimize may already have exposed the window.
+        if target != nil || record.method == .minimized, !repairs.contains(window),
           case .failure = repark(window, screens: screens, client: client)
         {
           failure.stranded.append(window)
@@ -319,6 +335,11 @@ public struct Concealer: Sendable {
     // Already-visible windows change displays without being parked or losing focus.
     for (index, old) in relocating.enumerated() {
       guard let target = targets[old.window] else { continue }
+      guard isCurrent() else {
+        let failure = SwitchFailure(window: old.window, step: .reveal, error: .cancelled)
+        rollback(&report, failure, screens, client, relocating: relocating[..<index])
+        return report
+      }
       let result = move(old.window, from: old.frame, to: target, screens: screens, client: client)
       if case .failure(let error) = result {
         let failure = SwitchFailure(window: old.window, step: .reveal, error: error)

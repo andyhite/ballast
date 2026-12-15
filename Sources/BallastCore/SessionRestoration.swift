@@ -34,7 +34,7 @@ package struct SessionRestoration {
   /// the match, or leave the window assigned to a Space that isn't showing it.
   package mutating func restore(
     _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
-    session: inout SpaceSession, desktop: some SpaceDesktop
+    session: inout SpaceSession, desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
   ) -> TransitionResult? {
     let spaces = Set(session.model.spaceOrder)
     let bound = Set(live.values.map(\.id))
@@ -75,7 +75,7 @@ package struct SessionRestoration {
         ? id : nil
     }
     session.overflowed.subtract(moved)
-    let result = session.showShown(rollback: rollback, desktop: desktop)
+    let result = session.showShown(rollback: rollback, desktop: desktop, isCurrent: isCurrent)
     guard case .success = result else {
       session.overflowed = overflow
       return result

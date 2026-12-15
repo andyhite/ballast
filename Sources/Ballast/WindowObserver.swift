@@ -1647,8 +1647,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// after a successful match. A refusal leaves the ordinary placement in effect.
   private func restoreSession(fullSweep: Bool) -> Bool {
     guard drag == nil, case .idle = session.comparison.phase else { return false }
-    var desk = desktop()
-    desk.generation = sessionStore.generation
+    let desk = desktop()
     let result = restart.reconcile(session: &session, desktop: desk) {
       self.sessionEvidence(fullSweep: fullSweep)
     }
@@ -2232,7 +2231,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     /// The display epoch when the transition began; a change stops it before any move.
     var start: UInt64
     var selection: OverviewSelection?
-    var generation: UUID?
     let slide: WindowSlide?
     let showing: SpaceID?
     let tiles: [WindowFrame]
@@ -2269,7 +2267,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
 
     func isCurrent() -> Bool {
-      if let generation, observer.sessionStore.generation != generation { return false }
       guard let selection else { return !observer.stale(since: start) }
       return observer.isCurrent(selection) && !observer.stale(since: start)
     }
@@ -2385,6 +2382,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .noDisplay: "no display shows that Space"
     case .noScreens: "no screens to place windows on"
     case .notPrepared: "could not prepare the window switch"
+    case .cancelled(let stranded):
+      "session restoration was cancelled"
+        + (stranded.isEmpty ? "" : "; not put back: " + stranded.map(label).joined(separator: ", "))
     case .notSaved(let stranded):
       "could not save recovery state"
         + (stranded.isEmpty ? "" : "; not put back: " + stranded.map(label).joined(separator: ", "))
@@ -2400,6 +2400,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       case .noSafeSpot: "the window could not be moved off-screen"
       case .notRestored: "it did not come back on screen"
       case .unprepared: "it was un-minimized as the switch started"
+      case .cancelled: "session restoration was cancelled"
       case .awaitingRecovery: "its previous move is still being checked"
       }
     let action =
