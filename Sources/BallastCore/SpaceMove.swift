@@ -12,7 +12,7 @@ struct PreparedMove {
     _ pass: LayoutPass, frames: [WindowID: CGRect], concealed: [WindowID: Concealment]
   ) {
     passes.append(pass)
-    hide += pass.overflow.filter { concealed[$0] == nil }
+    hide += pass.windowsToHide(concealed)
     for tile in pass.placed {
       let target = tile.frame.integral
       targets[tile.window] = target
@@ -67,7 +67,7 @@ extension SpaceSession {
     guard
       let plan = PlacementPlan(
         model: model, arrangement: arrangement, visible: next.visible, screens: desktop.screens,
-        concealed: Set(concealer.concealed.keys))
+        concealed: Set(concealer.concealed.keys), uncertain: concealer.uncertain)
     else { return .failure(.noScreens) }
 
     var move = PreparedMove(hide: plan.conceal.filter(desktop.isConcealable))

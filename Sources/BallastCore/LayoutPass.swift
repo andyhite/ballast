@@ -63,6 +63,13 @@ public struct LayoutPass {
     overflow = arrangement.overflow
   }
 
+  func windowsToHide(_ concealed: [WindowID: Concealment]) -> [WindowID] {
+    overflow.filter { id in
+      guard let record = concealed[id] else { return true }
+      return record.method == .unverified
+    }
+  }
+
   public func slide(
     from previous: SpaceLayoutState, current: [WindowID: CGRect], screen: ScreenArea,
     concealed: [WindowID: Concealment]
@@ -109,7 +116,7 @@ extension SpaceSession {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
-    var hide = pass.overflow.filter { concealer.concealed[$0] == nil }
+    var hide = pass.windowsToHide(concealer.concealed)
     if let rollback {
       guard let focus = model.focusTarget, pass.placed.contains(where: { $0.window == focus })
       else {

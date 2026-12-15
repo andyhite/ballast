@@ -143,6 +143,37 @@ import Testing
     #expect(!desktop.client.moved.contains { $0.pid == 30 })
   }
 
+  @Test func overflowRetriesAnUnverifiedHideBeforeCommittingFocus() throws {
+    var scene = try Scene(.monocle)
+    let old = scene.session
+    let desktop = scene.desktop
+    let front = scene.front
+    let frame = desktop.client.frames[front]
+    desktop.client.ignoresMoves = [front]
+    desktop.client.blindAfterMove = [front]
+    for _ in 0..<2 {
+      guard case .failure(.failed(let failure)) = scene.select(.focusNext) else {
+        Issue.record("committed focus without hiding the previous window")
+        return
+      }
+      #expect(failure.window == front && failure.stranded == [front])
+      #expect(scene.session.model == old.model && scene.session.overflowed == old.overflowed)
+      #expect(scene.session.placedFrames == old.placedFrames)
+      #expect(desktop.activated.isEmpty && desktop.client.frames[front] == frame)
+      let records = try desktop.store.load().hidden.filter { $0.window.id == front }
+      #expect(records.count == 1 && records.first?.restore == frame)
+    }
+    desktop.client.ignoresMoves = []
+    desktop.client.blindAfterMove = []
+    desktop.client.frameTimeouts = []
+    let result = try scene.select(.focusNext).get()
+    #expect(result.concealed == [front] && desktop.activated == [scene.target])
+    let parked = try #require(desktop.client.frames[front])
+    #expect(Concealer.exposure(parked, on: desktop.screens) == 0)
+    #expect(scene.session.concealer.concealed[front]?.restore == frame)
+    #expect(!desktop.client.moved.contains { $0.pid == 30 })
+  }
+
   @Test func failedRollbackKeepsThePhysicalRecoveryRecord() throws {
     var scene = try Scene(.monocle)
     let old = scene.session.model
