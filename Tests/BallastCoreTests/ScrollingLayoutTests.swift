@@ -166,6 +166,80 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       ])
   }
 
+  /// Walks focus through every column and back, checking each step shows the pair starting
+  /// at the next of `firsts`, on whole points from the area's left edge, with the rest
+  /// overflowing. `widths` adding up to the area with the gap means the pair fills it exactly.
+  private func walk(
+    _ input: LayoutInput, sizing start: ScrollingLayout.Sizing, widths: [CGFloat],
+    firsts: [Int] = [0, 0, 1, 2, 3, 4, 4, 4, 3, 2, 1, 0],
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    let ids = input.tiled
+    var sizing = start
+    for (focus, first) in zip(Array(ids.indices) + ids.indices.reversed(), firsts) {
+      sizing = sizing.scrolled(input, focus: ids[focus])
+      let result = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[focus])
+      let area = result.workArea
+      #expect(
+        shown(result, input, focus: ids[focus], sourceLocation: sourceLocation)
+          == [ids[first], ids[first + 1]], sourceLocation: sourceLocation)
+      #expect(
+        result.overflow == ids.filter { id in !result.tiles.contains { $0.window == id } },
+        sourceLocation: sourceLocation)
+      let frames = result.tiles.map(\.frame)
+      #expect(
+        frames.map(\.width) == [widths[first], widths[first + 1]], sourceLocation: sourceLocation)
+      #expect(frames[0].minX == area.minX, sourceLocation: sourceLocation)
+      #expect(frames[1].minX == frames[0].maxX + input.gap, sourceLocation: sourceLocation)
+      #expect(frames[1].maxX <= area.maxX, sourceLocation: sourceLocation)
+      for frame in frames {
+        #expect(frame.minX == frame.minX.rounded(), sourceLocation: sourceLocation)
+      }
+    }
+  }
+
+  @Test func twoHalfColumnsFillOddWorkAreasAndGaps() {
+    let ids = windows(6)
+    // 1001 + 8 splits into 504.5-point slots: one column takes the odd point.
+    let odd = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1001, height: 600), gap: 8, outerGap: 0, windows: ids)
+    walk(odd, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
+    // An even area with an odd gap.
+    let even = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), gap: 7, outerGap: 0, windows: ids)
+    walk(even, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
+    // Outer gaps on a display left of the primary leave the same 1001-point area.
+    let left = LayoutInput(
+      bounds: CGRect(x: -1011, y: 0, width: 1011, height: 600), gap: 8, outerGap: 5, windows: ids)
+    #expect(ScrollingLayout.arrange(left, focus: ids[0]).workArea.minX == -1006)
+    walk(left, sizing: ScrollingLayout.Sizing(), widths: [497, 496, 497, 496, 497, 496])
+    // Resizing keeps whole-point widths: the resized pair fills the area, the pair after it
+    // leaves room, and the pair that no longer fits is never shown in either direction.
+    var sizing = ScrollingLayout.resize(ScrollingLayout.Sizing(), odd, window: ids[2], by: 100)
+    sizing = ScrollingLayout.resize(sizing, odd, window: ids[3], by: -101)
+    walk(
+      odd, sizing: sizing, widths: [497, 496, 597, 396, 497, 496],
+      firsts: [0, 0, 2, 2, 3, 4, 4, 4, 3, 2, 0, 0])
+  }
+
+  @Test func focusInsideAFittingRunKeepsItsFramesAndMinimumsStillForceOneColumn() {
+    let ids = windows(4)
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1001, height: 600), gap: 8, outerGap: 0, windows: ids)
+    var sizing = ScrollingLayout.Sizing().scrolled(input, focus: ids[0])
+    let before = ScrollingLayout.arrange(input, sizing: sizing, focus: ids[0])
+    sizing = sizing.scrolled(input, focus: ids[1])
+    #expect(ScrollingLayout.arrange(input, sizing: sizing, focus: ids[1]) == before)
+    // A real minimum wider than half the area leaves room for one column only.
+    let wide = LayoutInput(
+      bounds: input.bounds, gap: 8, outerGap: 0, windows: ids,
+      minimums: [ids[1]: CGSize(width: 600, height: 0)])
+    sizing = ScrollingLayout.Sizing().scrolled(wide, focus: ids[1])
+    let result = ScrollingLayout.arrange(wide, sizing: sizing, focus: ids[1])
+    #expect(shown(result, wide, focus: ids[1]) == [ids[1]])
+    #expect(result.tiles[0].frame.width == 600)
+  }
+
   @Test func focusFirstScrollsFocusedColumnToLeftEdgeAndBackfillsEnd() {
     let ids = windows(6)
     var input = LayoutInput(bounds: laptop, windows: ids)

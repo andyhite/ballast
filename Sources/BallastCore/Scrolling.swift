@@ -58,10 +58,18 @@ public enum ScrollingLayout {
 
     /// Column widths in points for the tiled windows: each window's share of `area`, counting
     /// one gap per column so shares adding up to 1 fill it exactly; at least the window's
-    /// minimum and at most the whole width.
+    /// minimum and at most the whole width. Boundaries round from running totals along the
+    /// strip, as `LayoutGeometry.split` does, so the remainder of an odd split goes to one
+    /// column instead of every column rounding up past the work area.
     fileprivate func columns(_ input: LayoutInput, area: CGRect, gap: CGFloat) -> [CGFloat] {
-      input.tiled.map { window in
-        let share = ((widths[window] ?? defaultWidth(input)) * (area.width + gap) - gap).rounded()
+      let span = area.width + gap
+      // Snap off float noise first so a share stored from whole points keeps its exact width.
+      let boundary = { (x: CGFloat) in ((x * 1024).rounded() / 1024).rounded() }
+      var end: CGFloat = 0
+      return input.tiled.map { window in
+        let start = boundary(end)
+        end += (widths[window] ?? defaultWidth(input)) * span
+        let share = boundary(end) - start - gap
         return min(max(share, input.minimum(of: window).width), area.width)
       }
     }
