@@ -3,6 +3,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+case "$#:${1-}" in
+  0:) identity=${BALLAST_CODESIGN_IDENTITY:--} ;;
+  1:--dev) identity=$(scripts/developer-id) ;;
+  *) echo 'usage: scripts/build [--dev]' >&2; exit 1 ;;
+esac
+
 for tool in swift codesign plutil; do
   command -v "$tool" >/dev/null || { echo "scripts/build: missing $tool (install Xcode and run xcode-select)" >&2; exit 1; }
 done
@@ -18,9 +24,6 @@ cp "$bin" "$app/Contents/MacOS/Ballast"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-# Ad-hoc by default; set BALLAST_CODESIGN_IDENTITY to a local signing identity so
-# Accessibility grants survive rebuilds.
-identity=${BALLAST_CODESIGN_IDENTITY:--}
 case "$identity" in
   "Developer ID Application:"*) set -- --options runtime --timestamp ;;
   *) set -- ;;

@@ -156,7 +156,8 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 
 | Command | Result |
 | :--- | :--- |
-| `scripts/build` | Builds and signs `build/Ballast.app` in release mode. |
+| `scripts/build` | Builds `build/Ballast.app` in release mode with ad-hoc signing by default. |
+| `scripts/build --dev` | Signs the local app with the same Developer ID selection and hardened runtime as a release. Doesn’t install, launch, or notarize it. |
 | `scripts/verify [app]` | Checks the bundle ID, version, executable, and signature. |
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
 | `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
@@ -164,7 +165,9 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/release --dry-run` | Previews the next version, build number, and release notes without modifying the checkout. |
 | `scripts/release --publish` | Bumps the version and build, commits and pushes to `main`, notarizes the DMG, and publishes `Ballast.dmg` on GitHub. |
 
-To keep Accessibility grants across rebuilds, sign each build with the same identity from your keychain:
+To switch between development and production without changing signing identities, run `scripts/build --dev` with the release certificate in your keychain. Quit Ballast, then replace `/Applications/Ballast.app` with `build/Ballast.app`. If you previously used an ad-hoc build, macOS may ask you to grant permissions again. With multiple Developer IDs, set `BALLAST_CODESIGN_IDENTITY` to the full release certificate name.
+
+For local builds that don’t need to share permissions with production, you can also select a stable development certificate:
 
 ```sh
 security find-identity -p codesigning

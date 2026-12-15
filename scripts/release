@@ -67,13 +67,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   fi
 fi
 
-identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
-identity=${BALLAST_CODESIGN_IDENTITY:-$identities}
-case "$identity" in
-  ''|*'
-'*) fail 'Select one Developer ID Application certificate with BALLAST_CODESIGN_IDENTITY.' ;;
-esac
-printf '%s\n' "$identities" | grep -Fxq -- "$identity" || fail 'No matching Developer ID Application identity.'
+identity=$(scripts/developer-id)
 
 if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Choose the same signing identity for developer builds and releases.
+set -eu
+set -o pipefail
+identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
+identity=${BALLAST_CODESIGN_IDENTITY:-$identities}
+case "$identity" in
+  '') echo 'No valid Developer ID Application certificate found in Keychain.' >&2; exit 1 ;;
+  *'
+'*) echo 'Select one Developer ID Application certificate with BALLAST_CODESIGN_IDENTITY.' >&2; exit 1 ;;
+esac
+if ! printf '%s\n' "$identities" | grep -Fxq -- "$identity"; then
+  echo 'No matching Developer ID Application identity.' >&2
+  exit 1
+fi
+printf '%s\n' "$identity"
