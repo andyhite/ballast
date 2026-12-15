@@ -149,7 +149,7 @@ build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info
 name="Ballast-$version-$build$suffix.dmg"
 work=$(mktemp -d "$PWD/build/release.XXXXXX")
 cleanup() {
-  if [ -n "${mounted:-}" ]; then hdiutil detach "$work/mount" || return 1; fi
+  if [ -n "${mounted:-}" ]; then diskutil eject "$work/mount" || return 1; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -157,7 +157,14 @@ mkdir "$work/source" "$work/mount"
 ditto build/Ballast.app "$work/source/Ballast.app"
 ln -s /Applications "$work/source/Applications"
 dmg="$work/$name"
-hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
+# Older macOS releases lack diskutil's image subcommands.
+if diskutil image create from --help >/dev/null 2>&1; then
+  image_tool=diskutil
+  diskutil image create from --volumeName Ballast --format UDZO "$work/source" "$dmg"
+else
+  image_tool=hdiutil
+  hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
+fi
 codesign --sign "$identity" --timestamp "$dmg"
 codesign --verify --strict "$dmg"
 dmg_info=$(codesign --display --verbose=2 "$dmg" 2>&1)
@@ -178,14 +185,18 @@ if [ -z "$suffix" ]; then
   spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 fi
 
-hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
+if [ "$image_tool" = diskutil ]; then
+  diskutil image attach --readOnly --nobrowse --mountPoint "$work/mount" "$dmg"
+else
+  hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
+fi
 mounted=yes
 scripts/verify --distribution "$work/mount/Ballast.app"
 [ "$(readlink "$work/mount/Applications")" = /Applications ] || fail 'Missing Applications link.'
 if [ -z "$suffix" ]; then
   spctl --assess --type execute --verbose "$work/mount/Ballast.app"
 fi
-hdiutil detach "$work/mount"
+diskutil eject "$work/mount"
 mounted=
 mv "$dmg" "build/$name"
 if [ -z "$suffix" ]; then

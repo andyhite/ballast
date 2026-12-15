@@ -166,6 +166,19 @@ stub "$stubs/hdiutil" 'case "$1" in
   attach) while [ "$1" != -mountpoint ]; do shift; done
     mkdir -p "$2/Ballast.app"; ln -s /Applications "$2/Applications" ;;
 esac'
+stub "$stubs/diskutil" 'set -eu
+case "$1 $2" in
+  "image create")
+    if [ "$4" = --help ]; then [ "${LEGACY_IMAGES:-no}" = no ]; exit; fi
+    [ "$3" = from ] && [ "$4" = --volumeName ] && [ "$5" = Ballast ] &&
+      [ "$6" = --format ] && [ "$7" = UDZO ] && [ -d "$8/Ballast.app" ] || exit 1
+    od -An -N16 -tx1 /dev/urandom >"$9" ;;
+  "image attach")
+    [ "$3" = --readOnly ] && [ "$4" = --nobrowse ] && [ "$5" = --mountPoint ] && [ -s "$7" ] || exit 1
+    mkdir -p "$6/Ballast.app"; ln -s /Applications "$6/Applications" ;;
+  "eject "*) test -d "$2/Ballast.app" ;;
+  *) exit 1 ;;
+esac'
 # GitHub releases as JSON. GH_INTERRUPT stops before uploading the named asset; GH_CORRUPT
 # reports the named asset one byte short.
 stub "$stubs/gh" 'set -eu
@@ -225,6 +238,7 @@ check '[ "$(releases length)" = 0 ]'
 # Local builds and release candidates never write a feed; a candidate needs no Sparkle key.
 passes scripts/release --local
 check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
+passes env LEGACY_IMAGES=yes scripts/release --local
 passes scripts/release --publish --rc
 check '[ ! -e .git/appcast.log ]'
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0-rc.6\" and .prerelease and (.latest | not) and (.draft | not))] | length")" = 1 ]'
