@@ -37,12 +37,12 @@ import Testing
     ]
   }
 
-  private func key(_ code: UInt16, in panel: OverviewPanel) throws {
+  private func key(_ code: UInt16, characters: String = "", in panel: OverviewPanel) throws {
     let event = try #require(
       NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: panel.windowNumber, context: nil, characters: "",
-        charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+        windowNumber: panel.windowNumber, context: nil, characters: characters,
+        charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     panel.sendEvent(event)
   }
 
@@ -177,6 +177,51 @@ import Testing
     panel.picker.query = "editor"
     #expect(panel.picker.selection?.id == first)
     panel.dismiss()
+  }
+
+  @Test func refiningScrolledResultsRevealsTheWindowReturnWillChoose() throws {
+    let host = offscreen()
+    var drafts = state
+    drafts.windows = (1...301).map { number in
+      WindowSummary(
+        id: WindowID(pid: first.pid, number: number), app: "Editor", title: "Draft \(number)",
+        space: spaces[0], active: number == 301)
+    }
+    var choices: [WindowID] = []
+    host.toggle(state: drafts, screens: screens, previews: previews) { choices.append($0) }
+    let panel = try #require(host.panel)
+    let view = try #require(panel.contentView)
+    func descendant<T: NSView>(in view: NSView, matching matches: (T) -> Bool) -> T? {
+      if let match = view as? T, matches(match) { return match }
+      for child in view.subviews {
+        if let match = descendant(in: child, matching: matches) { return match }
+      }
+      return nil
+    }
+    let field = try #require(descendant(in: view) { (field: NSTextField) in field.isEditable })
+    try #require(panel.makeFirstResponder(field))
+    try key(19, characters: "2", in: panel)
+    view.layoutSubtreeIfNeeded()
+    try #require(panel.picker.selection?.id == second)
+
+    let scroll = try #require(
+      descendant(in: view) { (scroll: NSScrollView) in
+        scroll.contentView.documentRect.height > scroll.contentSize.height
+      })
+    scroll.contentView.scroll(to: CGPoint(x: 0, y: 1600))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    view.layoutSubtreeIfNeeded()
+    try #require(scroll.documentVisibleRect.minY >= 1600)
+
+    try key(18, characters: "1", in: panel)
+    try snapshot(panel, named: "refined")
+    let expected = WindowID(pid: first.pid, number: 21)
+    #expect(panel.picker.query == "21")
+    #expect(panel.picker.rows.first?.id == expected)
+    #expect(panel.picker.selection?.id == expected)
+    #expect(scroll.documentVisibleRect.minY == 0)
+    try key(36, in: panel)
+    #expect(choices == [expected])
   }
 
   @Test func narrowCrowdedPickerKeepsDuplicateLabelsAndReachesLastRow() throws {

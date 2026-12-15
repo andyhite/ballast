@@ -40,6 +40,11 @@ struct OverviewView: View {
     }
   }
 
+  private struct ScrollTarget: Equatable {
+    let query: String
+    let index: Int
+  }
+
   private var results: some View {
     ScrollViewReader { proxy in
       ScrollView {
@@ -53,7 +58,7 @@ struct OverviewView: View {
         .scrollTargetLayout()
         .padding(8)
       }
-      .onChange(of: picker.index, initial: true) {
+      .onChange(of: ScrollTarget(query: picker.query, index: picker.index), initial: true) {
         if let id = picker.selection?.id { proxy.scrollTo(id, anchor: .center) }
       }
     }
