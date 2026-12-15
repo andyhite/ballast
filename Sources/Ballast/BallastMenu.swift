@@ -97,6 +97,7 @@ private struct Problems: View {
   private var hasProblems: Bool {
     controller.heldEdit != nil || controller.holdReason != nil
       || controller.gate.state != .running || controller.configError != nil
+      || controller.configNotice != nil
       || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
   }
 
@@ -124,6 +125,7 @@ private struct Problems: View {
     }
     ForEach(controller.troubles, id: \.self) { Note($0) }
     if let error = controller.configError { Note(error) }
+    if let notice = controller.configNotice { Note(notice, "info.circle") }
     if controller.holdReason != nil || controller.configError != nil {
       Command("Reload Config", "arrow.clockwise") { controller.reload() }
     }

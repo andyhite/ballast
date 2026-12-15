@@ -46,9 +46,9 @@ private func issues(_ data: Data) -> [ConfigurationIssue] {
     try file(version: nil).write(to: url)
 
     var store = ConfigurationStore(url: url)
-    try store.load()  // Reading writes nothing, not even a legacy file.
-    #expect(try Data(contentsOf: url) == file(version: nil))
-    #expect(try store.read().declaredVersion == nil)
+    try store.load()  // Loading upgrades the legacy file, keeping its original bytes aside.
+    #expect(try store.read().declaredVersion == Configuration.currentVersion)
+    #expect(try store.migration.map { try Data(contentsOf: $0.backup) } == file(version: nil))
 
     try store.save(store.active)
     let written = try store.read()
@@ -101,6 +101,7 @@ private func issues(_ data: Data) -> [ConfigurationIssue] {
     try file(version: nil).write(to: url)
     var store = ConfigurationStore(url: url)
     #expect(SessionStart.launch(&store, recovery: recovery) == .manage(state))
-    #expect(try Data(contentsOf: url) == file(version: nil))
+    #expect(try store.read().declaredVersion == Configuration.currentVersion)
+    #expect(try Data(contentsOf: recovery.url) == savedRecovery)
   }
 }

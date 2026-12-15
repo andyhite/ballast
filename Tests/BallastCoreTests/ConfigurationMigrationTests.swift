@@ -1,0 +1,202 @@
+import Foundation
+import Testing
+
+@testable import BallastCore
+
+/// A format 1 body with no `version` key, as an unversioned legacy file holds it.
+private let legacy = Data(
+  """
+  {"spaces": [{"id": 3, "name": "Mail"}, {"id": 1, "name": "Code"}],
+   "setups": [{"builtIn": true, "externals": 1, "spaces": [
+     {"space": 1, "display": "external-1", "layout": "bsp"},
+     {"space": 3, "display": "builtin", "layout": "stack"}]}],
+   "shortcuts": [{"action": "focus-space-1", "keys": "ctrl+1"}],
+   "appRules": [{"bundleID": "com.apple.mail", "space": 3, "policy": "tile"}]}
+  """.utf8)
+
+private struct Folder {
+  let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID().uuidString)")
+  var config: URL { dir.appending(path: "config.json") }
+  var recovery: RecoveryStore { RecoveryStore(url: dir.appending(path: "recovery.json")) }
+  var backups: URL { dir.appending(path: "backups") }
+
+  init() throws {
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  }
+
+  func backupNames() -> [String] {
+    (try? FileManager.default.contentsOfDirectory(atPath: backups.path)) ?? []
+  }
+
+  func permissions(_ url: URL) throws -> Int? {
+    try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+  }
+
+  func remove() {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+    try? FileManager.default.removeItem(at: dir)
+  }
+}
+
+@Suite struct ConfigurationMigrationTests {
+  @Test func repeatedLaunchAndReloadMigrateOnceIntoOnePrivateBackup() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    var state = RecoveryState()
+    state.spaces = [.init(id: 3, windows: [WindowKey(pid: 1, started: 1, number: 2)])]
+    try f.recovery.save(state)
+    let journal = try Data(contentsOf: f.recovery.url)
+    try legacy.write(to: f.config)
+
+    var store = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&store, recovery: f.recovery) == .manage(state))
+    let migration = try #require(store.migration)
+    #expect(migration.from == nil)
+    #expect(try Data(contentsOf: migration.backup) == legacy)
+    #expect(migration.description.contains(migration.backup.path))
+    #expect(migration.description.contains("copy that file over \(f.config.path)"))
+    #expect(try f.permissions(f.backups) == 0o700)
+    #expect(try f.permissions(migration.backup) == 0o600)
+    let upgraded = try Data(contentsOf: f.config)
+    #expect(try Configuration.decode(upgraded).declaredVersion == Configuration.currentVersion)
+    #expect(try Configuration.parse(upgraded) == Configuration.parse(legacy))
+    #expect(store.active == (try Configuration.parse(legacy)))
+
+    // Relaunch, Reload Config and a held Reload Config find a current file and write nothing.
+    var again = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&again, recovery: f.recovery) == .manage(state))
+    try again.accept(try again.read())
+    #expect(SessionStart.reload(&again, recovery: f.recovery) == .manage(state))
+    #expect(again.migration == nil)
+    #expect(try Data(contentsOf: f.config) == upgraded)
+    #expect(f.backupNames() == [migration.backup.lastPathComponent])
+    #expect(try Data(contentsOf: f.recovery.url) == journal)
+
+    // Restoring the backup and reloading migrates again into the same backup.
+    try legacy.write(to: f.config)
+    try again.accept(try again.read())
+    #expect(again.migration?.backup == migration.backup)
+    #expect(try Data(contentsOf: f.config) == upgraded)
+    #expect(f.backupNames() == [migration.backup.lastPathComponent])
+  }
+
+  @Test func backupFailureLeavesTheOriginalAndTheRunningConfiguration() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    var store = ConfigurationStore(url: f.config)
+    try store.load()  // First run: current defaults.
+    try legacy.write(to: f.config)
+    try Data("in the way".utf8).write(to: f.backups)  // The backup folder cannot be made.
+
+    #expect {
+      try store.accept(try store.read())
+    } throws: {
+      "\($0)".contains("cannot back up the original") && "\($0)".contains("left unchanged")
+    }
+    #expect(store.active == .defaults)
+    #expect(store.migration == nil)
+    #expect(try Data(contentsOf: f.config) == legacy)
+
+    var cold = ConfigurationStore(url: f.config)
+    guard case .hold = SessionStart.launch(&cold, recovery: f.recovery) else {
+      Issue.record("launch managed windows without a backup")
+      return
+    }
+    #expect(try Data(contentsOf: f.config) == legacy)
+  }
+
+  @Test func interruptedWriteKeepsTheOriginalAndTheNextLaunchFinishes() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    try legacy.write(to: f.config)
+    try FileManager.default.createDirectory(at: f.backups, withIntermediateDirectories: false)
+    // The backup is written, then replacing config.json fails.
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: f.dir.path)
+
+    var store = ConfigurationStore(url: f.config)
+    guard case .hold = SessionStart.launch(&store, recovery: f.recovery) else {
+      Issue.record("launch managed windows after a failed replace")
+      return
+    }
+    #expect(try Data(contentsOf: f.config) == legacy)
+    let names = f.backupNames()
+    try #require(names.count == 1)
+    #expect(try Data(contentsOf: f.backups.appending(path: names[0])) == legacy)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.dir.path)
+    var next = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&next, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(next.migration?.backup.lastPathComponent == names[0])
+    #expect(f.backupNames() == names)
+    #expect(try Configuration.decode(Data(contentsOf: f.config)).declaredVersion == 1)
+  }
+
+  @Test func invalidMigratedResultIsNeverWritten() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    var store = ConfigurationStore(url: f.config)
+    try store.load()
+    try legacy.write(to: f.config)
+
+    let broken: [[@Sendable (inout [String: Any]) -> Void]] = [
+      [
+        {
+          $0["version"] = 1
+          $0["spaces"] = "none"
+        }
+      ],  // Fails validation.
+      [{ _ in }],  // Ends unversioned.
+      [{ $0["version"] = 2 }],  // Overshoots the current format.
+    ]
+    for steps in broken {
+      store.steps = steps
+      #expect(throws: ConfigurationError.self) { try store.accept(try store.read()) }
+      #expect(store.active == .defaults)
+      #expect(try Data(contentsOf: f.config) == legacy)
+      #expect(f.backupNames().isEmpty)
+    }
+  }
+
+  @Test func fileChangedOnDiskDuringMigrationIsKept() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    try legacy.write(to: f.config)
+    var edited = try Configuration.parse(legacy)
+    edited.innerGap = 4
+    let handEdit = try edited.encoded()
+    let url = f.config
+
+    var store = ConfigurationStore(url: url)
+    store.steps = [
+      { json in
+        json["version"] = 1
+        try? handEdit.write(to: url)  // Saved in an editor while Ballast upgrades the file.
+      }
+    ]
+    #expect(throws: ConfigurationStore.StaleFile.self) { try store.load() }
+    #expect(try Data(contentsOf: url) == handEdit)
+    #expect(f.backupNames().isEmpty)
+
+    // The newer file is current, so the next load takes it as it is.
+    try store.load()
+    #expect(store.active == edited)
+    #expect(store.migration == nil)
+    #expect(try Data(contentsOf: url) == handEdit)
+  }
+
+  @Test func keepingAChangeOverALegacyFileBacksItUpFirst() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    var store = ConfigurationStore(url: f.config)
+    try store.load()
+    try legacy.write(to: f.config)
+    let held = ConfigurationStore.HeldEdit(
+      change: { $0.innerGap = 4 }, destinations: [:], file: legacy)
+
+    let kept = try store.keep(held, over: store.active, recovery: f.recovery, moveSaved: false)
+    #expect(kept.innerGap == 4)
+    let names = f.backupNames()
+    #expect(names.count == 1)
+    #expect(try Data(contentsOf: f.backups.appending(path: names[0])) == legacy)
+  }
+}

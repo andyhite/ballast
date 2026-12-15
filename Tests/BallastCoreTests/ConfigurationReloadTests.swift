@@ -32,7 +32,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(store.active == .defaults)
 
     // Keep My Change: read the file, apply the held change on top, save.
-    store.accept(try store.read())
+    try store.accept(try store.read())
     var merged = store.active
     merged.renameSpace(space(2), to: "Web")
     try store.save(merged)
@@ -573,7 +573,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     let resolved = files.running.resolution(for: docked).spaces[files.code]!
 
     // Reload File: the file is read as it is; the Grid stays temporary and still saveable.
-    files.store.accept(try files.store.read())
+    try files.store.accept(try files.store.read())
     #expect(try Data(contentsOf: files.store.url) == onDisk)
     #expect(try files.onDisk.mapping(for: docked)?.assignments[files.code]?.layout == .stack)
     #expect(files.working.hasUnsavedChanges(of: files.code, resolved: resolved))

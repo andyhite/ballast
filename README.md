@@ -137,6 +137,8 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 `"version"` names the file format, not the Ballast release. This Ballast reads format `1` and older files with no `version` key, which it reads as format 1; it always writes format `1`. Keys added in later releases are optional and take their defaults when absent. A file from a newer Ballast (a higher `version`) is refused and left unchanged: update Ballast to use it.
 
+When Ballast loads a file in an older format, it upgrades it to the current format once. Before it replaces the file, it saves an exact copy of the original in `~/.config/ballast/backups/`, readable only by you, and the menu shows where. If the upgrade fails, the backup can’t be written, or the file changes while it upgrades, Ballast leaves `config.json` as it was and keeps the running configuration. To go back to the original, quit Ballast and copy the backup over `config.json`.
+
 </details>
 
 ## Troubleshooting

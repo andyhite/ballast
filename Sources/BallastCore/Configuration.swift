@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The user's Ballast configuration: one human-editable, versioned JSON file.
@@ -430,6 +431,44 @@ public struct Configuration: Codable, Equatable, Sendable {
     return (config, header.version)
   }
 
+  /// One step per older format, in order: `migrations[n]` turns a format `n` file (0 is
+  /// unversioned) into format `n + 1`. Steps are pure, so a file always migrates the same way.
+  static let migrations: [@Sendable (inout [String: Any]) -> Void] = [
+    { $0["version"] = 1 }  // Unversioned files already have format 1's shape.
+  ]
+
+  /// Runs every step from `version` (nil: unversioned) on, then decodes and validates the
+  /// result, which must be the current format. Writes nothing.
+  static func migrate(
+    _ data: Data, from version: Int?,
+    steps: [@Sendable (inout [String: Any]) -> Void] = migrations
+  ) throws(ConfigurationError) -> Configuration {
+    let start = version ?? 0
+    guard start < steps.count,
+      var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(path: "version", message: "no upgrade from format \(start)")
+      ])
+    }
+    for step in steps[start...] { step(&json) }
+    guard let migrated = try? JSONSerialization.data(withJSONObject: json) else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(path: "", message: "the upgraded file is not valid JSON")
+      ])
+    }
+    let (config, declared) = try decode(migrated)
+    guard declared == currentVersion else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "version",
+          message: "the upgrade ended at format \(declared.map(String.init) ?? "none"), "
+            + "not \(currentVersion)")
+      ])
+    }
+    return config
+  }
+
   public func encoded() throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -498,6 +537,20 @@ public struct ConfigurationStore {
     let data: Data
   }
 
+  /// An older file Ballast rewrote in the current format, and where its original bytes are.
+  public struct Migration: Equatable, Sendable, CustomStringConvertible {
+    /// The format it was in; nil for an unversioned file.
+    public let from: Int?
+    public let backup: URL
+    public let file: URL
+    public var description: String {
+      "Upgraded \(file.lastPathComponent) from "
+        + (from.map { "format \($0)" } ?? "an unversioned file")
+        + " to format \(Configuration.currentVersion). The original is saved at \(backup.path). "
+        + "To restore it, quit Ballast and copy that file over \(file.path)."
+    }
+  }
+
   /// The file changed outside Ballast since it was last read or written; nothing was written.
   public struct StaleFile: Error, CustomStringConvertible {
     /// The file as found on disk.
@@ -527,6 +580,11 @@ public struct ConfigurationStore {
   public private(set) var active: Configuration = .defaults
   /// The bytes last read or written. A file that holds anything else was edited elsewhere.
   private var known: Data?
+  /// The last older file `accept` upgraded, if any.
+  public private(set) var migration: Migration?
+  /// Where originals of upgraded files are kept: private to the user, never overwritten.
+  public var backupDirectory: URL { url.deletingLastPathComponent().appending(path: "backups") }
+  var steps = Configuration.migrations
 
   public init(url: URL = defaultURL) { self.url = url }
 
@@ -537,7 +595,7 @@ public struct ConfigurationStore {
       active = .defaults
       return
     }
-    accept(try read())
+    try accept(try read())
   }
 
   /// Reads and validates the file as it is now, by path, so an editor that replaces the file
@@ -556,10 +614,21 @@ public struct ConfigurationStore {
     return File(configuration: configuration, declaredVersion: declared, data: data)
   }
 
-  /// Makes `file` the active configuration and the version later saves must find on disk.
-  public mutating func accept(_ file: File) {
-    active = file.configuration
-    known = file.data
+  /// Makes `file` the active configuration and the version later saves must find on disk. A
+  /// file in an older format is first upgraded and validated, its exact bytes backed up, and
+  /// then replaced atomically, unless it changed on disk since it was read. Any failure throws
+  /// with the file and `active` unchanged.
+  public mutating func accept(_ file: File) throws {
+    guard file.declaredVersion != Configuration.currentVersion else {
+      active = file.configuration
+      known = file.data
+      return
+    }
+    let config = try Configuration.migrate(file.data, from: file.declaredVersion, steps: steps)
+    // A file deleted since it was read is a newer state too; never write over its absence.
+    guard FileManager.default.fileExists(atPath: url.path) else { throw StaleFile(found: Data()) }
+    let backup = try save(config, moving: [:], in: nil, over: file.data)
+    migration = backup.map { Migration(from: file.declaredVersion, backup: $0, file: url) }
   }
 
   /// Validates and atomically writes `config`. Refuses to replace a file that is malformed,
@@ -596,16 +665,20 @@ public struct ConfigurationStore {
     return next
   }
 
+  /// Returns where an older file it replaced was backed up.
+  @discardableResult
   private mutating func save(
     _ config: Configuration, moving destinations: [SpaceID: SpaceID], in recovery: RecoveryStore?,
     over expected: Data?
-  ) throws {
+  ) throws -> URL? {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
+    var backup: URL?
     if FileManager.default.fileExists(atPath: url.path) {
       let data = try Data(contentsOf: url)
-      _ = try Configuration.parse(data)
+      let declared = try Configuration.decode(data).declaredVersion
       guard data == expected else { throw StaleFile(found: data) }
+      if declared != Configuration.currentVersion { backup = try backUp(data, from: declared) }
     }
     var before: RecoveryState?
     if let recovery, !destinations.isEmpty {
@@ -624,6 +697,48 @@ public struct ConfigurationStore {
       throw error
     }
     active = config
+    return backup
+  }
+
+  /// Copies `data` to a private file named for its format and content, durably, before the
+  /// original is replaced. A backup already holding these bytes is reused; one holding other
+  /// bytes is never overwritten.
+  private func backUp(_ data: Data, from version: Int?) throws -> URL {
+    let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
+    let name =
+      "\(url.deletingPathExtension().lastPathComponent)."
+      + "\(version.map { "format-\($0)" } ?? "unversioned").\(hash).json"
+    let target = backupDirectory.appending(path: name)
+    let files = FileManager.default
+    do {
+      try files.createDirectory(
+        at: backupDirectory, withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700])
+      if files.fileExists(atPath: target.path) {
+        guard try Data(contentsOf: target) == data else {
+          throw CocoaError(.fileWriteFileExists)
+        }
+        return target
+      }
+      let temp = backupDirectory.appending(path: ".\(name).\(UUID().uuidString)")
+      guard
+        files.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600])
+      else { throw CocoaError(.fileWriteNoPermission) }
+      defer { try? files.removeItem(at: temp) }
+      let handle = try FileHandle(forWritingTo: temp)
+      defer { try? handle.close() }
+      try handle.write(contentsOf: data)
+      try handle.synchronize()
+      try files.linkItem(at: temp, to: target)  // Fails rather than replace an existing file.
+    } catch {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "",
+          message: "not upgraded: cannot back up the original to \(target.path) "
+            + "(\(error.localizedDescription)); \(url.lastPathComponent) was left unchanged")
+      ])
+    }
+    return target
   }
 
   private mutating func write(_ config: Configuration) throws {

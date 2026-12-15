@@ -49,7 +49,13 @@ public enum SessionStart: Equatable, Sendable {
           + "still \(missing.count == 1 ? "holds" : "hold") windows from the last session. "
           + "Add \(missing.count == 1 ? "it" : "them") back, then choose Reload Config.")
     }
-    config.accept(file)
+    do {
+      try config.accept(file)
+    } catch {
+      return .hold(
+        "Not managing windows: \(config.url.path) could not be upgraded. "
+          + "Fix it, then choose Reload Config.\n\(error)")
+    }
     return .manage(state)
   }
 
