@@ -229,11 +229,26 @@ private struct SpaceRow: View {
         .onChange(of: name) { draft = name }
         .frame(minWidth: 120, maxWidth: .infinity)
       if let resolved {
-        Picker("Display for \(name)", selection: binding(\.role, resolved)) {
-          ForEach(setup.roles, id: \.self) { Text(setup.title(of: $0)).tag($0) }
+        if resolved.isFallback {
+          // Unmapped (or its display is missing): picking a display is the explicit assignment,
+          // and works on a single-display setup where the shown default is not a choice.
+          Menu("Choose display") {
+            ForEach(setup.roles, id: \.self) { role in
+              Button(setup.title(of: role)) {
+                let next = SpaceAssignment(role: role, layout: resolved.layout)
+                controller.edit { $0.assign(next, to: id, in: setup) }
+              }
+            }
+          }
+          .frame(width: 200, alignment: .leading)
+          .accessibilityLabel("Display for \(name)")
+        } else {
+          Picker("Display for \(name)", selection: binding(\.role, resolved)) {
+            ForEach(setup.roles, id: \.self) { Text(setup.title(of: $0)).tag($0) }
+          }
+          .labelsHidden()
+          .frame(width: 200, alignment: .leading)
         }
-        .labelsHidden()
-        .frame(width: 200, alignment: .leading)
         Picker("Saved layout for \(name)", selection: binding(\.layout, resolved)) {
           ForEach(LayoutName.all, id: \.self) { Text($0.title).tag($0) }
         }

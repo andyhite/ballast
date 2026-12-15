@@ -523,9 +523,23 @@ final class Controller {
     observer?.setWorking(working, changed: space)
   }
 
-  /// Save to This Setup: writes only `space`'s temporary layout into the live setup.
+  /// Save to This Setup: writes only `space`'s temporary layout into the live setup. A refused
+  /// save writes nothing, keeps the temporary layout and says why.
   private func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
+    let name = config.spaces.first { $0.id == space.rawValue }?.name ?? "This Space"
+    switch working.saveCheck(space, resolution: config.resolution(for: liveSetup), setup: liveSetup)
+    {
+    case .nothingUnsaved:
+      configError = "Nothing to save: \(name) already shows its saved layout."
+      return
+    case .needsAssignment:
+      configError =
+        "Not saved: \(name) has no display in this setup yet. "
+        + "Choose one in Settings › Spaces, then save again."
+      return
+    case .ready: break
+    }
     var working = working
     let saved = write(
       { config in

@@ -58,18 +58,37 @@ public struct WorkingLayouts: Equatable, Sendable {
     overrides[space].map { $0 != resolved.layout } ?? false
   }
 
+  /// What "Save to This Setup" would do for `space`, decided before anything is written.
+  public enum SaveCheck: Equatable, Sendable {
+    /// The temporary layout can be saved.
+    case ready
+    /// The Space shows its saved layout, or the session belongs to another setup.
+    case nothingUnsaved
+    /// The Space has no usable saved display in this setup (unmapped, or its display is
+    /// missing). A fallback placement is never saved; the user assigns a display first.
+    case needsAssignment
+  }
+
+  public func saveCheck(_ space: SpaceID, resolution: SpaceResolution, setup: DisplaySetup)
+    -> SaveCheck
+  {
+    guard setup == session, let layout = overrides[space], let resolved = resolution.spaces[space],
+      layout != resolved.layout
+    else { return .nothingUnsaved }
+    return resolved.isFallback ? .needsAssignment : .ready
+  }
+
   /// "Save to This Setup": writes `space`'s temporary layout into the saved mapping for the
   /// current setup, touching no other Space and no other setup. A setup that was never saved
   /// gets its current resolved placement for every Space first, so saving one layout does not
-  /// move the rest. Returns false when there was nothing unsaved to save, or when the Space's
-  /// placement is a fallback (its saved display is missing), which must never be saved.
+  /// move the rest. Returns false, changing nothing, unless `saveCheck` is `.ready`.
   @discardableResult
   public mutating func save(
     _ space: SpaceID, resolution: SpaceResolution, setup: DisplaySetup,
     into configuration: inout Configuration
   ) -> Bool {
-    guard setup == session, let layout = overrides[space], let resolved = resolution.spaces[space],
-      layout != resolved.layout, !resolved.isFallback
+    guard saveCheck(space, resolution: resolution, setup: setup) == .ready,
+      let layout = overrides[space], let resolved = resolution.spaces[space]
     else { return false }
     configuration.assign(SpaceAssignment(role: resolved.role, layout: layout), to: space, in: setup)
     overrides[space] = nil
