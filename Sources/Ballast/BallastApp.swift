@@ -24,14 +24,41 @@ struct BallastApp: App {
   }
 
   var body: some Scene {
-    MenuBarExtra(
-      "Ballast",
-      systemImage: controller.heldEdit == nil ? "square.split.2x1" : "exclamationmark.triangle"
-    ) {
+    MenuBarExtra {
       BallastMenu(controller: controller)
+    } label: {
+      if controller.heldEdit == nil {
+        Image(nsImage: MenuBarIcon.stack).accessibilityLabel("Ballast")
+      } else {
+        Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast")
+      }
     }
     Settings { SettingsView(controller: controller) }
   }
+}
+
+/// The Stack layout as the Space Bar draws it: filled rounded tiles with a clear gap, one tall
+/// tile left and two right. A template image, so the menu bar tints it for light, dark and selected.
+private enum MenuBarIcon {
+  static let stack: NSImage = {
+    let size = NSSize(width: 22, height: 16)
+    let image = NSImage(size: size, flipped: false) { _ in
+      let gap: CGFloat = 2
+      let half = (size.width - gap) / 2
+      let row = (size.height - gap) / 2
+      let tiles = [
+        NSRect(x: 0, y: 0, width: half, height: size.height),
+        NSRect(x: half + gap, y: 0, width: half, height: row),
+        NSRect(x: half + gap, y: row + gap, width: half, height: row),
+      ]
+      NSColor.black.setFill()
+      for tile in tiles { NSBezierPath(roundedRect: tile, xRadius: 2, yRadius: 2).fill() }
+      return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Ballast"
+    return image
+  }()
 }
 
 @MainActor
