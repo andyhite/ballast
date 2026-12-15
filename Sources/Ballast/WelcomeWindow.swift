@@ -80,9 +80,9 @@ private struct WelcomeView: View {
           + "the Spaces menu or the Space bar. Windows on other Spaces are hidden, not minimized."),
       Page(
         symbol: "macwindow.on.rectangle", title: "Quit and reopen if a window goes missing",
-        text: "If a window seems missing, choose Quit Ballast in the menu bar and reopen it. Reopen this "
-          + "guide any time with Welcome Guide in the same menu, or practise on sample windows "
-          + "with Interactive Tutorial.",
+        text: "If a window seems missing, choose Quit Ballast in the menu bar and reopen it. "
+          + "Reopen this guide any time with Welcome Guide in the same menu, or practise on "
+          + "sample windows with Interactive Tutorial.",
         note: "To start Ballast when you log in, turn on Launch at Login in Settings → General. "
           + "It stays off until you do."),
     ]
