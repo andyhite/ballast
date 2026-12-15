@@ -466,14 +466,14 @@ private struct EdgeDrag {
       spaceBar: [])
   }
 
-  func focusLeft(from window: WindowID, _ frames: [WindowFrame], floatingLayout: Bool = false)
+  func focusLeft(from window: WindowID, _ frames: [WindowFrame], layout: LayoutName = .stack)
     -> ActionStep
   {
     var model = model
     model.focus(window)
     let context = ActionContext(
       frames: frames, displays: Dictionary(uniqueKeysWithValues: displays.map { ($0.0, $0.1) }),
-      floatingLayout: floatingLayout)
+      layout: layout)
     return WindowActions.plan(.focus(.left), model: &model, context: context)
   }
 
@@ -506,8 +506,8 @@ private struct EdgeDrag {
     let moved = CGRect(x: 600, y: 600, width: 200, height: 150)
     let (outcome, kept) = drop(float, to: moved, at: CGPoint(x: 700, y: 610), floats: [])
     #expect(outcome == .keep)
-    #expect(focusLeft(from: float, kept, floatingLayout: true) == .focus(primary))
-    #expect(focusLeft(from: float, frames, floatingLayout: true) != .focus(primary))
+    #expect(focusLeft(from: float, kept, layout: .floating) == .focus(primary))
+    #expect(focusLeft(from: float, frames, layout: .floating) != .focus(primary))
     #expect(preview(kept) == CGRect(x: 0.6, y: 0.75, width: 0.2, height: 0.1875))
   }
 

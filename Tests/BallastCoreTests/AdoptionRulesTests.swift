@@ -100,6 +100,32 @@ struct AdoptionRulesTests {
     #expect(old.match == nil)
   }
 
+  @Test func draftPreviewFollowsPriorityAndLeavesConfigUntouched() {
+    var config = Configuration.defaults
+    config.setRule(
+      .init(
+        bundleID: "a", policy: .ignore,
+        match: .init(field: .title, comparison: .contains, value: "log")))
+    let before = config
+    let fallback = Configuration.AppRule(bundleID: "a", policy: .float)
+    let later = Configuration.AppRule(
+      bundleID: "a", policy: .tile,
+      match: .init(field: .title, comparison: .contains, value: "LOG"))
+    let empty = Configuration.AppRule(
+      bundleID: "a", policy: .tile, match: .init(field: .title, comparison: .equals, value: ""))
+    #expect(!config.wouldApply(fallback, title: "Build Log", identifier: nil))
+    #expect(config.wouldApply(fallback, title: "Main", identifier: nil))
+    #expect(config.wouldApply(later, title: "Build Log", identifier: nil))
+    let identifier = Configuration.AppRule(
+      bundleID: "a", policy: .tile,
+      match: .init(field: .identifier, comparison: .startsWith, value: "edit"))
+    #expect(!config.wouldApply(identifier, title: "Build Log", identifier: "Editor"))
+    #expect(config.wouldApply(identifier, title: "Main", identifier: "Editor"))
+    #expect(!config.wouldApply(identifier, title: "Main", identifier: nil))
+    #expect(!config.wouldApply(empty, title: "", identifier: nil))
+    #expect(config == before)
+  }
+
   @Test func specificRulesOverrideIgnoreInListOrder() {
     var config = configured()
     let app = "com.apple.finder"

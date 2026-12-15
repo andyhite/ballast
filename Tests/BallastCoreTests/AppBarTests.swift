@@ -158,3 +158,15 @@ private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
       WindowActions.plan(.reorder(ids[2], to: 0), model: &model, context: .init()) == .arrange)
   }
 }
+
+@Test func overflowNoteOnlyForOffScreenWindows() {
+  let id = WindowID(pid: 40, number: 0)
+  let space = SpaceModel(names: ["One"]).spaceOrder[0]
+  func note(active: Bool, overflowed: Bool) -> String? {
+    AppBar.overflowNote(
+      WindowSummary(id: id, app: "A", space: space, active: active, overflowed: overflowed))
+  }
+  #expect(note(active: false, overflowed: true) == "Off screen")
+  #expect(note(active: true, overflowed: true) == nil, "focused overflow shows over the work area")
+  #expect(note(active: false, overflowed: false) == nil)
+}

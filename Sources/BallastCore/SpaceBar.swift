@@ -15,10 +15,14 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   public let floating: Bool
   /// Enlarged over the work area for now.
   public let maximized: Bool
+  /// Pushed off screen by the layout's size overflow, and not the focus target (which shows
+  /// over the work area anyway).
+  public let overflowed: Bool
 
   public init(
     id: WindowID, app: String, title: String = "", space: SpaceID, active: Bool = false,
-    listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false
+    listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false,
+    overflowed: Bool = false
   ) {
     self.id = id
     self.app = app
@@ -29,6 +33,7 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
     self.concealed = concealed
     self.floating = floating
     self.maximized = maximized
+    self.overflowed = overflowed
   }
 }
 

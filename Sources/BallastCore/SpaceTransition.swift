@@ -229,6 +229,7 @@ public struct SpaceSession: Sendable {
       return (.success(result), show(target, raise: true, desktop: following ?? desktop))
     }
     if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus {
+      model.focus(back)
       desktop.activate(back)
     }
     return (.success(result), nil)

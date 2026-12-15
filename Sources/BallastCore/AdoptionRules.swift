@@ -31,6 +31,18 @@ extension Configuration {
     return fallback
   }
 
+  /// Whether `draft`, once added, would decide a new window with this title and identifier:
+  /// the same priority as `rule(for:)`, with an existing rule of the same identity replaced.
+  /// Nothing is saved.
+  public func wouldApply(_ draft: AppRule, title: String?, identifier: String?) -> Bool {
+    if let existing = rule(for: draft.bundleID, title: title, identifier: identifier),
+      existing.match != nil
+    {
+      return existing.id == draft.id
+    }
+    return draft.match?.matches(title: title, identifier: identifier) ?? true
+  }
+
   /// True when the window has an ignore rule.
   public func ignores(_ bundleID: String?, title: String? = nil, identifier: String? = nil)
     -> Bool

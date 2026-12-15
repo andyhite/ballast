@@ -58,14 +58,18 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 | Action | Default shortcut |
 | :--- | :--- |
 | Focus a window in a direction | ⌃⌥ Arrow |
+| Switch between the last two focused windows, even across Spaces | ⌃⌥ Tab |
 | Swap with a neighboring window | ⌃⌥⇧ Arrow |
+| Swap a secondary Stack tile with the main window | ⌃⌥⇧ Return |
 | Previous / next Space on this display | ⌃⌥⌘ ← / → |
 | Switch to a numbered Space | ⌃⌥ 1–9 |
 | Send a window to a Space | ⌃⌥⇧ 1–9 |
 | Send a window and follow it | ⌃⌥⌘ 1–9 |
-| Cycle layouts | ⌃⌥ Space |
+| Cycle through favorite layouts | ⌃⌥ Space |
 
 Ballast starts with four Spaces. Number keys map to the first nine configured Spaces. Previous and next stop at either end of the focused display’s list.
+
+Existing shortcut lists stay as you set them. To bind new commands, open **Settings → Shortcuts → Windows**.
 
 <details>
 <summary>More shortcuts: resizing, displays, and tracks</summary>
@@ -95,7 +99,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 | **General** | Turn **Launch at Login** on or off. Settings shows what macOS reports, including changes made in System Settings and approval it’s waiting for. Turn **Check for Updates Automatically** on or off and check now. |
 | **Spaces** | Name and reorder Spaces. Assign each a display and layout for each setup, even when disconnected. Center the two bars or move them to opposite edges. |
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
-| **Layouts** | Tune each layout’s defaults across all display setups. Reset one layout without touching the others. |
+| **Layouts** | Choose and reorder the layouts in **Cycle Layout**. Direct shortcuts still reach every layout. Tune or reset each layout’s defaults across display setups. |
 | **App Rules** | Choose where new windows open. Set a default for an app and add exceptions by window title or Accessibility identifier. |
 | **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. If macOS or another app holds a key you choose, Ballast keeps your choice, keeps the previous key working and says which key works in the menu, Settings and the Interactive Tutorial. An action has no working key only when there is no previous key to keep. **Reload Config** tries the key again. |
 
@@ -103,7 +107,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 <summary>Using the bars and dragging windows</summary>
 
 - **Space Bar:** Click a name or miniature to switch Spaces. A dashed outline marks an empty Space. Right-click to see its windows and layout.
-- **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. Drop an icon on a Space to move the window there.
+- **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. An arrow badge marks a window that didn’t fit. Click it to bring the window into view. Drop an icon on a Space to move the window there.
 - **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it.
 
 In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%) and its **Tint color**: Automatic (black in Dark Mode, white in Light Mode), Accent, or a custom color (`barTintColor` in `config.json`: `"accent"` or `"#RRGGBB"`). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
@@ -116,6 +120,8 @@ Turn on **Automatically hide and show bars** to hide both bars until the pointer
 <summary>Matching windows with app rules</summary>
 
 Choose a running or installed app. Select **All Windows** for an app-wide default, or pick a known window to copy its title or identifier. Shorten the text to match part of it. Use **+** beside a saved rule to add an exception.
+
+**Preview** shows which known windows the rule would match if they opened now, accounting for earlier exceptions. Choose **Refresh Windows** to include newly opened windows. Saving won’t move existing windows.
 
 Ballast checks window rules in order, ignoring case. The first match wins; otherwise the app default applies. Rules run when Ballast first sees a standard window. Renaming or moving it later won’t send it back.
 

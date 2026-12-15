@@ -327,4 +327,29 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     try store.save(widest)
     #expect(try Configuration.parse(Data(contentsOf: url)) == widest)
   }
+
+  @Test func cycleFavoritesEditRoundTripAndValidate() throws {
+    var config = Configuration.defaults
+    #expect(config.cycleLayouts == nil && config.cycleOrder == LayoutName.all)
+
+    config.setCycleFavorite(.floating, false)
+    config.moveCycleFavorite(.scrolling, by: .min)
+    #expect(config.cycleOrder.first == .scrolling && !config.cycleOrder.contains(.floating))
+    #expect(try Configuration.parse(config.encoded()) == config)
+
+    config.moveCycleFavorite(.scrolling, by: .max)
+    config.setCycleFavorite(.floating, true)
+    #expect(config.cycleOrder.last == .floating)
+    config.moveCycleFavorite(.floating, by: -5)
+    #expect(config.cycleLayouts == nil, "default order again stores nothing")
+
+    config.cycleLayouts = ["grid"]
+    config.setCycleFavorite(.grid, false)
+    #expect(config.cycleOrder == [.grid], "the last favorite cannot be dropped")
+
+    for bad in [[], ["grid", "grid"], ["nope"]] {
+      config.cycleLayouts = bad
+      #expect(!config.validate().isEmpty, "\(bad)")
+    }
+  }
 }

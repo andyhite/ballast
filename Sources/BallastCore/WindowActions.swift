@@ -22,10 +22,16 @@ public enum WindowAction: Equatable, Sendable {
   /// Focuses one window wherever it is; a Space no display shows is shown first. A window
   /// the layout hid or obscured is revealed or raised, as for any focus.
   case focusWindow(WindowID)
+  /// Focuses the window focused before the current one, wherever it is, as `focusWindow`
+  /// does; repeating toggles between the two.
+  case focusLast
   /// Moves a window to a position (clamped) in its Space's order, which every layout reads.
   case reorder(WindowID, to: Int)
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
   case swap(Heading)
+  /// Stack layout: exchanges the focused tile with the main one (the first tile in order).
+  /// Floats, other layouts and the main window itself plan nothing.
+  case swapMain
   /// Grows the focused window by points along an axis (`.columns` is width); negative shrinks.
   /// `edge` is the side a drag moved; nil lets the layout choose, as the resize keys do.
   case resize(GridLayout.Axis, by: CGFloat, edge: ResizeEdge? = nil)
@@ -96,17 +102,17 @@ public struct ActionContext: Equatable, Sendable {
   public var displays: [SpaceID: CGRect]
   /// Assignments include the hidden Spaces on each display.
   public var resolution: SpaceResolution?
-  /// The focused Space shows the Floating layout: every window floats, so none swaps.
-  public var floatingLayout: Bool
+  /// The effective layout, including a temporary choice for this Space.
+  public var layout: LayoutName
 
   public init(
     frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:],
-    resolution: SpaceResolution? = nil, floatingLayout: Bool = false
+    resolution: SpaceResolution? = nil, layout: LayoutName = .stack
   ) {
     self.frames = frames
     self.displays = displays
     self.resolution = resolution
-    self.floatingLayout = floatingLayout
+    self.layout = layout
   }
 }
 
@@ -177,11 +183,22 @@ public enum WindowActions {
       return .arrange
     case .swap(let heading):
       // Only tiles swap: a float neither moves in order nor is a target, as for a drop.
-      guard let window, !context.floatingLayout, let space = model.space(focused),
+      guard let window, context.layout != .floating, let space = model.space(focused),
         !space.floating.contains(window),
         let target = neighbor(
           of: window, toward: heading, model, context, skipping: space.floating),
         model.swap(window, target)
+      else { return .none }
+      return .arrange
+    case .focusLast:
+      guard let target = model.previousWindow else { return .none }
+      return plan(.focusWindow(target), model: &model, context: context)
+    case .swapMain:
+      guard context.layout == .stack, let window, let space = model.space(focused),
+        !space.floating.contains(window),
+        let main = context.frames.first(where: { !space.floating.contains($0.window) })?.window
+          ?? space.windows.first(where: { !space.floating.contains($0) }),
+        model.swap(window, main)
       else { return .none }
       return .arrange
     case .resize(let axis, let delta, let edge):

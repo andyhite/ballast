@@ -43,6 +43,12 @@ public enum AppBar {
     }
   }
 
+  /// The note an App Bar item carries for a window the layout pushed off screen: nil when
+  /// it is on screen, including a focused overflow window that shows over the work area.
+  public static func overflowNote(_ window: WindowSummary) -> String? {
+    window.overflowed && !window.active ? "Off screen" : nil
+  }
+
   /// The Space-order position for `SpaceModel.reorder` when the item at `index` is dropped
   /// with its centre at `x`: how many other items' centres lie before it.
   public static func dropPosition(of index: Int, at x: CGFloat, centers: [CGFloat]) -> Int {

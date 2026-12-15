@@ -44,6 +44,7 @@ struct LayoutSettings: View {
           .padding(.vertical, 8)
         }
         Section { controls }
+        CycleLayoutsSection(config: config, edit: edit)
       }
       .toggleStyle(.switch)
       .id(layout)
@@ -170,6 +171,49 @@ struct LayoutSettings: View {
     Binding(
       get: { config.layouts[keyPath: field] },
       set: { value in edit { $0.layouts[keyPath: field] = value } })
+  }
+}
+
+/// Chooses which layouts Cycle Layout visits and in what order. Included layouts come first,
+/// in cycle order; the rest follow. Direct shortcuts and saved layouts are unaffected.
+struct CycleLayoutsSection: View {
+  let config: Configuration
+  let edit: (@escaping (inout Configuration) throws -> Void) -> Void
+
+  var body: some View {
+    let included = config.cycleOrder
+    let rows = included + LayoutName.all.filter { !included.contains($0) }
+    Section {
+      ForEach(rows, id: \.self) { layout in
+        let index = included.firstIndex(of: layout)
+        HStack {
+          Toggle(
+            layout.title,
+            isOn: Binding(
+              get: { index != nil },
+              set: { on in edit { $0.setCycleFavorite(layout, on) } })
+          )
+          .disabled(included.count == 1 && index != nil)
+          .accessibilityHint(
+            included.count == 1 && index != nil
+              ? "At least one layout must stay in Cycle Layout." : "Include in Cycle Layout")
+          Button("Move \(layout.title) Up", systemImage: "chevron.up") {
+            edit { $0.moveCycleFavorite(layout, by: -1) }
+          }
+          .disabled(index == nil || index == 0)
+          Button("Move \(layout.title) Down", systemImage: "chevron.down") {
+            edit { $0.moveCycleFavorite(layout, by: 1) }
+          }
+          .disabled(index == nil || index == included.count - 1)
+        }
+        .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
+      }
+    } header: {
+      Text("Cycle Layout")
+    } footer: {
+      Text("Choose which layouts to cycle through and in what order. Direct shortcuts still work.")
+    }
   }
 }
 

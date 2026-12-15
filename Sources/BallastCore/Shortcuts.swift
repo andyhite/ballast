@@ -119,8 +119,10 @@ public struct ShortcutAction: Equatable, Sendable {
     all += [
       .init("focus-next", "Focus Next", .focusNext),
       .init("focus-previous", "Focus Previous", .focusPrevious),
+      .init("focus-last", "Last Focused Window", .focusLast),
     ]
     all += Heading.allCases.map { .init("swap-\($0)", "Swap \($0.title)", .swap($0)) }
+    all.append(.init("swap-main", "Swap with Main", .swapMain))
     all += [
       .init("grow-width", "Wider", .resize(.columns, by: step)),
       .init("shrink-width", "Narrower", .resize(.columns, by: -step)),
@@ -192,7 +194,8 @@ public struct ShortcutAction: Equatable, Sendable {
       ("layout-stack", "s"), ("layout-floating", "shift+f"), ("layout-monocle", "m"),
       ("layout-bsp", "b"), ("layout-grid", "g"), ("layout-track", "t"),
       ("layout-scrolling", "c"), ("cycle-layout", "space"), ("toggle-monocle", "z"),
-      ("maximize", "return"), ("toggle-float", "f"),
+      ("maximize", "return"), ("toggle-float", "f"), ("focus-last", "tab"),
+      ("swap-main", "shift+return"),
       ("focus-next", "n"), ("focus-previous", "p"),
       ("focus-space-previous", "cmd+left"), ("focus-space-next", "cmd+right"),
       ("grow-width", "shift+cmd+right"), ("shrink-width", "shift+cmd+left"),

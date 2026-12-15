@@ -287,6 +287,22 @@ private struct Fixture {
     #expect(!f.working.hasUnsavedChanges(of: f.code, resolved: f.resolvedCode))
   }
 
+  @Test func cycleFollowsFavoriteOrderAndRestartsAfterADirectChoice() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let order: [LayoutName] = [.grid, .stack, .scrolling]
+    var seen: [LayoutName] = []
+    for _ in 0..<4 {
+      f.working.cycle(f.code, resolved: f.resolvedCode, among: order)
+      seen.append(f.codeLayout)
+    }
+    #expect(seen == [.scrolling, .grid, .stack, .scrolling])
+    f.working.set(.monocle, for: f.code, resolved: f.resolvedCode)  // a direct, non-favorite choice
+    #expect(f.codeLayout == .monocle)
+    f.working.cycle(f.code, resolved: f.resolvedCode, among: order)
+    #expect(f.codeLayout == .grid)
+  }
+
   @Test func anUndockForgetsWhereMonocleCameFrom() {
     var f = Fixture()
     f.displays([panel, monitor])

@@ -501,7 +501,10 @@ final class Controller {
     case .setFocusedLayout(let layout):
       if let space = focusedSpace { perform(.setLayout(layout, for: space)) }
     case .cycleLayout:
-      if let space = focusedSpace { changeLayout(of: space) { $0.cycle(space, resolved: $1) } }
+      if let space = focusedSpace {
+        let order = config.cycleOrder
+        changeLayout(of: space) { $0.cycle(space, resolved: $1, among: order) }
+      }
     case .toggleMonocle:
       if let space = focusedSpace {
         changeLayout(of: space) { $0.toggleMonocle(space, resolved: $1) }

@@ -40,6 +40,9 @@ public struct SpaceModel: Equatable, Sendable {
   }
   /// The Space focused before the current one, for "previous Space". Nil once it is removed.
   public private(set) var previousSpace: SpaceID?
+  /// Global focus history is independent of the per-Space order populated on adoption.
+  private var focusedWindow: WindowID?
+  public private(set) var previousWindow: WindowID?
   private var location: [WindowID: SpaceID] = [:]
   private var nextID: UInt64
 
@@ -119,8 +122,9 @@ public struct SpaceModel: Equatable, Sendable {
 
   @discardableResult
   public mutating func focusSpace(_ id: SpaceID) -> Bool {
-    guard index(of: id) != nil else { return false }
+    guard let i = index(of: id) else { return false }
     focusedSpace = id
+    if let target = spaces[i].lastFocus { recordFocus(target) }
     return true
   }
 
@@ -177,6 +181,8 @@ public struct SpaceModel: Equatable, Sendable {
     guard let i = spaceIndex(containing: window) else { return false }
     detach(window, from: i)
     location[window] = nil
+    if focusedWindow == window { focusedWindow = nil }
+    if previousWindow == window { previousWindow = nil }
     return true
   }
 
@@ -232,6 +238,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[i].recency.removeAll { $0 == window }
     spaces[i].recency.insert(window, at: 0)
     focusedSpace = spaces[i].id
+    recordFocus(window)
     return true
   }
 
@@ -243,6 +250,13 @@ public struct SpaceModel: Equatable, Sendable {
   }
 
   // MARK: Private
+
+  private mutating func recordFocus(_ window: WindowID) {
+    guard focusedWindow != window else { return }
+    if let focusedWindow { previousWindow = focusedWindow }
+    if previousWindow == window { previousWindow = nil }
+    focusedWindow = window
+  }
 
   private func index(of id: SpaceID) -> Int? { spaces.firstIndex { $0.id == id } }
 

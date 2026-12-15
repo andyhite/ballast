@@ -534,7 +534,9 @@ private struct AppBar: View {
             perform(.focusWindow(window.id))
           } label: {
             Label {
-              Text("\(window.active ? "✓ " : "")\(labels[i])")
+              Text(
+                "\(window.active ? "✓ " : "")\(labels[i])"
+                  + (BallastCore.AppBar.overflowNote(window).map { " — \($0)" } ?? ""))
             } icon: {
               AppIcon(pid: window.id.pid)
             }
@@ -555,6 +557,15 @@ private struct AppBar: View {
         } label: {
           HStack(spacing: 6) {
             AppIcon(pid: window.id.pid)
+              .overlay(alignment: .bottomTrailing) {
+                if BallastCore.AppBar.overflowNote(window) != nil {
+                  Image(systemName: "arrow.right.circle.fill")
+                    .font(.system(size: 9))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .orange)
+                    .offset(x: 3, y: 3)
+                }
+              }
             if named && window.active {
               Text(labels[i])
                 .lineLimit(1)
@@ -572,8 +583,14 @@ private struct AppBar: View {
             .strokeBorder(colors.border.opacity(window.active ? 1 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.active)
         }
-        .help("\(window.app): \(labels[i])")
-        .accessibilityLabel("\(window.app), \(labels[i])")
+        .help(
+          "\(window.app): \(labels[i])"
+            + (BallastCore.AppBar.overflowNote(window).map { " (\($0))" } ?? "")
+        )
+        .accessibilityLabel(
+          "\(window.app), \(labels[i])"
+            + (BallastCore.AppBar.overflowNote(window).map { ", \($0)" } ?? "")
+        )
         .accessibilityAddTraits(window.active ? .isSelected : [])
         .accessibilityAction(named: "Move Earlier") { perform(.reorder(window.id, to: i - 1)) }
         .accessibilityAction(named: "Move Later") { perform(.reorder(window.id, to: i + 1)) }

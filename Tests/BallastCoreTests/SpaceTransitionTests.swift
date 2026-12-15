@@ -293,6 +293,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       id, from: from, to: to, follow: follow, rollback: rollback, desktop: desktop)
     #expect((try? sent.get())?.concealed == [a1] && followed == nil)
     _ = WindowActions.plan(.send(to: two, follow: false), model: &expected, context: .init())
+    expected.focus(a2)
+    #expect(session.model.previousWindow == a1)
     try expectDesktop(
       session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2])
   }

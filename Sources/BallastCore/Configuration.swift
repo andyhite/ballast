@@ -42,6 +42,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   /// `accentTint` follows the system accent, otherwise `#RRGGBB`. `barTint` is its strength.
   public var barTintColor: String?
   public var layouts = LayoutPreferences()
+  /// Layouts Cycle Layout visits, in order. Absent: every layout in `LayoutName.all` order.
+  /// Never empty or repeating once written; direct shortcuts still reach every layout.
+  public var cycleLayouts: [String]?
 
   public static let gapRange = 0...64
   public static let defaultGap = 8
@@ -84,6 +87,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     barTint = try c.decodeIfPresent(Int.self, forKey: .barTint) ?? Self.defaultBarTint
     barTintColor = try c.decodeIfPresent(String.self, forKey: .barTintColor)
     layouts = try c.decodeIfPresent(LayoutPreferences.self, forKey: .layouts) ?? LayoutPreferences()
+    cycleLayouts = try c.decodeIfPresent([String].self, forKey: .cycleLayouts)
   }
 
   /// First-run configuration: four Spaces and the default shortcuts. Setups stay unsaved so
@@ -206,6 +210,11 @@ public struct Configuration: Codable, Equatable, Sendable {
   }
 
   public var spaceOrder: [SpaceID] { spaces.map { SpaceID(rawValue: $0.id) } }
+
+  /// The layouts Cycle Layout visits, in order: `cycleLayouts`, or all when absent.
+  public var cycleOrder: [LayoutName] {
+    cycleLayouts.map { $0.map(LayoutName.init) } ?? LayoutName.all
+  }
 
   /// The lowest ID never used or retired: `nextSpaceID`, or past every listed ID when that is
   /// higher. `UInt64.max` means no ID is left.
@@ -396,6 +405,20 @@ public struct Configuration: Codable, Equatable, Sendable {
       ("scrollingWidth", layouts.scrollingWidth, LayoutPreferences.scrollingWidthRange),
     ] where !range.contains(value) {
       issue("layouts.\(name)", "enter a value from \(range.lowerBound) to \(range.upperBound)")
+    }
+    if let favorites = cycleLayouts {
+      if favorites.isEmpty { issue("cycleLayouts", "keep at least one layout") }
+      var seen: [String: Int] = [:]
+      for (i, name) in favorites.enumerated() {
+        if !LayoutName.all.contains(LayoutName(name)) {
+          let names = LayoutName.all.map(\.rawValue).joined(separator: ", ")
+          issue("cycleLayouts[\(i)]", "unknown layout \"\(name)\"; expected one of \(names)")
+        } else if let first = seen[name] {
+          issue("cycleLayouts[\(i)]", "duplicate layout \"\(name)\"; also listed at [\(first)]")
+        } else {
+          seen[name] = i
+        }
+      }
     }
     return issues
   }

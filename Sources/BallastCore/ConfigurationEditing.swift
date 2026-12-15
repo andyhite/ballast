@@ -11,6 +11,34 @@ extension Configuration {
     outerGap = min(max(points, Self.gapRange.lowerBound), Self.gapRange.upperBound)
   }
 
+  /// Includes or drops `layout` in Cycle Layout. A new one goes last; dropping the only one is
+  /// refused. Back to every layout in default order stores nothing.
+  public mutating func setCycleFavorite(_ layout: LayoutName, _ included: Bool) {
+    var order = cycleOrder
+    if included {
+      guard !order.contains(layout) else { return }
+      order.append(layout)
+    } else {
+      guard order.count > 1, let i = order.firstIndex(of: layout) else { return }
+      order.remove(at: i)
+    }
+    storeCycle(order)
+  }
+
+  /// Moves an included `layout` by `offset` places in the Cycle Layout order, clamped.
+  public mutating func moveCycleFavorite(_ layout: LayoutName, by offset: Int) {
+    var order = cycleOrder
+    guard let i = order.firstIndex(of: layout) else { return }
+    order.remove(at: i)
+    let target = i + min(max(offset, -i), order.count - i)
+    order.insert(layout, at: target)
+    storeCycle(order)
+  }
+
+  private mutating func storeCycle(_ order: [LayoutName]) {
+    cycleLayouts = order == LayoutName.all ? nil : order.map(\.rawValue)
+  }
+
   /// Appends a Space with an ID that was never used before. Without a name it gets the first
   /// "Space N" no other Space has, so names in menus and VoiceOver stay unambiguous. Throws,
   /// changing nothing, once every ID is used.

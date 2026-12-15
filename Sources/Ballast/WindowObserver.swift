@@ -444,8 +444,7 @@ final class WindowObserver: @unchecked Sendable {
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
-      resolution: setup.current?.resolution,
-      floatingLayout: layout(of: model.focusedSpace) == .floating)
+      resolution: setup.current?.resolution, layout: layout(of: model.focusedSpace))
     let (step, rollback) = WindowActions.begin(
       action, model: &model, setup: setup, context: context)
     switch step {
@@ -1805,12 +1804,16 @@ final class WindowObserver: @unchecked Sendable {
   private func publish() {
     save()
     let windows = model.spaces.flatMap { space in
-      space.windows.map { id in
+      let layout = layout(of: space.id)
+      let marksOverflow = isShown(space.id) && layout != .monocle && layout != .scrolling
+      return space.windows.map { id in
         WindowSummary(
           id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)", title: titles[id] ?? "",
           space: space.id, active: id == space.lastFocus, listed: tracker.listed.contains(id),
           concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
-          maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id })
+          maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id },
+          overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil
+            && apps[id.pid]?.info.running?.isHidden != true)
       }
     }
     let spaces = model.spaces.map {

@@ -12,6 +12,7 @@ struct RuleSettings: View {
   @State private var windows: [RuleWindow] = []
   @State private var example: RuleWindow?
   @State private var refresh = 0
+  @State private var loaded = false
 
   private var defaults: Set<String> {
     Set(config.appRules.compactMap { $0.match == nil ? $0.bundleID : nil })
@@ -48,6 +49,10 @@ struct RuleSettings: View {
                 Text("Match")
                 matchFields(match)
               }
+            }
+            GridRow {
+              Text("Preview")
+              RuleMatchPreview(config: config, draft: draft, windows: windows, loaded: loaded)
             }
             GridRow {
               Text("Behavior")
@@ -87,6 +92,7 @@ struct RuleSettings: View {
     draft = Rule(bundleID: id, policy: .tile)
     example = nil
     windows = []
+    loaded = false
     refresh += 1
   }
 
@@ -113,7 +119,10 @@ struct RuleSettings: View {
   private func refreshWindows() async {
     guard !draft.bundleID.isEmpty else { return }
     let result = await loadWindows(draft.bundleID)
-    if !Task.isCancelled { windows = result }
+    if !Task.isCancelled {
+      windows = result
+      loaded = true
+    }
   }
 
   private var windowMenu: some View {
@@ -346,6 +355,54 @@ private struct ApplicationPicker: View {
       .padding(12)
       .frame(width: 350, height: 350)
     }
+  }
+}
+
+private struct RuleMatchPreview: View {
+  let config: Configuration
+  let draft: Rule
+  let windows: [RuleWindow]
+  let loaded: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      if !loaded {
+        Text("Loading windows…")
+      } else if windows.isEmpty {
+        Text("No known windows to preview.")
+      } else if draft.match?.value.trimmingCharacters(in: .whitespacesAndNewlines) == "" {
+        Text("Enter text to preview matches.")
+      } else {
+        let matches = windows.filter {
+          config.wouldApply(draft, title: $0.title, identifier: $0.identifier)
+        }
+        if matches.isEmpty {
+          Text("No known windows match.")
+        } else {
+          Text("Matches \(matches.count) of \(windows.count) known windows")
+          ForEach(matches.prefix(5)) { row($0) }
+          if matches.count > 5 {
+            DisclosureGroup("Show \(matches.count - 5) more") {
+              ForEach(matches.dropFirst(5)) { row($0) }
+            }
+          }
+        }
+      }
+    }
+    .font(.callout)
+    .foregroundStyle(.secondary)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func row(_ window: RuleWindow) -> some View {
+    HStack {
+      Text(window.label).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+      if draft.match?.field == .identifier, let id = window.identifier, id != window.label {
+        Text(id).lineLimit(1).truncationMode(.middle)
+      }
+      Text("#\(window.id.number)").fixedSize()
+    }
+    .accessibilityElement(children: .combine)
   }
 }
 

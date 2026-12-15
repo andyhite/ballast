@@ -46,11 +46,14 @@ public struct WorkingLayouts: Equatable, Sendable {
     set(monocle ? monocleFrom[space] ?? .stack : .monocle, for: space, resolved: resolved)
   }
 
-  /// Shows the layout after the current one in `LayoutName.all`, wrapping. Saves nothing.
-  public mutating func cycle(_ space: SpaceID, resolved: ResolvedSpace) {
-    let all = LayoutName.all
-    let i = all.firstIndex(of: layout(of: space, resolved: resolved)) ?? -1
-    set(all[(i + 1) % all.count], for: space, resolved: resolved)
+  /// A direct choice outside the cycle starts at the first favorite on the next press.
+  public mutating func cycle(
+    _ space: SpaceID, resolved: ResolvedSpace, among order: [LayoutName] = LayoutName.all
+  ) {
+    guard !order.isEmpty else { return }
+    let current = layout(of: space, resolved: resolved)
+    let next = order.firstIndex(of: current).map { ($0 + 1) % order.count } ?? 0
+    set(order[next], for: space, resolved: resolved)
   }
 
   /// True when `space` shows a layout that differs from the saved one.

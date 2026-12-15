@@ -245,6 +245,11 @@ private struct WindowMenuItems: View {
       Divider()
       resize
       if menu.showsSwap { swap }
+      if menu.showsSwapMain {
+        Command("Swap with Main", "rectangle.split.2x1") {
+          controller.perform(.swapMain)
+        }
+      }
       focus
       if menu.showsTrack { track }
       if !menu.sendTargets.isEmpty || menu.multipleDisplays {
@@ -290,6 +295,7 @@ private struct WindowMenuItems: View {
       Divider()
       Command("Next Window", "chevron.right") { controller.perform(.focusNext) }
       Command("Previous Window", "chevron.left") { controller.perform(.focusPrevious) }
+      Command("Last Focused Window", "arrow.uturn.backward") { controller.perform(.focusLast) }
     } label: {
       Label("Focus Another Window", systemImage: "scope")
     }

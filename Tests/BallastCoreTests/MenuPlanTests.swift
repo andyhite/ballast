@@ -58,6 +58,16 @@ private func window(
     #expect(try !#require(WindowMenu(spaces: floatingLayout, windows: tiled)).showsSwap)
   }
 
+  @Test func swapMainNeedsASecondaryStackTile() throws {
+    let stack = [space(0, focused: true)]
+    var windows = [window(1, in: 0, floating: true), window(2, in: 0, active: true)]
+    #expect(try !#require(WindowMenu(spaces: stack, windows: windows)).showsSwapMain)
+    windows.insert(window(3, in: 0), at: 1)
+    #expect(try #require(WindowMenu(spaces: stack, windows: windows)).showsSwapMain)
+    let grid = [space(0, focused: true, layout: .grid)]
+    #expect(try !#require(WindowMenu(spaces: grid, windows: windows)).showsSwapMain)
+  }
+
   @Test func sendsToOtherSpacesAndShowsDisplaysOnlyWithSeveral() throws {
     let windows = [window(1, in: 0, active: true)]
     let one = try #require(

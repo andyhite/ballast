@@ -144,7 +144,7 @@ public struct Tutorial: Equatable, Sendable {
             )
           }),
         visible: [.builtIn: model.focusedSpace], order: order),
-      floatingLayout: layout == .floating)
+      layout: layout)
   }
 
   /// Runs `action` on the sample desktop and moves to the next lesson once the current one's

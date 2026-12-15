@@ -171,7 +171,7 @@ private let stackFrames = [
 
     // A Space showing Floating swaps nothing, though focus still moves.
     model.focus(finder1)
-    let floating = ActionContext(frames: context.frames, floatingLayout: true)
+    let floating = ActionContext(frames: context.frames, layout: .floating)
     #expect(WindowActions.plan(.swap(.right), model: &model, context: floating) == .none)
     #expect(model.space(one)?.windows == floated)
     #expect(WindowActions.plan(.focus(.right), model: &model, context: floating) == .focus(notes))
@@ -303,5 +303,73 @@ private let stackFrames = [
     state.resize(notes, axis: .rows, by: 2000, in: &input)
     #expect(input.frames[notes] == CGRect(x: 100, y: 0, width: 250, height: 800))
     #expect(state.arrange(input, focus: nil).floats == [WindowFrame(notes, input.frames[notes]!)])
+  }
+
+  // twoSpaces focuses finder2, safari, finder1: finder1 now, safari before.
+  @Test func focusLastTogglesBetweenTwoWindowsAcrossSpaces() {
+    var (model, one, two) = twoSpaces()
+    model.adopt(notes, into: two)
+    model.focus(notes)
+    let shown = [one: CGRect(x: 0, y: 0, width: 1, height: 1)]
+    #expect(
+      WindowActions.plan(.focusLast, model: &model, context: .init(displays: shown))
+        == .focus(finder1))
+    #expect(model.focusedSpace == one)
+    #expect(
+      WindowActions.plan(.focusLast, model: &model, context: .init(displays: shown)) == .show(two))
+    #expect(model.focusTarget == notes)
+  }
+
+  @Test func switchingSpacesRecordsFocusOnlyOnce() {
+    var (model, one, two) = twoSpaces()
+    model.adopt(notes, into: two)
+    model.focusSpace(two)
+    #expect(WindowActions.plan(.focusLast, model: &model, context: .init()) == .show(one))
+    model.focusSpace(one)
+    model.focus(finder1)
+    #expect(WindowActions.plan(.focusLast, model: &model, context: .init()) == .show(two))
+  }
+
+  @Test func swapMainSkipsAnUnplacedFirstWindow() {
+    var (model, one, _) = twoSpaces()
+    model.focus(finder2)
+    let stack = ActionContext(frames: Array(stackFrames.dropFirst()), layout: .stack)
+    #expect(WindowActions.plan(.swapMain, model: &model, context: stack) == .arrange)
+    #expect(model.space(one)?.windows == [finder1, finder2, safari])
+  }
+
+  @Test func adoptionAndCloseLeaveNoPhantomHistory() {
+    var (model, _, _) = twoSpaces()
+    model.adopt(notes)
+    #expect(model.previousWindow == safari)
+    model.remove(safari)
+    #expect(WindowActions.plan(.focusLast, model: &model, context: .init()) == .none)
+  }
+
+  @Test func failedFocusLastRollsHistoryBack() {
+    var (model, _, _) = twoSpaces()
+    let before = model
+    let setup = SetupTracker()
+    let (step, rollback) = WindowActions.begin(
+      .focusLast, model: &model, setup: setup, context: .init())
+    #expect(step == .focus(safari))
+    var restored = setup
+    rollback.restore(&model, &restored)
+    #expect(model == before)
+  }
+
+  @Test func swapMainExchangesFocusedTileWithFirstTile() {
+    var (model, one, _) = twoSpaces()
+    model.setFloating(finder1, true)
+    model.focus(finder2)
+    let stack = ActionContext(layout: .stack)
+    #expect(WindowActions.plan(.swapMain, model: &model, context: stack) == .arrange)
+    #expect(model.space(one)?.windows == [finder1, finder2, safari])
+    #expect(model.focusTarget == finder2)
+    #expect(WindowActions.plan(.swapMain, model: &model, context: stack) == .none)
+    #expect(
+      WindowActions.plan(.swapMain, model: &model, context: ActionContext(layout: .bsp)) == .none)
+    model.focus(finder1)
+    #expect(WindowActions.plan(.swapMain, model: &model, context: stack) == .none)
   }
 }

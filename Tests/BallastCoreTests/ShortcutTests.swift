@@ -47,7 +47,7 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
         "cycle-layout", "toggle-monocle", "maximize", "group-track-previous", "group-track-next",
         "split-track", "rotate-tracks", "grow-width", "shrink-width", "grow-height",
         "shrink-height", "toggle-float", "focus-left", "swap-right", "focus-display-left",
-        "send-to-display-right", "previous-space",
+        "send-to-display-right", "previous-space", "focus-last", "swap-main",
       ]
       + config.spaces.flatMap {
         ["focus-space-\($0.id)", "send-to-space-\($0.id)", "follow-to-space-\($0.id)"]

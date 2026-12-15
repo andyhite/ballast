@@ -7,6 +7,7 @@ public struct WindowMenu: Equatable, Sendable {
   public let sendTargets: [SpaceSummary]
   /// More than one display holds Spaces, so display headings mean something.
   public let multipleDisplays: Bool
+  public let showsSwapMain: Bool
 
   /// Nil when the focused Space has no focus target: no window action has anything to act on.
   public init?(spaces: [SpaceSummary], windows: [WindowSummary]) {
@@ -17,6 +18,8 @@ public struct WindowMenu: Equatable, Sendable {
     layout = space.layout
     sendTargets = spaces.filter { $0.id != space.id }
     multipleDisplays = Self.hasMultipleDisplays(spaces)
+    let main = windows.first { $0.space == space.id && $0.listed && !$0.floating }
+    showsSwapMain = layout == .stack && !window.floating && main != nil && main?.id != window.id
   }
 
   public static func hasMultipleDisplays(_ spaces: [SpaceSummary]) -> Bool {
