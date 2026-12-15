@@ -3,7 +3,7 @@
 	"push": true,
 	"route": {
 		"tiers": {
-			"light": "anthropic/claude-sonnet-5-5:medium",
+			"light": "anthropic/claude-sonnet-5-5:high",
 			"heavy": "openai-codex/gpt-6.3-astra:high",
 			"standard": "openai-codex/gpt-6.3-astra:low"
 		}
