@@ -78,20 +78,56 @@ public struct WorkingLayouts: Equatable, Sendable {
     return resolved.isFallback ? .needsAssignment : .ready
   }
 
-  /// "Save to This Setup": writes `space`'s temporary layout into the saved mapping for the
-  /// current setup, touching no other Space and no other setup. A setup that was never saved
-  /// gets its current resolved placement for every Space first, so saving one layout does not
-  /// move the rest. Returns false, changing nothing, unless `saveCheck` is `.ready`.
+  /// "Save to This Setup" as an edit that replays the same way on any configuration: it sets
+  /// only the layout, for one Space in one setup.
+  public struct LayoutSave: Equatable, Sendable {
+    public let space: SpaceID
+    public let setup: DisplaySetup
+    public let layout: LayoutName
+
+    /// Writes the layout over the Space's assignment as `configuration` resolves it, keeping
+    /// its display and touching no other Space or setup. A setup that was never saved gets its
+    /// current resolved placement for every Space first, so the rest do not move. Refuses a
+    /// Space the configuration no longer lists or one that has no saved display there.
+    public func apply(to configuration: inout Configuration) throws(Configuration.AssignmentError)
+    {
+      guard let resolved = configuration.resolution(for: setup).spaces[space] else {
+        throw .spaceRemoved
+      }
+      guard !resolved.isFallback else { throw .noDisplay }
+      try configuration.assign(\.layout, layout, to: space, in: setup)
+    }
+  }
+
+  /// The save "Save to This Setup" would make for `space`; nil unless `saveCheck` is `.ready`.
+  /// Holds no reference to this value, so a held save replays unchanged.
+  public func layoutSave(_ space: SpaceID, resolution: SpaceResolution, setup: DisplaySetup)
+    -> LayoutSave?
+  {
+    guard saveCheck(space, resolution: resolution, setup: setup) == .ready,
+      let layout = overrides[space]
+    else { return nil }
+    return LayoutSave(space: space, setup: setup, layout: layout)
+  }
+
+  /// Call once `save` is written: forgets the Space's temporary layout if it is still the one
+  /// saved in this session's setup. A later choice, or another Space's, stays.
+  public mutating func committed(_ save: LayoutSave) {
+    guard session == save.setup, overrides[save.space] == save.layout else { return }
+    overrides[save.space] = nil
+  }
+
+  /// "Save to This Setup" in one step: `layoutSave`, applied to `configuration`, then
+  /// `committed`. Returns false, changing nothing, unless `saveCheck` is `.ready`.
   @discardableResult
   public mutating func save(
     _ space: SpaceID, resolution: SpaceResolution, setup: DisplaySetup,
     into configuration: inout Configuration
   ) -> Bool {
-    guard saveCheck(space, resolution: resolution, setup: setup) == .ready,
-      let layout = overrides[space], let resolved = resolution.spaces[space]
+    guard let save = layoutSave(space, resolution: resolution, setup: setup),
+      (try? save.apply(to: &configuration)) != nil
     else { return false }
-    configuration.assign(SpaceAssignment(role: resolved.role, layout: layout), to: space, in: setup)
-    overrides[space] = nil
+    committed(save)
     return true
   }
 }

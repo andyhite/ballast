@@ -24,7 +24,16 @@ struct BallastApp: App {
   }
 
   var body: some Scene {
-    MenuBarExtra("Ballast", systemImage: "square.split.2x1") {
+    MenuBarExtra(
+      "Ballast",
+      systemImage: controller.heldEdit == nil ? "square.split.2x1" : "exclamationmark.triangle"
+    ) {
+      if controller.heldEdit != nil {
+        Text("config.json changed before your change was saved")
+        Button("Keep My Change") { controller.resolveHeldEdit(keep: true) }
+        Button("Reload File") { controller.resolveHeldEdit(keep: false) }
+        Divider()
+      }
       Text(controller.status)
       if let holdReason = controller.holdReason {
         Text(holdReason)
@@ -210,9 +219,12 @@ final class Controller {
   /// Why Ballast manages no windows at all: an existing configuration never loaded, or the
   /// recovery state could not be read. Cleared only by a Reload Config that succeeds.
   private(set) var holdReason: String?
-  /// A Settings change held back because the file changed since Ballast read it. Settings asks
-  /// whether to reload the file (dropping it) or keep it (applying it on top of the file).
+  /// A Settings change held back because the file changed since Ballast read it. Settings and
+  /// the menu ask whether to reload the file (dropping it) or keep it (applying it on top of
+  /// the file). No other save runs until that is answered.
   private(set) var heldEdit: ConfigurationStore.HeldEdit?
+  /// Runs once the held edit is written, never on Reload File or a refused keep.
+  @ObservationIgnored private var heldSaved: () -> Void = {}
   /// Spaces the file on disk drops that still hold windows. Removing them in Settings asks for
   /// each one's destination; nothing else accepts that file.
   private(set) var stranded: StrandedSpaces?
@@ -267,7 +279,8 @@ final class Controller {
 
   /// Validates and writes one Settings edit. A refused write (an invalid result, or a file that
   /// no longer parses) leaves both the file and `config` unchanged; a file edited elsewhere
-  /// since it was read holds the edit until Settings gets an answer.
+  /// since it was read holds the edit until Settings or the menu gets an answer. `change` runs
+  /// again on the edited file, so it must not depend on state it changes itself.
   func edit(_ change: @escaping (inout Configuration) throws -> Void) {
     write(change, destinations: [:])
   }
@@ -277,13 +290,20 @@ final class Controller {
     write({ try $0.removeSpaces(destinations) }, destinations: destinations)
   }
 
-  @discardableResult
+  /// `saved` runs once the change is written: now, or after Keep My Change.
   private func write(
-    _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID]
-  ) -> Bool {
+    _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID],
+    saved: @escaping () -> Void = {}
+  ) {
     guard holdReason == nil else {
       configError = "Not saved: Ballast is not managing windows until Reload Config succeeds."
-      return false
+      return
+    }
+    guard heldEdit == nil else {
+      configError =
+        "Not saved: config.json changed. Choose Keep My Change or Reload File for the "
+        + "change waiting first."
+      return
     }
     var next = config
     do {
@@ -291,14 +311,15 @@ final class Controller {
       try store.save(next, moving: destinations, in: tracksLive ? nil : RecoveryStore())
     } catch let stale as ConfigurationStore.StaleFile {
       heldEdit = .init(change: change, destinations: destinations, file: stale.found)
-      return false
+      heldSaved = saved
+      return
     } catch {
       configError = "\(error)"
-      return false
+      return
     }
     configError = nil
     apply(store.active, destinations: destinations)
-    return true
+    saved()
   }
 
   /// Reads the file again through the same validation as Settings. An unchanged file applies
@@ -344,7 +365,9 @@ final class Controller {
   /// Spaces that file drops. A file that changed again asks again; any refusal applies nothing.
   func resolveHeldEdit(keep: Bool) {
     guard let held = heldEdit else { return }
+    let saved = heldSaved
     heldEdit = nil
+    heldSaved = {}
     guard keep else {
       reload()
       return
@@ -359,8 +382,10 @@ final class Controller {
       configError = nil
       stranded = nil
       apply(next, destinations: held.destinations)
+      saved()
     } catch let stale as ConfigurationStore.StaleFile {
       heldEdit = .init(change: held.change, destinations: held.destinations, file: stale.found)
+      heldSaved = saved
     } catch let refused as StrandedSpaces {
       stranded = refused
       configError = "Not saved: \(refused)"
@@ -559,15 +584,15 @@ final class Controller {
       return
     case .ready: break
     }
-    var working = working
-    let saved = write(
-      { config in
-        working.save(
-          space, resolution: config.resolution(for: liveSetup), setup: liveSetup, into: &config)
-      }, destinations: [:])
-    guard saved else { return }
-    self.working = working
-    observer?.setWorking(working)
+    guard
+      let save = working.layoutSave(
+        space, resolution: config.resolution(for: liveSetup), setup: liveSetup)
+    else { return }
+    write({ try save.apply(to: &$0) }, destinations: [:]) { [weak self] in
+      guard let self else { return }
+      working.committed(save)
+      observer?.setWorking(working)
+    }
   }
 
   private func refreshDisplays() {

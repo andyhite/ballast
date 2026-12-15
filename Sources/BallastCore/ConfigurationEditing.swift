@@ -58,6 +58,32 @@ extension Configuration {
     setMapping(mapping, for: setup)
   }
 
+  public enum AssignmentError: Error, Equatable, CustomStringConvertible {
+    case spaceRemoved
+    case noDisplay
+
+    public var description: String {
+      switch self {
+      case .spaceRemoved: "the Space is no longer in the configuration file"
+      case .noDisplay:
+        "the Space has no display in this setup yet; choose one in Settings › Spaces"
+      }
+    }
+  }
+
+  /// Sets one field of `space`'s assignment in `setup`, keeping the other field as this
+  /// configuration resolves it, so replaying the edit over a changed file changes only that
+  /// field. Throws `spaceRemoved` when this configuration no longer lists the Space.
+  public mutating func assign<T>(
+    _ field: WritableKeyPath<SpaceAssignment, T>, _ value: T, to space: SpaceID,
+    in setup: DisplaySetup
+  ) throws(AssignmentError) {
+    guard let resolved = resolution(for: setup).spaces[space] else { throw .spaceRemoved }
+    var next = SpaceAssignment(role: resolved.role, layout: resolved.layout)
+    next[keyPath: field] = value
+    assign(next, to: space, in: setup)
+  }
+
   /// What removing a Space hands to its destination.
   public struct SpaceRemoval: Equatable, Sendable {
     /// Bundle IDs of app rules that now target the destination.

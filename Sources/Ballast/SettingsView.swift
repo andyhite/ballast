@@ -235,8 +235,7 @@ private struct SpaceRow: View {
           Menu("Choose display") {
             ForEach(setup.roles, id: \.self) { role in
               Button(setup.title(of: role)) {
-                let next = SpaceAssignment(role: role, layout: resolved.layout)
-                controller.edit { $0.assign(next, to: id, in: setup) }
+                controller.edit { [setup] in try $0.assign(\.role, role, to: id, in: setup) }
               }
             }
           }
@@ -286,17 +285,16 @@ private struct SpaceRow: View {
     }
   }
 
-  /// A picker binding that saves the edited field for this Space in the shown setup only.
+  /// A picker binding that saves the edited field for this Space in the shown setup only. A
+  /// held save replays just that field over the file's assignment.
   private func binding<T>(_ field: WritableKeyPath<SpaceAssignment, T>, _ resolved: ResolvedSpace)
     -> Binding<T>
   {
     let current = SpaceAssignment(role: resolved.role, layout: resolved.layout)
     return Binding(
       get: { current[keyPath: field] },
-      set: { value in
-        var next = current
-        next[keyPath: field] = value
-        controller.edit { $0.assign(next, to: id, in: setup) }
+      set: { [setup] value in
+        controller.edit { try $0.assign(field, value, to: id, in: setup) }
       })
   }
 

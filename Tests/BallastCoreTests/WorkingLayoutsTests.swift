@@ -203,6 +203,26 @@ private struct Fixture {
       f.working.saveCheck(f.code, resolution: f.tracker.current!.resolution, setup: docked)
         == .nothingUnsaved)
   }
+
+  /// A held save commits later: only the override it saved clears, and only in its setup.
+  @Test func aCommittedSaveClearsOnlyTheOverrideItSaved() throws {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    f.working.set(.grid, for: f.code, resolved: f.resolvedCode)
+    let save = try #require(
+      f.working.layoutSave(f.code, resolution: f.tracker.current!.resolution, setup: docked))
+    #expect(save == .init(space: f.code, setup: docked, layout: .grid))
+
+    f.working.set(.track, for: f.code, resolved: f.resolvedCode)  // a later choice
+    f.working.committed(save)
+    #expect(f.codeLayout == .track)
+
+    f.working.set(.grid, for: f.code, resolved: f.resolvedCode)
+    try save.apply(to: &f.config)
+    f.working.committed(save)
+    #expect(f.config.mapping(for: docked)?.assignments[f.code]?.layout == .grid)
+    #expect(f.codeLayout == .stack)  // the override is gone; the tracker still resolves Stack
+  }
 }
 
 /// The layout keys: direct choices, cycle and toggle Monocle, as the app runs them.

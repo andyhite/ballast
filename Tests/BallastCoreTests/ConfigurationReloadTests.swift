@@ -12,6 +12,8 @@ private func tempURL() -> URL {
 private func window(_ n: Int) -> WindowID { WindowID(pid: 1, number: n) }
 private func key(_ n: Int) -> WindowKey { WindowKey(pid: 1, started: 1, number: n) }
 private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
+private let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
+private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
 
 @Suite struct ConfigurationReloadTests {
   @Test func externalEditHoldsSettingsSaveUntilReadAgain() throws {
@@ -422,5 +424,190 @@ private func space(_ n: UInt64) -> SpaceID { SpaceID(rawValue: n) }
     #expect(try files.disk == onDisk)
     #expect(try elsewhere.load() == files.state)
     #expect(files.store.active == files.running)
+  }
+
+  /// Code (Space 2) saved as Stack on the builtin display of the docked setup, then shown as
+  /// Grid temporarily; Mail (Space 1) shows Track temporarily.
+  private struct LayoutFiles {
+    let dir: URL
+    var store: ConfigurationStore
+    let running: Configuration
+    var working = WorkingLayouts()
+    let code = space(2)
+    let mail = space(1)
+
+    init() throws {
+      let url = tempURL()
+      dir = url.deletingLastPathComponent()
+      store = ConfigurationStore(url: url)
+      try store.load()
+      var config = store.active
+      try config.assign(\.layout, .bsp, to: space(1), in: laptop)
+      config.assign(.init(role: .builtIn, layout: .stack), to: code, in: docked)
+      try store.save(config)
+      running = config
+      working.sync(setup: docked)
+      let resolution = config.resolution(for: docked)
+      working.set(.grid, for: code, resolved: resolution.spaces[code]!)
+      working.set(.track, for: mail, resolved: resolution.spaces[mail]!)
+    }
+
+    var onDisk: Configuration { get throws { try Configuration.parse(Data(contentsOf: store.url)) } }
+
+    /// Save to This Setup for Code, built and held exactly as `Controller` builds and holds it.
+    var layoutSave: WorkingLayouts.LayoutSave {
+      get throws {
+        try #require(
+          working.layoutSave(code, resolution: running.resolution(for: docked), setup: docked))
+      }
+    }
+
+    /// Runs `change` on the running configuration and saves it, which the edited file holds.
+    mutating func hold(_ change: @escaping (inout Configuration) throws -> Void) throws
+      -> ConfigurationStore.HeldEdit
+    {
+      var next = running
+      try change(&next)
+      do {
+        try store.save(next)
+      } catch let stale as ConfigurationStore.StaleFile {
+        return .init(change: change, destinations: [:], file: stale.found)
+      }
+      Issue.record("a save over an edited file was not held")
+      throw CancellationError()
+    }
+
+    /// An external editor replaces config.json with `edit` applied to what is on disk now.
+    func externally(_ edit: (inout Configuration) throws -> Void) throws {
+      var config = try onDisk
+      try edit(&config)
+      try config.encoded().write(to: store.url, options: .atomic)
+    }
+
+    mutating func keep(_ held: ConfigurationStore.HeldEdit) throws -> Configuration {
+      try store.keep(
+        held, over: running, recovery: RecoveryStore(url: dir.appending(path: "recovery.json")),
+        moveSaved: true)
+    }
+  }
+
+  @Test func keepReplaysAHeldLayoutSaveOverEveryNewerFile() throws {
+    var files = try LayoutFiles()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let save = try files.layoutSave
+    // An unrelated field and a new valid display for Code, by an editor that replaces the file.
+    try files.externally {
+      $0.innerGap = 20
+      try $0.assign(\.role, .external(1), to: files.code, in: docked)
+    }
+    var held = try files.hold { try save.apply(to: &$0) }
+    let first = try Data(contentsOf: files.store.url)
+
+    // The file changes again before Keep My Change: nothing is written, and the same edit is
+    // held against the newest file.
+    try files.externally { $0.outerGap = 4 }
+    let newest = try Data(contentsOf: files.store.url)
+    #expect(newest != first)
+    do {
+      _ = try files.keep(held)
+      Issue.record("a keep over a newer file was written")
+    } catch let stale as ConfigurationStore.StaleFile {
+      #expect(stale.found == newest)
+      held = .init(change: held.change, destinations: [:], file: stale.found)
+    }
+    #expect(try Data(contentsOf: files.store.url) == newest)
+
+    // Code shows Track now; Keep My Change still saves the Grid the user chose to save.
+    files.working.set(
+      .track, for: files.code, resolved: files.running.resolution(for: docked).spaces[
+        files.code]!)
+    let kept = try files.keep(held)
+    let reopened = try files.onDisk
+    #expect(reopened == kept)
+    #expect(reopened.innerGap == 20)
+    #expect(reopened.outerGap == 4)
+    let mapping = try #require(reopened.mapping(for: docked))
+    #expect(
+      mapping.assignments[files.code] == SpaceAssignment(role: .external(1), layout: .grid))
+    for other in reopened.spaceOrder where other != files.code {
+      #expect(mapping.assignments[other] == files.running.mapping(for: docked)?.assignments[other])
+    }
+    #expect(reopened.mapping(for: laptop) == files.running.mapping(for: laptop))
+
+    // Only a temporary layout still equal to the saved one would clear: Code's later Track and
+    // Mail's Track stay.
+    files.working.committed(save)
+    let resolution = reopened.resolution(for: docked)
+    #expect(files.working.layout(of: files.code, resolved: resolution.spaces[files.code]!) == .track)
+    #expect(files.working.layout(of: files.mail, resolved: resolution.spaces[files.mail]!) == .track)
+  }
+
+  @Test func keepCommitsOnlyTheSavedTemporaryLayout() throws {
+    var files = try LayoutFiles()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let save = try files.layoutSave
+    try files.externally { $0.innerGap = 20 }
+    let held = try files.hold { try save.apply(to: &$0) }
+    let kept = try files.keep(held)
+    files.working.committed(save)
+    let resolution = kept.resolution(for: docked)
+    #expect(!files.working.hasUnsavedChanges(of: files.code, resolved: resolution.spaces[files.code]!))
+    #expect(files.working.layout(of: files.code, resolved: resolution.spaces[files.code]!) == .grid)
+    #expect(files.working.hasUnsavedChanges(of: files.mail, resolved: resolution.spaces[files.mail]!))
+  }
+
+  @Test func aHeldLayoutSaveIsNeverConsumedWithoutAWrite() throws {
+    var files = try LayoutFiles()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let save = try files.layoutSave
+    try files.externally { $0.innerGap = 20 }
+    let held = try files.hold { try save.apply(to: &$0) }
+    let onDisk = try Data(contentsOf: files.store.url)
+    let resolved = files.running.resolution(for: docked).spaces[files.code]!
+
+    // Reload File: the file is read as it is; the Grid stays temporary and still saveable.
+    files.store.accept(try files.store.read())
+    #expect(try Data(contentsOf: files.store.url) == onDisk)
+    #expect(try files.onDisk.mapping(for: docked)?.assignments[files.code]?.layout == .stack)
+    #expect(files.working.hasUnsavedChanges(of: files.code, resolved: resolved))
+    #expect(try files.layoutSave == save)
+
+    // A failed write: the directory refuses the new file.
+    let readOnly: [FileAttributeKey: Any] = [.posixPermissions: 0o555]
+    try FileManager.default.setAttributes(readOnly, ofItemAtPath: files.dir.path)
+    #expect(throws: (any Error).self) { try files.keep(held) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: files.dir.path)
+    #expect(try Data(contentsOf: files.store.url) == onDisk)
+
+    // The file removes Code: the save names it and writes nothing.
+    try files.externally { try $0.removeSpace(space(2), into: space(1)) }
+    let removed = try Data(contentsOf: files.store.url)
+    let again = ConfigurationStore.HeldEdit(change: held.change, destinations: [:], file: removed)
+    #expect(throws: Configuration.AssignmentError.spaceRemoved) { try files.keep(again) }
+    #expect(try Data(contentsOf: files.store.url) == removed)
+    #expect(files.working.hasUnsavedChanges(of: files.code, resolved: resolved))
+  }
+
+  @Test func aHeldPickerEditReplaysOnlyItsField() throws {
+    var files = try LayoutFiles()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let code = files.code
+    // The layout picker, as SettingsView builds it, while the file gives Code a new display.
+    try files.externally { try $0.assign(\.role, .external(1), to: code, in: docked) }
+    let layout = try files.hold { try $0.assign(\.layout, .bsp, to: code, in: docked) }
+    _ = try files.keep(layout)
+    #expect(
+      try files.onDisk.mapping(for: docked)?.assignments[code]
+        == SpaceAssignment(role: .external(1), layout: .bsp))
+
+    // The display picker, while the file gives Code a new layout.
+    try? FileManager.default.removeItem(at: files.dir)
+    files = try LayoutFiles()
+    try files.externally { try $0.assign(\.layout, .scrolling, to: code, in: docked) }
+    let role = try files.hold { try $0.assign(\.role, .external(1), to: code, in: docked) }
+    _ = try files.keep(role)
+    #expect(
+      try files.onDisk.mapping(for: docked)?.assignments[code]
+        == SpaceAssignment(role: .external(1), layout: .scrolling))
   }
 }
