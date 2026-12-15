@@ -158,6 +158,51 @@ private struct Fixture {
     #expect(!saved)
     #expect(f.config == before)
   }
+
+  /// Saved setup, new Space, temporary Grid: the save is blocked until a display is assigned,
+  /// including on one display where the shown default was never a saved choice.
+  @Test func anUnmappedSpaceNeedsAnExplicitDisplayBeforeItsLayoutSaves() throws {
+    var f = Fixture()
+    f.displays([panel])
+    let added = f.config.addSpace()
+    let placed = try #require(f.config.resolution(for: laptop).spaces[added])
+    #expect(placed.isFallback)
+    f.working.set(.grid, for: added, resolved: placed)
+    let fileBefore = try f.config.encoded()
+
+    let blocked = f.config.resolution(for: laptop)
+    #expect(f.working.saveCheck(added, resolution: blocked, setup: laptop) == .needsAssignment)
+    #expect(!f.working.save(added, resolution: blocked, setup: laptop, into: &f.config))
+    #expect(try f.config.encoded() == fileBefore)  // a blocked save rewrites nothing
+    #expect(f.working.hasUnsavedChanges(of: added, resolved: placed))  // still unsaved
+    #expect(f.working.layout(of: added, resolved: placed) == .grid)
+
+    f.config.assign(
+      SpaceAssignment(role: placed.role, layout: placed.layout), to: added, in: laptop)
+    let after = f.config.resolution(for: laptop)
+    let assigned = try #require(after.spaces[added])
+    #expect(!assigned.isFallback)
+    #expect(f.working.hasUnsavedChanges(of: added, resolved: assigned))
+    #expect(f.working.save(added, resolution: after, setup: laptop, into: &f.config))
+    #expect(!f.working.hasUnsavedChanges(of: added, resolved: assigned))
+
+    let read = try Configuration.parse(f.config.encoded())
+    let mapping = try #require(read.mapping(for: laptop))
+    #expect(mapping.assignments[added] == SpaceAssignment(role: placed.role, layout: .grid))
+    #expect(read.mapping(for: docked) == f.config.mapping(for: docked))  // offline setup untouched
+    for other in f.model.spaceOrder {  // other Spaces keep their saved layouts
+      #expect(
+        mapping.assignments[other] == Fixture().config.mapping(for: laptop)?.assignments[other])
+    }
+  }
+
+  @Test func nothingUnsavedIsReportedNotSaved() {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    #expect(
+      f.working.saveCheck(f.code, resolution: f.tracker.current!.resolution, setup: docked)
+        == .nothingUnsaved)
+  }
 }
 
 /// The layout keys: direct choices, cycle and toggle Monocle, as the app runs them.

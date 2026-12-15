@@ -49,6 +49,35 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     #expect(docked.title(of: .external(1)) == "External Display")
   }
 
+  /// A display chosen in Settings is the explicit assignment that lets the held temporary layout
+  /// save, on one setup only.
+  @Test func choosingADisplayForAnUnmappedSpaceUnblocksItsSave() throws {
+    var config = Configuration.defaults
+    config.assign(
+      SpaceAssignment(role: .external(1), layout: .stack), to: config.spaceOrder[0], in: docked)
+    let added = config.addSpace()
+    var working = WorkingLayouts()
+    working.sync(setup: docked)
+    let before = try config.encoded()
+    let fallback = try #require(config.resolution(for: docked).spaces[added])
+    #expect(fallback.isFallback)
+    working.set(.grid, for: added, resolved: fallback)
+    let blocked = config.resolution(for: docked)
+    #expect(working.saveCheck(added, resolution: blocked, setup: docked) == .needsAssignment)
+    #expect(!working.save(added, resolution: blocked, setup: docked, into: &config))
+    #expect(try config.encoded() == before)
+
+    config.assign(
+      SpaceAssignment(role: .external(1), layout: fallback.layout), to: added, in: docked)
+    let assigned = config.resolution(for: docked)
+    #expect(working.save(added, resolution: assigned, setup: docked, into: &config))
+    let read = try Configuration.parse(config.encoded())
+    #expect(
+      read.mapping(for: docked)?.assignments[added]
+        == SpaceAssignment(role: .external(1), layout: .grid))
+    #expect(read.mapping(for: laptop) == nil)  // a never-saved setup stays unsaved
+  }
+
   @Test func editingAnInactiveSetupNeverRearrangesTheLiveOne() {
     var config = Configuration.defaults
     var tracker = SetupTracker()
