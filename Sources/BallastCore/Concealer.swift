@@ -170,7 +170,7 @@ public struct Concealer: Sendable {
         client.frame(of: window)
       }) {
       case .failure(let error):
-        if !wasHidden { putBack(window, original, restore: restore, screens, client) }
+        if !wasHidden { putBack(window, restore, from: client.frame(of: window), client: client) }
         return .failure(.frame(error))
       case .success(let readback):
         if Self.isParked(readback, on: screens) {
@@ -180,9 +180,7 @@ public struct Concealer: Sendable {
         current = readback  // clamped: try the next spot
       }
     }
-    if !wasHidden && !FrameApplier.same(current, original) {
-      putBack(window, original, restore: restore, screens, client)
-    }
+    if !wasHidden { putBack(window, restore, from: .success(current), client: client) }
     return .failure(.noSafeSpot)
   }
 
@@ -197,7 +195,8 @@ public struct Concealer: Sendable {
   /// A scrolling column can reveal directly at its new tile, without an intermediate resize,
   /// even when the tile is a strip hanging mostly off the display.
   mutating func reveal(
-    _ window: WindowID, at start: CGRect?, screens: [ScreenArea], client: some ConcealClient
+    _ window: WindowID, at start: CGRect?, exact: Bool = false, screens: [ScreenArea],
+    client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
     let target = start ?? Self.reachable(record.restore, on: screens)
@@ -236,7 +235,10 @@ public struct Concealer: Sendable {
       case .success(let readback): current = readback
       }
     }
-    guard Self.restored(current, at: start, on: screens) else {
+    // A rollback or repair must restore the committed position, not just some visible one.
+    guard Self.restored(current, at: start, on: screens),
+      !exact || FrameApplier.same(current, target)
+    else {
       let method: Concealment.Method =
         Self.isParked(current, on: screens) ? .parked(current) : .unverified
       concealed[window] = Concealment(method: method, restore: record.restore)
@@ -287,11 +289,10 @@ public struct Concealer: Sendable {
     for window in incoming {
       guard let record = concealed[window] else { continue }
       let target = targets[window]
-      if !repairs.contains(window) || (target != nil && target != record.restore) {
-        prior[window] = record
-      }
+      let repairing = repairs.contains(window) && (target == nil || target == record.restore)
+      if !repairing { prior[window] = record }
       if case .failure(let error) = reveal(
-        window, at: target, screens: screens, client: client)
+        window, at: target, exact: repairing, screens: screens, client: client)
       {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
         // A targeted reveal may have moved before readback failed or found the wrong display.
@@ -342,6 +343,14 @@ public struct Concealer: Sendable {
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window], case .parked = record.method else { return .success(()) }
     concealed[window] = Concealment(method: .unverified, restore: record.restore)
+    // A still-parked window needs no move, even when its minimize state is unreadable.
+    switch client.frame(of: window) {
+    case .failure(let error): return .failure(.frame(error))
+    case .success(let frame) where Self.isParked(frame, on: screens):
+      concealed[window] = Concealment(method: .parked(frame), restore: record.restore)
+      return .success(())
+    case .success: break
+    }
     return conceal(
       window, restore: nil, prepared: true, wasHidden: true, screens: screens, client: client
     ).map { _ in () }
@@ -362,7 +371,9 @@ public struct Concealer: Sendable {
     repairs: Set<WindowID> = [], relocating: ArraySlice<WindowFrame> = []
   ) -> SwitchFailure {
     var failure = failure
-    if failure.step == .conceal, concealed[failure.window]?.method == .unverified {
+    if failure.step == .conceal || repairs.contains(failure.window),
+      concealed[failure.window]?.method == .unverified
+    {
       failure.stranded.append(failure.window)
     }
     failure.stranded += undo(
@@ -419,24 +430,20 @@ public struct Concealer: Sendable {
     // A Scrolling strip was deliberately less than half visible before the switch.
     let frame = concealed[window]?.restore
     let target = frame.flatMap { Self.isParked($0, on: screens) ? nil : $0 }
-    return reveal(window, at: target, screens: screens, client: client)
+    return reveal(window, at: target, exact: true, screens: screens, client: client)
   }
 
-  /// Moves a window whose hide failed back to `frame`. Only a readback proving it there, or on
-  /// a screen, drops its record; anything else leaves it `unverified` with `restore`.
+  /// A clamped parking attempt can leave a reachable window far from its original frame.
   private mutating func putBack(
-    _ window: WindowID, _ frame: CGRect, restore: CGRect, _ screens: [ScreenArea],
-    _ client: some ConcealClient
+    _ window: WindowID, _ restore: CGRect, from current: Result<CGRect, FrameError>,
+    client: some ConcealClient
   ) {
-    var now = client.frame(of: window)
-    if case .success(let moved) = now, !FrameApplier.same(moved, frame) {
-      now = client.setFrame(frame, current: moved, of: window).flatMap { client.frame(of: window) }
+    var now = current
+    if case .success(let moved) = now, !FrameApplier.same(moved, restore) {
+      let write = client.setFrame(restore, current: moved, of: window)
+      now = write.flatMap { client.frame(of: window) }
     }
-    // Back at an off-screen frame Ballast moved it to earlier is not a restoration.
-    let fresh = concealed[window] == nil
-    if case .success(let back) = now,
-      Self.isReachable(back, on: screens) || (fresh && FrameApplier.same(back, frame))
-    {
+    if case .success(let back) = now, FrameApplier.same(back, restore) {
       concealed[window] = nil
     } else {
       concealed[window] = Concealment(method: .unverified, restore: restore)

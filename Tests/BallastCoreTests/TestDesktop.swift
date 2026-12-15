@@ -18,6 +18,7 @@ final class ScriptedClient: ConcealClient {
   var minimized: Set<WindowID> = []
   var allowUnminimize = false
   var ignoresMoves: Set<WindowID> = []
+  var clamped: [WindowID: CGRect] = [:]
   var blindAfterMove: Set<WindowID> = []
   var frameTimeouts: Set<WindowID> = []
   var minimizedAnswers: [WindowID: [Bool]] = [:]
@@ -44,7 +45,7 @@ final class ScriptedClient: ConcealClient {
     onWrite(window)
     if blindAfterMove.contains(window) { frameTimeouts.insert(window) }
     guard !ignoresMoves.contains(window) else { return .success(()) }
-    frames[window] = redirectNext.removeValue(forKey: window) ?? target
+    frames[window] = redirectNext.removeValue(forKey: window) ?? clamped[window] ?? target
     moved.append(window)
     return .success(())
   }

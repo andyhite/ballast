@@ -162,7 +162,15 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     let failed = session.resume(
       focused: a1, displays: [laptop, monitor], saved: config.mappings, desktop: desktop)
     #expect(failed == (acceptsMove ? [] : [b2]))
-    _ = try session.showShown(desktop: desktop).get()
+    let placement = session.showShown(desktop: desktop)
+    if acceptsMove {
+      _ = try placement.get()
+    } else {
+      guard case .failure(.failed(let failure)) = placement else {
+        throw RefusalMissing(result: "\(placement)")
+      }
+      #expect(failure.window == b2 && failure.stranded == [b2])
+    }
     #expect(session.setup.visible == [.builtIn: one, .external(1): three])
     #expect(session.model == model)
     #expect(desktop.activated.isEmpty)
@@ -177,7 +185,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     let saved = try desktop.store.load()
     #expect(saved.hidden.map(\.window.id) == [b1, b2, c1])
     let record = try #require(saved.hidden.first { $0.window.id == b2 })
-    #expect(record.parked == parked)
+    #expect(record.parked == (acceptsMove ? parked : nil))
     #expect(record.restore == home[b2])
   }
 
@@ -1160,6 +1168,80 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(failure.window == a1 && failure.stranded.isEmpty)
     try expectDesktop(
       session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
+  }
+
+  @Test(arguments: [false, true])
+  func aClampedHideKeepsItsFirstFrameThroughARefusedRetry(send: Bool) throws {
+    var (session, desktop) = try start()
+    let original = session.model
+    let client = desktop.client
+    let clamped = CGRect(x: 400, y: 400, width: 600, height: 400)
+    func attempt() -> TransitionResult {
+      if !send { return session.show(two, raise: true, desktop: desktop) }
+      let (_, rollback) = begin(.send(to: two, follow: false), &session)
+      return session.send(
+        a1, from: one, to: two, follow: false, rollback: rollback, desktop: desktop
+      ).sent
+    }
+
+    client.clamped[a1] = clamped
+    client.blindAfterMove = [a1]
+    let first = attempt()
+    guard case .failure(.failed(let refusal)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(refusal.stranded == [a1] && client.frames[a1] == clamped)
+    expectUncertainA1(session, desktop)
+
+    heal(desktop)
+    client.clamped[a1] = nil
+    client.writes[a1] = 0
+    let second = attempt()
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == a1 && failure.stranded == [a1])
+    #expect(session.model == original && desktop.activated.isEmpty)
+    #expect(client.frames[a1] == clamped && !client.moved.contains(c1))
+    expectUncertainA1(session, desktop)
+
+    client.writes[a1] = nil
+    // The app now accepts every move, including put-back, but clamps them all.
+    client.clamped[a1] = clamped
+    let third = attempt()
+    guard case .failure(.failed(let exhausted)) = third else {
+      throw RefusalMissing(result: "\(third)")
+    }
+    #expect(exhausted.error == .noSafeSpot && exhausted.stranded == [a1])
+    expectUncertainA1(session, desktop)
+
+    client.clamped[a1] = nil
+    let retry = try attempt().get()
+    #expect(retry.concealed.contains(a1))
+    #expect(Concealer.exposure(client.frames[a1]!, on: screens) == 0)
+    try expectRevealAfterReload(a1, desktop)
+  }
+
+  @Test func aClampedRollbackOfAReverifiedParkKeepsTheOriginal() throws {
+    var (session, desktop) = try start()
+    let client = desktop.client
+    client.blindAfterMove = [a1]
+    _ = session.show(two, raise: true, desktop: desktop)
+    expectUncertainA1(session, desktop)
+    heal(desktop)
+    client.writes[a2] = 0
+    client.clamped[a1] = CGRect(x: 400, y: 400, width: 600, height: 400)
+    let second = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == a2 && failure.stranded == [a1])
+    #expect(client.frames[a1] == client.clamped[a1])
+    expectUncertainA1(session, desktop)
+
+    client.clamped[a1] = nil
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(client.frames[a1] == home[a1] && session.concealer.concealed[a1] == nil)
   }
 
   @Test(arguments: [false, true])
