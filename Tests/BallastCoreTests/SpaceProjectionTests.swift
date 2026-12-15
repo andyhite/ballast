@@ -124,6 +124,42 @@ private func miniature(
     }
   }
 
+  @Test(arguments: [LayoutName.stack, .bsp, .grid])
+  func threeTileGuttersEndAtTheNextColumnAndRow(_ layout: LayoutName) throws {
+    var model = SpaceModel(names: ["Source", "Destination"])
+    let destination = model.spaceOrder[1]
+    let tiles = [first, stay, hidden]
+    model.adopt(drag)
+    for tile in tiles { model.adopt(tile, into: destination) }
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), gap: 8, outerGap: 0, windows: tiles)
+    input.preferences.gridColumns = 2
+    input.preferences.gridStretchLastRow = false
+    let original = try #require(
+      SpaceMiniature(
+        model: model, dragging: drag, to: destination, state: .init(layout: layout), input: input))
+    let panel = CGRect(x: 0, y: 0, width: 320, height: 200)
+    func check(_ x: Int, _ y: Int, _ expected: SpaceMiniature.Target, _ order: [WindowID]) throws {
+      let target = try #require(original.target(at: CGPoint(x: x, y: y), in: panel))
+      #expect(target == expected)
+      #expect(original.project(target)?.destination.windows == order)
+    }
+
+    // The column gap spans 159..<161 and the row gap spans 99..<101.
+    try check(159, 50, .after(first), [first, drag, stay, hidden])
+    try check(160, 100, .after(first), [first, drag, stay, hidden])
+    if layout == .grid {
+      try check(161, 100, .append, tiles + [drag])
+      try check(160, 101, .append, tiles + [drag])
+      try check(161, 101, .append, tiles + [drag])
+    } else {
+      try check(161, 99, .after(stay), [first, stay, drag, hidden])
+      try check(161, 100, .after(stay), [first, stay, drag, hidden])
+      try check(162, 100, .after(stay), [first, stay, drag, hidden])
+      try check(161, 101, .before(hidden), [first, stay, drag, hidden])
+    }
+  }
+
   @Test func zeroGapBoundariesAreHalfOpen() throws {
     let (model, _, b) = makeModel()
     let original = try #require(miniature(model, b, windows: [first, safari]))

@@ -84,14 +84,30 @@ public struct SpaceMiniature: Sendable {
     let work = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     guard work.gap > 0, !work.area.isEmpty else { return .append }
-    // The tile edge and gap round separately in [0, 1]. Allow one unit of roundoff at 1.
-    let dx = work.gap / work.area.width + CGFloat.ulpOfOne
-    let dy = work.gap / work.area.height + CGFloat.ulpOfOne
+    // Offset whole-point edges before normalizing so the far end stays exclusive.
+    func near(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, length: CGFloat) -> Bool {
+      let start = ((low * length).rounded() - work.gap) / length
+      let end = ((high * length).rounded() + work.gap) / length
+      return start <= value && value < end
+    }
+
+    // At a junction, accept facing edges but never a diagonal pair across an empty cell.
+    func between(_ a: CGRect, _ b: CGRect) -> Bool {
+      let left = min(a.maxX, b.maxX)
+      let right = max(a.minX, b.minX)
+      let top = min(a.maxY, b.maxY)
+      let bottom = max(a.minY, b.minY)
+      return (left <= p.x && p.x < right && top > bottom)
+        || (top <= p.y && p.y < bottom && left > right)
+    }
+
     var neighbor: WindowFrame?
     for tile in preview where !destination.floating.contains(tile.window) {
-      guard tile.frame.insetBy(dx: -dx, dy: -dy).contains(p) else { continue }
+      guard near(p.x, tile.frame.minX, tile.frame.maxX, length: work.area.width),
+        near(p.y, tile.frame.minY, tile.frame.maxY, length: work.area.height)
+      else { continue }
       // Visual order can differ from Space order (right-hand primary, raised column).
-      if let neighbor, neighbor.frame.union(tile.frame).contains(p),
+      if let neighbor, between(neighbor.frame, tile.frame),
         let earlier = input.windows.first(where: { $0 == neighbor.window || $0 == tile.window })
       {
         return .after(earlier)
