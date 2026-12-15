@@ -13,8 +13,11 @@ private let menuBar = EdgeInsets(top: 30)
 /// each window appears exactly once and in Space order; tiles are whole-point, positive,
 /// inside the work area, non-overlapping and at least their minimum when the work area
 /// allows; floats are reachable; every overflow window can be revealed on screen.
+/// With `strips` (Scrolling), tiles may hang off a display edge no other display touches,
+/// and may stack under the raised window.
 func expectUsable(
-  _ result: Arrangement, _ input: LayoutInput, sourceLocation: SourceLocation = #_sourceLocation
+  _ result: Arrangement, _ input: LayoutInput, strips: Bool = false,
+  sourceLocation: SourceLocation = #_sourceLocation
 ) {
   let area = result.workArea
   let placed = result.tiles.map(\.window) + result.floats.map(\.window) + result.overflow
@@ -37,7 +40,15 @@ func expectUsable(
     let f = tile.frame
     let m = input.minimum(of: tile.window)
     #expect(f.width > 0 && f.height > 0, "empty tile \(f)", sourceLocation: sourceLocation)
-    #expect(area.contains(f), "tile \(f) outside \(area)", sourceLocation: sourceLocation)
+    if strips {
+      #expect(
+        f.intersects(area) && f.minY >= area.minY && f.maxY <= area.maxY
+          && (!input.displayLeft || f.minX >= area.minX)
+          && (!input.displayRight || f.maxX <= area.maxX),
+        "tile \(f) leaves \(area)", sourceLocation: sourceLocation)
+    } else {
+      #expect(area.contains(f), "tile \(f) outside \(area)", sourceLocation: sourceLocation)
+    }
     #expect(f == f.integral, "tile \(f) not on whole points", sourceLocation: sourceLocation)
     #expect(
       f.width >= min(m.width, area.width), "tile \(f) narrower than \(m)",
@@ -45,7 +56,7 @@ func expectUsable(
     #expect(
       f.height >= min(m.height, area.height), "tile \(f) shorter than \(m)",
       sourceLocation: sourceLocation)
-    for other in result.tiles[(i + 1)...] {
+    for other in result.tiles[(i + 1)...] where !strips || result.raised == nil {
       let overlap = f.intersection(other.frame)
       #expect(
         overlap.isNull || overlap.width * overlap.height == 0, "tiles overlap",

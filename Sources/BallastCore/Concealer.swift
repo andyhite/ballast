@@ -176,12 +176,13 @@ public struct Concealer: Sendable {
     reveal(window, at: nil, screens: screens, client: client)
   }
 
-  /// A scrolling column can reveal directly at its new tile, without an intermediate resize.
+  /// A scrolling column can reveal directly at its new tile, without an intermediate resize,
+  /// even when the tile is a strip hanging mostly off the display.
   private mutating func reveal(
     _ window: WindowID, at start: CGRect?, screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
-    let target = Self.reachable(start ?? record.restore, on: screens)
+    let target = start ?? Self.reachable(record.restore, on: screens)
     var current: CGRect
     switch record.method {
     case .parked(let parked):
@@ -207,7 +208,10 @@ public struct Concealer: Sendable {
       case .success(let readback): current = readback
       }
     }
-    guard Self.isReachable(current, on: screens) else { return .failure(.notRestored(current)) }
+    let landed = start.map { FrameApplier.same(current, $0) } ?? false
+    guard Self.isReachable(current, on: screens) || landed else {
+      return .failure(.notRestored(current))
+    }
     concealed[window] = nil
     return .success(())
   }

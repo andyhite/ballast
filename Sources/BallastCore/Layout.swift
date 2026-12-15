@@ -35,6 +35,10 @@ public struct LayoutInput: Equatable, Sendable {
   public var frames: [WindowID: CGRect]
   /// Per-layout settings.
   public var preferences: LayoutPreferences
+  /// Another display touches this one's left or right edge. Scrolling keeps columns from
+  /// crossing such an edge; past an open edge they may hang off the display.
+  public var displayLeft = false
+  public var displayRight = false
 
   public init(
     bounds: CGRect, reserved: EdgeInsets = EdgeInsets(), gap: CGFloat = 0,

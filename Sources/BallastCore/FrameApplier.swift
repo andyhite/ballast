@@ -66,6 +66,17 @@ public struct ScreenArea: Equatable, Sendable {
     if overlap(screens[best]) > 0 { return best }
     return screens.indices.min { distance(screens[$0]) < distance(screens[$1]) }
   }
+
+  /// Whether another of `screens` touches this display's left and right edges, side by side.
+  public func neighbours(in screens: [ScreenArea]) -> (left: Bool, right: Bool) {
+    let beside = screens.filter {
+      $0.id != id && $0.frame.minY < frame.maxY && $0.frame.maxY > frame.minY
+    }
+    return (
+      beside.contains { abs($0.frame.maxX - frame.minX) <= 1 },
+      beside.contains { abs($0.frame.minX - frame.maxX) <= 1 }
+    )
+  }
 }
 
 public enum FrameError: Error, Equatable, Sendable {

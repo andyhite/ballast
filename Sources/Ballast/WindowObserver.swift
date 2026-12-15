@@ -1089,10 +1089,12 @@ final class WindowObserver: @unchecked Sendable {
   private func layoutInput(
     _ screen: ScreenArea, windows: [WindowID], floating: Set<WindowID>, frames: [WindowID: CGRect]
   ) -> LayoutInput {
-    LayoutInput(
+    var input = LayoutInput(
       bounds: screen.visible, reserved: screen.reserved, gap: CGFloat(config.innerGap),
       outerGap: CGFloat(config.outerGap), windows: windows, floating: floating,
       minimums: applier.learnedMinimums, frames: frames, preferences: config.layouts)
+    (input.displayLeft, input.displayRight) = screen.neighbours(in: screens)
+    return input
   }
 
   private func layoutState(for key: LayoutKey) -> SpaceLayoutState {

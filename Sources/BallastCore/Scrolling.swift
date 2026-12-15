@@ -1,10 +1,13 @@
 import CoreGraphics
 
-/// A horizontal strip of columns, one tiled window each, in Space order, built around the
-/// focused column. That column is always whole; the windows beside it stay on screen as strips
-/// that fill the rest of the work area, so the user sees what comes next. Only columns further
-/// out go to `overflow`, to be concealed like another Space's windows, so no column ever spills
-/// onto a neighbouring display. When every column fits, all of them show in full.
+/// A horizontal row of columns, one tiled window each, in Space order, built around the
+/// focused column. Every column keeps its own width; the row slides by one offset that puts
+/// the focused column whole in the middle, so the windows beside it show as strips of what
+/// comes next. Past a display edge with nothing beyond it a column hangs off the display;
+/// past an edge another display touches it stops flush at the edge and stacks behind the
+/// focused column, so no column spills onto a neighbouring display. Columns entirely off the
+/// work area go to `overflow`, to be concealed like another Space's windows. When every
+/// column fits, all of them show in full.
 public enum ScrollingLayout {
   /// A column's share of the work-area width until the user resizes it.
   static func defaultWidth(_ input: LayoutInput) -> CGFloat {
@@ -58,10 +61,10 @@ public enum ScrollingLayout {
     }
   }
 
-  /// Places the anchor column whole with a strip of each neighbour beside it, each filling
-  /// the space from the gap beside the anchor to the work area's edge; the rest overflow in
-  /// Space order. A neighbour whose strip would be narrower than its minimum is dropped, and
-  /// the strip on the other side then takes the room. Every column in full when they all fit.
+  /// Places the row with the anchor column whole: centred, or at the left edge with
+  /// `scrollingFocusFirst`, then moved back toward the middle so neither end of the row
+  /// leaves blank space. Neighbours show as strips (see the type); the rest overflow in
+  /// Space order. Every column in full when they all fit.
   public static func arrange(
     _ input: LayoutInput, sizing: Sizing = Sizing(), focus: WindowID? = nil
   ) -> Arrangement {
@@ -72,50 +75,39 @@ public enum ScrollingLayout {
     guard let anchor = sizing.anchor, let a = tiled.firstIndex(of: anchor) else { return result }
     let area = result.workArea
     let lengths = sizing.columns(input, area: area, gap: gap)
-    var shown: [(index: Int, x: CGFloat, width: CGFloat)] = []
-    if LayoutGeometry.fitCount(area.width, minimums: lengths, gap: gap) == tiled.count {
-      var x = area.minX
-      if input.preferences.scrollingCenter {
-        let used = lengths.reduce(0, +) + gap * CGFloat(tiled.count - 1)
-        x += ((area.width - used) / 2).rounded(.down)
-      }
-      for (i, length) in lengths.enumerated() {
-        shown.append((i, x, length))
-        x += length + gap
-      }
-    } else {
-      let fits = { (i: Int, room: CGFloat) in room >= input.minimum(of: tiled[i]).width }
-      let before = a > 0 ? a - 1 : nil
-      let after = a + 1 < tiled.count ? a + 1 : nil
-      // What two strips share once the anchor and the gap on each side of it are placed.
-      let room = area.width - lengths[a] - 2 * gap
-      let left = (room / 2).rounded(.down)
-      var x = area.minX
-      var strips: [(index: Int, x: CGFloat, width: CGFloat)] = []
-      if let before, let after, !input.preferences.scrollingFocusFirst,
-        fits(before, left), fits(after, room - left)
-      {
-        x += left + gap
-        let at = x + lengths[a] + gap
-        strips = [(before, area.minX, left), (after, at, area.maxX - at)]
-      } else if let after, fits(after, room + gap) {
-        strips = [(after, x + lengths[a] + gap, room + gap)]
-      } else if let before, fits(before, room + gap) {
-        x = area.maxX - lengths[a]
-        strips = [(before, area.minX, x - gap - area.minX)]
-      } else if input.preferences.scrollingCenter {
-        x += ((area.width - lengths[a]) / 2).rounded(.down)
-      }
-      shown = (strips + [(a, x, lengths[a])]).sorted { $0.index < $1.index }
+    var positions: [CGFloat] = []
+    var row: CGFloat = -gap
+    for length in lengths {
+      positions.append(row + gap)
+      row += gap + length
     }
-    for column in shown {
+    let offset: CGFloat
+    if row <= area.width {
+      offset = input.preferences.scrollingCenter ? ((area.width - row) / 2).rounded(.down) : 0
+    } else {
+      let lead =
+        input.preferences.scrollingFocusFirst ? 0 : ((area.width - lengths[a]) / 2).rounded(.down)
+      offset = min(max(lead - positions[a], area.width - row), 0)
+    }
+    for (i, window) in tiled.enumerated() {
+      var lead = offset + positions[i]
+      guard lead < area.width, lead + lengths[i] > 0 else {
+        result.overflow.append(window)
+        continue
+      }
+      // Stacked behind the anchor rather than across onto the other display.
+      if lead < 0, input.displayLeft {
+        lead = 0
+        result.raised = anchor
+      } else if lead + lengths[i] > area.width, input.displayRight {
+        lead = area.width - lengths[i]
+        result.raised = anchor
+      }
       result.tiles.append(
         WindowFrame(
-          tiled[column.index],
-          CGRect(x: column.x, y: area.minY, width: column.width, height: area.height)))
+          window,
+          CGRect(x: area.minX + lead, y: area.minY, width: lengths[i], height: area.height)))
     }
-    let on = Set(shown.map(\.index))
-    result.overflow = tiled.indices.filter { !on.contains($0) }.map { tiled[$0] }
     return result
   }
 
