@@ -10,6 +10,7 @@ let package = Package(
   targets: [
     .target(name: "BallastCore"),
     .executableTarget(name: "Ballast", dependencies: ["BallastCore"]),
-    .testTarget(name: "BallastCoreTests", dependencies: ["BallastCore"]),
+    .testTarget(
+      name: "BallastCoreTests", dependencies: ["BallastCore"], resources: [.copy("Fixtures")]),
   ]
 )

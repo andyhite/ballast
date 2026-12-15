@@ -1,0 +1,52 @@
+{
+  "spaces": [
+    {"id": 3, "name": "Mail"},
+    {"id": 1, "name": "Code"},
+    {"id": 6, "name": "Chat"},
+    {"id": 2, "name": "Music"}
+  ],
+  "nextSpaceID": 8,
+  "setups": [
+    {"builtIn": true, "externals": 0, "spaces": [
+      {"space": 3, "display": "builtin", "layout": "stack"},
+      {"space": 1, "display": "builtin", "layout": "bsp"},
+      {"space": 6, "display": "builtin", "layout": "monocle"},
+      {"space": 2, "display": "builtin", "layout": "floating"}
+    ]},
+    {"builtIn": true, "externals": 1, "spaces": [
+      {"space": 3, "display": "builtin", "layout": "stack"},
+      {"space": 1, "display": "external-1", "layout": "grid"},
+      {"space": 6, "display": "builtin", "layout": "track"},
+      {"space": 2, "display": "external-1", "layout": "scrolling"}
+    ]},
+    {"builtIn": false, "externals": 2, "spaces": [
+      {"space": 3, "display": "external-2", "layout": "monocle"},
+      {"space": 1, "display": "external-1", "layout": "bsp"},
+      {"space": 6, "display": "external-2", "layout": "stack"},
+      {"space": 2, "display": "external-1", "layout": "grid"}
+    ]},
+    {"builtIn": true, "externals": 2, "spaces": [
+      {"space": 1, "display": "external-2", "layout": "scrolling"},
+      {"space": 2, "display": "builtin", "layout": "track"}
+    ]}
+  ],
+  "shortcuts": [
+    {"action": "focus-space-3", "keys": "ctrl+opt+1"},
+    {"action": "focus-space-1", "keys": "ctrl+opt+cmd+j"},
+    {"action": "send-to-space-6", "keys": "ctrl+shift+6"},
+    {"action": "follow-to-space-2", "keys": "opt+cmd+2"},
+    {"action": "layout-bsp", "keys": "ctrl+opt+b"},
+    {"action": "toggle-float", "keys": "ctrl+opt+cmd+f"},
+    {"action": "focus-left", "keys": "ctrl+opt+h"},
+    {"action": "tile", "keys": "ctrl+opt+r"}
+  ],
+  "appRules": [
+    {"bundleID": "com.apple.mail", "space": 3, "policy": "tile"},
+    {"bundleID": "com.example.chat", "space": 6, "policy": "float"},
+    {"bundleID": "com.example.browser", "space": 6, "policy": "float",
+     "match": {"field": "title", "comparison": "contains", "value": "Meeting"}},
+    {"bundleID": "com.example.utility", "policy": "ignore"}
+  ],
+  "innerGap": 0,
+  "layouts": {"bspRatio": 60, "stackPrimaryRight": true}
+}

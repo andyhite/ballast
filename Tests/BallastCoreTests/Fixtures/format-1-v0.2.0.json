@@ -1,0 +1,248 @@
+{
+  "appRules" : [
+    {
+      "bundleID" : "com.example.mail",
+      "policy" : "tile",
+      "space" : 10
+    },
+    {
+      "bundleID" : "com.example.terminal",
+      "policy" : "tile",
+      "space" : 4
+    },
+    {
+      "bundleID" : "com.example.terminal",
+      "match" : {
+        "comparison" : "startsWith",
+        "field" : "title",
+        "value" : "Quick"
+      },
+      "policy" : "float"
+    },
+    {
+      "bundleID" : "com.example.design",
+      "match" : {
+        "comparison" : "equals",
+        "field" : "identifier",
+        "value" : "palette"
+      },
+      "policy" : "ignore"
+    },
+    {
+      "bundleID" : "com.example.notes",
+      "policy" : "float",
+      "space" : 5
+    }
+  ],
+  "barPlacement" : "edges",
+  "barTint" : 40,
+  "borderColor" : "#FF9500",
+  "borderWidth" : 4,
+  "innerGap" : 12,
+  "layouts" : {
+    "bspFirstSplit" : "rows",
+    "bspRatio" : 35,
+    "floatingCenterOnRecovery" : true,
+    "floatingKeepInside" : true,
+    "gridColumns" : 3,
+    "gridStretchLastRow" : false,
+    "monocleHeight" : 90,
+    "monocleUseGaps" : false,
+    "monocleWidth" : 80,
+    "scrollingCenter" : true,
+    "scrollingFocusFirst" : true,
+    "scrollingWidth" : 60,
+    "stackPrimaryRight" : false,
+    "stackWidth" : 65,
+    "trackGroupSize" : 3,
+    "trackRows" : true
+  },
+  "nextSpaceID" : 14,
+  "outerGap" : 4,
+  "setups" : [
+    {
+      "builtIn" : true,
+      "externals" : 1,
+      "spaces" : [
+        {
+          "display" : "external-1",
+          "layout" : "bsp",
+          "space" : 10
+        },
+        {
+          "display" : "external-1",
+          "layout" : "scrolling",
+          "space" : 4
+        },
+        {
+          "display" : "builtin",
+          "layout" : "monocle",
+          "space" : 12
+        },
+        {
+          "display" : "external-1",
+          "layout" : "floating",
+          "space" : 7
+        },
+        {
+          "display" : "builtin",
+          "layout" : "stack",
+          "space" : 5
+        }
+      ]
+    },
+    {
+      "builtIn" : true,
+      "externals" : 0,
+      "spaces" : [
+        {
+          "display" : "builtin",
+          "layout" : "monocle",
+          "space" : 10
+        },
+        {
+          "display" : "builtin",
+          "layout" : "stack",
+          "space" : 4
+        },
+        {
+          "display" : "builtin",
+          "layout" : "monocle",
+          "space" : 12
+        },
+        {
+          "display" : "builtin",
+          "layout" : "floating",
+          "space" : 7
+        },
+        {
+          "display" : "builtin",
+          "layout" : "grid",
+          "space" : 5
+        }
+      ]
+    },
+    {
+      "builtIn" : false,
+      "externals" : 1,
+      "spaces" : [
+        {
+          "display" : "external-1",
+          "layout" : "track",
+          "space" : 10
+        },
+        {
+          "display" : "external-1",
+          "layout" : "bsp",
+          "space" : 4
+        },
+        {
+          "display" : "external-1",
+          "layout" : "stack",
+          "space" : 12
+        },
+        {
+          "display" : "external-1",
+          "layout" : "grid",
+          "space" : 7
+        },
+        {
+          "display" : "external-1",
+          "layout" : "monocle",
+          "space" : 5
+        }
+      ]
+    },
+    {
+      "builtIn" : true,
+      "externals" : 2,
+      "spaces" : [
+        {
+          "display" : "external-2",
+          "layout" : "bsp",
+          "space" : 10
+        },
+        {
+          "display" : "external-1",
+          "layout" : "scrolling",
+          "space" : 4
+        },
+        {
+          "display" : "builtin",
+          "layout" : "stack",
+          "space" : 12
+        }
+      ]
+    }
+  ],
+  "shortcuts" : [
+    {
+      "action" : "layout-stack",
+      "keys" : "ctrl+opt+s"
+    },
+    {
+      "action" : "layout-bsp",
+      "keys" : "ctrl+opt+cmd+b"
+    },
+    {
+      "action" : "cycle-layout",
+      "keys" : "ctrl+opt+space"
+    },
+    {
+      "action" : "focus-next",
+      "keys" : "ctrl+opt+n"
+    },
+    {
+      "action" : "focus-space-10",
+      "keys" : "ctrl+opt+1"
+    },
+    {
+      "action" : "focus-space-4",
+      "keys" : "ctrl+opt+2"
+    },
+    {
+      "action" : "focus-space-12",
+      "keys" : "ctrl+cmd+d"
+    },
+    {
+      "action" : "send-to-space-7",
+      "keys" : "ctrl+opt+shift+4"
+    },
+    {
+      "action" : "follow-to-space-5",
+      "keys" : "ctrl+opt+cmd+5"
+    },
+    {
+      "action" : "previous-space",
+      "keys" : "ctrl+opt+`"
+    },
+    {
+      "action" : "group-track-next",
+      "keys" : "opt+cmd+right"
+    }
+  ],
+  "spaces" : [
+    {
+      "id" : 10,
+      "name" : "Inbox"
+    },
+    {
+      "id" : 4,
+      "name" : "Build"
+    },
+    {
+      "id" : 12,
+      "name" : "Docs"
+    },
+    {
+      "id" : 7,
+      "name" : "Design"
+    },
+    {
+      "id" : 5,
+      "name" : "Scratch"
+    }
+  ],
+  "version" : 1,
+  "windowSnapshots" : true
+}
