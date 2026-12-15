@@ -815,25 +815,29 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
   }
 
+  private func closedForPause(_ id: WindowID, alive: Set<WindowID>?) -> Bool {
+    guard let app = apps[id.pid] else { return false }
+    if app.info.running?.isTerminated == true { return true }
+    guard let host = app.routes.recoveryTarget(of: id), let alive, !alive.contains(host),
+      let listing = gate.complete(id.pid, { standardWindows(app) })
+    else { return false }
+    return app.routes.closedForPause(id, alive: alive, listed: listing.map(\.0)) { member in
+      guard let known = app.windows[member] else { return false }
+      return listing.contains { $0.0 == member && CFEqual(known, $0.1) }
+    }
+  }
+
   private func restorePaused() -> [String] {
     session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let alive = Self.aliveWindows()
-    recovery.prune(started: Self.processStart, alive: alive)
-    for id in concealer.concealed.keys {
-      if apps[id.pid]?.info.running?.isTerminated == true {
-        concealer.forget(id)
-      } else if let app = apps[id.pid], let host = app.routes.recoveryTarget(of: id),
-        let alive, !alive.contains(host),
-        let listing = gate.complete(id.pid, { standardWindows(app) }),
-        app.routes.closedForPause(
-          id, alive: alive, listed: listing.map(\.0),
-          sameLifetime: { member in
-            guard let known = app.windows[member] else { return false }
-            return listing.contains { $0.0 == member && CFEqual(known, $0.1) }
-          })
-      {
-        concealer.forget(id)
-      }
+    let pending = recovery.pruneForPause(started: Self.processStart, alive: alive) { tile, old in
+      guard self.apps[tile.pid]?.routes.isGrouped(tile) == true, self.key(tile) == old,
+        !self.closedForPause(tile, alive: alive)
+      else { return nil }
+      return self.key(tile)
+    }
+    for id in concealer.concealed.keys where closedForPause(id, alive: alive) {
+      concealer.forget(id)
     }
     // Leftovers may have become reachable since discovery. Look them up without adopting
     // other windows or applying any rules until Resume.
@@ -843,10 +847,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     let liveTiles = concealer.concealed.keys
     let client = RoutedClient(GatedClient(AXFrameClient(apps: owners), gate: gate)) { id in
-      liveTiles.contains(id) ? self.verifiedTarget(id) : id
+      if liveTiles.contains(id) { return self.verifiedTarget(id) }
+      guard let tile = pending[id] else { return id }
+      guard self.verifiedTarget(tile) == id, let known = self.apps[id.pid]?.windows[id],
+        let current = owners[id.pid]?.windows[id], CFEqual(known, current)
+      else { return nil }
+      return id
     }
     let kept = recovery.revealForPause(
-      live: { owners[$0.pid]?.started == $0.started }, concealer: &concealer,
+      live: { owners[$0.pid]?.started == $0.started && !liveTiles.contains($0.id) },
+      concealer: &concealer,
       appHidden: { id in
         guard let app = owners[id.pid], app.info.running?.isHidden != true else { return true }
         let hidden: Bool? = self.attribute(app.element, kAXHiddenAttribute)

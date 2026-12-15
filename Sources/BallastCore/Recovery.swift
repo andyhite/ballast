@@ -554,6 +554,7 @@ public struct Recovery: Sendable {
       if hidden, case .failure = carried.reveal(key.id, screens: screens, client: client) {
         return false
       }
+      owners[key] = nil
       schedule[key] = nil
       return true
     }
@@ -576,6 +577,28 @@ public struct Recovery: Sendable {
       schedule[record.window] = nil
       return true
     }
+  }
+
+  /// A failed takeover still belongs to its tile. Resolve it before a closed host can
+  /// erase the hide, and return the tiles to verify when revealing by physical key.
+  package mutating func pruneForPause(
+    started: (Int32) -> Double?, alive: Set<WindowID>?,
+    tabHost: (WindowID, WindowKey) -> WindowKey?
+  ) -> [WindowID: WindowID] {
+    var retained = alive
+    var tiles: [WindowID: WindowID] = [:]
+    for record in leftover.hidden {
+      let old = record.window
+      let tile = owners[old] ?? old.id
+      guard let host = tabHost(tile, old), host.pid == old.pid, host.started == old.started
+      else { continue }
+      retarget(tile, from: old, to: host)
+      tiles[host.id] = tile
+      // A missing WindowServer entry alone cannot prove the group closed.
+      if alive?.contains(host.id) == false { retained?.insert(host.id) }
+    }
+    prune(started: started, alive: retained)
+    return tiles
   }
 
   /// Drop only verifiably closed leftovers and their pending retries.

@@ -76,6 +76,22 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(physical.frames[b] == home)
   }
 
+  @Test func pendingGroupSurvivesAnIncompletePauseListingButNotClosureOrPIDReuse() {
+    let record = RecoveryRecord(window: key(a), restore: home)
+    var state = RecoveryState()
+    state.hidden = [record]
+    var recovery = Recovery(state)
+    // WindowServer missed the host and AX did not answer.
+    _ = recovery.pruneForPause(started: { _ in 1 }, alive: [], tabHost: { _, old in old })
+    #expect(recovery.leftover.hidden == [record])
+
+    var reused = recovery
+    _ = reused.pruneForPause(started: { _ in 2 }, alive: [a], tabHost: { _, old in old })
+    #expect(reused.leftover.hidden.isEmpty)
+    _ = recovery.pruneForPause(started: { _ in 1 }, alive: [], tabHost: { _, _ in nil })
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func retargetKeepsOneRecordWhenNewKeyAlreadyHasOne() {
     let first = RecoveryRecord(window: key(a), restore: home)
     let second = RecoveryRecord(window: key(b), restore: bounds)

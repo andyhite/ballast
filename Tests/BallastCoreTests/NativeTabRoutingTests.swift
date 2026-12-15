@@ -205,6 +205,69 @@ private final class TabDesktop: SpaceDesktop {
     #expect(desk.saved.hidden.isEmpty)
   }
 
+  @Test(arguments: [a, c])
+  func pauseDuringTakeoverBackoffKeepsTheSurvivingTab(survivor: WindowID) throws {
+    let desk = TabDesktop()
+    desk.select(a)
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    session.model.adopt(a, floating: true)
+    _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    session.model.focusSpace(session.model.spaceOrder[1])
+    #expect(session.save(to: desk))
+    var recovery = Recovery(desk.saved)
+    var concealer = Concealer()
+    desk.physical.frameTimeouts.insert(a)
+    func retry(_ now: Double) {
+      _ = recovery.retry(
+        live: { _ in true }, now: now, concealer: &concealer, screens: desk.screens,
+        client: desk.client)
+    }
+    retry(0)
+    desk.physical.frameTimeouts.remove(a)
+    if survivor != a {
+      desk.select(survivor)
+      desk.physical.frames[survivor] = desk.physical.frames[a]
+      recovery.retarget(a, from: key(a), to: key(survivor))
+    }
+    desk.select(b)
+    recovery.retarget(a, from: key(survivor), to: key(b))
+    retry(2)
+    #expect(concealer.concealed.isEmpty && recovery.leftover.hidden.first?.window == key(b))
+
+    desk.physical.frames[b] = nil
+    desk.owner = nil
+    func started(_: Int32) -> Double? { 1 }
+    func pause() -> [WindowID] {
+      let pending = recovery.pruneForPause(started: started, alive: [survivor]) { tile, old in
+        guard desk.key(tile) == old,
+          !desk.routes.closedForPause(
+            tile, alive: [survivor], listed: [survivor], sameLifetime: { $0 == survivor })
+        else { return nil }
+        return desk.key(tile)
+      }
+      let client = RoutedClient(desk.physical) { host in
+        pending[host].flatMap(desk.target) == host ? host : nil
+      }
+      return recovery.revealForPause(
+        live: { $0.started == 1 }, concealer: &concealer, appHidden: { _ in false },
+        screens: desk.screens, client: client)
+    }
+    #expect(pause() == [survivor])  // Selection not yet verified.
+    desk.listedWithoutBar = survivor
+    desk.physical.writes[survivor] = 0
+    #expect(pause() == [survivor])
+    let saved = RecoveryState(
+      model: session.model, shown: session.model.focusedSpace, concealer: concealer,
+      carried: recovery, key: desk.key)
+    let expected = RecoveryRecord(
+      window: key(survivor), restore: home, parked: desk.physical.frames[survivor])
+    #expect(saved.hidden == [expected])
+    #expect(desk.physical.moved == [a])
+    desk.physical.writes[survivor] = nil
+    #expect(pause().isEmpty && recovery.leftover.hidden.isEmpty)
+    #expect(desk.physical.frames[survivor] == home && desk.physical.moved == [a, survivor])
+  }
+
   @Test func pauseDoesNotTransferAHideToARecycledNumber() {
     let desk = TabDesktop()
     desk.select(a)
