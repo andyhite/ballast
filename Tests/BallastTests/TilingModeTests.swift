@@ -62,7 +62,8 @@ private final class PauseClient: ConcealClient {
       let text = DiagnosticReport.text(
         for: DiagnosticSnapshot(
           appVersion: "1", systemVersion: "15", architecture: "arm64", accessibility: access.state,
-          displays: [], configuration: .defaults, session: mode.diagnosticSession(state), issues: []))
+          displays: [], configuration: .defaults, session: mode.diagnosticSession(state),
+          issues: []))
       #expect(client.probes == probes)
       for secret in ["Editor", "Taxes", "Private Space", "987654", "/Users"] {
         #expect(!text.contains(secret))
