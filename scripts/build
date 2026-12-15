@@ -19,7 +19,12 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 # Ad-hoc by default; set BALLAST_CODESIGN_IDENTITY to a local signing identity so
 # Accessibility grants survive rebuilds.
-codesign --force --sign "${BALLAST_CODESIGN_IDENTITY:--}" \
+identity=${BALLAST_CODESIGN_IDENTITY:--}
+case "$identity" in
+  "Developer ID Application:"*) set -- --options runtime --timestamp ;;
+  *) set -- ;;
+esac
+codesign --force --sign "$identity" "$@" \
   --identifier io.github.andyhite.ballast "$app"
 codesign --verify --strict "$app"
 

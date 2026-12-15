@@ -167,6 +167,8 @@ Run these commands from the project root with Xcode selected (`xcode-select -p`)
 | `scripts/build` | Builds and signs `build/Ballast.app` in release mode. |
 | `scripts/verify [app]` | Checks the bundle ID, version, executable, and signature. |
 | `scripts/package` | Builds and verifies the app, creates `build/Ballast-<version>-<build>.zip`, then verifies an extracted copy. |
+| `scripts/release --local` | Builds a Developer ID–signed DMG for the current Mac architecture. Requests signing timestamps but skips notarization. |
+| `scripts/release` | Submits the signed DMG to Apple, staples the notarization ticket, and checks Gatekeeper before saving `build/Ballast-<version>-<build>.dmg`. |
 
 To keep Accessibility grants across rebuilds, sign each build with the same identity from your keychain:
 
@@ -175,7 +177,9 @@ security find-identity -p codesigning
 BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
 ```
 
-Replace the example with your identity. The scripts do not notarize the app. macOS may block a downloaded copy on another Mac. For a build you trust, see [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445).
+Replace the example with your identity. The ZIP is for local testing, not notarized distribution.
+
+For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. Only `scripts/release` without `--local` uploads the disk image to Apple. Neither command publishes it.
 
 Set `CFBundleShortVersionString` and `CFBundleVersion` in [Resources/Info.plist](Resources/Info.plist) before packaging a new release.
 

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Sign a drag-to-install DMG. --local skips submission to Apple.
+set -eu
+cd "$(dirname "$0")/.."
+fail() { echo "scripts/release: $*" >&2; exit 1; }
+case "$#:${1-}" in
+  0:) suffix= ;;
+  1:--local) suffix=-local ;;
+  *) fail 'usage: scripts/release [--local]' ;;
+esac
+
+identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
+identity=${BALLAST_CODESIGN_IDENTITY:-$identities}
+case "$identity" in
+  ''|*'
+'*) fail 'Select one Developer ID Application certificate with BALLAST_CODESIGN_IDENTITY.' ;;
+esac
+printf '%s\n' "$identities" | grep -Fxq -- "$identity" || fail 'No matching Developer ID Application identity.'
+
+BALLAST_CODESIGN_IDENTITY="$identity" scripts/build
+scripts/verify
+version=$(plutil -extract CFBundleShortVersionString raw -o - build/Ballast.app/Contents/Info.plist)
+build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info.plist)
+name="Ballast-$version-$build$suffix.dmg"
+work=$(mktemp -d "$PWD/build/release.XXXXXX")
+cleanup() {
+  if [ -n "${mounted:-}" ]; then hdiutil detach "$work/mount" || return 1; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/source" "$work/mount"
+ditto build/Ballast.app "$work/source/Ballast.app"
+ln -s /Applications "$work/source/Applications"
+dmg="$work/$name"
+hdiutil create -volname Ballast -srcfolder "$work/source" -format UDZO "$dmg"
+codesign --sign "$identity" --timestamp "$dmg"
+codesign --verify --strict "$dmg"
+
+if [ -z "$suffix" ]; then
+  xcrun notarytool submit "$dmg" --keychain-profile ballast-notary --wait
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+fi
+
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$dmg"
+mounted=yes
+scripts/verify "$work/mount/Ballast.app"
+[ "$(readlink "$work/mount/Applications")" = /Applications ] || fail 'Missing Applications link.'
+if [ -z "$suffix" ]; then
+  spctl --assess --type execute --verbose "$work/mount/Ballast.app"
+fi
+hdiutil detach "$work/mount"
+mounted=
+mv "$dmg" "build/$name"
+echo "Verified build/$name"
