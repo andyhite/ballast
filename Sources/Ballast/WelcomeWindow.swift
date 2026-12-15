@@ -82,7 +82,9 @@ private struct WelcomeView: View {
         symbol: "macwindow.on.rectangle", title: "Show All Windows brings everything back",
         text: "If a window seems missing, choose Show All Windows in the menu bar. Reopen this "
           + "guide any time with Welcome Guide in the same menu, or practise on sample windows "
-          + "with Interactive Tutorial."),
+          + "with Interactive Tutorial.",
+        note: "To start Ballast when you log in, turn on Launch at Login in Settings → General. "
+          + "It stays off until you do."),
     ]
   }
 
