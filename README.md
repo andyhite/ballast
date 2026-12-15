@@ -48,9 +48,9 @@ To replace a build, choose **Quit Ballast** from the menu first. Then put the ne
 
 1. Click the menu bar icon and choose **Grant Accessibility…**.
 2. Turn Ballast on in System Settings → Privacy & Security → Accessibility.
-3. Back in the menu, choose **Start**. The menu then shows "Observing N windows".
+3. Ballast starts managing windows automatically. The menu shows “Observing N windows”.
 
-Ballast checks the permission every two seconds. If you revoke it, Ballast stops managing windows. Without the permission it cannot move windows, so any window it hid stays hidden. To bring them back, grant the permission again, choose **Start**, then **Pause** or **Quit Ballast**.
+Ballast starts on launch if it has Accessibility permission and checks again every two seconds. If you revoke permission, Ballast stops managing windows and cannot bring back hidden ones. Grant permission again to restart management, then choose **Show All Windows** or **Quit Ballast** to bring them back.
 
 On the first launch Ballast writes a default configuration to `~/.config/ballast/config.json`.
 
@@ -66,7 +66,7 @@ On the first launch Ballast writes a default configuration to `~/.config/ballast
 - If Settings saves while the file has changed on disk, it asks whether to reload the file or apply your change on top of it. It never overwrites a hand edit without asking.
 - A layout changed from a key or the menu is temporary. **Save Layout to This Setup** saves it for the current display arrangement.
 
-Each display has two floating bars below the menu bar. They use Liquid Glass on macOS 26 or later and a blurred background on earlier versions. In **Settings → Spaces → Bar placement**, choose **Centered** (the default) to keep the gap between them at the center of the display, or **Edges** to move them to opposite ends.
+Each display has two floating bars below the menu bar. They use Liquid Glass on macOS 26 or later and a blurred background on earlier versions. In **Settings → Spaces**, choose **Centered** (the default) to keep the gap between them at the center of the display, or **Edges** to move them to opposite ends. **Bar tint** (`barTint`, 0–60%) adds black in Dark Mode and white in Light Mode. It defaults to 25%. Set it to 0% for untinted glass.
 
 - **Space Bar:** Click a miniature or name to switch Spaces. The accent marks the focused display; a dashed outline means the Space is empty. Right-click for its windows and layout.
 - **App Bar:** Each icon represents one window in Space order. The selected window shows its title when space permits. Hover for the full title, click to focus, or drag to reorder. Drop an icon on another Space to send that window there.
@@ -122,10 +122,9 @@ In Settings → Shortcuts, choose a category to change or clear a key. Upgrading
 Switching Spaces moves the outgoing windows off-screen without minimizing them. An empty Space shows no managed windows on its display. If a window refuses to move off-screen, Ballast rolls back the switch and names the window in the menu. If windows go missing:
 
 - **Show All Windows** (in the menu) brings back every hidden window.
-- **Pause** shows every hidden window and stops managing windows until you choose **Resume**.
-- **Quit Ballast** shows every hidden window before it exits.
+- **Quit Ballast** shows every hidden window and stops managing windows. Open Ballast again to resume.
 
-Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, open it again and choose **Start**. It reads this file and takes those windows back, so **Show All Windows**, **Pause** and **Quit Ballast** can bring them back.
+Ballast records each window it hides in `~/Library/Application Support/Ballast/recovery.json`. If Ballast crashes or is force-quit, reopen it. Ballast reads this file automatically so **Show All Windows** and **Quit Ballast** can bring those windows back.
 
 ## Uninstall
 
