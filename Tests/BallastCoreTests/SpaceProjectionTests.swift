@@ -103,6 +103,27 @@ private func miniature(
     #expect(result.preview == [WindowFrame(drag, CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8))])
   }
 
+  @Test func stackGutterInsertsFromItsFirstPointUpToTheNextTile() throws {
+    var model = SpaceModel(names: ["Source", "Destination"])
+    let destination = model.spaceOrder[1]
+    model.adopt(drag)
+    model.adopt(first, into: destination)
+    model.adopt(safari, into: destination)
+    let layout = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), gap: 8, outerGap: 0,
+      windows: [first, safari])
+    let original = try #require(
+      SpaceMiniature(
+        model: model, dragging: drag, to: destination, state: .init(layout: .stack), input: layout))
+    let panel = CGRect(x: 0, y: 0, width: 320, height: 200)
+    // The gutter spans 159..<161; the right tile owns 161.
+    for x in 158...161 {
+      let target = try #require(original.target(at: CGPoint(x: x, y: 100), in: panel))
+      #expect(target == (x == 161 ? .before(safari) : .after(first)))
+      #expect(original.project(target)?.destination.windows == [first, drag, safari])
+    }
+  }
+
   @Test func zeroGapBoundariesAreHalfOpen() throws {
     let (model, _, b) = makeModel()
     let original = try #require(miniature(model, b, windows: [first, safari]))

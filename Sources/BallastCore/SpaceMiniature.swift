@@ -84,8 +84,9 @@ public struct SpaceMiniature: Sendable {
     let work = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     guard work.gap > 0, !work.area.isEmpty else { return .append }
-    let dx = work.gap / work.area.width
-    let dy = work.gap / work.area.height
+    // The tile edge and gap round separately in [0, 1]. Allow one unit of roundoff at 1.
+    let dx = work.gap / work.area.width + CGFloat.ulpOfOne
+    let dy = work.gap / work.area.height + CGFloat.ulpOfOne
     var neighbor: WindowFrame?
     for tile in preview where !destination.floating.contains(tile.window) {
       guard tile.frame.insetBy(dx: -dx, dy: -dy).contains(p) else { continue }
