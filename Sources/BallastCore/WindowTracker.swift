@@ -27,7 +27,9 @@ public enum WindowClassifier {
 public struct WindowDelta: Equatable, Sendable {
   public var added: [WindowID] = []
   public var removed: [WindowID] = []
-  /// A window can leave the layout before its closure is confirmed, or return as a tab.
+  /// A new AX element took a tracked number without closing its slot in the Space.
+  public fileprivate(set) var replaced: Set<WindowID> = []
+  /// The listed elements changed, even if their window numbers stayed the same.
   public fileprivate(set) var listingChanged = false
 
   public init(added: [WindowID] = [], removed: [WindowID] = []) {
@@ -119,12 +121,15 @@ public struct WindowTracker: Equatable, Sendable {
     let present = Set(now)
     for window in now {
       if listed.insert(window).inserted { delta.listingChanged = true }
-      if tracked[window] == nil || replaced.contains(window) {
-        if tracked[window] == nil { delta.added.append(window) }
-        tracked[window] = Tracked(name: WindowName(window: window))
+      if tracked[window] == nil {
+        delta.added.append(window)
+      } else if replaced.contains(window), delta.replaced.insert(window).inserted {
+        delta.listingChanged = true
       } else {
         tracked[window]?.misses = 0
+        continue
       }
+      tracked[window] = Tracked(name: WindowName(window: window))
     }
     for window in tracked.keys.sorted(by: order)
     where window.pid == pid && !present.contains(window) {

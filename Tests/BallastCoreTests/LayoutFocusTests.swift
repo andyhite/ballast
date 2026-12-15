@@ -362,6 +362,51 @@ import Testing
     #expect(parts(scene.desktop.client.frames[id]) == parts(original))
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func maximizeBelongsToOneWindowLifetime(gap: Bool, replacement: Bool) throws {
+    var scene = try Scene(.floating)
+    let id = scene.front
+    let original = CGRect(x: 137, y: 211, width: 600, height: 400)
+    let incoming = CGRect(x: 203, y: 91, width: 460, height: 310)
+    var tracker = WindowTracker()
+    var recovery = Recovery()
+    tracker.reconcile(pid: id.pid, listed: scene.windows, alive: nil)
+    func reconcile(_ listed: [WindowID]?, replaced: Set<WindowID> = []) {
+      let delta = tracker.reconcile(
+        pid: id.pid, listed: listed, alive: listed.map { Set($0) }, replaced: replaced)
+      guard !delta.isEmpty else { return }
+      scene.session.apply(
+        delta, decisions: [:], fixed: [], recovery: &recovery, key: scene.desktop.key)
+    }
+
+    scene.desktop.client.frames[id] = original
+    _ = try scene.place { state, input in state.toggleMaximize(id, frame: input.frames[id]) }.get()
+    #expect(scene.desktop.client.frames[id] == scene.screen.visible)
+    if gap {
+      reconcile([scene.target])
+      _ = try scene.select(.focusNext, absent: id).get()
+      #expect(scene.session.layoutStates[scene.key]?.maximized == nil)
+    }
+    // Discovery can see a different element before a later request voids the listing.
+    reconcile(nil, replaced: [id])
+    #expect(scene.session.layoutStates[scene.key]?.hasRestoreFrame(id) == true)
+
+    let before = scene.session.model
+    if replacement { scene.desktop.client.frames[id] = incoming }
+    reconcile(scene.windows, replaced: replacement ? [id] : [])
+    #expect(scene.session.model == before)
+    _ = try scene.place().get()
+    if !gap && !replacement {
+      #expect(scene.desktop.client.frames[id] == scene.screen.visible)
+      _ = try scene.select(.focusNext).get()
+    }
+    let expected = replacement ? incoming : original
+    let placed = scene.session.placedFrames[scene.key.space]
+    #expect(placed?.contains(WindowFrame(id, expected)) == true)
+    #expect(parts(scene.desktop.client.frames[id]) == parts(expected))
+    #expect(scene.session.layoutStates[scene.key]?.hasRestoreFrame(id) == false)
+  }
+
   @Test func confirmedCloseForgetsMaximizeBeforeNumberReuseWithoutAPass() throws {
     var scene = try Scene(.floating)
     let id = scene.front

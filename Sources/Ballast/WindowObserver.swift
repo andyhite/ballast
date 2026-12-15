@@ -1276,7 +1276,6 @@ final class WindowObserver: @unchecked Sendable {
     }
     let delta = tracker.reconcile(
       pid: app.info.pid, listed: listed, alive: alive, replaced: replaced, afterPause: paused)
-    if listed != nil, !replaced.isEmpty, delta.isEmpty { publish() }
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed)
   }
 
@@ -1285,6 +1284,10 @@ final class WindowObserver: @unchecked Sendable {
     fixed: Set<WindowID> = []
   ) {
     guard !delta.isEmpty else { return }
+    for id in delta.replaced {
+      if drag?.window == id { clearDrag() }
+      applier.forget(id)
+    }
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
     }

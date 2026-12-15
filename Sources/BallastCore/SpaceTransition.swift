@@ -134,6 +134,9 @@ public struct SpaceSession: Sendable {
       }
     }
     for id in delta.removed { remove(id) }
+    for id in delta.replaced {
+      if let space = model.spaceID(containing: id) { forgetLayout(id, in: space) }
+    }
     return placed
   }
 
