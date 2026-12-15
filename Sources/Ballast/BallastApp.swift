@@ -604,9 +604,10 @@ final class Controller {
     case .toggleOverview:
       guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
       held.stop()
-      overview.toggle(state: state, screens: Self.screens(), previews: windowPreviews) {
-        [weak self] selection in self?.observer?.select(selection)
-      }
+      overview.toggle(
+        state: state, screens: Self.screens(), previews: windowPreviews,
+        focusedWindow: observer?.lastFocusedWindow
+      ) { [weak self] selection in self?.observer?.select(selection) }
     case .restoreWindowLayouts:
       working = WorkingLayouts()
       if let liveSetup { working.sync(setup: liveSetup) }

@@ -28,14 +28,13 @@ final class OverviewHost {
 
   func toggle(
     state: ObserverState, screens: [ScreenArea], previews: WindowPreviews,
-    maxWidth: CGFloat = 640, excluding: WindowID? = nil,
+    focusedWindow: WindowID? = nil, maxWidth: CGFloat = 640, excluding: WindowID? = nil,
     choose: @escaping (OverviewSelection) -> Void
   ) {
     if let panel { return panel.dismiss() }
     guard let primary = screens.first else { return }
     let app = frontmost()
     let space = state.spaces.first(where: \.focused)
-    let previous = state.windows.first { $0.space == space?.id && $0.active }?.id
     let screen = screens.first(where: { $0.id == space?.screen }) ?? primary
     let visible = ScreenArea.flip(screen.visible, primary.frame.height)
     let width = min(maxWidth, visible.width * 0.92)
@@ -48,7 +47,7 @@ final class OverviewHost {
       guard let self else { return }
       self.panel = nil
       if let window {
-        choose(OverviewSelection(window: window, previous: previous, app: app?.pid))
+        choose(OverviewSelection(window: window, previous: focusedWindow, app: app?.pid))
       } else if restore, let app, app.pid != NSRunningApplication.current.processIdentifier {
         // A nonactivating panel normally leaves the original application in front.
         let current = self.frontmost()?.pid

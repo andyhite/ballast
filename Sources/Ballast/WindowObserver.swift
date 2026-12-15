@@ -133,6 +133,9 @@ final class WindowObserver: @unchecked Sendable {
   private var asleep = false
   /// The window focused when the current burst of display events began.
   private var focusBefore: WindowID?
+  /// Overview needs keyboard focus even when the focused Space has no active row.
+  private let keyboardFocus = Mutex<WindowID?>(nil)
+  var lastFocusedWindow: WindowID? { keyboardFocus.withLock { $0 } }
   /// Bumped on the main thread by every display, sleep or wake event, before the worker sees
   /// it; a pass that sees it move is working with stale screens and stops writing.
   private let epoch = Atomic<UInt64>(0)
@@ -1131,6 +1134,7 @@ final class WindowObserver: @unchecked Sendable {
     guard timer != nil, !settling else { return setOutline(nil) }
     guard drag == nil else { return }
     let focused = focusedElement()
+    keyboardFocus.withLock { $0 = focused?.0 }
     let next = FocusOutline.frame(
       of: focused.map { id, element in
         let minimized: Bool? = attribute(element, kAXMinimizedAttribute)

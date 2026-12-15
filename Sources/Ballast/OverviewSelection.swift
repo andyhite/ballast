@@ -11,8 +11,7 @@ struct OverviewSelection: Sendable {
     guard let name = window.name, tracker.name(of: id) == name, tracker.listed.contains(id)
     else { return false }
     if focused == id { return frontmost == id.pid }
-    guard frontmost == app else { return false }
-    return focused == nil || previous?.pid != app || focused == previous
+    return frontmost == app && (focused == nil || focused == previous)
   }
 
   /// Use the same focused layout pass for a hidden Space as for visible overflow. A general

@@ -154,9 +154,10 @@ private final class Desktop: SpaceDesktop, ConcealClient {
       }, present: { $0.contentView?.layoutSubtreeIfNeeded() })
     let previews = WindowPreviews(enabled: { false }, currentName: scene.desk.tracker.name)
     let before = scene.session.model
-    host.toggle(state: scene.state, screens: scene.desk.screens, previews: previews) {
-      scene.desk.selection = $0
-    }
+    host.toggle(
+      state: scene.state, screens: scene.desk.screens, previews: previews,
+      focusedWindow: scene.desk.focused
+    ) { scene.desk.selection = $0 }
     let panel = try #require(host.panel)
     panel.picker.query = "Draft \(target.number)"
     #expect(scene.session.model == before && scene.desk.moves.isEmpty)
@@ -213,6 +214,43 @@ private final class Desktop: SpaceDesktop, ConcealClient {
     _ = try scene.commit().get()
     #expect(scene.desk.activated == [remote] && scene.desk.moves.isEmpty)
     #expect(scene.session.model.focusTarget == remote && scene.session.setup == before)
+  }
+
+  enum FocusOrigin: CaseIterable { case populated, empty, unknown }
+
+  @Test(arguments: FocusOrigin.allCases)
+  func newerSameAppFocusWinsAfterReturn(_ origin: FocusOrigin) throws {
+    let scene = try Scene(overflow: false)
+    _ = try scene.session.show(scene.spaces[2], raise: false, desktop: scene.desk).get()
+    scene.session.model.focus(other)
+    scene.desk.focused = origin == .unknown ? nil : other
+    if origin != .populated {
+      scene.session.model.remove(local)
+      scene.session.model.focusSpace(scene.spaces[0])
+      try #require(scene.session.model.focusTarget == nil)
+    }
+    scene.desk.moves = []
+    try choose(other, in: scene)
+    scene.desk.focused = draft
+    scene.session.model.focus(draft)
+    let before = scene.session.model
+    guard case .failure(.notPrepared) = try scene.commit() else {
+      Issue.record("Overview overrode a newer same-app focus choice")
+      return
+    }
+    #expect(scene.session.model == before && scene.session.model.focusTarget == draft)
+    #expect(scene.desk.activated.isEmpty && scene.desk.moves.isEmpty)
+  }
+
+  @Test func emptySpaceAllowsSelectionWhenRemoteFocusIsUnchanged() throws {
+    let scene = try Scene(overflow: false)
+    scene.session.model.remove(local)
+    scene.session.model.focusSpace(scene.spaces[0])
+    scene.desk.focused = remote
+    try #require(scene.session.model.focusTarget == nil)
+    try choose(draft, in: scene)
+    _ = try scene.commit().get()
+    #expect(scene.desk.activated == [draft] && scene.session.model.focusTarget == draft)
   }
 
   enum Fault: CaseIterable {
