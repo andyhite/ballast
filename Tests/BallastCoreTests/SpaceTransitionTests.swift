@@ -1026,6 +1026,68 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(Set(saved.hidden.map(\.window.id)) == [b1, b2, d1])
   }
 
+  @Test(arguments: [false, true])
+  mutating func aRefusedMonitorSwitchPreservesTheLaptopsScrollingStrip(hideMoved: Bool) throws {
+    let four = try addMonitorSpace()
+    var (session, desktop) = try start()
+    let client = desktop.client
+    let d1 = w(40, 1)
+    session.model.adopt(d1, into: four)
+    client.frames[d1] = home[c1]
+    _ = try session.showShown(desktop: desktop).get()
+    session.model.focus(a2)
+    var input = LayoutInput(bounds: screens[0].visible, windows: [a1, a2], frames: client.frames)
+    input.preferences.scrollingWidth = 90
+    input.displayRight = true
+    let pass = LayoutPass(
+      space: try #require(session.model.space(one)), screen: screens[0].id, layout: .scrolling,
+      state: SpaceLayoutState(), input: input)
+    _ = try session.place(pass, desktop: desktop) { _ in
+      var report = FrameReport()
+      var applier = FrameApplier()
+      applier.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
+    }.get()
+    let strip = try #require(client.frames[a1])
+    try #require(strip.minX < 0 && strip.maxX > 0 && !Concealer.isReachable(strip, on: screens))
+    let original = session
+    let frames = client.frames
+
+    if !hideMoved { client.ignoresMoves = [a1] }
+    client.blindAfterMove = [a1]
+    let first = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let refusal)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    #expect(refusal.stranded == [a1] && session.concealer.uncertain == [a1])
+    let saved = try desktop.store.load().hidden.filter { $0.window == desktop.key(a1) }
+    #expect(saved.count == 1 && saved.first?.restore == strip && saved.first?.parked == nil)
+
+    heal(desktop)
+    client.writes[d1] = 0
+    let moves = client.moved.count
+    let second = session.show(four, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = second else {
+      throw RefusalMissing(result: "\(second)")
+    }
+    #expect(failure.window == d1 && failure.stranded.isEmpty)
+    let laptopMoves = client.moved.dropFirst(moves).filter { $0 == a1 || $0 == a2 }
+    #expect(laptopMoves == (hideMoved ? [a1] : []))
+    #expect(session.model == original.model && session.setup.visible == original.setup.visible)
+    #expect(session.placedFrames == original.placedFrames && !session.overflowed.contains(a1))
+    #expect(client.frames == frames && desktop.activated.isEmpty)
+    #expect(session.concealer.concealed[a1] == nil)
+    #expect(try !desktop.store.load().hidden.contains { $0.window == desktop.key(a1) })
+
+    // A subsequent refusal after a successful hide must put the strip back, too.
+    client.writes = [a2: 0]
+    let third = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let rollback)) = third else {
+      throw RefusalMissing(result: "\(third)")
+    }
+    #expect(rollback.window == a2 && rollback.stranded.isEmpty)
+    #expect(client.frames == frames && session.concealer.concealed[a1] == nil)
+  }
+
   @Test mutating func aRefusedMonitorSwitchKeepsTheLaptopsReverifiedWindowHidden() throws {
     let four = try addMonitorSpace()
     var (session, desktop) = try start()

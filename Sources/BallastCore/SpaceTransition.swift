@@ -223,14 +223,16 @@ public struct SpaceSession: Sendable {
     var before: [WindowFrame] = []
     // A retry that restores committed visibility isn't a change to undo on refusal.
     let previous = committed ?? ActionRollback(model: model, setup: setup)
-    func wasShown(_ id: WindowID) -> Bool {
-      guard let space = previous.model.spaceID(containing: id) else { return false }
-      return previous.visible.values.contains(space) && !overflowed.contains(id)
+    func shownSpace(_ id: WindowID) -> SpaceID? {
+      guard let space = previous.model.spaceID(containing: id), !overflowed.contains(id),
+        previous.visible.values.contains(space)
+      else { return nil }
+      return space
     }
     var repairs: Set<WindowID> = []
     for id in outgoing {
       if concealer.concealed[id] != nil {
-        if !wasShown(id) { repairs.insert(id) }
+        if shownSpace(id) == nil { repairs.insert(id) }
         continue
       }
       guard case .success(let isMinimized) = client.isMinimized(id) else { return nil }
@@ -246,9 +248,25 @@ public struct SpaceSession: Sendable {
     for old in relocating { originals[old.window] = old.frame }
     guard originals.isEmpty || save(pending: originals, committed: committed, to: desktop)
     else { return nil }
+    var targets = targets
     let after = incoming.compactMap { id -> WindowFrame? in
       guard let record = concealer.concealed[id] else { return nil }
-      if wasShown(id) { repairs.insert(id) }
+      if let space = shownSpace(id) {
+        repairs.insert(id)
+        // A retry can finish restoring a Scrolling strip without a new layout pass.
+        // Only trust the committed tile while it still shows on its own display.
+        if targets[id] == nil, model.spaceID(containing: id) == space,
+          let display = setup.current?.display(of: space),
+          layoutStates[LayoutKey(space: space, screen: display)]?.layout == .scrolling,
+          let tile = placedFrames[space]?.first(where: { $0.window == id }),
+          FrameApplier.same(tile.frame.integral, record.restore),
+          let screen = desktop.screens.first(where: { $0.id == display }),
+          screen.visible.intersects(tile.frame),
+          !Concealer.isParked(record.restore, on: desktop.screens)
+        {
+          targets[id] = record.restore
+        }
+      }
       return WindowFrame(id, record.restore)
     }
     // A user minimize skipped above has no pending record, even if it ends mid-switch.

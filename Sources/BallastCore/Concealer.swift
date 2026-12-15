@@ -284,16 +284,18 @@ public struct Concealer: Sendable {
         return report
       }
     }
-    for window in incoming where concealed[window] != nil {
-      if !repairs.contains(window) || targets[window] != nil {
-        prior[window] = concealed[window]
+    for window in incoming {
+      guard let record = concealed[window] else { continue }
+      let target = targets[window]
+      if !repairs.contains(window) || (target != nil && target != record.restore) {
+        prior[window] = record
       }
       if case .failure(let error) = reveal(
-        window, at: targets[window], screens: screens, client: client)
+        window, at: target, screens: screens, client: client)
       {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
         // A targeted reveal may have moved before readback failed or found the wrong display.
-        if targets[window] != nil, !repairs.contains(window),
+        if target != nil, !repairs.contains(window),
           case .failure = repark(window, screens: screens, client: client)
         {
           failure.stranded.append(window)
