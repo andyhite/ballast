@@ -182,9 +182,12 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 
   /// a1 hides, a2 refuses, and a1 refuses to come back: the model and displays roll back,
   /// a1 is reported and its record, with the frame it had, survives into the next session.
+  /// It counts as trouble until a later pass puts it back; Space two's parked windows never do.
   @Test func aFailedRestoreKeepsTheStrandedWindowRecoverable() throws {
     var (session, desktop) = try start()
     let original = session.model
+    let visible: (Int32) -> Bool = { _ in false }
+    #expect(session.stranded(appHidden: visible) == [])
     desktop.client.writes = [a1: 1, a2: 0]
     let (_, rollback) = begin(.showSpace(two), &session)
     let result = session.show(two, raise: true, rollback: rollback, desktop: desktop)
@@ -195,6 +198,15 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(failure.window == a2 && failure.stranded == [a1])
     try expectDesktop(
       session, desktop, model: original, shows: one, hidden: [a1, b1, b2], activated: [])
+    #expect(session.stranded(appHidden: visible) == [a1])
+    let trouble = TroubleState(
+      cooling: [], concealer: session.concealer, pending: [a1],
+      stranded: session.stranded(appHidden: visible), name: { _ in "Notes" })
+    #expect(trouble.unresolved == [a1: "Notes"] && trouble.unresponsive.isEmpty)
+
+    desktop.client.writes = [:]
+    #expect((try? session.showShown(desktop: desktop).get())?.revealed == [a1])
+    #expect(session.stranded(appHidden: visible) == [])
   }
 
   @Test func anUnavailableDisplayLeavesEverythingAsItWas() throws {

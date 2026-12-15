@@ -1824,6 +1824,7 @@ final class WindowObserver: @unchecked Sendable {
         windows: windows, spaces: spaces,
         trouble: TroubleState(
           cooling: gate.cooling, concealer: concealer, pending: recovery.pending(live: isLive),
+          stranded: session.stranded(appHidden: isAppHidden),
           name: { apps[$0]?.info.name ?? "pid \($0)" })))
     refreshOutline()
   }

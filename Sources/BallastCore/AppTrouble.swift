@@ -17,16 +17,18 @@ public struct TroubleState: Equatable, Sendable {
   ///   - cooling: owners `OwnerGate` is leaving alone.
   ///   - concealer: its uncertain hides count; verified parking is intentional and does not.
   ///   - pending: windows that are back but whose earlier-session hide is not taken over yet.
+  ///   - stranded: hidden windows a shown Space should be showing.
   ///   - name: an owner's app name, for the menu only.
   public init(
-    cooling: [Int32], concealer: Concealer, pending: [WindowID], name: (Int32) -> String
+    cooling: [Int32], concealer: Concealer, pending: [WindowID], stranded: [WindowID] = [],
+    name: (Int32) -> String
   ) {
     self.init()
     for pid in cooling { unresponsive[pid] = name(pid) }
     for (id, hide) in concealer.concealed where hide.method == .unverified {
       unresolved[id] = name(id.pid)
     }
-    for id in pending { unresolved[id] = name(id.pid) }
+    for id in pending + stranded { unresolved[id] = name(id.pid) }
   }
 }
 

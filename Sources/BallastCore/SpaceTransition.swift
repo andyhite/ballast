@@ -90,6 +90,15 @@ public struct SpaceSession: Sendable {
     concealer.concealed[window]?.method != .minimized || !appHidden(window.pid)
   }
 
+  /// Hidden windows a shown Space should be showing, such as one a rolled-back switch could
+  /// not put back. Overflow and minimized windows of a hidden app are hidden on purpose.
+  public func stranded(appHidden: (Int32) -> Bool) -> [WindowID] {
+    concealer.concealed.keys.filter {
+      !overflowed.contains($0) && isShown(model.spaceID(containing: $0))
+        && isRevealable($0, appHidden: appHidden)
+    }
+  }
+
   /// Writes the session's recovery state. `pending` windows are about to be hidden, with
   /// their restore frames; while they move the file keeps `committed`'s model, so a crash
   /// mid-transition comes back to the state before it. False when it was not written or a
