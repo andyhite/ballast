@@ -1,0 +1,187 @@
+import BallastCore
+import CoreGraphics
+import Foundation
+import Testing
+
+// A drop is one switch: every refusal leaves the model, the displays, the windows and the file
+// as they were, except windows a refused rollback strands, which stay recoverable.
+
+private let a1 = WindowID(pid: 10, number: 1)
+private let b1 = WindowID(pid: 20, number: 1)
+private let b2 = WindowID(pid: 20, number: 2)
+private let c1 = WindowID(pid: 30, number: 1)
+
+@Suite struct SpaceDropFailureTests {
+  private let fixture = SpaceTransitionTests()
+
+  /// The model, displays and saved membership are as before; nothing was activated.
+  private func expectUnchanged(_ rig: DropRig, _ before: SpaceSession) throws {
+    #expect(rig.session.model == before.model)
+    #expect(rig.session.setup == before.setup)
+    #expect(rig.desktop.activated.isEmpty)
+    let saved = try rig.desktop.store.load()
+    #expect(
+      saved.spaces.map { $0.windows.map(\.id) } == before.model.spaces.map(\.windows))
+  }
+
+  @Test(arguments: [true, false])
+  func aFailedRevealAfterTheDraggedWindowHidesRollsBack(restores: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.client.writes[b1] = 0
+    if !restores { rig.desktop.client.writes[a1] = 1 }  // hides, then refuses to come back
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.window == b1 && failure.step == .reveal)
+    #expect(failure.stranded == (restores ? [] : [a1]))
+    #expect(rig.desktop.client.moved.contains(a1))
+    try expectUnchanged(rig, before)
+    #expect(rig.session.stranded(desktop: rig.desktop) == failure.stranded)
+    let saved = try rig.desktop.store.load()
+    #expect(Set(saved.hidden.map(\.window.id)) == (restores ? [b1, b2] : [a1, b1, b2]))
+    if restores {
+      #expect(rig.desktop.client.frames == frames)
+    } else {
+      let parked = try #require(rig.desktop.client.frames[a1])
+      #expect(Concealer.exposure(parked, on: rig.desktop.screens) == 0)
+      #expect(saved.hidden.first { $0.window.id == a1 }?.restore == frames[a1])
+    }
+
+    // Restart: the file still places every window in its old Space.
+    var next = SpaceModel(configuration: fixture.config)
+    var recovery = Recovery(saved)
+    if let space = recovery.shown { next.focusSpace(space) }
+    for id in frames.keys {
+      #expect(recovery.place(id, key: rig.desktop.key(id)!, in: &next))
+    }
+    #expect(next.spaces.map(\.windows) == before.model.spaces.map(\.windows))
+
+    if !restores {  // a later pass brings the stranded window back
+      rig.desktop.client.writes = [:]
+      #expect((try? rig.session.showShown(desktop: rig.desktop).get())?.revealed == [a1])
+      #expect(rig.session.stranded(desktop: rig.desktop) == [])
+    }
+  }
+
+  @Test func aRefusedVisibleSwapRestoresTheEarlierRelocation() throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: fixture.three, .exchange(c1))
+    rig.desktop.client.writes[c1] = 0
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.window == c1 && failure.stranded == [])
+    #expect(rig.desktop.client.moved.contains(a1))
+    #expect(rig.desktop.client.frames == frames)
+    #expect(rig.session.placedFrames == before.placedFrames)
+    try expectUnchanged(rig, before)
+  }
+
+  @Test(arguments: [true, false])
+  func refusedPreparationMovesNothingAndKeepsTheFile(failsSave: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let moved = rig.desktop.client.moved
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.failSaves = failsSave
+    rig.desktop.displaysChange = !failsSave
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect(result == .failure(.notPrepared))
+    #expect(rig.desktop.client.moved == moved)
+    try expectUnchanged(rig, before)
+  }
+
+  @Test func aRevealClampedToTheWrongDisplayParksAgainBeforeRollback() throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let original = rig.desktop.client.frames[c1]
+    let drop = try rig.drop(c1, to: fixture.two, .exchange(b1))
+    rig.desktop.client.redirectNext[b1] = rig.desktop.client.frames[a1]
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("\(result)")
+      return
+    }
+    #expect(failure.window == b1 && failure.stranded.isEmpty)
+    #expect(rig.desktop.client.frames[c1] == original)
+    #expect(rig.isParked(b1))
+    let saved = try rig.desktop.store.load()
+    let restore = saved.hidden.first { $0.window.id == b1 }?.restore
+    #expect(restore == before.concealer.concealed[b1]?.restore)
+    try expectUnchanged(rig, before)
+  }
+
+  @Test func aFailedFinalWriteLeavesThePendingRecordUsableOnRestart() throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.failSaveAt = rig.desktop.written.count + 1
+    rig.desktop.client.writes[a1] = 1
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect(result == .failure(.notSaved(stranded: [a1])))
+    try expectUnchanged(rig, before)
+    #expect(rig.session.placedFrames == before.placedFrames)
+    let pending = try rig.desktop.store.load()
+    #expect(Set(pending.hidden.map(\.window.id)) == [a1, b1, b2])
+    var restarted = Concealer()
+    for record in pending.hidden {
+      let hidden = try restarted.adopt(
+        record, screens: rig.desktop.screens, client: rig.desktop.client
+      ).get()
+      #expect(hidden)
+    }
+    rig.desktop.client.writes = [:]
+    try restarted.reveal(a1, screens: rig.desktop.screens, client: rig.desktop.client).get()
+    #expect(rig.desktop.client.frames[a1] == frames[a1])
+    #expect(restarted.concealed[b1]?.restore == before.concealer.concealed[b1]?.restore)
+  }
+
+  @Test func aMissingOwnerCannotEraseAnotherParkedWindow() throws {
+    var rig = try DropRig()
+    let before = try rig.desktop.store.load()
+    let moves = rig.desktop.client.moved
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.unnameable = [b2]
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect(result == .failure(.notPrepared))
+    #expect(rig.desktop.client.moved == moves)
+    #expect(try rig.desktop.store.load() == before)
+  }
+
+  enum Fault: CaseIterable {
+    case unreadableDragged, unreadableAnchor, minimizedDragged, minimizedAnchor, unconcealable
+  }
+
+  @Test(arguments: Fault.allCases)
+  func anUnreadableMinimizedOrUnconcealableParticipantRefusesTheDrop(fault: Fault) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    switch fault {
+    case .unreadableDragged: rig.desktop.client.unreadable = [a1]
+    case .unreadableAnchor: rig.desktop.client.unreadable = [b1]
+    case .minimizedDragged: rig.desktop.client.minimized = [a1]
+    case .minimizedAnchor: rig.desktop.client.minimized = [b1]
+    case .unconcealable: rig.desktop.unconcealable = [a1]
+    }
+
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect(throws: TransitionRefusal.self) { try result.get() }
+    #expect(rig.desktop.client.frames == frames)
+    try expectUnchanged(rig, before)
+  }
+}

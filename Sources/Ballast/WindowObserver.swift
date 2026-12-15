@@ -650,6 +650,19 @@ final class WindowObserver: @unchecked Sendable {
       }
     case .send(let id, let from, _, let to, let follow):
       send(id, from: from, to: to, follow: follow, rollback: rollback)
+    case .drop(let drop):
+      let result = session.drop(
+        drop, tracker: tracker, desktop: desktop(), config: config, working: working,
+        minimums: applier.learnedMinimums)
+      switch result {
+      case .failure(let refusal):
+        report { "Drop cancelled: \(Self.describe(refusal, label: $0))" }
+      case .success:
+        for id in [drop.from, drop.to] {
+          for tile in placedFrames[id] ?? [] { applier.cancelMotion(tile.window) }
+        }
+        publish()
+      }
     case .arrange:
       tilePass()
     case .resize(let id, let axis, let delta, let edge):
@@ -1962,6 +1975,9 @@ final class WindowObserver: @unchecked Sendable {
     case .noDisplay: "no display shows that Space"
     case .noScreens: "no screens to place windows on"
     case .notPrepared: "could not prepare the window switch"
+    case .notSaved(let stranded):
+      "could not save recovery state"
+        + (stranded.isEmpty ? "" : "; not put back: " + stranded.map(label).joined(separator: ", "))
     case .failed(let failure): describe(failure, label: label)
     }
   }

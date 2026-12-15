@@ -52,6 +52,8 @@ public enum WindowAction: Equatable, Sendable {
   case send(to: SpaceID, follow: Bool)
   /// Drops an App Bar item onto a Space without first raising the dragged window.
   case sendWindow(WindowID, to: SpaceID)
+  /// Commits the highlighted miniature position without following the window.
+  indirect case drop(SpaceDrop)
   /// Focuses the Space shown on the display toward a heading.
   case focusDisplay(Heading)
   /// Sends the focused window to the Space shown on the display toward a heading.
@@ -96,6 +98,8 @@ public enum ActionStep: Equatable, Sendable {
   /// The model moved the window from `from` (at `position`) to `to`; hide or show it,
   /// putting it back on failure.
   case send(WindowID, from: SpaceID, at: Int, to: SpaceID, follow: Bool)
+  /// Validate the live desktop before committing either Space's new order.
+  indirect case drop(SpaceDrop)
   /// Order or floating changed: arrange the focused Space again.
   case arrange
   /// Resize the window in its layout (see `SpaceLayoutState.resize`).
@@ -238,6 +242,8 @@ public enum WindowActions {
       return send(window, to: target, follow: follow, &model)
     case .sendWindow(let id, let target):
       return send(id, to: target, follow: false, &model)
+    case .drop(let drop):
+      return drop.matches(model) ? .drop(drop) : .none
     case .focusDisplay(let heading):
       return display(toward: heading, model, context).map(ActionStep.show) ?? .none
     case .sendToDisplay(let heading, let follow):

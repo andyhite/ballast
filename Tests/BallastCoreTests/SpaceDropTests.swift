@@ -1,0 +1,340 @@
+import BallastCore
+import CoreGraphics
+import Foundation
+import Testing
+
+// Cross-Space drops: a miniature drag becomes a SpaceDrop, WindowActions.begin validates it
+// against the live model without changing it, and SpaceSession.drop commits the membership,
+// the windows' places and the file together. These cases never refuse the desktop; a refused
+// move is covered with the other switch failures.
+
+private func w(_ pid: Int32, _ n: Int) -> WindowID { WindowID(pid: pid, number: n) }
+private let (a1, a2, b1, b2, c1) = (w(10, 1), w(10, 2), w(20, 1), w(20, 2), w(30, 1))
+private let everyone = [a1, a2, b1, b2, c1]
+
+/// Laptop shows one (a1, a2), two (b1, b2) is hidden, the monitor shows three (c1), all
+/// tracked. Same-app pairs: a1/a2 and b1/b2.
+struct DropRig {
+  let fixture = SpaceTransitionTests()
+  var session: SpaceSession
+  let desktop: ScriptedDesktop
+  var tracker = WindowTracker()
+
+  var one: SpaceID { fixture.one }
+  var two: SpaceID { fixture.two }
+  var three: SpaceID { fixture.three }
+
+  init() throws {
+    (session, desktop) = try fixture.start()
+    for pid in Set(everyone.map(\.pid)) {
+      tracker.reconcile(
+        pid: pid, listed: everyone.filter { $0.pid == pid }, alive: Set(everyone))
+    }
+  }
+
+  func drop(_ window: WindowID, to space: SpaceID, _ target: SpaceMiniature.Target) throws
+    -> SpaceDrop
+  {
+    let miniature = try #require(session.miniature(dragging: window, to: space, desktop: desktop))
+    return try #require(miniature.drop(target, name: tracker.name(of:)))
+  }
+
+  /// Drops and commits; the drop itself is checked by the caller.
+  mutating func commit(_ window: WindowID, to space: SpaceID, _ target: SpaceMiniature.Target)
+    throws -> SwitchReport
+  {
+    let drop = try drop(window, to: space, target)
+    return try session.drop(drop, tracker: tracker, desktop: desktop).get()
+  }
+
+  func windows(_ space: SpaceID) -> [WindowID]? { session.model.space(space)?.windows }
+
+  func frame(_ window: WindowID) -> CGRect? { desktop.client.frames[window] }
+
+  func isParked(_ window: WindowID) -> Bool {
+    frame(window).map { Concealer.exposure($0, on: desktop.screens) == 0 } ?? false
+  }
+
+  func shows(_ window: WindowID, on screen: Int) -> Bool {
+    frame(window).map { desktop.screens[screen].visible.contains($0) } ?? false
+  }
+}
+
+@Suite struct SpaceDropTests {
+  // MARK: Hidden destinations
+
+  @Test(arguments: [
+    (SpaceMiniature.Target.before(b1), [a2, b1, b2]),
+    (.after(b1), [b1, a2, b2]),
+    (.append, [b1, b2, a2]),
+  ])
+  func aHiddenDestinationTakesTheWindowAtTheTargetAndHidesIt(
+    target: SpaceMiniature.Target, order: [WindowID]
+  ) throws {
+    var rig = try DropRig()
+    let home = try #require(rig.frame(a2))
+    let report = try rig.commit(a2, to: rig.two, target)
+    #expect(report.concealed == [a2] && report.revealed.isEmpty)
+    #expect(rig.windows(rig.two) == order && rig.windows(rig.one) == [a1])
+    #expect(rig.isParked(a2) && rig.session.concealer.concealed[a2]?.restore == home)
+    #expect(rig.shows(a1, on: 0))
+    #expect(rig.session.model.focusTarget == a1 && rig.desktop.activated.isEmpty)
+    #expect(rig.session.setup.visible == [.builtIn: rig.one, .external(1): rig.three])
+    let saved = try rig.desktop.store.load()
+    #expect(Set(saved.hidden.map(\.window.id)) == [a2, b1, b2])
+  }
+
+  @Test func dragFromTheFocusedWindowActivatesTheSourcesNextOne() throws {
+    var rig = try DropRig()
+    let report = try rig.commit(a1, to: rig.two, .append)
+    #expect(report.concealed == [a1])
+    #expect(rig.session.model.focusTarget == a2 && rig.desktop.activated == [a2])
+  }
+
+  @Test func exchangingWithAHiddenWindowRevealsItInTheDraggedSlot() throws {
+    var rig = try DropRig()
+    let moves = rig.desktop.client.moved.count
+    let report = try rig.commit(a2, to: rig.two, .exchange(b2))
+    #expect(report.concealed == [a2] && report.revealed == [b2])
+    #expect(rig.windows(rig.one) == [a1, b2] && rig.windows(rig.two) == [b1, a2])
+    #expect(rig.shows(b2, on: 0) && rig.isParked(a2) && rig.isParked(b1))
+    // The same-app neighbours stay exactly where they were.
+    let moved = rig.desktop.client.moved.dropFirst(moves)
+    #expect(!moved.contains(b1) && !moved.contains(c1))
+    #expect(rig.session.model.focusTarget == a1 && rig.desktop.activated.isEmpty)
+  }
+
+  // MARK: Visible destinations
+
+  @Test(arguments: [
+    (SpaceMiniature.Target.before(c1), [a2, c1], [a1]),
+    (.after(c1), [c1, a2], [a1]),
+    (.append, [c1, a2], [a1]),
+    (.exchange(c1), [a2], [a1, c1]),
+  ])
+  func aWindowDropsAcrossMonitorsWithoutTouchingFocus(
+    target: SpaceMiniature.Target, monitor: [WindowID], laptop: [WindowID]
+  ) throws {
+    var rig = try DropRig()
+    let report = try rig.commit(a2, to: rig.three, target)
+    #expect(report.concealed.isEmpty)
+    #expect(rig.windows(rig.three) == monitor && rig.windows(rig.one) == laptop)
+    for id in monitor { #expect(rig.shows(id, on: 1), "\(id)") }
+    for id in laptop { #expect(rig.shows(id, on: 0), "\(id)") }
+    #expect(rig.isParked(b1) && rig.isParked(b2))
+    #expect(rig.session.model.focusedSpace == rig.one && rig.session.model.focusTarget == a1)
+    #expect(rig.desktop.activated.isEmpty)
+  }
+
+  @Test func aWindowFromTheUnfocusedMonitorMovesToTheLaptop() throws {
+    var rig = try DropRig()
+    let report = try rig.commit(c1, to: rig.one, .before(a2))
+    #expect(report.concealed.isEmpty)
+    #expect(rig.windows(rig.one) == [a1, c1, a2] && rig.windows(rig.three) == [])
+    #expect([a1, c1, a2].allSatisfy { rig.shows($0, on: 0) })
+    #expect(rig.session.model.focusedSpace == rig.one && rig.session.model.focusTarget == a1)
+    #expect(rig.desktop.activated.isEmpty)
+  }
+
+  @Test func aHiddenWindowDroppedOnAShownSpaceIsRevealedThere() throws {
+    var rig = try DropRig()
+    let report = try rig.commit(b1, to: rig.three, .append)
+    #expect(report.revealed == [b1] && report.concealed.isEmpty)
+    #expect(rig.windows(rig.two) == [b2] && rig.windows(rig.three) == [c1, b1])
+    #expect(rig.shows(b1, on: 1) && rig.isParked(b2))
+    #expect(rig.desktop.activated.isEmpty && rig.session.model.focusTarget == a1)
+    let saved = try rig.desktop.store.load()
+    #expect(saved.hidden.map(\.window.id) == [b2])
+  }
+
+  @Test func theDroppedWindowHonorsItsMinimumSize() throws {
+    var rig = try DropRig()
+    let minimums = [a2: CGSize(width: 700, height: 300)]
+    let miniature = try #require(
+      rig.session.miniature(
+        dragging: a2, to: rig.three, desktop: rig.desktop, minimums: minimums))
+    let drop = try #require(miniature.drop(.append, name: rig.tracker.name(of:)))
+    _ = try rig.session.drop(
+      drop, tracker: rig.tracker, desktop: rig.desktop, minimums: minimums
+    ).get()
+    let frame = try #require(rig.frame(a2))
+    #expect(frame.width >= 700 && frame.height >= 300)
+    #expect(rig.shows(a2, on: 1))
+  }
+
+  @Test func anExchangePreservesBothSplitsAndUnrelatedFloatOwnership() throws {
+    var rig = try DropRig()
+    let laptop = LayoutKey(space: rig.one, screen: 1)
+    let monitor = LayoutKey(space: rig.three, screen: 20)
+    rig.session.layoutStates[laptop] = SpaceLayoutState(primaryRatio: 0.62)
+    rig.session.layoutStates[monitor] = SpaceLayoutState(primaryRatio: 0.39)
+    rig.session.model.setFloating(a2, true)
+    let oldFrame = rig.frame(a2)
+    let setup = rig.session.setup
+    _ = try rig.commit(a1, to: rig.three, .exchange(c1))
+    #expect(rig.session.setup == setup)
+    #expect(rig.session.layoutStates[laptop]?.primaryRatio == 0.62)
+    #expect(rig.session.layoutStates[monitor]?.primaryRatio == 0.39)
+    #expect(rig.session.model.space(rig.one)?.floating == [a2] && rig.frame(a2) == oldFrame)
+    #expect(rig.session.model.focusTarget == c1 && rig.desktop.activated == [c1])
+    let saved = try rig.desktop.store.load()
+    #expect(saved.spaces.map { $0.windows.map(\.id) } == [[c1, a2], [b1, b2], [a1]])
+    #expect(saved.spaces.first?.floating.map(\.id) == [a2])
+  }
+
+  // MARK: Floats
+
+  @Test func aFloatingWindowOnlyAppends() throws {
+    var rig = try DropRig()
+    rig.session.model.setFloating(a2, true)
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    for target in [SpaceMiniature.Target.before(b1), .after(b1), .exchange(b1)] {
+      #expect(miniature.drop(target, name: rig.tracker.name(of:)) == nil, "\(target)")
+    }
+    _ = try rig.commit(a2, to: rig.two, .append)
+    #expect(rig.windows(rig.two) == [b1, b2, a2])
+    #expect(rig.session.model.space(rig.two)?.floating == [a2])
+  }
+
+  @Test func aFloatingAnchorIsNotATarget() throws {
+    var rig = try DropRig()
+    rig.session.model.setFloating(b1, true)
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    for target in [SpaceMiniature.Target.before(b1), .after(b1), .exchange(b1)] {
+      #expect(miniature.drop(target, name: rig.tracker.name(of:)) == nil, "\(target)")
+    }
+    #expect(miniature.drop(.before(b2), name: rig.tracker.name(of:)) != nil)
+  }
+
+  // MARK: Visibility and ownership
+
+  @Test func aWindowTheUserHidAndAHiddenAppAreNotTargets() throws {
+    var rig = try DropRig()
+    rig.desktop.client.minimized = [b2]
+    var miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    #expect(miniature.drop(.before(b2), name: rig.tracker.name(of:)) == nil)
+    #expect(miniature.drop(.before(b1), name: rig.tracker.name(of:)) != nil)
+
+    rig.desktop.hiddenApps = [b1.pid]
+    miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    #expect(miniature.drop(.before(b1), name: rig.tracker.name(of:)) == nil)
+    let report = try rig.commit(a2, to: rig.two, .append)
+    #expect(report.concealed == [a2] && rig.windows(rig.two) == [b1, b2, a2])
+  }
+
+  @Test func theDropKeepsTheSameAppNicknameAndIdentity() throws {
+    var rig = try DropRig()
+    let name = try #require(rig.tracker.name(of: a2))
+    rig.tracker.rename(name, to: "Draft")
+    let drop = try rig.drop(a2, to: rig.two, .before(b1))
+    _ = try rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop).get()
+    #expect(rig.tracker.name(of: a2)?.nickname == "Draft")
+    #expect(rig.frame(a1) != nil && !rig.isParked(a1) && rig.windows(rig.one) == [a1])
+    #expect(rig.session.model.spaceID(containing: a2) == rig.two)
+  }
+
+  // MARK: Self drops
+
+  @Test func aWindowCannotDropOnItsOwnSpaceOrOnItself() throws {
+    let rig = try DropRig()
+    #expect(rig.session.miniature(dragging: a1, to: rig.one, desktop: rig.desktop) == nil)
+    #expect(rig.session.miniature(dragging: b1, to: rig.two, desktop: rig.desktop) == nil)
+    let miniature = try #require(
+      rig.session.miniature(dragging: a1, to: rig.two, desktop: rig.desktop))
+    for target in [SpaceMiniature.Target.before(a1), .after(a1), .exchange(a1)] {
+      #expect(miniature.drop(target, name: rig.tracker.name(of:)) == nil, "\(target)")
+    }
+  }
+
+  // MARK: Staleness
+
+  enum Stale: CaseIterable, Sendable {
+    case anchorMoved, anchorOrder, anchorFloated, sourceMoved, sourceOrder, sourceFloated
+    case sourceClosed, destinationOrder, destinationRemoved
+
+    func apply(_ rig: inout DropRig) {
+      switch self {
+      case .anchorMoved: _ = rig.session.model.move(b1, to: rig.three)
+      case .anchorOrder: _ = rig.session.model.swap(b1, b2)
+      case .anchorFloated: _ = rig.session.model.setFloating(b1, true)
+      case .sourceMoved: _ = rig.session.model.move(a2, to: rig.three)
+      case .sourceOrder: _ = rig.session.model.swap(a1, a2)
+      case .sourceFloated: _ = rig.session.model.setFloating(a2, true)
+      case .sourceClosed: _ = rig.session.model.remove(a2)
+      case .destinationOrder: _ = rig.session.model.move(c1, to: rig.two, at: 0)
+      case .destinationRemoved: _ = rig.session.model.removeSpace(rig.two, into: rig.three)
+      }
+    }
+  }
+
+  @Test func aFreshDropBeginsWithoutChangingTheModel() throws {
+    var rig = try DropRig()
+    let drop = try rig.drop(a2, to: rig.two, .before(b1))
+    let before = rig.session.model
+    let (step, rollback) = WindowActions.begin(
+      .drop(drop), model: &rig.session.model, setup: rig.session.setup, context: .init())
+    #expect(step == .drop(drop))
+    #expect(rig.session.model == before && rollback.model == before)
+  }
+
+  @Test(arguments: Stale.allCases)
+  func aDropWhoseOrdersChangedIsStale(change: Stale) throws {
+    var rig = try DropRig()
+    let drop = try rig.drop(a2, to: rig.two, .before(b1))
+    change.apply(&rig)
+    let before = rig.session.model
+    let moves = rig.desktop.client.moved
+    let (step, _) = WindowActions.begin(
+      .drop(drop), model: &rig.session.model, setup: rig.session.setup, context: .init())
+    #expect(step == .none && rig.session.model == before)
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect((try? result.get()) == nil)
+    #expect(rig.session.model == before && rig.desktop.client.moved == moves)
+    #expect(rig.desktop.activated.isEmpty)
+  }
+
+  @Test func aReplacedOrClosedWindowMakesTheDropStale() throws {
+    for closed in [false, true] {
+      var rig = try DropRig()
+      let drop = try rig.drop(a2, to: rig.two, .append)
+      let before = rig.session.model
+      let moves = rig.desktop.client.moved
+      if closed {
+        rig.tracker.reconcile(
+          pid: a2.pid, listed: [a1], alive: [a1, b1, b2, c1], afterPause: true)
+      } else {
+        // The same number now belongs to a different window: the old drop must not move it.
+        rig.tracker.reconcile(
+          pid: a2.pid, listed: [a1, a2], alive: Set(everyone), replaced: [a2])
+      }
+      let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+      #expect((try? result.get()) == nil, "closed: \(closed)")
+      #expect(rig.session.model == before && rig.desktop.client.moved == moves)
+    }
+  }
+
+  @Test func aTargetThatIsNoLongerEligibleOrLaidOutTheSameIsRefused() throws {
+    var rig = try DropRig()
+    let before = rig.session.model
+    let moves = rig.desktop.client.moved
+
+    let drop = try rig.drop(a2, to: rig.two, .before(b2))
+    rig.desktop.client.minimized = [b2]
+    var result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect((try? result.get()) == nil)
+    rig.desktop.client.minimized = []
+
+    // The destination switched to Floating after the drag began: before/after no longer exist.
+    let resolved = try #require(rig.session.setup.current?.resolution.spaces[rig.two])
+    var working = WorkingLayouts()
+    working.set(.floating, for: rig.two, resolved: resolved)
+    result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop, working: working)
+    #expect((try? result.get()) == nil)
+    #expect(rig.session.model == before && rig.desktop.client.moved == moves)
+    #expect(rig.desktop.activated.isEmpty)
+  }
+}

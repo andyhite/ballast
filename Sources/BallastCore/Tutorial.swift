@@ -165,7 +165,7 @@ public struct Tutorial: Equatable, Sendable {
       if let window = model.focusTarget {
         layouts[space]?.toggleMaximize(window, frame: frames[window])
       }
-    case .showSpace, .send, .sendWindow, .setLayout, .saveLayout, .saveFocusedLayout,
+    case .showSpace, .send, .sendWindow, .drop, .setLayout, .saveLayout, .saveFocusedLayout,
       .restoreWindowLayouts, .toggleTiling, .groupTrack, .splitTrack, .rotateTracks,
       .moveSpaceToDisplay:
       return false
@@ -178,7 +178,7 @@ public struct Tutorial: Equatable, Sendable {
         layouts[space]?.resize(window, axis: axis, by: delta, edge: edge, in: &input)
         frames = input.frames
       case .focus(let window): layouts[space]?.focusChanged(to: window)
-      case .none, .arrange, .send, .moveSpace: break
+      case .none, .arrange, .send, .drop, .moveSpace: break
       }
     }
     guard self != before else { return false }
@@ -258,8 +258,8 @@ public struct Tutorial: Equatable, Sendable {
     switch action {
     case .showSpace(let id):
       return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
-    case .toggleOverview, .renameFocusedWindow, .send, .sendWindow, .setLayout, .saveLayout,
-      .moveSpaceToDisplay:
+    case .toggleOverview, .renameFocusedWindow, .send, .sendWindow, .drop, .setLayout,
+      .saveLayout, .moveSpaceToDisplay:
       return nil
     default: return action
     }

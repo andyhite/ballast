@@ -190,13 +190,22 @@ public struct SpaceModel: Equatable, Sendable {
   /// It becomes the destination's focus target; the source falls back to its next most recent.
   @discardableResult
   public mutating func move(_ window: WindowID, to id: SpaceID, at position: Int? = nil) -> Bool {
+    transfer(window, to: id, at: position, recency: 0)
+  }
+
+  /// A precise drop keeps each surviving member's focus history. Only an exchange
+  /// inherits the departing window's rank; an insertion does not take focus.
+  mutating func transfer(
+    _ window: WindowID, to id: SpaceID, at position: Int?, recency: Int?
+  ) -> Bool {
     guard let from = spaceIndex(containing: window), let to = index(of: id) else { return false }
     if from == to { return reorder(window, to: position ?? spaces[to].windows.count) }
     let wasFloating = spaces[from].floating.contains(window)
     detach(window, from: from)
     spaces[to].windows.insert(
       window, at: clamp(position ?? spaces[to].windows.count, spaces[to].windows.count))
-    spaces[to].recency.insert(window, at: 0)
+    let rank = recency ?? spaces[to].recency.count
+    spaces[to].recency.insert(window, at: rank)
     if wasFloating { spaces[to].floating.insert(window) }
     location[window] = id
     return true

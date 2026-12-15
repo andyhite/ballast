@@ -8,6 +8,7 @@ import Foundation
 final class ScriptedClient: ConcealClient {
   var frames: [WindowID: CGRect]
   var writes: [WindowID: Int] = [:]
+  var redirectNext: [WindowID: CGRect] = [:]
   var unreadable: Set<WindowID> = []
   /// Reads of just AXMinimized fail with `.rejected`; frames stay readable.
   var minimizedRejected: Set<WindowID> = []
@@ -30,7 +31,7 @@ final class ScriptedClient: ConcealClient {
       guard left > 0 else { return .failure(.rejected) }
       writes[window] = left - 1
     }
-    frames[window] = target
+    frames[window] = redirectNext.removeValue(forKey: window) ?? target
     moved.append(window)
     return .success(())
   }
@@ -60,6 +61,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   let store: RecoveryStore
   private let directory: URL
   var failSaves = false
+  var failSaveAt: Int?
+  var unnameable: Set<WindowID> = []
   var displaysChange = false
   /// Every state written, in order.
   private(set) var written: [RecoveryState] = []
@@ -78,7 +81,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   deinit { try? FileManager.default.removeItem(at: directory) }
 
   func key(_ window: WindowID) -> WindowKey? {
-    WindowKey(pid: window.pid, started: 1, number: window.number)
+    guard !unnameable.contains(window) else { return nil }
+    return WindowKey(pid: window.pid, started: 1, number: window.number)
   }
   /// Fullscreen windows and windows of apps the user hid: never hidden by Ballast.
   var unconcealable: Set<WindowID> = []
@@ -89,7 +93,9 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   func destination(of window: WindowID) -> CGRect? { nil }
 
   func persist(_ state: RecoveryState) -> Bool {
-    guard !failSaves, (try? store.save(state)) != nil else { return false }
+    guard !failSaves, written.count != failSaveAt, (try? store.save(state)) != nil else {
+      return false
+    }
     written.append(state)
     return true
   }

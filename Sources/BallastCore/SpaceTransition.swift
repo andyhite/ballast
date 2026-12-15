@@ -46,6 +46,8 @@ public enum TransitionRefusal: Error, Equatable, Sendable {
   case notPrepared
   /// The desktop refused; the switch was rolled back except `stranded` windows.
   case failed(SwitchFailure)
+  /// The final recovery write failed. Any window that refused rollback is listed.
+  case notSaved(stranded: [WindowID])
 }
 
 public typealias TransitionResult = Result<SwitchReport, TransitionRefusal>
@@ -182,16 +184,22 @@ public struct SpaceSession: Sendable {
     pending: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
     to desktop: some SpaceDesktop
   ) -> Bool {
-    guard pending.keys.allSatisfy({ desktop.key($0) != nil }) else { return false }
     let model = committed?.model ?? self.model
+    // Never replace the last durable restore frame with an incomplete snapshot.
+    var complete = true
     var state = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-      carried: desktop.carried, key: desktop.key)
+      carried: desktop.carried
+    ) { id in
+      let key = desktop.key(id)
+      if key == nil, pending[id] != nil || concealer.concealed[id] != nil { complete = false }
+      return key
+    }
     if !borrowed.isEmpty {
       state.hidden.removeAll { isComparing($0.window.id) }
       state.hidden += borrowed
     }
-    return desktop.persist(state)
+    return complete && desktop.persist(state)
   }
 
   /// Hides `outgoing` and shows `incoming`, all or nothing. The restore frames are saved
@@ -221,10 +229,13 @@ public struct SpaceSession: Sendable {
     let after = incoming.compactMap { id in
       concealer.concealed[id].map { WindowFrame(id, $0.restore) }
     }
-    guard desktop.willMove(hiding: outgoing, showing: incoming, from: before, to: after)
+    // A user minimize skipped above has no pending record, even if it ends mid-switch.
+    let hiding =
+      originals.count == outgoing.count ? outgoing : outgoing.filter { originals[$0] != nil }
+    guard desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
     else { return nil }
     let result = concealer.switchSpaces(
-      conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
+      conceal: hiding, reveal: incoming, screens: desktop.screens, client: client,
       restoreFrames: originals, targets: targets, relocating: relocating)
     if result.failure != nil { desktop.moveFailed() }
     return result

@@ -18,6 +18,26 @@ extension SpaceLayoutState {
   }
 }
 
+/// The exact drop offered during hover. Window names carry the tracked lifetimes, so even
+/// a new window with the same process and number cannot inherit an old drop.
+public struct SpaceDrop: Equatable, Sendable {
+  let source, destination: Space
+  let dragged: WindowName
+  let anchor: WindowName?
+  let target: SpaceMiniature.Target
+  let layout: LayoutName
+  let bounds: CGRect
+  let frames: [WindowFrame]
+  let eligible: [WindowID]
+
+  public var from: SpaceID { source.id }
+  public var to: SpaceID { destination.id }
+
+  func matches(_ model: SpaceModel) -> Bool {
+    model.space(from) == source && model.space(to) == destination
+  }
+}
+
 /// A cross-Space drag snapshot. Hit-test the original miniature even while drawing a projection.
 public struct SpaceMiniature: Sendable {
   public enum Target: Equatable, Sendable {
@@ -128,26 +148,55 @@ public struct SpaceMiniature: Sendable {
     return .append
   }
 
-  /// Resolve anchors in full membership, never in the clipped or z-ordered frame list.
-  public func project(_ target: Target) -> Projection? {
-    var proposed = model
-    let position: Int
+  /// Capture the same target as the projection, using names from the drag snapshot.
+  public func drop(_ target: Target, name: (WindowID) -> WindowName?) -> SpaceDrop? {
+    guard let dragged = name(window), dragged.window == window else { return nil }
+    let anchor: WindowName?
     switch target {
-    case .append:
-      position = destination.windows.count
+    case .append: anchor = nil
+    case .before(let id), .after(let id), .exchange(let id):
+      guard position(target) != nil, let tracked = name(id), tracked.window == id else {
+        return nil
+      }
+      anchor = tracked
+    }
+    return SpaceDrop(
+      source: source, destination: destination, dragged: dragged, anchor: anchor, target: target,
+      layout: state.layout, bounds: input.bounds, frames: geometry.frames, eligible: input.windows)
+  }
+
+  /// Resolve anchors in full membership, never in the clipped or z-ordered frame list.
+  private func position(_ target: Target) -> Int? {
+    switch target {
+    case .append: return destination.windows.count
     case .before(let anchor), .after(let anchor), .exchange(let anchor):
       guard !appendOnly, !destination.floating.contains(anchor),
         geometry.frames.contains(where: { $0.window == anchor }),
         let index = destination.windows.firstIndex(of: anchor)
       else { return nil }
-      position = target == .after(anchor) ? index + 1 : index
-      if case .exchange = target {
-        guard let slot = source.windows.firstIndex(of: window),
-          proposed.move(anchor, to: source.id, at: slot)
-        else { return nil }
-      }
+      return target == .after(anchor) ? index + 1 : index
     }
-    guard proposed.move(window, to: destination.id, at: position),
+  }
+
+  func proposed(_ target: Target) -> SpaceModel? {
+    guard let position = position(target) else { return nil }
+    var proposed = model
+    var rank: Int?
+    if case .exchange(let anchor) = target {
+      rank = destination.recency.firstIndex(of: anchor)
+      guard let slot = source.windows.firstIndex(of: window),
+        proposed.transfer(
+          anchor, to: source.id, at: slot, recency: source.recency.firstIndex(of: window))
+      else { return nil }
+    }
+    guard proposed.transfer(window, to: destination.id, at: position, recency: rank) else {
+      return nil
+    }
+    return proposed
+  }
+
+  public func project(_ target: Target) -> Projection? {
+    guard let proposed = proposed(target),
       let from = proposed.space(source.id), let to = proposed.space(destination.id)
     else { return nil }
     var input = input
