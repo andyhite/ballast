@@ -63,6 +63,13 @@ private final class Run {
     session.apply(delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: desk.key)
   }
 
+  func quitApps() {
+    let delta = desk.tracker.retainApps([])
+    discovery.discover(
+      delta, decisions: [:], fixed: [], recovery: recovery, key: desk.key, closed: false)
+    for id in delta.removed { session.remove(id) }
+  }
+
   var group: StackGroup? { session.model.space(home)?.stackGroups.first }
 
   func rename(_ id: WindowID, _ label: String) {
@@ -1002,11 +1009,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     try second.pass(documents: [:], editor: b.pid, key: box.key)
     #expect(store.load(try #require(store.generation)).count == 1)
     if quit {
-      let delta = second.desk.tracker.retainApps([])
-      second.discovery.discover(
-        delta, decisions: [:], fixed: [], recovery: second.recovery, key: second.desk.key,
-        closed: false)
-      for id in delta.removed { second.session.remove(id) }
+      second.quitApps()
     } else {
       second.list(peers, alive: Set(peers))
     }
@@ -1021,6 +1024,84 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(third.order == (quit ? [d] : []))
     #expect(third.session.model.space(ordinary)?.floating == (quit ? [] : [d]))
     #expect(third.desk.tracker.name(of: d)?.nickname == (quit ? "Editing" : nil))
+  }
+
+  fileprivate enum Return: CaseIterable {
+    case alone, withPeer, editedAlone, editedWithPeer
+  }
+
+  @Test(arguments: Return.allCases, [false, true])
+  fileprivate func quitBeforePeerResolutionKeepsLatestPlacement(
+    scenario: Return, restartBallast: Bool
+  ) throws {
+    let previous = SessionHint(
+      id: UUID(), identity: identity(a), space: home, floating: false, lastSeen: seen,
+      nickname: "Original")
+    let store = try launch([previous])
+    let run = Run(store: store)
+    let peer = scenario == .withPeer || scenario == .editedWithPeer
+    let edited = scenario == .editedAlone || scenario == .editedWithPeer
+    run.list(peer ? [a, b] : [a])
+    func evidence(_ id: WindowID) -> SessionMatcher.Identity {
+      id == a ? identity(a) : .init(app: app)
+    }
+    try run.pass(evidence: evidence)
+    #expect(run.order == (peer ? [] : [a]))
+    if edited {
+      run.rename(a, "Edited")
+      run.discovery.edited(a)
+      run.edit { $0.move(a, to: spaces[1]) }
+      let immediate = store.load(try #require(store.generation))
+      #expect(!immediate.contains { $0.space == home || $0.nickname == "Original" })
+      try run.pass(evidence: evidence)
+    }
+    run.quitApps()
+    try run.pass()
+    let expectedSpace = edited ? spaces[1] : home
+    let expectedName = edited ? "Edited" : "Original"
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.map(\.space) == [expectedSpace])
+    #expect(saved.map(\.nickname) == [expectedName])
+
+    elapsed.withLock { $0 = 20 }
+    let next = restartBallast ? Run(store: try launch()) : run
+    next.desk.processStart = 20
+    next.list([c])
+    try next.pass(evidence: { _ in identity(a) })
+    #expect(next.session.model.spaceID(containing: c) == expectedSpace)
+    #expect(next.desk.tracker.name(of: c)?.nickname == expectedName)
+  }
+
+  @Test(arguments: [false, true])
+  func lateEvidenceOfEditRetiresOnlyTheSupersededHint(complete: Bool) throws {
+    let other = hint(c)
+    let store = try launch([hint(a), other])
+    let run = Run(store: store)
+    run.list([a, b])
+    try run.pass(evidence: { _ in .init(app: app) })
+    run.edit { $0.move(a, to: spaces[1]) }
+    try run.pass(complete: complete, evidence: { $0 == a ? identity(a) : .init(app: app) })
+    run.quitApps()
+    try run.pass()
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.filter { $0.space == home } == [other])
+    let current = saved.filter { $0.space == spaces[1] }
+    #expect(current.map(\.record.identity) == (complete ? [identity(a)] : []))
+  }
+
+  @Test func refusedPeerHideCannotReviveAnEditedPlacement() throws {
+    let other = hint(c)
+    let store = try launch([hint(a), other])
+    let run = Run(store: store)
+    run.list([a, c])
+    try run.pass(evidence: { _ in .init(app: app) })
+    run.edit { $0.move(a, to: spaces[1]) }
+    run.desk.refused = c
+    #expect(throws: TransitionRefusal.self) { try run.pass() }
+    run.checkpoint()
+    #expect(store.load(try #require(store.generation)) == [other])
+    #expect(run.session.model.spaceID(containing: a) == spaces[1])
+    #expect(run.desk.activated.isEmpty)
   }
 
   @Test(arguments: [false, true])
@@ -1207,10 +1288,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     run.list([a])
     try run.pass()
     if quit {
-      let delta = run.desk.tracker.retainApps([])
-      run.discovery.discover(
-        delta, decisions: [:], fixed: [], recovery: run.recovery, key: run.desk.key, closed: false)
-      run.session.remove(a)
+      run.quitApps()
     } else {
       run.list([], alive: [])
       try run.pass(complete: false)

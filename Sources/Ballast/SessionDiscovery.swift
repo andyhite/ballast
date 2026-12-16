@@ -51,6 +51,7 @@ final class SessionDiscovery {
     guard placements[id] != nil else { return }
     placements[id] = .edited
     restoration.preserveOrder(of: id)
+    restoration.supersedeDeferred(for: id)
     changed()
   }
 

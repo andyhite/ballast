@@ -1,7 +1,7 @@
 import Foundation
 
 /// Worker-owned associations between this run's windows and the ordered, private session.
-/// Missing listings never release a claim. Only a confirmed close retires the document.
+/// Missing listings never release a claim. A close or edit can supersede a pending hint.
 package struct SessionRestoration {
   private var hints: [SessionHint]
   private var live: [WindowID: SessionHint] = [:]
@@ -17,17 +17,25 @@ package struct SessionRestoration {
     returned.remove(window)
   }
 
+  /// Positive evidence can veto a stale placement without proving a one-to-one match.
+  package mutating func supersedeDeferred(for window: WindowID) {
+    guard let identity = deferred.removeValue(forKey: window),
+      identity != live[window]?.record.identity
+    else { return }
+    for pending in hints where pending.record.identity == identity {
+      if !live.values.contains(where: { $0.id == pending.id }) { retired.insert(pending.id) }
+    }
+  }
+
   package mutating func remove(_ window: WindowID, closed: Bool) {
     returned.remove(window)
-    let hint = live.removeValue(forKey: window)
-    let identity = deferred.removeValue(forKey: window)
-    guard closed else { return }
-    if let hint { retired.insert(hint.id) }
-    if let identity, identity != hint?.record.identity {
-      for pending in hints where pending.record.identity == identity {
-        if !live.values.contains(where: { $0.id == pending.id }) { retired.insert(pending.id) }
-      }
+    if closed {
+      supersedeDeferred(for: window)
+      if let hint = live[window] { retired.insert(hint.id) }
+    } else {
+      deferred[window] = nil
     }
+    live[window] = nil
   }
 
   package func needsEvidence(
@@ -78,7 +86,7 @@ package struct SessionRestoration {
     // Look up anchors as well as placements. Exact survivors and edited windows may
     // identify their old slot for a peer, but never take placement from that slot.
     let candidates = arrivals.map { arrival in
-      // A confirmed close needs positive evidence even if placement is deferred or rolls back.
+      // A close or edit may precede the next complete sweep.
       let id = arrival.key.id
       if !pending.isEmpty, arrival.placement != .ordinary(.ignore),
         arrival.identity.document != nil || arrival.identity.durableWindow != nil
@@ -104,6 +112,11 @@ package struct SessionRestoration {
       spaces: spaces, now: now)
     // A failed visibility change can roll back placement, not an observed duplicate.
     retired.formUnion(plan.duplicates.subtracting(bound))
+    // Evidence can arrive after the edit. Keep confident slots as anchors for peers.
+    for arrival in arrivals where arrival.placement == .edited {
+      if case .restore = plan.decisions[arrival.key] { continue }
+      supersedeDeferred(for: arrival.key.id)
+    }
     var next = self
     var rollback = ActionRollback(model: session.model, setup: session.setup)
     var matches: [WindowID: SessionHint] = [:]
@@ -130,6 +143,9 @@ package struct SessionRestoration {
     let result = session.showShown(rollback: rollback, desktop: desktop, isCurrent: isCurrent)
     guard case .success = result else {
       session.overflowed = overflow
+      for arrival in arrivals where arrival.placement == .edited {
+        supersedeDeferred(for: arrival.key.id)
+      }
       return result
     }
     for id in moved {
