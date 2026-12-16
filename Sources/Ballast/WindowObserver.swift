@@ -73,6 +73,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     /// When the process started; names its windows across Ballast sessions.
     let started: Double
     var windows: [WindowID: AXUIElement] = [:]
+    var discovery = WindowDiscovery<AXUIElement>()
     var routes: NativeTabRouting<AXUIElement>
     var pendingTargets: Set<WindowID> = []
 
@@ -1034,7 +1035,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case kAXWindowCreatedNotification, kAXUIElementDestroyedNotification,
       kAXApplicationHiddenNotification, kAXApplicationShownNotification:
       windowLog.info("\(app.info.name, privacy: .public): \(notification, privacy: .public)")
-      reconcile(app, alive: Self.aliveWindows())
+      let created = notification == kAXWindowCreatedNotification ? element : nil
+      reconcile(app, alive: Self.aliveWindows(), created: created)
       if notification == kAXApplicationShownNotification { appShown(app) }
       refreshOutline()
     case kAXFocusedWindowChangedNotification:
@@ -1324,14 +1326,21 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
-  private func reconcile(_ app: App, alive: Set<WindowID>?) {
+  private func reconcile(_ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil) {
+    var discovery = app.discovery
     var routes = app.routes
     var windows: [WindowID: AXUIElement] = [:]
     var decisions: [WindowID: Adoption] = [:]
     var fixed: Set<WindowID> = []
     var titleChanged = false
     let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
-      guard let listing = standardWindows(app) else { return nil }
+      var direct = created
+      if direct == nil, app.info.running?.isActive == true {
+        direct = attribute(app.element, kAXFocusedWindowAttribute)
+      }
+      guard let listing = standardWindows(app, discovery: &discovery, direct: direct) else {
+        return nil
+      }
       windows = Dictionary(listing, uniquingKeysWith: { a, _ in a })
       let replaced = Set(
         windows.compactMap { id, element -> WindowID? in
@@ -1365,7 +1374,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
             return config.adoption(
               of: bundleID, resizable: resizable, title: title, identifier: identifier)
           }
-          guard let decision else { continue }
+          guard let decision else {
+            windowLog.info("\(self.label(host), privacy: .public): excluded by Ignore rule")
+            continue
+          }
           decisions[id] = decision
         } else if model.spaceID(containing: id) == nil {
           continue
@@ -1382,6 +1394,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return change
     }
     guard let change else {
+      if created != nil { windowLog.info("Window discovery deferred: incomplete AX listing") }
       let gap = app.routes.reconcile(listed: nil, alive: nil) { _ in nil }
       if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
       return
@@ -1395,6 +1408,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     change.preserveHides(in: &session.concealer)
+    for id in discovery.unlisted.keys where app.discovery.unlisted[id] == nil {
+      windowLog.info("\(self.label(id), privacy: .public): discovered outside AXWindows")
+    }
+    app.discovery = discovery
     app.routes = routes
     for id in change.closed { app.windows[id] = nil }
     app.windows.merge(windows) { _, new in new }
@@ -2270,10 +2287,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard AXIsProcessTrusted(), !hiddenByEarlierSession(id), let app = apps[id.pid],
       let host = verifiedTarget(id), let element = app.windows[host],
       app.info.running?.isTerminated != true, windowID(element, pid: id.pid) == host,
-      let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute),
-      windows.contains(where: { CFEqual($0, element) })
+      let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute)
     else { return false }
-    return true
+    return windows.contains(element)
+      || (app.discovery.unlisted[host] == element && Self.onScreen(host))
   }
 
   private func isCurrent(_ selection: OverviewSelection) -> Bool {
@@ -2460,6 +2477,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Standard windows before applying ignore rules, or nil if the app did not answer. Within
   /// `gate.complete`, a window left out because its role read timed out voids the listing.
   private func standardWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
+    var discovery = WindowDiscovery<AXUIElement>()
+    return standardWindows(app, discovery: &discovery, direct: nil)
+  }
+
+  private func standardWindows(
+    _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?
+  ) -> [(WindowID, AXUIElement)]? {
     let list = gate.ask(app.info.pid) { () -> Result<[AXUIElement]?, FrameError> in
       var value: CFTypeRef?
       let result = AXUIElementCopyAttributeValue(
@@ -2469,14 +2493,54 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return .success(result == .success ? (value as? [AXUIElement]) ?? [] : [])
     }
     guard case .success(let elements?) = list else { return nil }
-    return elements.compactMap { element in
-      guard let id = windowID(element, pid: app.info.pid) else { return nil }
-      let candidate = WindowCandidate(
-        id: id, role: attribute(element, kAXRoleAttribute),
-        subrole: attribute(element, kAXSubroleAttribute))
-      guard WindowClassifier.isManageable(candidate, ownPID: ownPID) else { return nil }
-      return (id, element)
-    }
+    return discovery.windows(
+      listed: elements, direct: direct, ownPID: ownPID,
+      identify: { element in
+        let id = self.windowID(element, pid: app.info.pid)
+        if id == nil, element == direct {
+          windowLog.info("Window discovery deferred: no window number")
+        }
+        return id
+      },
+      candidate: { id, element in
+        let candidate = WindowCandidate(
+          id: id, role: self.attribute(element, kAXRoleAttribute),
+          subrole: self.attribute(element, kAXSubroleAttribute))
+        if element == direct, !WindowClassifier.isManageable(candidate, ownPID: self.ownPID) {
+          if candidate.role == nil || candidate.subrole == nil {
+            windowLog.info("\(self.label(id), privacy: .public): awaiting AX role or subrole")
+          } else {
+            let reason =
+              switch candidate.subrole {
+              case "AXDialog", "AXSystemDialog": "dialog"
+              case "AXFloatingWindow": "floating panel"
+              default: "nonstandard AX role or subrole"
+              }
+            windowLog.info(
+              "\(self.label(id), privacy: .public): excluded: \(reason, privacy: .public)")
+          }
+        }
+        return candidate
+      },
+      confirmed: { id, element in
+        // A parked window can lose focus and leave the screen before AXWindows catches up.
+        if let tile = app.routes.tile(for: id), !app.routes.isGrouped(tile),
+          self.concealer.concealed[tile] != nil, app.discovery.unlisted[id] == element
+        {
+          return true
+        }
+        if Self.onScreen(id) { return true }
+        windowLog.debug("\(self.label(id), privacy: .public): not confirmed on screen")
+        return false
+      })
+  }
+
+  /// The app's last focused window can be a background tab or on another macOS Space.
+  private static func onScreen(_ id: WindowID) -> Bool {
+    let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(id.number))
+    guard let entry = (info as? [[String: Any]])?.first else { return false }
+    return entry[kCGWindowOwnerPID as String] as? Int32 == id.pid
+      && entry[kCGWindowIsOnscreen as String] as? Bool == true
   }
 
   private func hiddenByEarlierSession(_ id: WindowID) -> Bool {

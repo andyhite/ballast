@@ -24,6 +24,26 @@ private let editorB = WindowID(pid: 20, number: 202)
       !WindowClassifier.isManageable(candidate(editorA, "AXWindow", "AXStandardWindow"), ownPID: 20)
     )
   }
+
+  @Test func directEvidenceNeverOverridesAListingOrReusesAnOldIdentity() {
+    var discovery = WindowDiscovery<Int>()
+    var identity = editorA
+    func discover(_ listed: [Int], direct: Int?, visible: Bool = true) -> [WindowID] {
+      discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { _ in identity },
+        candidate: { id, element in
+          candidate(id, "AXWindow", element == 2 ? "AXDialog" : "AXStandardWindow")
+        }, confirmed: { _, _ in visible }
+      ).map(\.0)
+    }
+    #expect(discover([], direct: 1, visible: false).isEmpty)
+    #expect(discover([], direct: 1) == [editorA])
+    #expect(discover([2], direct: 1).isEmpty)
+    #expect(discover([], direct: nil).isEmpty)
+    #expect(discover([], direct: 1) == [editorA])
+    identity = editorB
+    #expect(discover([], direct: nil).isEmpty)
+  }
 }
 
 @Suite struct WindowTrackerTests {

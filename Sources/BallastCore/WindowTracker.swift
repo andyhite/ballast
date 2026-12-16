@@ -23,6 +23,42 @@ public enum WindowClassifier {
   }
 }
 
+/// A creation or focus event can precede the app's AXWindows entry. Keep only those
+/// direct references until the list catches up, never every background tab the app owns.
+package struct WindowDiscovery<Element: Equatable> {
+  package private(set) var unlisted: [WindowID: Element] = [:]
+
+  package init() {}
+
+  package mutating func windows(
+    listed: [Element], direct: Element?, ownPID: Int32,
+    identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
+    confirmed: (WindowID, Element) -> Bool
+  ) -> [(WindowID, Element)] {
+    var result: [(WindowID, Element)] = []
+    let announced = direct.flatMap { listed.contains($0) ? nil : identify($0) }
+    if let announced { unlisted[announced] = direct }
+    for element in listed {
+      guard let id = identify(element) else { continue }
+      // Even a nonstandard or replacement element in the list supersedes an old event.
+      unlisted[id] = nil
+      if WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID) {
+        result.append((id, element))
+      }
+    }
+    for (id, element) in unlisted {
+      guard confirmed(id, element), id == announced || identify(element) == id,
+        WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID)
+      else {
+        unlisted[id] = nil
+        continue
+      }
+      result.append((id, element))
+    }
+    return result
+  }
+}
+
 /// Changes to tracked windows and their availability to the layout in one reconcile.
 public struct WindowDelta: Equatable, Sendable {
   public var added: [WindowID] = []
@@ -33,6 +69,8 @@ public struct WindowDelta: Equatable, Sendable {
   public internal(set) var replaced: Set<WindowID> = []
   /// The listed elements changed, even if their window numbers stayed the same.
   public internal(set) var listingChanged = false
+  /// A standalone window is actionable again after a switch may have skipped it.
+  var relisted = false
 
   public init(added: [WindowID] = [], removed: [WindowID] = []) {
     self.added = added

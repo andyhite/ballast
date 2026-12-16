@@ -119,7 +119,7 @@ public struct SpaceSession: Sendable {
   }
 
   /// Apply only changes in identity. A resume can collect deltas for many apps before
-  /// touching the desktop. Replacements need a placement pass even on a hidden Space.
+  /// touching the desktop. A switch may have skipped a temporarily unlisted window.
   @discardableResult
   public mutating func apply(
     _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
@@ -147,7 +147,7 @@ public struct SpaceSession: Sendable {
       forgetPlacement(id)
       recovery.forgetHide(id)
     }
-    return placed || !delta.replaced.isEmpty
+    return placed || !delta.replaced.isEmpty || delta.relisted
   }
 
   /// Resolve the actual displays before the first resumed placement. A window the user

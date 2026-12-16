@@ -66,6 +66,104 @@ private final class TabDesktop: SpaceDesktop {
 }
 
 @Suite struct NativeTabRoutingTests {
+  private func makeSession() -> SpaceSession {
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    session.setup.displaysChanged(
+      [
+        DisplayDescriptor(
+          id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
+      ],
+      model: session.model, saved: [:])
+    return session
+  }
+
+  @Test(arguments: [false, true])
+  func directWindowBeforeListingFollowsItsSpace(listCatchesUp: Bool) throws {
+    let desk = TabDesktop()
+    var session = makeSession()
+    let work = session.model.focusedSpace
+    let away = session.model.spaceOrder[1]
+    var config = Configuration.defaults
+    config.setRule(
+      .init(
+        bundleID: "editor", policy: .ignore,
+        match: .init(field: .identifier, comparison: .startsWith, value: "utility")))
+    var discovery = WindowDiscovery<WindowID>()
+    var recovery = Recovery()
+    func observe(_ listed: [WindowID], direct: WindowID? = nil) throws {
+      let windows = discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { $0 },
+        candidate: { id, _ in
+          WindowCandidate(
+            id: id, role: "AXWindow", subrole: id == c ? "AXFloatingWindow" : "AXStandardWindow")
+        }, confirmed: { _, _ in true })
+      var delta = desk.routes.reconcile(listed: windows.map(\.0), alive: [a, b, c, other]) {
+        _ in nil
+      }.delta
+      var decisions: [WindowID: Adoption] = [:]
+      for id in delta.added {
+        decisions[id] = recovery.listingDecision(for: key(id), in: session.model) {
+          config.adoption(
+            of: "editor", resizable: id != b, identifier: id == other ? "utility" : nil)
+        }
+      }
+      delta.added.removeAll { decisions[$0] == nil }
+      if session.apply(
+        delta, decisions: decisions, fixed: [b], recovery: &recovery, key: desk.key)
+      {
+        _ = try session.showShown(desktop: desk).get()
+      }
+    }
+
+    try observe([a], direct: c)
+    try observe([a, c], direct: other)
+    try observe([a, c, other], direct: b)
+    let first = try #require(desk.routes.name(of: b))
+    try observe([a, c, other], direct: b)
+    try observe([a, c, other])
+    #expect(session.model.spaces.map(\.windows) == [[a, b], []])
+    #expect(session.model.space(work)?.floating == [b])
+    #expect(desk.target(b) == b && desk.target(c) == nil)
+    let hidden = try session.show(away, raise: false, desktop: desk).get()
+    #expect(hidden.concealed == [a, b])
+    try observe(listCatchesUp ? [b, a, b, other, c] : [a, other, c])
+    #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
+    #expect(desk.saved.hidden.first { $0.window == key(b) }?.restore == home)
+    let shown = try session.show(work, raise: false, desktop: desk).get()
+    #expect(shown.revealed == [a, b])
+    #expect(desk.physical.frames[b] == home && desk.saved.hidden.isEmpty)
+    #expect(desk.routes.name(of: b) == first)
+    #expect(session.model.spaces.map(\.windows) == [[a, b], []])
+    #expect(session.model.space(work)?.floating == [b])
+    #expect(desk.physical.moved.filter { $0 == b } == [b, b])
+    #expect(!desk.physical.moved.contains(c) && !desk.physical.moved.contains(other))
+  }
+
+  @Test func relistingAfterASwitchCompletesTheSkippedHide() throws {
+    let desk = TabDesktop()
+    var session = makeSession()
+    let work = session.model.focusedSpace
+    var recovery = Recovery()
+    func observe(_ listed: [WindowID]) throws {
+      let change = desk.routes.reconcile(listed: listed, alive: [a, b, c]) { _ in nil }
+      if session.apply(
+        change.delta, decisions: [b: .place(space: nil, floating: true)], fixed: [],
+        recovery: &recovery, key: desk.key)
+      {
+        _ = try session.showShown(desktop: desk).get()
+      }
+    }
+    try observe([a, b, c])
+    try observe([a, c])
+    _ = try session.show(session.model.spaceOrder[1], raise: false, desktop: desk).get()
+    #expect(desk.target(b) == nil && desk.physical.frames[b] == home)
+    try observe([b, c, a])
+    #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
+    #expect(session.model.spaces.map(\.windows) == [[a, b, c], []])
+    _ = try session.show(work, raise: false, desktop: desk).get()
+    #expect(desk.physical.frames[b] == home && session.model.space(work)?.floating == [b])
+  }
+
   @Test(arguments: [false, true])
   func repeatedSwitchesKeepTheTileAndOnlyMoveItsSelectedHost(floating: Bool) throws {
     let desk = TabDesktop()

@@ -161,6 +161,7 @@ public struct NativeTabRouting<Bar: Hashable> {
           change.retargeted.append(id)
         } else {
           change.delta.listingChanged = true
+          if previous == nil { change.delta.relisted = true }
         }
       }
       tiles[id] = tile
