@@ -89,6 +89,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
   private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
+  private var dock: (app: NSRunningApplication, observer: AXObserver)?
+  private var desktopOutline = DesktopOutline()
   private var outline: WindowFrame?
   private var preview: DropPreview?
   private let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -813,6 +815,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
     ) { [unowned self] _ in reconcileAll() }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+    observeDesktop()
   }
 
   private func closedForPause(_ id: WindowID, alive: Set<WindowID>?) -> Bool {
@@ -909,6 +912,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     stopMotion()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
+    stopObservingDesktop()
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     settleTimer = nil
     if let reflowTimer { CFRunLoopTimerInvalidate(reflowTimer) }
@@ -917,6 +921,38 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     setOutline(nil)
     focusBefore = nil
     asleep = false
+  }
+
+  // Show Desktop transforms windows without necessarily changing their AX frames or focus.
+  private func observeDesktop() {
+    if dock?.app.isTerminated == true {
+      stopObservingDesktop()
+      refreshOutline()
+    }
+    guard dock == nil,
+      let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+        .first
+    else { return }
+    let pid = app.processIdentifier
+    var created: AXObserver?
+    guard AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
+    else { return }
+    let element = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+    for event in DesktopOutline.Event.allCases {
+      guard AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
+        == .success
+      else { return }
+    }
+    dock = (app, observer)
+    CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
+  }
+
+  private func stopObservingDesktop() {
+    guard let dock else { return }
+    CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(dock.observer), .defaultMode)
+    self.dock = nil
+    desktopOutline = DesktopOutline()
   }
 
   private func observedPID(_ running: NSRunningApplication) -> pid_t? {
@@ -982,6 +1018,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   fileprivate func handle(_ element: AXUIElement, _ notification: String) {
     guard timer != nil else { return }
+    if let event = DesktopOutline.Event(rawValue: notification) {
+      desktopOutline.receive(event)
+      if desktopOutline.exposed {
+        setOutline(nil)
+      } else {
+        refreshOutline()
+      }
+      return
+    }
     var pid: pid_t = 0
     guard AXUIElementGetPid(element, &pid) == .success, let app = apps[pid] else { return }
     switch notification {
@@ -1229,6 +1274,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func setOutline(_ next: WindowFrame?, destination: DropPreview? = nil) {
+    let next = desktopOutline.visible(next)
+    let destination = desktopOutline.exposed ? nil : destination
     guard next != outline || destination != preview else { return }
     outline = next
     preview = destination
@@ -1242,6 +1289,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func reconcileAll() {
+    observeDesktop()
     let alive = Self.aliveWindows()
     for app in apps.values {
       if app.info.running?.isTerminated == true {
@@ -2684,4 +2732,21 @@ private func axCallback(
   guard let refcon else { return }
   Unmanaged<WindowObserver>.fromOpaque(refcon).takeUnretainedValue()
     .handle(element, notification as String)
+}
+
+struct DesktopOutline {
+  enum Event: String, CaseIterable {
+    case enter = "AXExposeShowDesktop"
+    case exit = "AXExposeExit"
+  }
+
+  private(set) var exposed = false
+
+  mutating func receive(_ event: Event) {
+    exposed = event == .enter
+  }
+
+  func visible(_ focus: WindowFrame?) -> WindowFrame? {
+    exposed ? nil : focus
+  }
 }
