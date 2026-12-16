@@ -113,6 +113,8 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 
 Hold **Option** and drag an App Bar icon onto another tiled window’s icon in the same Space. Release when the target is outlined. Or right-click the source icon and choose **Group With…**. The same command is in **Focused Window** in the Ballast menu. The target keeps its place. Only the window you chose joins the end of the group and comes to the front. A window with native tabs counts as one member.
 
+If you minimize a member, restore it before adding another window to the group, ungrouping it, or moving the whole group. Inactive members that Ballast has hidden still work as drop targets.
+
 Click any joined icon to show that member without moving the tile. When space is tight, choose a window by name in **Windows**. **Overview** also lists every member and takes you to its Space and display. In **Settings → Shortcuts → Windows**, assign keys to **Group With…**, **Previous Group Member**, **Next Group Member**, **Detach Window** or **Ungroup**. These commands start unbound and are separate from directional focus and Track commands.
 
 An ordinary drag, send or **Float Window** takes only that window out of the group. **Detach Window** places it alongside the group. **Ungroup** separates all members. A lone remaining window becomes a normal tile. To send everyone together, choose **Move Group** and a Space, or assign a destination key in **Settings → Shortcuts → Spaces**.

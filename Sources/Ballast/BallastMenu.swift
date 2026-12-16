@@ -396,19 +396,62 @@ private struct WindowMenuItems: View {
   }
 }
 
-extension ObserverState {
+/// Parked members still have frames. User-minimized members do not.
+struct StackAvailability {
+  private let windows: [WindowSummary]
+  private let ready: Set<WindowID>
+  private var targets: Set<WindowID> = []
+
+  init(_ state: ObserverState, in space: SpaceID) {
+    let tiled = state.spaces.contains { $0.id == space && $0.shown && $0.layout != .floating }
+    windows = tiled ? state.windows.filter { $0.space == space } : []
+    ready = Set(windows.lazy.filter { $0.listed && $0.inLayout && !$0.floating }.map(\.id))
+    // Joining, ungrouping and moving a whole stack require every member.
+    for window in windows where ready.contains(window.id) {
+      if let stack = window.stack {
+        if stack.active == window.id && stack.members.allSatisfy(ready.contains) {
+          targets.formUnion(stack.members)
+        }
+      } else {
+        targets.insert(window.id)
+      }
+    }
+  }
+
   func canEditStack(_ window: WindowSummary) -> Bool {
-    window.listed && window.inLayout && !window.floating
-      && spaces.contains { $0.id == window.space && $0.shown && $0.layout != .floating }
+    window.stack != nil && targets.contains(window.id)
+  }
+
+  func canCycle(_ window: WindowSummary, _ direction: StackGroup.Direction) -> Bool {
+    guard let stack = window.stack, ready.contains(window.id) else { return false }
+    return ready.contains(stack.member(direction))
+  }
+
+  /// Leaving a stack only needs the member that will occupy its tile.
+  func canSeparate(_ window: WindowSummary) -> Bool {
+    guard ready.contains(window.id) else { return false }
+    guard let stack = window.stack else { return true }
+    return ready.contains(stack.active == window.id ? stack.member(.next) : stack.active)
+  }
+
+  func offersCommands(for window: WindowSummary) -> Bool {
+    if window.stack == nil { return targets.contains(window.id) && targets.count > 1 }
+    return canSeparate(window) || canCycle(window, .previous) || canCycle(window, .next)
   }
 
   /// Number duplicates before filtering, so excluding the source never renumbers its peers.
   func groupTargets(for window: WindowSummary) -> [BarWindow] {
-    guard canEditStack(window) else { return [] }
-    return SpaceBar.labeled(windows.filter { $0.space == window.space }).filter {
-      $0.id != window.id && $0.window.listed && $0.window.inLayout && !$0.window.floating
-        && window.stack?.members.contains($0.id) != true
+    guard !targets.isEmpty, canSeparate(window) else { return [] }
+    let sourceTile = window.stack?.active ?? window.id
+    return SpaceBar.labeled(windows).filter {
+      targets.contains($0.id) && ($0.window.stack?.active ?? $0.id) != sourceTile
     }
+  }
+}
+
+extension ObserverState {
+  func groupTargets(for window: WindowSummary) -> [BarWindow] {
+    StackAvailability(self, in: window.space).groupTargets(for: window)
   }
 }
 
@@ -419,7 +462,8 @@ struct StackCommands: View {
   let perform: (WindowAction) -> Void
 
   var body: some View {
-    let choices = state.groupTargets(for: window)
+    let availability = StackAvailability(state, in: window.space)
+    let choices = availability.groupTargets(for: window)
     if !choices.isEmpty {
       Menu("Group With…", systemImage: "square.stack") {
         ForEach(choices) { choice in
@@ -430,16 +474,22 @@ struct StackCommands: View {
         }
       }
     }
-    if window.stack != nil && state.canEditStack(window) {
+    if availability.canCycle(window, .previous) {
       Command("Previous Group Member", "chevron.backward") {
         perform(.cycleMember(window.id, .previous))
       }
+    }
+    if availability.canCycle(window, .next) {
       Command("Next Group Member", "chevron.forward") {
         perform(.cycleMember(window.id, .next))
       }
+    }
+    if window.stack != nil && availability.canSeparate(window) {
       Command("Detach Window", "rectangle.portrait.on.rectangle.portrait") {
         perform(.detachWindow(window.id))
       }
+    }
+    if availability.canEditStack(window) {
       Command("Ungroup", "square.grid.2x2") { perform(.ungroup(window.id)) }
       let destinations = state.spaces.filter { $0.id != window.space && $0.screen != nil }
       if !destinations.isEmpty {

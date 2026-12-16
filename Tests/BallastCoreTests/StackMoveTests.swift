@@ -136,6 +136,26 @@ extension DropRig {
     try rig.checkJournal()
   }
 
+  @Test func minimizedMemberBlocksWholeStackEditsButNotMovingAnotherMember() throws {
+    var rig = try DropRig()
+    try rig.stack()
+    rig.desktop.client.minimized.insert(first)
+    let before = rig.session.model
+    for action in [
+      WindowAction.groupWindow(neighbor, with: last), .ungroup(last),
+      .moveGroup(last, to: rig.two), .moveFocusedGroup(to: rig.two),
+    ] {
+      let result = try rig.perform(action)
+      #expect(throws: TransitionRefusal.self) { try result.get() }
+      #expect(rig.session.model == before)
+    }
+    _ = try rig.perform(.sendWindow(active, to: rig.two)).get()
+    #expect(rig.session.model.spaceID(containing: active) == rig.two)
+    let survivors = try #require(rig.session.model.space(rig.one)?.stackGroups.first)
+    #expect(survivors.members == [first, last] && survivors.active == last)
+    #expect(rig.desktop.client.minimized == [first])
+  }
+
   @Test func sendAndFollowLeavesAUserMinimizedNeighborAlone() throws {
     var rig = try DropRig()
     try rig.stack()

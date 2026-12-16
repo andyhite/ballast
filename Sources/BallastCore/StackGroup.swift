@@ -5,10 +5,14 @@ public struct StackGroup: Equatable, Sendable {
   public internal(set) var members: [WindowID]
   public internal(set) var active: WindowID
 
-  mutating func cycle(_ direction: Direction) -> WindowID {
+  package func member(_ direction: Direction) -> WindowID {
     let index = members.firstIndex(of: active)!
     let step = direction == .next ? 1 : members.count - 1
-    active = members[(index + step) % members.count]
+    return members[(index + step) % members.count]
+  }
+
+  mutating func cycle(_ direction: Direction) -> WindowID {
+    active = member(direction)
     return active
   }
 }

@@ -612,12 +612,15 @@ struct WindowBar: View {
             Menu(WindowSummary.menuText(labels[i])) { placement(window) }
           }
         }
-        if windows.contains(where: offersStack) {
-          Menu("Stack Groups") {
-            ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
-              if offersStack(window) {
-                Menu(WindowSummary.menuText(labels[i])) {
-                  StackCommands(window: window, state: state, perform: perform)
+        if let space = windows.first?.space {
+          let availability = StackAvailability(state, in: space)
+          if windows.contains(where: availability.offersCommands) {
+            Menu("Stack Groups") {
+              ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+                if availability.offersCommands(for: window) {
+                  Menu(WindowSummary.menuText(labels[i])) {
+                    StackCommands(window: window, state: state, perform: perform)
+                  }
                 }
               }
             }
@@ -639,11 +642,6 @@ struct WindowBar: View {
 
   private func placement(_ window: WindowSummary) -> some View {
     BarPlacementMenu(window: window, state: state, miniature: miniature, perform: perform)
-  }
-
-  private func offersStack(_ window: WindowSummary) -> Bool {
-    state.canEditStack(window)
-      && (window.stack != nil || windows.contains { $0.id != window.id && state.canEditStack($0) })
   }
 
   private func nameTargets(_ labels: [String], clearing: Bool) -> some View {

@@ -648,6 +648,20 @@ final class Controller {
         let menu = Self.groupMenu(for: focused.window, state: state, perform: perform)
       else { return }
       menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    case .moveFocusedGroup, .ungroup(nil), .detachWindow(nil), .cycleMember(nil, _):
+      guard let window = WindowMenu(spaces: state.spaces, windows: state.windows)?.window,
+        window.stack != nil
+      else { return }
+      let availability = StackAvailability(state, in: window.space)
+      switch action {
+      case .cycleMember(_, let direction):
+        guard availability.canCycle(window, direction) else { return }
+      case .detachWindow:
+        guard availability.canSeparate(window) else { return }
+      default:
+        guard availability.canEditStack(window) else { return }
+      }
+      observer?.run(action)
     case .renameFocusedWindow:
       if let menu = WindowMenu(spaces: state.spaces, windows: state.windows) {
         renameWindow(menu.window)

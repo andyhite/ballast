@@ -16,7 +16,7 @@ private struct Bar {
   let near, far: SpaceID
   let icons: [WindowID: CGRect]
 
-  init(grouped: Bool, layout: LayoutName = .stack) {
+  init(grouped: Bool, layout: LayoutName = .stack, minimized: WindowID? = nil) {
     _ = NSApplication.shared
     var model = SpaceModel(names: ["Near", "Far"])
     (near, far) = (model.spaceOrder[0], model.spaceOrder[1])
@@ -29,6 +29,7 @@ private struct Bar {
         space.windows.map {
           WindowSummary(
             id: $0, app: "Terminal", title: "Build", space: space.id, active: $0 == b,
+            concealed: grouped && $0 == a, inLayout: $0 != minimized,
             stack: space.stackGroup(containing: $0))
         }
       },
@@ -161,6 +162,65 @@ private struct Bar {
     let menu = try #require(WindowMenu(spaces: bar.state.spaces, windows: bar.state.windows))
     #expect(!menu.showsSwapMain)
     #expect(AppBar.detail(source, label: "Build") == "Terminal: Build — Stack Group, 1 of 2")
+  }
+
+  @Test func parkedTargetRequiresItsSelectedSiblingToBeInTheLayout() throws {
+    let point = CGPoint(x: 10, y: 14)
+    for minimized in [nil, b] {
+      let bar = Bar(grouped: true, minimized: minimized)
+      let source = try #require(bar.state.windows.first { $0.id == c })
+      let parked = try #require(bar.state.windows.first { $0.id == a })
+      let availability = StackAvailability(bar.state, in: bar.near)
+      var chosen: WindowAction?
+      let menu = Controller.groupMenu(for: source, state: bar.state) { chosen = $0 }
+      let drag = bar.drag(c, option: true)
+      drag.move(to: point)
+      if minimized == nil {
+        let menu = try #require(menu)
+        #expect(menu.items.map(\.title) == ["Terminal — Build (1)", "Terminal — Build (2)"])
+        menu.performActionForItem(at: 0)
+        #expect(chosen == .groupWindow(c, with: a))
+        #expect(drag.groupTarget == a)
+        #expect(drag.release(at: point, center: nil, centers: []) == chosen)
+        #expect(availability.canEditStack(parked))
+      } else {
+        #expect(menu == nil && !availability.offersCommands(for: source))
+        #expect(drag.groupTarget == nil)
+        #expect(drag.release(at: point, center: nil, centers: []) == nil)
+        #expect(!availability.canEditStack(parked))
+        #expect(!availability.canSeparate(parked))
+        #expect(bar.drag(a, option: true).eligible.isEmpty)
+      }
+    }
+  }
+
+  @Test func unavailablePreviousMemberDoesNotBlockNextOrDetach() throws {
+    var model = SpaceModel(names: ["Work"])
+    let space = model.focusedSpace
+    for id in [a, b, c, x] { model.adopt(id) }
+    model.group(b, with: a)
+    model.group(c, with: a)
+    model.focus(b)
+    let home = try #require(model.space(space))
+    let windows = home.windows.map {
+      WindowSummary(
+        id: $0, app: "Terminal", space: space, active: $0 == b,
+        inLayout: $0 != a, stack: home.stackGroup(containing: $0))
+    }
+    let state = ObserverState(
+      windows: windows,
+      spaces: [
+        SpaceSummary(id: space, name: "Work", screen: 1, shown: true, focused: true, layout: .stack)
+      ])
+    let availability = StackAvailability(state, in: space)
+    let active = try #require(windows.first { $0.active })
+    #expect(!availability.canEditStack(active))
+    #expect(!availability.canCycle(active, .previous))
+    #expect(availability.canCycle(active, .next))
+    #expect(availability.canSeparate(active))
+    #expect(state.groupTargets(for: active).map(\.id) == [x])
+    let other = try #require(windows.first { $0.id == x })
+    #expect(state.groupTargets(for: other).isEmpty)
   }
 
   @Test func unmodifiedDragKeepsOrdinaryMovement() {
