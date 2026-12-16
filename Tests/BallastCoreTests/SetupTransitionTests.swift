@@ -160,6 +160,27 @@ private func expectArranged(
 }
 
 @Suite struct SetupTransitionTests {
+  @Test func undockingMovesTheDisplayAssignmentButKeepsTheStack() throws {
+    var model = makeModel()
+    let code = model.spaceOrder[1]
+    let first = w(400, 1)
+    let second = w(100, 2)
+    model.move(second, to: code)
+    model.group(second, with: first)
+    model.focus(first)
+    let saved = try configuredMappings(model)
+    var session = SpaceSession(model: model)
+    for shape in [shapes[1], shapes[0], shapes[1]] {
+      session.setup.displaysChanged(shape.snapshot, model: session.model, saved: saved)
+      #expect(session.setup.current?.display(of: code) == shape.displays[shape.roles[1]])
+      #expect(session.model == model)
+      let space = try #require(session.model.space(code))
+      #expect(space.windows == [w(300, 1), first, second])
+      #expect(space.stackGroups.map(\.members) == [[first, second]])
+      #expect(space.stackGroups.first?.active == first)
+    }
+  }
+
   @Test func coversAllTwelveDirectedTransitions() {
     #expect(transitions.count == 12)
     #expect(Set(transitions.map(\.testDescription)).count == 12)

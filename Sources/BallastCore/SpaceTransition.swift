@@ -170,6 +170,7 @@ public struct SpaceSession: Sendable {
       recovery.forgetHide(id)
     }
     for id in delta.replaced {
+      model.detachFromGroup(id)
       forgetPlacement(id)
       recovery.forgetHide(id)
     }

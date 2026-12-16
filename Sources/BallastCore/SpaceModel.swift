@@ -24,11 +24,16 @@ public struct Space: Equatable, Sendable, Identifiable {
   /// Every member window, floating ones included, in Space order.
   public internal(set) var windows: [WindowID] = []
   public internal(set) var floating: Set<WindowID> = []
+  /// Disjoint tiled runs. `windows` determines the order between groups.
+  public internal(set) var stackGroups: [StackGroup] = []
   /// Members, most recently focused first.
   public internal(set) var recency: [WindowID] = []
 
   /// The window to focus when this Space is shown.
-  public var lastFocus: WindowID? { recency.first }
+  public var lastFocus: WindowID? {
+    guard let recent = recency.first else { return nil }
+    return stackGroup(containing: recent)?.active ?? recent
+  }
 }
 
 /// The single owner of Space identity, window membership, window order and focus.
@@ -113,6 +118,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[d].windows += gone.windows
     spaces[d].recency += gone.recency
     spaces[d].floating.formUnion(gone.floating)
+    spaces[d].stackGroups += gone.stackGroups
     for window in gone.windows { location[window] = destination }
     if focusedSpace == id { focusedSpace = destination }
     if previousSpace == id { previousSpace = nil }
@@ -202,8 +208,7 @@ public struct SpaceModel: Equatable, Sendable {
     if from == to { return reorder(window, to: position ?? spaces[to].windows.count) }
     let wasFloating = spaces[from].floating.contains(window)
     detach(window, from: from)
-    spaces[to].windows.insert(
-      window, at: clamp(position ?? spaces[to].windows.count, spaces[to].windows.count))
+    spaces[to].insert(window, at: position ?? spaces[to].windows.count)
     let rank = recency ?? spaces[to].recency.count
     spaces[to].recency.insert(window, at: rank)
     if wasFloating { spaces[to].floating.insert(window) }
@@ -214,9 +219,13 @@ public struct SpaceModel: Equatable, Sendable {
   /// Moves a window to `position` (clamped) within its own Space.
   @discardableResult
   public mutating func reorder(_ window: WindowID, to position: Int) -> Bool {
-    guard let i = spaceIndex(containing: window) else { return false }
-    spaces[i].windows.removeAll { $0 == window }
-    spaces[i].windows.insert(window, at: clamp(position, spaces[i].windows.count))
+    guard let i = spaceIndex(containing: window), let old = spaces[i].windows.firstIndex(of: window)
+    else { return false }
+    let slot = clamp(position, spaces[i].windows.count - 1)
+    if old == slot { return true }
+    spaces[i].leaveStack(window)
+    spaces[i].windows.remove(at: old)
+    spaces[i].insert(window, at: slot, movingLeft: slot < old)
     return true
   }
 
@@ -225,16 +234,25 @@ public struct SpaceModel: Equatable, Sendable {
   @discardableResult
   public mutating func reorder(_ window: WindowID, after anchor: WindowID?) -> Bool {
     guard let i = spaceIndex(containing: window) else { return false }
-    let rest = spaces[i].windows.filter { $0 != window }
-    return reorder(window, to: anchor.flatMap { rest.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+    if window == anchor { return false }
+    guard let anchor else { return reorder(window, to: 0) }
+    let last = spaces[i].stackGroup(containing: anchor)?.members.last ?? anchor
+    guard let index = spaces[i].windows.firstIndex(of: last) else { return reorder(window, to: 0) }
+    let old = spaces[i].windows.firstIndex(of: window)!
+    if old == index { return true }
+    return reorder(window, to: old < index ? index : index + 1)
   }
 
   /// Exchanges two windows' places in Space order. Both must share a Space.
   @discardableResult
   public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {
     guard a != b, let i = spaceIndex(containing: a), location[b] == spaces[i].id,
-      let x = spaces[i].windows.firstIndex(of: a), let y = spaces[i].windows.firstIndex(of: b)
+      spaces[i].stackGroup(containing: a)?.members.contains(b) != true
     else { return false }
+    detachFromGroup(a)
+    detachFromGroup(b)
+    let x = spaces[i].windows.firstIndex(of: a)!
+    let y = spaces[i].windows.firstIndex(of: b)!
     spaces[i].windows.swapAt(x, y)
     return true
   }
@@ -244,6 +262,9 @@ public struct SpaceModel: Equatable, Sendable {
   @discardableResult
   public mutating func focus(_ window: WindowID) -> Bool {
     guard let i = spaceIndex(containing: window) else { return false }
+    if let group = spaces[i].groupIndex(containing: window) {
+      spaces[i].stackGroups[group].active = window
+    }
     spaces[i].recency.removeAll { $0 == window }
     spaces[i].recency.insert(window, at: 0)
     focusedSpace = spaces[i].id
@@ -254,7 +275,61 @@ public struct SpaceModel: Equatable, Sendable {
   @discardableResult
   public mutating func setFloating(_ window: WindowID, _ floating: Bool) -> Bool {
     guard let i = spaceIndex(containing: window) else { return false }
-    if floating { spaces[i].floating.insert(window) } else { spaces[i].floating.remove(window) }
+    if floating {
+      detachFromGroup(window)
+      spaces[i].floating.insert(window)
+    } else {
+      spaces[i].floating.remove(window)
+    }
+    return true
+  }
+
+  // MARK: Stack groups
+
+  /// Append one tiled window to the target's run and select it without taking focus.
+  @discardableResult
+  public mutating func group(_ source: WindowID, with target: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: source), location[target] == spaces[i].id else {
+      return false
+    }
+    return spaces[i].group(source, with: target)
+  }
+
+  @discardableResult
+  public mutating func selectInGroup(_ window: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: window),
+      let group = spaces[i].groupIndex(containing: window)
+    else { return false }
+    spaces[i].stackGroups[group].active = window
+    return true
+  }
+
+  @discardableResult
+  public mutating func cycleGroup(containing window: WindowID, direction: StackGroup.Direction)
+    -> WindowID?
+  {
+    guard let i = spaceIndex(containing: window),
+      let group = spaces[i].groupIndex(containing: window)
+    else { return nil }
+    return spaces[i].stackGroups[group].cycle(direction)
+  }
+
+  @discardableResult
+  public mutating func detachFromGroup(_ window: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: window), let last = spaces[i].leaveStack(window)
+    else { return false }
+    spaces[i].windows.removeAll { $0 == window }
+    spaces[i].windows.insert(window, at: spaces[i].windows.firstIndex(of: last)! + 1)
+    return true
+  }
+
+  /// The members are already in order at the group's position.
+  @discardableResult
+  public mutating func ungroup(containing window: WindowID) -> Bool {
+    guard let i = spaceIndex(containing: window),
+      let group = spaces[i].groupIndex(containing: window)
+    else { return false }
+    spaces[i].stackGroups.remove(at: group)
     return true
   }
 
@@ -274,6 +349,7 @@ public struct SpaceModel: Equatable, Sendable {
   }
 
   private mutating func detach(_ window: WindowID, from i: Int) {
+    spaces[i].leaveStack(window)
     spaces[i].windows.removeAll { $0 == window }
     spaces[i].recency.removeAll { $0 == window }
     spaces[i].floating.remove(window)

@@ -776,6 +776,35 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       session, desktop, model: original, shows: one, hidden: [b1, b2], activated: [])
   }
 
+  /// Planning detaches a grouped window (dissolving the pair); a refused send or follow-send
+  /// restores the group, its order, active member, ownership and recency.
+  @Test(arguments: [false, true])
+  func aRefusedSendRestoresAGroupedWindowDetachedInPlanning(follow: Bool) throws {
+    var (session, desktop) = try start()
+    session.model.group(a2, with: a1)
+    session.model.focus(a1)
+    let original = session.model
+    #expect(original.space(one)?.stackGroups.map(\.members) == [[a1, a2]])
+    #expect(original.space(one)?.stackGroups.first?.active == a1)
+    desktop.client.writes[a1] = 0
+    let (_, rollback) = begin(.send(to: two, follow: follow), &session)
+    #expect(session.model.space(one)?.stackGroups.isEmpty == true)
+    let (sent, followed) = session.send(
+      a1, from: one, to: two, follow: follow, rollback: rollback, desktop: desktop)
+    guard case .failure(.failed(let failure)) = sent else {
+      Issue.record("\(sent)")
+      return
+    }
+    #expect(failure.window == a1 && followed == nil)
+    #expect(session.model == original)
+    #expect(session.model.space(one)?.stackGroups.map(\.members) == [[a1, a2]])
+    #expect(session.model.space(one)?.stackGroups.first?.active == a1)
+    #expect(session.model.space(one)?.windows == original.space(one)?.windows)
+    #expect(session.model.focusTarget == original.focusTarget)
+    #expect(session.model.previousWindow == original.previousWindow)
+    #expect(session.model.previousSpace == original.previousSpace)
+  }
+
   // MARK: Late recovered windows
 
   /// A clean quit showed every window, so Space two's windows have membership but no hide

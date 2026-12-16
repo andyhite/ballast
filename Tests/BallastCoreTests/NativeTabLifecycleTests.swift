@@ -324,6 +324,47 @@ private struct Lab {
     #expect(lab.model == before && lab.routes.tile(for: b) == a)
   }
 
+  @Test func nativeTabSwitchKeepsAStackGroupWithASameAppWindowUntilConfirmedClosure() {
+    var lab = Lab(focusSource: true, viaSession: true)
+    lab.session.model.group(n, with: a)
+    func group() -> (members: [WindowID], active: WindowID)? {
+      lab.model.space(lab.work)?.stackGroups.first.map { ($0.members, $0.active) }
+    }
+    #expect(lab.model.space(lab.work)?.stackGroups.count == 1)
+    #expect(group()?.members == [a, n] && group()?.active == n)
+    lab.session.model.focus(a)
+    #expect(group()?.active == a)
+
+    // Native switch to host b: the tile stays `a`, the group, order and selection are untouched.
+    lab.join()
+    #expect(lab.routes.tile(for: b) == a)
+    #expect(lab.windows(lab.work) == [a, n, d] && group()?.members == [a, n])
+    #expect(group()?.active == a && lab.model.focusTarget == a)
+
+    // Transient missing listings neither close, merge nor change the group.
+    let before = lab.model
+    for _ in 0..<(WindowTracker.closureMisses + 2) {
+      let change = lab.pass(nil)
+      #expect(change.added.isEmpty && change.removed.isEmpty)
+    }
+    #expect(lab.model == before)
+
+    // Native detach, then rejoin: the detached tab is its own tile and may not join the group twice.
+    let split = lab.pass([d, b, a, n], bars: [b: "X"])
+    let detached = split.added.first
+    #expect(detached != nil)
+    lab.pass([b, n, d], bars: [b: "X"])
+    let all = lab.windows(lab.work)
+    #expect(Set(all).count == all.count && all.filter { $0 == a }.count == 1)
+    #expect(group()?.members.filter { $0 == a }.count == 1)
+
+    // Confirmed closure of every host of `a` removes it; the lone `n` dissolves the group.
+    let rest: Set<WindowID> = [n, d, o]
+    for _ in 0..<(WindowTracker.closureMisses + 3) { lab.pass([n, d], alive: rest) }
+    #expect(lab.windows(lab.work) == [n, d])
+    #expect(lab.model.space(lab.work)?.stackGroups.isEmpty == true)
+  }
+
   @Test func aReplacedStandaloneElementKeepsItsSlotAndAReusedClosedNumberGetsANewTile() throws {
     var lab = Lab(focusSource: false, viaSession: true)
     let swapped = lab.pass([a, n, d], bars: [a: "X"], replaced: [d])

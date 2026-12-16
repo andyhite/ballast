@@ -365,5 +365,6 @@ extension SpaceModel {
       if let owner = delta.joined[window] { followJoin(window, to: owner) }
       remove(window)
     }
+    for window in delta.replaced { detachFromGroup(window) }
   }
 }
