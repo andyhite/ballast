@@ -243,6 +243,22 @@ public struct SpaceModel: Equatable, Sendable {
     return reorder(window, to: old < index ? index : index + 1)
   }
 
+  /// Track boundaries operate on layout slots, not on individual members of a stack.
+  public mutating func reorderTile(_ window: WindowID, after anchor: WindowID?) {
+    guard let i = spaceIndex(containing: window),
+      let group = spaces[i].stackGroup(containing: window)
+    else {
+      reorder(window, after: anchor)
+      return
+    }
+    if let anchor, group.members.contains(anchor) { return }
+    let start = spaces[i].windows.firstIndex(of: group.members[0])!
+    spaces[i].windows.removeSubrange(start..<(start + group.members.count))
+    let last = anchor.map { spaces[i].stackGroup(containing: $0)?.members.last ?? $0 }
+    let position = last.flatMap { spaces[i].windows.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+    spaces[i].windows.insert(contentsOf: group.members, at: position)
+  }
+
   /// Exchanges two windows' places in Space order. Both must share a Space.
   @discardableResult
   public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {

@@ -10,10 +10,7 @@ extension SpaceLayoutState {
     var state = self
     var input = input
     input.floating = space.floating
-    state.windowsChanged(input)
-    state.focusChanged(to: space.lastFocus)
-    state.restoreFrames(in: &input, members: space.windows)
-    let arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
+    let arrangement = state.arrange(input, in: space, focus: space.lastFocus)
     return SpacePreview(arrangement, focus: space.lastFocus)
   }
 }

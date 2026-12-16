@@ -27,6 +27,11 @@ public struct LayoutInput: Equatable, Sendable {
   }
   /// Space order, floating windows included.
   public var windows: [WindowID]
+  /// During a tiled pass, every stack member addresses the original target's slot.
+  var tileIDs: [WindowID: WindowID] = [:]
+
+  public func tileID(for window: WindowID) -> WindowID { tileIDs[window] ?? window }
+
   /// Windows the user floated; they keep their own frames in every layout.
   public var floating: Set<WindowID>
   /// Smallest size each window accepts, where known.

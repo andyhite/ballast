@@ -784,17 +784,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         sizing.orientation = sizing.orientation == .columns ? .rows : .columns
         state.setTrackSizing(sizing)
       case .groupTrack, .splitTrack:
+        let tile = input.tileID(for: id)
         let change =
           if case .groupTrack(let direction) = action {
-            TrackLayout.group(state.trackSizing, input, window: id, toward: direction)
+            TrackLayout.group(state.trackSizing, input, window: tile, toward: direction)
           } else {
-            TrackLayout.split(state.trackSizing, input, window: id)
+            TrackLayout.split(state.trackSizing, input, window: tile)
           }
         state.setTrackSizing(change.sizing)
         // The window crosses its track: this pass arranges the new order, the model keeps it.
         if let position = change.position {
-          input.windows.removeAll { $0 == id }
-          input.windows.insert(id, at: position)
+          input.windows.removeAll { $0 == tile }
+          input.windows.insert(tile, at: position)
           moved = true
           anchor = position == 0 ? nil : input.windows[position - 1]
         }
@@ -802,7 +803,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       return true
     }
-    if moved { model.reorder(id, after: anchor) }
+    if moved { model.reorderTile(id, after: anchor) }
     publish()
     return false
   }
@@ -1263,13 +1264,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var members = space.windows.filter { frames[$0] != nil && isPresent($0) }
     members.append(drag.window)
     frames[drag.window] = drag.end
-    var input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
+    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
     var state = layoutState(for: LayoutKey(space: id, screen: screen.id))
     state.select(layout(of: id))
-    state.windowsChanged(input)
-    state.focusChanged(to: drag.window)
-    state.restoreFrames(in: &input, members: space.windows)
-    return state.arrange(input, focus: drag.window).frame(revealing: drag.window)
+    return state.arrange(input, in: space, focus: drag.window).frame(revealing: drag.window)
   }
 
   private func clearDrag() {

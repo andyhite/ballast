@@ -21,6 +21,43 @@ extension LayoutInput {
       floating: floating, minimums: minimums, frames: frames, preferences: config.layouts)
     (displayLeft, displayRight) = screen.neighbours(in: screens)
   }
+
+  /// Keep the target as the sizing key, even if only the selection is eligible to show.
+  mutating func project(_ groups: [StackGroup]) -> [WindowID: WindowID] {
+    guard !groups.isEmpty else { return [:] }
+    var selected: [WindowID: WindowID] = [:]
+    for group in groups {
+      let tile = group.members[0]
+      selected[tile] = group.active
+      var size = CGSize.zero
+      for member in group.members {
+        tileIDs[member] = tile
+        if let minimum = minimums[member] {
+          size.width = max(size.width, minimum.width)
+          size.height = max(size.height, minimum.height)
+        }
+      }
+      minimums[tile] = size
+    }
+    windows = windows.compactMap { window in
+      guard let tile = tileIDs[window] else { return window }
+      return selected[tile] == window ? tile : nil
+    }
+    return selected
+  }
+}
+
+extension Arrangement {
+  mutating func showSelections(_ selected: [WindowID: WindowID]) {
+    guard !selected.isEmpty else { return }
+    for i in tiles.indices {
+      if let window = selected[tiles[i].window] {
+        tiles[i] = WindowFrame(window, tiles[i].frame)
+      }
+    }
+    for i in overflow.indices { overflow[i] = selected[overflow[i]] ?? overflow[i] }
+    if let window = raised { raised = selected[window] ?? window }
+  }
 }
 
 /// A proposed arrangement. Computing one never advances the live viewport or consumes a
@@ -29,6 +66,7 @@ public struct LayoutPass {
   let key: LayoutKey
   let state: SpaceLayoutState
   let members: [WindowID]
+  private let slideOrder: [WindowID]
   let overflow: [WindowID]
   let followsFocus: Bool
   public let placed: [WindowFrame]
@@ -40,19 +78,14 @@ public struct LayoutPass {
   ) {
     key = LayoutKey(space: space.id, screen: screen)
     members = input.windows
+    slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
-    var input = input
     state.select(layout)
-    state.windowsChanged(input)
-    state.focusChanged(to: space.lastFocus)
-    adjust(&state, &input)
-    state.restoreFrames(in: &input, members: space.windows)
-    var arrangement = state.arrange(input, focus: space.lastFocus, recency: space.recency)
-    state.follow(input, focus: space.lastFocus)
+    var arrangement = state.arrange(input, in: space, focus: space.lastFocus, adjust: adjust)
     self.state = state
     followsFocus =
       layout == .monocle || layout == .scrolling || state.maximized != nil
-      || !arrangement.overflow.isEmpty
+      || !arrangement.overflow.isEmpty || !space.stackGroups.isEmpty
     if let focus = space.lastFocus, let i = arrangement.overflow.firstIndex(of: focus) {
       arrangement.overflow.remove(at: i)
       arrangement.floats.append(WindowFrame(focus, arrangement.workArea))
@@ -69,7 +102,7 @@ public struct LayoutPass {
   ) -> WindowSlide? {
     guard previous.layout == .scrolling, state.layout == .scrolling,
       let slide = WindowSlide(
-        from: previous.scrollSizing.anchor, to: state.scrollSizing.anchor, order: members,
+        from: previous.scrollSizing.anchor, to: state.scrollSizing.anchor, order: slideOrder,
         screen: screen)
     else { return nil }
     let moves = placed.contains { tile in
@@ -198,6 +231,9 @@ extension SpaceSession {
   mutating func commit(_ pass: LayoutPass) {
     let space = pass.key.space
     overflowed.subtract(pass.members)
+    if let current = model.space(space) {
+      for group in current.stackGroups { overflowed.subtract(group.members) }
+    }
     overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
     layoutStates[pass.key] = pass.state
     placedFrames[space] = pass.placed.isEmpty ? nil : pass.placed

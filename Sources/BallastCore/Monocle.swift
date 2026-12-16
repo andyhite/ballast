@@ -193,6 +193,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     _ window: WindowID, axis: GridLayout.Axis, by delta: CGFloat, edge: ResizeEdge? = nil,
     in input: inout LayoutInput
   ) -> Bool {
+    let window = input.tileID(for: window)
     guard delta.isFinite, input.windows.contains(window) else { return false }
     if input.floating.contains(window) || layout == .floating {
       let area = LayoutGeometry.workArea(
@@ -242,6 +243,32 @@ public struct SpaceLayoutState: Equatable, Sendable {
     if maximized != window { maximized = nil }
   }
 
+  /// Live passes and previews use the same tile order, minimums and focus history.
+  public mutating func arrange(
+    _ input: LayoutInput, in space: Space, focus: WindowID?,
+    adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
+  ) -> Arrangement {
+    var input = input
+    let suspended = layout == .floating && !space.stackGroups.isEmpty
+    let selected = suspended ? [:] : input.project(space.stackGroups)
+    if !suspended {
+      windowsChanged(input)
+      if let window = maximized, let active = selected[input.tileID(for: window)] {
+        maximized = active
+      }
+    }
+    focusChanged(to: focus)
+    adjust(&self, &input)
+    restoreFrames(in: &input, members: space.windows)
+    let tile = focus.map(input.tileID(for:))
+    let recent =
+      isMonocle && !selected.isEmpty ? space.recency.map(input.tileID(for:)) : space.recency
+    var result = arrange(input, focus: tile, recency: recent)
+    if !suspended { follow(input, focus: tile) }
+    result.showSelections(selected)
+    return result
+  }
+
   /// Places the Space's windows with the current layout. `recency` is the Space's members,
   /// most recently focused first; Monocle falls back through it when `focus` is not a tile.
   public func arrange(_ input: LayoutInput, focus: WindowID?, recency: [WindowID] = [])
@@ -257,7 +284,9 @@ public struct SpaceLayoutState: Equatable, Sendable {
     case .scrolling: result = ScrollingLayout.arrange(input, sizing: scrollSizing, focus: focus)
     default: result = StackLayout.arrange(input, primaryRatio: primaryRatio)
     }
-    guard let window = maximized, input.windows.contains(window) else { return result }
+    guard let window = maximized.map(input.tileID(for:)), input.windows.contains(window) else {
+      return result
+    }
     let area = result.workArea
     let enlarge = { (frames: [WindowFrame]) in
       frames.map { $0.window == window ? WindowFrame(window, area) : $0 }
