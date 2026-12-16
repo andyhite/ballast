@@ -27,7 +27,7 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
   /// Preferred fractions of usable work area, not the last applied dimensions.
   package let width: Double?
   package let height: Double?
-  /// An unedited return still has an unidentified successor in this Space.
+  /// An unedited return still has an unidentified peer in this Space.
   var awaitingRank: Bool?
 
   package var description: String { "Session hint (private)" }

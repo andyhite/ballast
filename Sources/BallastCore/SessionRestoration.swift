@@ -25,13 +25,9 @@ package struct SessionRestoration {
     for arrivals: [SessionMatcher.Arrival], in model: SpaceModel, now: Date
   ) -> Bool {
     guard arrivals.contains(where: { live[$0.key.id] == nil }) else { return false }
-    let bound = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
-    var awaitingSuccessor: Set<SpaceID> = []
-    for hint in hints where !retired.contains(hint.id) {
-      if let id = bound[hint.id] {
-        if returned.contains(id) { awaitingSuccessor.insert(hint.space) }
-        continue
-      }
+    let bound = Set(live.values.map(\.id))
+    let awaitingRank = Set(returned.compactMap(model.spaceID(containing:)))
+    for hint in hints where !retired.contains(hint.id) && !bound.contains(hint.id) {
       let record = hint.record
       guard record.isFresh(at: now) else { continue }
       for arrival in arrivals where arrival.identity.app == record.identity.app {
@@ -45,7 +41,7 @@ package struct SessionRestoration {
         }
         // Exact recovery can supply either end of an unfinished rank, never a placement.
         let pendingReturn = arrival.placement == .recovered && hint.awaitingRank == true
-        if pendingReturn || awaitingSuccessor.contains(hint.space),
+        if pendingReturn || awaitingRank.contains(hint.space),
           model.spaceID(containing: id) == hint.space
         {
           return true
@@ -189,8 +185,8 @@ package struct SessionRestoration {
     return restored
   }
 
-  /// Exact recovery can insert a previously missing survivor ahead of a restarted peer.
-  /// Move only the return, and only far enough to precede its known successor.
+  /// A late peer can expose an inversion on either side of a return. Walk toward
+  /// each end so consecutive returns follow their neighbor without moving survivors.
   private mutating func reconcileRanks(
     _ anchors: [UUID: WindowID], arrivals: [SessionMatcher.Arrival], model: inout SpaceModel
   ) -> Bool {
@@ -199,24 +195,31 @@ package struct SessionRestoration {
         $0.placement == .edited || $0.placement == .ordinary(.ignore) ? $0.key.id : nil
       })
     var missing: Set<SpaceID> = []
-    var next: [SpaceID: WindowID] = [:]
     var changed = false
-    for hint in hints.reversed() where !retired.contains(hint.id) {
-      guard let id = anchors[hint.id] else {
-        missing.insert(hint.space)
-        continue
-      }
-      guard model.spaceID(containing: id) == hint.space else { continue }
-      if returned.contains(id) {
-        if let successor = next[hint.space], let windows = model.space(hint.space)?.windows,
-          let index = windows.firstIndex(of: successor), windows[index...].contains(id)
+    func align(_ order: some Sequence<SessionHint>, after: Bool) {
+      var neighbor: [SpaceID: WindowID] = [:]
+      for hint in order where !retired.contains(hint.id) {
+        guard let id = anchors[hint.id] else {
+          missing.insert(hint.space)
+          continue
+        }
+        guard model.spaceID(containing: id) == hint.space else { continue }
+        if returned.contains(id), let peer = neighbor[hint.space],
+          let windows = model.space(hint.space)?.windows, let index = windows.firstIndex(of: peer),
+          (after ? windows[..<index] : windows[index...]).contains(id)
         {
+          // Removing a window before its peer shifts the peer one slot left.
           model.reorder(id, to: index)
           changed = true
         }
-        if !missing.contains(hint.space) { returned.remove(id) }
+        neighbor[hint.space] = protected.contains(id) ? nil : id
       }
-      next[hint.space] = protected.contains(id) ? nil : id
+    }
+    align(hints, after: true)
+    align(hints.reversed(), after: false)
+    returned = returned.filter { id in
+      guard let space = model.spaceID(containing: id) else { return false }
+      return missing.contains(space)
     }
     return changed
   }

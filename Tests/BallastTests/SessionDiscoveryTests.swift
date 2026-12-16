@@ -340,6 +340,88 @@ private final class Run {
     #expect(saved.map(\.id) == expected.map(\.id))
   }
 
+  fileprivate enum Gap: CaseIterable {
+    case immediate, late, interrupted, editedReturn, ignoredReturn, editedSurvivor
+  }
+
+  @Test(arguments: Gap.allCases)
+  fileprivate func returningMiddleWindowJoinsExactSurvivors(gap: Gap) throws {
+    let second = WindowID(pid: 202, number: 2)
+    let last = WindowID(pid: 303, number: 3)
+    let all = [a, second, last]
+    func evidence(_ id: WindowID) -> SessionMatcher.Identity {
+      .init(app: Data(repeating: UInt8(id.number), count: 32), document: identity(id).document)
+    }
+    let hints = all.map { id in
+      SessionHint(
+        id: UUID(), identity: evidence(id), space: ordinary, floating: false,
+        lastSeen: id == second ? seen : seen.addingTimeInterval(2))
+    }
+    let keys = [a, last].compactMap(Desktop().key)
+    var exact = RecoveryState()
+    exact.spaces = [.init(id: ordinary.rawValue, windows: keys, tiled: keys)]
+    var run = Run(store: try launch(hints), saved: exact)
+    let delayed = gap != .immediate
+    func incomplete(_ id: WindowID) -> SessionMatcher.Identity {
+      id == a && delayed ? .init(app: evidence(id).app) : evidence(id)
+    }
+    func check(_ expected: [WindowID], saved: [WindowID]) throws {
+      #expect(run.session.model.space(ordinary)?.windows == expected)
+      let store = run.discovery.store
+      let checkpoint = store.load(try #require(store.generation))
+      #expect(checkpoint.map(\.record.identity) == saved.map(evidence))
+      #expect(run.session.concealer.concealed.isEmpty)
+      #expect(run.desk.moves.isEmpty)
+    }
+
+    for id in [a, last] { run.list([id], pid: id.pid, alive: Set(all)) }
+    try run.pass(evidence: incomplete)
+    try check([a, last], saved: all)
+    run.list([second], pid: second.pid, alive: Set(all))
+    try run.pass(evidence: incomplete)
+    let provisional = [second, a, last]
+    try check(delayed ? provisional : all, saved: all)
+    if gap == .interrupted {
+      run = Run(store: try launch(time: 11), saved: try #require(run.desk.saved))
+      for id in all { run.list([id], pid: id.pid, alive: Set(all)) }
+      try run.pass(evidence: incomplete)
+      try check(provisional, saved: all)
+    }
+    if gap == .editedReturn { run.discovery.edited(second) }
+    if gap == .editedSurvivor { run.discovery.edited(a) }
+    let ignored: Set<WindowID> = gap == .ignoredReturn ? [second] : []
+    let vetoed = [.editedReturn, .ignoredReturn, .editedSurvivor].contains(gap)
+    let expected = vetoed ? provisional : all
+    let before = run.collections
+    elapsed.withLock { $0 = 5 }
+    try run.pass(ignored: ignored, evidence: evidence)
+    #expect(run.collections == before + (delayed ? 1 : 0))
+    try check(expected, saved: expected)
+
+    // No fast retry once the relationship is resolved or vetoed.
+    let collections = run.collections
+    elapsed.withLock { $0 = 60 }
+    try run.pass(ignored: ignored, evidence: evidence)
+    #expect(run.collections == collections)
+    try check(expected, saved: expected)
+
+    // Hourly refresh and a forced change each collect once and keep the order.
+    elapsed.withLock { $0 = 3605 }
+    try run.pass(ignored: ignored, evidence: evidence)
+    #expect(run.collections == collections + 1)
+    try check(expected, saved: expected)
+    run.discovery.changed()
+    try run.pass(ignored: ignored, evidence: evidence)
+    #expect(run.collections == collections + 2)
+    try check(expected, saved: expected)
+
+    // A restart from the carried order reaches the same result.
+    run = Run(store: try launch(time: 12), saved: try #require(run.desk.saved))
+    for id in all { run.list([id], pid: id.pid, alive: Set(all)) }
+    try run.pass(ignored: ignored, evidence: evidence)
+    try check(expected, saved: expected)
+  }
+
   @Test func incompleteListingAndAmbiguousDocumentsDoNotRetarget() throws {
     let run = Run(store: try launch([hint(a), hint(c)]))
     run.list([a, b, c])
