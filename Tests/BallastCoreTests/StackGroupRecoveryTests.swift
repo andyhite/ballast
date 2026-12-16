@@ -367,6 +367,68 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
     #expect(model.spaces[0].stackGroups.first?.active == b)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func switchedHostKeepsLateNeighborsAfterItsStack(complete: Bool, transfer: Bool) throws {
+    let host = WindowID(pid: a.pid, number: 99)
+    let e = WindowID(pid: 50, number: 5)
+    let f = WindowID(pid: 60, number: 6)
+    var original = empty
+    for id in [a, b, c, d, e, f] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(c, with: a)
+    original.selectInGroup(a)
+    original.group(e, with: d)
+
+    var model = empty
+    var recovery = Recovery(snapshot(original))
+    place(complete ? [a, b, c, f] : [a, b, f], &recovery, &model)
+    func current(_ id: WindowID) -> WindowKey { key(id == a ? host : id) }
+    var restarted = empty
+    if transfer {
+      let destination = empty.spaceOrder[1]
+      let config = Configuration(spaces: [.init(id: destination.rawValue, name: "Other")])
+      recovery.reconcile(
+        &model, with: config, destinations: [empty.spaceOrder[0]: destination], key: current)
+      restarted = SpaceModel(configuration: config)
+    }
+    let partial = RecoveryState(
+      model: model, shown: model.focusedSpace, concealer: Concealer(), carried: recovery,
+      key: current)
+    let data = try JSONEncoder().encode(partial)
+    let saved = try JSONDecoder().decode(RecoveryState.self, from: data)
+    let expected = [host, b, c, d, e, f]
+    #expect(saved.spaces[0].windows == expected.map(key))
+
+    func check(_ space: Space, first: WindowID) {
+      #expect(space.windows == [first, b, c, d, e, f])
+      let stack = StackGroup(members: [first, b, c], active: first)
+      #expect(space.stackGroup(containing: first) == stack)
+      #expect(space.stackGroup(containing: d) == StackGroup(members: [d, e], active: e))
+    }
+    place(complete ? [d, e] : [d, e, c], &recovery, &model)
+    check(model.spaces[0], first: a)
+    var resumed = Recovery(saved)
+    place(expected.reversed(), &resumed, &restarted)
+    check(restarted.spaces[0], first: host)
+  }
+
+  @Test func aReusedTileCannotAnchorItsFormerNeighbors() {
+    var original = empty
+    for id in [a, b, c, d] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(d, with: c)
+    var recovery = Recovery(snapshot(original))
+    var session = SpaceSession(model: empty)
+    place([a, b], &recovery, &session.model)
+    session.apply(
+      WindowDelta(removed: [a, b]), decisions: [:], fixed: [], recovery: &recovery, key: key)
+    session.model.adopt(a)
+    #expect(snapshot(session.model, recovery).spaces[0].windows == [c, d, a].map(key))
+    place([d, c], &recovery, &session.model)
+    #expect(session.model.spaces[0].windows == [c, d, a])
+    #expect(session.model.spaces[0].stackGroups == [StackGroup(members: [c, d], active: d)])
+  }
+
   @Test func aMoveBeforeAnySiblingAppearsRetiresOnlyThatMatch() {
     var recovery = Recovery(saved())
     var model = empty

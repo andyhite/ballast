@@ -435,7 +435,7 @@ public struct Recovery: Sendable {
     guard let space = unmatchedSpace(for: key), model.adopt(window, into: space, floating: floating)
     else { return false }
     let home = model.space(space)!
-    let index = slot(for: key, among: home.windows, in: home) { ($0, placed[$0]) }
+    let index = slot(for: key, among: home.windows, in: home)
     model.reorder(window, after: index == 0 ? nil : home.windows[index - 1])
     placed[window] = key
     for i in leftover.spaces.indices {
@@ -492,17 +492,16 @@ public struct Recovery: Sendable {
 
   /// A stack keeps its target's position. Appended members must not anchor late neighbors
   /// at their old ranks. Both reorder(after:) and saveStacks keep the run together.
-  private func slot<Window>(
-    for key: WindowKey, among live: [Window], in space: Space,
-    identity: (Window) -> (WindowID, WindowKey?)
+  /// Rank the logical tile by its original match, even when a different tab now hosts it.
+  private func slot(
+    for key: WindowKey, among live: some Collection<WindowID>, in space: Space
   ) -> Int {
     guard let target = placement[key] else { return live.count }
     let pending = leftover.spaces.first { $0.id == space.id.rawValue }?.stackGroups ?? []
     var best = -1
     var index = 0
-    for (i, window) in live.enumerated() {
-      let (id, saved) = identity(window)
-      guard let other = saved, let spot = placement[other],
+    for (i, id) in live.enumerated() {
+      guard let other = placed[id], let spot = placement[other],
         spot.space == target.space, spot.rank < target.rank, spot.rank >= best
       else { continue }
       if let group = space.stackGroup(containing: id), group.members.first != id { continue }
@@ -527,8 +526,9 @@ public struct Recovery: Sendable {
     guard !unmatched.isEmpty else { return live.map(\.1) }
     // slots[0] goes first, slots[i + 1] right after live[i].
     var slots = Array(repeating: [WindowKey](), count: live.count + 1)
+    let tiles = live.lazy.map(\.0)
     for key in unmatched {
-      let index = slot(for: key, among: live, in: space) { $0 }
+      let index = slot(for: key, among: tiles, in: space)
       slots[index].append(key)
     }
     return slots[0] + live.indices.flatMap { [live[$0].1] + slots[$0 + 1] }
@@ -544,7 +544,12 @@ public struct Recovery: Sendable {
     let removed = model.reconcile(with: configuration, destinations: destinations)
     guard !removed.isEmpty else { return }
 
-    var merged = RecoveryState(spaces: before, carried: self, key: key)
+    var retargeted: [WindowKey: WindowID] = [:]
+    var merged = RecoveryState(spaces: before, carried: self) { tile in
+      guard let host = key(tile) else { return nil }
+      if host.id != tile { retargeted[host] = tile }
+      return host
+    }
     merged.moveSpaces(removed)
     leftover.moveSpaces(removed)
     for i in leftover.spaces.indices where !leftover.spaces[i].windows.isEmpty {
@@ -556,7 +561,7 @@ public struct Recovery: Sendable {
       leftover.spaces[i].windows = space.windows.filter(unmatched.contains)
       indexSlots(in: space)
       for key in space.windows where !unmatched.contains(key) {
-        placed[key.id] = key
+        placed[retargeted[key] ?? key.id] = key
       }
     }
   }
@@ -753,7 +758,12 @@ public struct Recovery: Sendable {
   }
 
   /// A confirmed AX replacement can reuse the entire saved key before the next retry.
-  mutating func forgetHide(_ window: WindowID, except retained: WindowKey? = nil) {
+  mutating func retire(_ window: WindowID) {
+    placed[window] = nil
+    forgetHide(window)
+  }
+
+  private mutating func forgetHide(_ window: WindowID, except retained: WindowKey? = nil) {
     leftover.hidden.removeAll { record in
       guard record.window != retained, (owners[record.window] ?? record.window.id) == window
       else { return false }
