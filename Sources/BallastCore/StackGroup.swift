@@ -28,9 +28,6 @@ extension Space {
       stackGroup(containing: target)?.members.contains(source) != true
     else { return false }
     leaveStack(source)
-    if !restoringStack.isEmpty {
-      stopRestoring(stackGroup(containing: target)?.members ?? [target])
-    }
     windows.removeAll { $0 == source }
     if let index = groupIndex(containing: target) {
       let last = stackGroups[index].members.last!

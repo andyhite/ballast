@@ -55,6 +55,32 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
     #expect(model.spaces[0].stackGroups.first?.active == b)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func appendKeepsLateSiblingsAndNewSelection(twoLate: Bool, interrupted: Bool) throws {
+    let e = WindowID(pid: 50, number: 5)
+    let members = twoLate ? [a, b, c, d] : [a, b, c]
+    var original = empty
+    for id in [a, b, c, d, e] { original.adopt(id) }
+    for id in members.dropFirst() { original.group(id, with: a) }
+    original.selectInGroup(b)
+
+    var recovery = Recovery(snapshot(original))
+    var model = empty
+    let early = twoLate ? [a, d, e] : [a, c, d, e]
+    place(early, &recovery, &model)
+    #expect(model.group(e, with: early[1]) == true)
+    if interrupted {
+      let data = try JSONEncoder().encode(snapshot(model, recovery))
+      recovery = Recovery(try JSONDecoder().decode(RecoveryState.self, from: data))
+      model = empty
+      place(early.reversed(), &recovery, &model)
+    }
+    place(twoLate ? [c, b] : [b], &recovery, &model)
+    #expect(model.spaces[0].windows == (twoLate ? [a, b, c, d, e] : [a, b, c, e, d]))
+    #expect(model.spaces[0].stackGroups.map(\.members) == [members + [e]])
+    #expect(model.spaces[0].stackGroups.first?.active == e)
+  }
+
   enum Edit: CaseIterable { case move, detach, ungroup, close, float, reorder, select }
 
   @Test(arguments: Edit.allCases, [true, false])

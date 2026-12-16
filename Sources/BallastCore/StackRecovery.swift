@@ -42,13 +42,15 @@ extension Space {
     guard let anchor = members.first(where: { $0 != window }) else { return }
     windows.removeAll { $0 == window }
     let start = windows.firstIndex(of: anchor)!
-    windows.insert(window, at: start + members.firstIndex(of: window)!)
+    let offset = members.firstIndex(of: window)!
+    windows.insert(window, at: start + offset)
     let active = selected ?? restoringStack[saved.active] ?? members[0]
-    let group = StackGroup(members: members, active: active)
     if let i = groupIndex(containing: anchor) {
-      stackGroups[i] = group
+      // The live run may also have windows appended since startup.
+      stackGroups[i].members.insert(window, at: offset)
+      stackGroups[i].active = active
     } else {
-      stackGroups.append(group)
+      stackGroups.append(StackGroup(members: members, active: active))
     }
   }
 }
@@ -67,7 +69,14 @@ extension RecoveryState.SavedSpace {
         return key
       }
       for saved in pending {
-        let members = saved.members.compactMap(current)
+        var members = saved.members.compactMap(current)
+        // The restored members form a prefix; user additions follow even the missing siblings.
+        let matches = saved.members.lazy.compactMap { space.restoringStack[$0] }
+        if let first = matches.first, let group = space.stackGroup(containing: first) {
+          for id in group.members.dropFirst(matches.count) {
+            if let key = keys[id] { members.append(key) }
+          }
+        }
         guard members.count > 1 else { continue }
         let selected = saved.selectionOverride(in: space).flatMap { keys[$0] }
         let active = selected ?? current(saved.active) ?? members[0]
