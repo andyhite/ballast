@@ -195,8 +195,9 @@ public struct SpaceLayoutState: Equatable, Sendable {
     _ window: WindowID, axis: GridLayout.Axis, by delta: CGFloat, edge: ResizeEdge? = nil,
     in input: inout LayoutInput
   ) -> Bool {
-    let window = input.tileID(for: window)
-    guard delta.isFinite, input.windows.contains(window) else { return false }
+    let member = window
+    let window = input.tileID(for: member)
+    guard delta.isFinite, delta.rounded() != 0, input.windows.contains(window) else { return false }
     if input.floating.contains(window) || layout == .floating {
       let area = LayoutGeometry.workArea(
         bounds: input.bounds, reserved: input.reserved, gap: input.gap,
@@ -210,34 +211,50 @@ public struct SpaceLayoutState: Equatable, Sendable {
       input.frames[window] = after
       return after != before
     }
-    let old = self
+    guard maximized == nil else { return false }
+    var fraction: CGFloat?
     switch layout {
-    case .stack where axis == .columns: resizeStack(window, by: delta, input)
+    case .stack where axis == .columns: fraction = resizeStack(window, by: delta, input)
     case .bsp:
       bspSizing = BSPLayout.resize(
-        bspSizing, input, window: window, axis: axis, by: delta, edge: edge)
+        bspSizing, input, window: window, axis: axis, by: delta, edge: edge
+      ) { fraction = $0 }
     case .track:
       trackSizing = TrackLayout.resize(
-        trackSizing, input, window: window, axis: axis, by: delta, edge: edge)
+        trackSizing, input, window: window, axis: axis, by: delta, edge: edge
+      ) { fraction = $0 }
     case .scrolling where axis == .columns:
-      scrollSizing = ScrollingLayout.resize(scrollSizing, input, window: window, by: delta)
+      scrollSizing = ScrollingLayout.resize(scrollSizing, input, window: window, by: delta) {
+        fraction = $0
+      }
     default: break
     }
-    return self != old
+    guard let fraction else { return false }
+    if input.anchors[window] != nil {
+      input.resize = AnchorResize(window: member, axis: axis, fraction: fraction)
+    }
+    return true
   }
 
   /// Moves Stack's split so `window` (the primary, or one in the column) grows by `delta`,
   /// clamped so the primary and the column keep their minimum widths.
-  private mutating func resizeStack(_ window: WindowID, by delta: CGFloat, _ input: LayoutInput) {
-    let tiles = StackLayout.arrange(input, primaryRatio: primaryRatio).tiles
-    guard tiles.count > 1, let i = tiles.firstIndex(where: { $0.window == window }) else { return }
+  private mutating func resizeStack(_ window: WindowID, by delta: CGFloat, _ input: LayoutInput)
+    -> CGFloat?
+  {
+    let arrangement = StackLayout.arrange(input, primaryRatio: primaryRatio)
+    let tiles = arrangement.tiles
+    guard tiles.count > 1, let i = tiles.firstIndex(where: { $0.window == window }) else {
+      return nil
+    }
     let primary = tiles[0].frame.width
     let total = primary + tiles[1].frame.width
     let columnMinimum = tiles.dropFirst().map { input.minimum(of: $0.window).width }.max()!
     let lower = min(input.minimum(of: tiles[0].window).width, primary)
     let upper = max(total - columnMinimum, primary)
     let width = min(max(primary + (i == 0 ? delta : -delta).rounded(), lower), upper)
+    guard width != primary else { return nil }
     primaryRatio = width / total
+    return (i == 0 ? width : total - width) / arrangement.workArea.width
   }
 
   /// Call whenever a window gains focus: focusing a different window ends the maximize.
@@ -248,9 +265,10 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Live passes and previews use the same tile order, minimums and focus history.
   public mutating func arrange(
     _ input: LayoutInput, in space: Space, focus: WindowID?,
+    onResize: (WindowID, WindowAnchor) -> Void = { _, _ in },
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> Arrangement {
-    let anchors = input.anchors
+    var members = input
     var input = input
     let suspended = layout == .floating && !space.stackGroups.isEmpty
     let selected = suspended ? [:] : input.project(space.stackGroups)
@@ -261,14 +279,29 @@ public struct SpaceLayoutState: Equatable, Sendable {
       }
     }
     focusChanged(to: focus)
+    input.resize = nil
     adjust(&self, &input)
+    if let resize = input.resize, let old = members.anchors[resize.window] {
+      let window = resize.window
+      let tile = input.tileID(for: window)
+      let updated = resize.applying(to: old)
+      if updated != old, (selected[tile] ?? tile) == window {
+        members.anchors[window] = updated
+        if let group = space.stackGroup(containing: window) {
+          input.anchors[tile] = members.anchor(for: group.members)
+        } else {
+          input.anchors[tile] = updated
+        }
+        onResize(window, updated)
+      }
+    }
     restoreFrames(in: &input, members: space.windows)
     let tile = focus.map(input.tileID(for:))
     let recent =
       isMonocle && !selected.isEmpty ? space.recency.map(input.tileID(for:)) : space.recency
     var result = arrange(input, focus: tile, recency: recent)
     if !suspended { follow(input, focus: tile) }
-    result.showSelections(selected, groups: space.stackGroups, anchors: anchors)
+    result.showSelections(selected, groups: space.stackGroups, anchors: members.anchors)
     return result
   }
 

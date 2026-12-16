@@ -82,6 +82,21 @@ struct SavedAnchor: Codable, Equatable, Sendable {
   }
 }
 
+struct AnchorResize: Equatable, Sendable {
+  let window: WindowID
+  let axis: GridLayout.Axis
+  let fraction: CGFloat
+
+  func applying(to anchor: WindowAnchor) -> WindowAnchor {
+    switch axis {
+    case .columns:
+      WindowAnchor(width: anchor.width.map { _ in fraction }, height: anchor.height)
+    case .rows:
+      WindowAnchor(width: anchor.width, height: anchor.height.map { _ in fraction })
+    }
+  }
+}
+
 extension LayoutInput {
   /// A shared span has one request, even when different members supply each dimension.
   public func anchor(for windows: some Sequence<WindowID>) -> WindowAnchor? {

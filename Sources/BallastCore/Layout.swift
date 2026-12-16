@@ -38,6 +38,8 @@ public struct LayoutInput: Equatable, Sendable {
   public var minimums: [WindowID: CGSize]
   /// Live preferences, projected onto tile IDs during a grouped layout pass.
   public var anchors: [WindowID: WindowAnchor] = [:]
+  /// A divider's intended share before competing requests are fitted again.
+  var resize: AnchorResize?
   /// Current frames, where known. Floating windows keep theirs.
   public var frames: [WindowID: CGRect]
   /// Per-layout settings.

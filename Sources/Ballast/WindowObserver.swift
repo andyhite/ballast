@@ -171,6 +171,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var needsPlacement = false
   /// One pointer, one source. The live preview never mutates the layout or Space order.
   private var drag: WindowDrag?
+  private var dragResize: ResizeTarget?
   private var dragDisplays: [(SpaceID, CGRect)] = []
   private var dragTarget: DropTarget?
   /// The display epoch when the current drags began; a drag across a display change is dropped.
@@ -396,6 +397,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         layoutsChanged || config.innerGap != self.config.innerGap
         || config.outerGap != self.config.outerGap
         || config.barAutoHide != self.config.barAutoHide
+      if geometryChanged { self.dragResize = nil }
       if layoutsChanged {
         for key in self.layoutStates.keys {
           self.layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
@@ -458,6 +460,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func setWorking(_ working: WorkingLayouts, changed space: SpaceID? = nil) {
     perform {
       self.working = working
+      if let space, space == self.dragResize?.space { self.dragResize = nil }
       self.publish()
       if let space, self.isShown(space) { self.tilePass() }
     }
@@ -487,9 +490,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
   /// gets, on the worker thread, whether a resize changed anything (false for other actions
   /// and when nothing ran), so a held key stops at the constraint.
-  func run(_ action: WindowAction, done: (@Sendable (Bool) -> Void)? = nil) {
+  func run(
+    _ action: WindowAction, resize: ResizeTarget? = nil, done: (@Sendable (Bool) -> Void)? = nil
+  ) {
+    let start = epoch.load(ordering: .relaxed)
     perform {
-      let changed = self.timer != nil && self.act(action)
+      let changed =
+        self.timer != nil && (resize == nil || !self.stale(since: start))
+        && self.act(action, resize: resize)
       done?(changed)
     }
   }
@@ -683,7 +691,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Plans `action` against the model, then carries it out on the desktop. True when a
   /// resize changed the layout.
   @discardableResult
-  private func act(_ action: WindowAction, dragging: WindowID? = nil) -> Bool {
+  private func act(
+    _ action: WindowAction, dragging: WindowID? = nil, resize: ResizeTarget? = nil
+  ) -> Bool {
+    if case .resize = action {
+      guard let resize,
+        resize.matches(session, dragging: dragging, layout: layout(of: resize.space), tracker: self)
+      else { return false }
+    }
     let before = model
     defer { restart.edited(from: before, to: model) }
     switch action {
@@ -767,10 +782,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .arrange:
       arrangeMove(rollback)
     case .resize(let id, let axis, let delta, let edge):
+      guard resize?.name.window == id else { return false }
       restart.edited(id)
-      return adjustFocused { state, input in
+      let space = model.focusedSpace
+      let previous = placedFrames[space]?.first { $0.window == id }?.frame
+      let changed = adjustFocused { state, input in
         state.resize(id, axis: axis, by: delta, edge: edge, in: &input)
       }
+      guard changed, let current = placedFrames[space]?.first(where: { $0.window == id })?.frame
+      else { return false }
+      return axis == .columns
+        ? current.width != previous?.width : current.height != previous?.height
     }
     return false
   }
@@ -855,7 +877,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       self.report { label in failures.map { $0(label) }.joined(separator: "; ") }
     }
     publish()
-    return changed
+    return changed && failures.isEmpty
   }
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
@@ -1202,6 +1224,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let plan = plan()
     else { return }
     dragEpoch = epoch.load(ordering: .relaxed)
+    if let name = name(of: id), let screen = setup.current?.display(of: space) {
+      dragResize = ResizeTarget(
+        name: name, space: space, screen: screen, layout: layout(of: space),
+        floating: model.space(space)?.floating.contains(id) == true)
+    }
     drag = WindowDrag(window: id, start: start, end: frame, pointer: pointer)
     dragDisplays = plan.targets.map { ($0.space, $0.screen.frame) }
     let timer = CFRunLoopTimerCreateWithHandler(
@@ -1300,6 +1327,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     if let dragTimer { CFRunLoopTimerInvalidate(dragTimer) }
     dragTimer = nil
     drag = nil
+    dragResize = nil
     dragTarget = nil
     dragDisplays = []
     if preview != nil { setOutline(outline) }
@@ -1308,6 +1336,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func endDrag() {
     guard var drag else { return }
     let displays = dragDisplays
+    let resize = dragResize
     clearDrag()
     defer { refreshOutline() }
     guard !settling, !stale(since: dragEpoch),
@@ -1348,7 +1377,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         restart.edited(from: rollback.model, to: model)
       }
     case .run(let actions):
-      for action in actions { act(action, dragging: id) }
+      for action in actions { act(action, dragging: id, resize: resize) }
     }
     tilePass(raising: false)
   }
@@ -1856,6 +1885,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
+    let start = epoch.load(ordering: .relaxed)
     guard
       let (pass, desk) = prepareTile(
         space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
@@ -1869,9 +1899,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       return nil
     }
-    let result = session.place(pass, rollback: rollback, activate: activate, desktop: desk) {
-      applyTiles(desk, revealed: $0, report: &report)
-    }
+    var accepted = false
+    let result = session.place(
+      pass, rollback: rollback, activate: activate, desktop: desk, resizeAccepted: { accepted },
+      apply: {
+        applyTiles(desk, revealed: $0, report: &report)
+        accepted = !stale(since: start) && pass.acceptsResize(report)
+      })
     if case .failure(let refusal) = result {
       failures.append { Self.describe(refusal, label: $0) }
       return nil

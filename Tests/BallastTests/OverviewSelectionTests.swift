@@ -190,6 +190,28 @@ final class Desktop: CompareDesktop, ConcealClient {
     }
   }
 
+  @Test func pendingResizeNeverTransfersToNewFocusLayoutOrLifetime() throws {
+    let scene = try Scene(overflow: false)
+    let target = try #require(scene.state.resizeTarget)
+    func matches(_ layout: LayoutName = .stack, dragging: WindowID? = nil) -> Bool {
+      target.matches(scene.session, dragging: dragging, layout: layout, tracker: scene.desk.tracker)
+    }
+    #expect(matches())
+    #expect(!matches(.track))
+    scene.session.model.focus(remote)
+    #expect(!matches())
+    #expect(matches(dragging: local))
+    scene.session.model.focus(local)
+    try scene.compare(.toggle)
+    #expect(!matches())
+    #expect(scene.state.resizeTarget == nil)
+    scene.session.endComparison(.dismiss, desktop: scene.desk)
+    #expect(matches())
+    scene.desk.tracker.reconcile(
+      pid: local.pid, listed: [local, remote, draft, other], alive: nil, replaced: [local])
+    #expect(!matches())
+  }
+
   private func choose(_ target: WindowID, in scene: Scene) throws {
     _ = NSApplication.shared
     let host = OverviewHost(

@@ -87,6 +87,7 @@ public struct LayoutPass {
   let overflow: [WindowID]
   let inactive: [WindowID]
   let anchorArea: AnchorArea
+  fileprivate let resizedAnchor: (window: WindowID, anchor: WindowAnchor)?
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
@@ -101,7 +102,10 @@ public struct LayoutPass {
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
     state.select(layout)
-    var arrangement = state.arrange(input, in: space, focus: space.lastFocus, adjust: adjust)
+    var resize: (WindowID, WindowAnchor)?
+    var arrangement = state.arrange(
+      input, in: space, focus: space.lastFocus, onResize: { resize = ($0, $1) }, adjust: adjust)
+    resizedAnchor = resize
     self.state = state
     followsFocus =
       layout == .monocle || layout == .scrolling || state.maximized != nil
@@ -122,6 +126,14 @@ public struct LayoutPass {
     placed = arrangement.tiles + arrangement.floats
     raised = arrangement.raised
     overflow = arrangement.overflow
+  }
+
+  package func acceptsResize(_ report: FrameReport) -> Bool {
+    guard let resize = resizedAnchor else { return true }
+    switch report.outcomes[resize.window] {
+    case .moved, .unchanged, .animating, .clamped: return true
+    case .failed, nil: return false
+    }
   }
 
   public func slide(
@@ -172,11 +184,24 @@ extension SpaceSession {
   /// roll back and may legitimately leave out a minimized or temporarily absent member.
   public mutating func place(
     _ pass: LayoutPass, rollback: ActionRollback? = nil, activate: Bool = false,
-    desktop: some SpaceDesktop, apply: ([WindowID]) -> Void
+    desktop: some SpaceDesktop, resizeAccepted: () -> Bool = { true }, apply: ([WindowID]) -> Void
   ) -> TransitionResult {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
+    if let resize = pass.resizedAnchor {
+      guard isShown(space), setup.current?.display(of: space) == pass.key.screen,
+        model.spaceID(containing: resize.window) == space, !isComparing(resize.window),
+        !pass.anchorArea.suspended, pass.anchorArea.revealedOverflow != resize.window,
+        pass.placed.contains(where: { $0.window == resize.window })
+      else { return .failure(.notPrepared) }
+      if let area = anchorAreas[space],
+        area.layout != pass.state.layout || area.screen != pass.key.screen
+          || area.size != pass.anchorArea.size || area.suspended
+      {
+        return .failure(.notPrepared)
+      }
+    }
     var hide = pass.overflow.filter(concealer.needsHide)
     hide += pass.inactive.filter(concealer.needsHide)
     // A filtered tile may still be visible if its minimize state was unreadable.
@@ -282,10 +307,19 @@ extension SpaceSession {
       }
       return result
     }
-    commit(pass)
     // The observer's pre-pass frames are stale for visible relocations too.
     if let moved = relocating.first { reveal.append(moved.window) }
     apply(reveal)
+    if let resize = pass.resizedAnchor {
+      guard resizeAccepted() else { return .failure(.notPrepared) }
+      let previous = anchors[resize.window]
+      anchors[resize.window] = resize.anchor
+      guard save(to: desktop) else {
+        anchors[resize.window] = previous
+        return .failure(.notSaved(stranded: []))
+      }
+    }
+    commit(pass)
     return .success(switched)
   }
 

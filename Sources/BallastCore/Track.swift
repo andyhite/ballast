@@ -180,7 +180,7 @@ public enum TrackLayout {
   /// their minimums. Unchanged when the window is alone on that axis or overflowed.
   public static func resize(
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat,
-    edge: ResizeEdge? = nil
+    edge: ResizeEdge? = nil, resized: (CGFloat) -> Void = { _ in }
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
@@ -188,6 +188,7 @@ public enum TrackLayout {
     var result = plan.sizing
     guard delta.isFinite, let t = plan.lanes.firstIndex(where: { $0.items.contains(window) })
     else { return result }
+    let usable = axis == .columns ? area.width : area.height
     if axis == result.orientation {
       let lanes = plan.lanes
       guard
@@ -195,6 +196,7 @@ public enum TrackLayout {
           lanes.map(\.main.length), lanes.map(\.minimum), t, delta, edge: edge,
           weights: result.tracks[..<lanes.count].map(\.width))
       else { return result }
+      resized(change.length / usable)
       for (i, width) in change.lengths.enumerated() { result.tracks[i].width = width }
       result.tracks[t].manual = true
       result.tracks[change.other].manual = true
@@ -205,6 +207,7 @@ public enum TrackLayout {
           lane.cross.map(\.length), lane.crossMinimums, lane.items.firstIndex(of: window)!, delta,
           edge: edge, weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
       else { return result }
+      resized(change.length / usable)
       result.tracks[t].shares.replaceSubrange(0..<change.lengths.count, with: change.lengths)
       result.tracks[t].manual = true
     }
@@ -218,7 +221,7 @@ public enum TrackLayout {
   private static func moved(
     _ lengths: [CGFloat], _ minimums: [CGFloat], _ i: Int, _ delta: CGFloat,
     edge: ResizeEdge?, weights: [CGFloat]
-  ) -> (lengths: [CGFloat], other: Int)? {
+  ) -> (lengths: [CGFloat], other: Int, length: CGFloat)? {
     let following = edge.map { $0 == .trailing } ?? (i + 1 < lengths.count)
     let (a, b, d) = following ? (i, i + 1, delta) : (i - 1, i, -delta)
     guard a >= 0, b < lengths.count else { return nil }
@@ -230,7 +233,7 @@ public enum TrackLayout {
     lengths[a] += move
     lengths[b] -= move
     let scale = weights.reduce(0, +) / max(lengths.reduce(0, +), 1)
-    return (lengths.map { $0 * scale }, following ? b : a)
+    return (lengths.map { $0 * scale }, following ? b : a, lengths[i])
   }
 
   /// Moves `window` beside `anchor` in Space order, records the new tiled order in `sizing`

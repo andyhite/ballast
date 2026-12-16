@@ -233,12 +233,6 @@ final class Controller {
     updates.onCycleEnded = { [weak self] in self?.updateCancelled() }
     hotKeys.onPress = { [weak self] in self?.pressed($0) }
     hotKeys.onRelease = { [weak self] in self?.held.release($0) }
-    held.step = { [weak self] name, done in
-      guard let self, let action = ShortcutAction.named(name)?.action, let observer else {
-        return done(false)
-      }
-      observer.run(action) { changed in DispatchQueue.main.async { done(changed) } }
-    }
   }
 
   func showWelcome() {
@@ -505,7 +499,11 @@ final class Controller {
       return
     }
     guard case .resize = action else { return perform(action) }
-    guard managing else { return }
+    guard managing, let target = state.resizeTarget else { return }
+    held.step = { [weak self] _, done in
+      guard let observer = self?.observer else { return done(false) }
+      observer.run(action, resize: target) { changed in DispatchQueue.main.async { done(changed) } }
+    }
     held.press(name)
   }
 
@@ -626,6 +624,8 @@ final class Controller {
     if action == .toggleTiling { return toggleTiling() }
     guard managing else { return }
     switch action {
+    case .resize:
+      if let target = state.resizeTarget { observer?.run(action, resize: target) }
     case .toggleCompare:
       guard gate.state == .running, NSApp.modalWindow == nil else { return }
       held.stop()
