@@ -22,6 +22,82 @@ import Testing
     return session
   }
 
+  @Test(arguments: [LayoutName.stack, .bsp, .grid, .track])
+  func mixedGroupRestoresBothAxesAfterRestartUnderPressure(_ layout: LayoutName) throws {
+    let d = WindowID(pid: 10, number: 4)
+    let windows = [a, b, c, d]
+    var session = SpaceSession(model: empty)
+    for id in windows { session.model.adopt(id) }
+    let display = DisplayDescriptor(
+      id: 20, isBuiltIn: false, frame: DisplayFrame(x: 0, y: 0, width: 1820, height: 1060))
+    session.setup.displaysChanged([display], model: session.model, saved: [:])
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1820, height: 1060), reserved: EdgeInsets(top: 40),
+      gap: 0, outerGap: 10, windows: windows, minimums: [c: CGSize(width: 40, height: 600)])
+    input.preferences.gridColumns = 2
+    let displaySize = input.bounds.size
+    session.commit(
+      LayoutPass(
+        space: session.model.spaces[0], screen: 20, layout: .grid, state: .init(), input: input))
+    var tracker = WindowTracker()
+    tracker.reconcile(pid: a.pid, listed: windows, alive: nil)
+    for (id, axis) in [(b, WindowAnchor.Axes.width), (c, .height)] {
+      let name = try #require(tracker.name(of: id))
+      let captured = session.updateAnchor(of: name, change: .preserve(axis), tracker: tracker)
+      try #require(captured)
+    }
+    let saved = [
+      b: WindowAnchor(width: 0.5, height: nil), c: WindowAnchor(width: nil, height: 0.6),
+    ]
+    #expect(session.anchors == saved)
+    session.model.group(c, with: b)
+
+    // Each layout puts the group beside a and above d, with one gap on each axis.
+    input.gap = 10
+    input.preferences.trackGroupSize = 2
+    input.minimums = [a: CGSize(width: 700, height: 40), d: CGSize(width: 40, height: 350)]
+    func place(compact: Bool) throws {
+      input.bounds.size = compact ? CGSize(width: 1220, height: 660) : displaySize
+      input.anchors = session.anchors
+      var state = SpaceLayoutState(layout: layout)
+      state.setTrackSizing(.init(orientation: .rows))
+      for active in [b, c] {
+        session.model.selectInGroup(active)
+        let space = session.model.spaces[0]
+        #expect(space.windows == windows)
+        let pass = LayoutPass(
+          space: space, screen: compact ? 1 : 20, layout: layout, state: state, input: input)
+        session.commit(pass)
+        state = pass.state
+        let frame =
+          compact
+          ? CGRect(x: 720, y: 50, width: 490, height: 240)
+          : CGRect(x: 910, y: 50, width: 900, height: 600)
+        #expect(pass.placed.map(\.window) == [a, active, d])
+        #expect(pass.placed.contains(WindowFrame(active, frame)))
+        let width = try #require(session.anchorOutcome(for: b)?.width)
+        let height = try #require(session.anchorOutcome(for: c)?.height)
+        #expect(width.requested == (compact ? 600 : 900) && width.length == frame.width)
+        #expect(height.requested == (compact ? 360 : 600) && height.length == frame.height)
+        #expect(width.constraint == (compact ? .shortage : nil))
+        #expect(height.constraint == (compact ? .shortage : nil))
+        #expect(session.anchors == saved)
+      }
+    }
+
+    try place(compact: false)
+    try place(compact: true)
+    let desk = TestDesktop(ScriptedClient([:]), screens: [])
+    try #require(session.save(to: desk))
+    var recovery = Recovery(try desk.store.load())
+    session = SpaceSession(model: empty)
+    session.apply(
+      WindowDelta(added: windows.reversed()), decisions: [:], fixed: [], recovery: &recovery,
+      key: desk.key)
+    try place(compact: true)
+    try place(compact: false)
+  }
+
   @Test(arguments: [false, true])
   func lateMembersRespectClearedAndChangedAxes(interrupted: Bool) throws {
     let desk = TestDesktop(ScriptedClient([:]), screens: [])
