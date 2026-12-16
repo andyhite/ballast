@@ -302,22 +302,53 @@ public struct Recovery: Sendable {
   /// The Space shown when the state was saved.
   public var shown: SpaceID? { leftover.shown.map(SpaceID.init(rawValue:)) }
 
-  /// Follow a proven tab switch even while a failed takeover is backing off.
+  /// A listing can move a host between two groups, or swap their hosts. Resolve all
+  /// moves against the original keys before changing any record or retry deadline.
+  public mutating func retarget(
+    _ tiles: [WindowID], from previous: (WindowID) -> WindowKey?,
+    to current: (WindowID) -> WindowKey?
+  ) {
+    guard !tiles.isEmpty, !leftover.hidden.isEmpty else { return }
+    var outgoing: [WindowKey: WindowKey] = [:]
+    var incoming: [WindowKey: (tile: WindowID, old: WindowKey)] = [:]
+    for tile in tiles {
+      guard let old = previous(tile), let new = current(tile), old != new,
+        old.pid == new.pid, old.started == new.started, tile.pid == new.pid
+      else { continue }
+      incoming[new] = (tile, old)
+      if hasPendingHide(old) { outgoing[old] = new }
+    }
+    guard !incoming.isEmpty else { return }
+
+    // A stationary record keeps its key. No predecessor in that chain can move either.
+    for record in leftover.hidden where outgoing[record.window] == nil {
+      var occupied = record.window
+      while let move = incoming[occupied], outgoing.removeValue(forKey: move.old) != nil {
+        occupied = move.old
+      }
+    }
+    let retries = schedule
+    for old in outgoing.keys {
+      owners[old] = nil
+      schedule[old] = nil
+    }
+    for index in leftover.hidden.indices {
+      let old = leftover.hidden[index].window
+      if let new = outgoing[old] {
+        leftover.hidden[index].window = new
+        schedule[new] = retries[old]
+      }
+      let host = leftover.hidden[index].window
+      if let move = incoming[host] { owners[host] = move.tile }
+    }
+  }
+
   public mutating func retarget(_ tile: WindowID, from old: WindowKey, to new: WindowKey) {
-    guard old != new, old.pid == new.pid, old.started == new.started, tile.pid == new.pid else {
-      return
-    }
-    // A pending hide already under `new` (from an earlier session) keeps its record; only
-    // the tile that now proves it changes. Never create a second record for one key.
-    if leftover.hidden.contains(where: { $0.window == new }) {
-      owners[new] = tile
-      return
-    }
-    guard let index = leftover.hidden.firstIndex(where: { $0.window == old }) else { return }
-    leftover.hidden[index].window = new
-    owners[old] = nil
-    owners[new] = tile
-    schedule[new] = schedule.removeValue(forKey: old)
+    retarget([tile], from: { _ in old }, to: { _ in new })
+  }
+
+  func hasPendingHide(_ key: WindowKey?) -> Bool {
+    leftover.hidden.contains { $0.window == key }
   }
 
   func owner(of key: WindowKey) -> WindowID { owners[key] ?? key.id }

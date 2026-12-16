@@ -135,9 +135,10 @@ public struct SpaceSession: Sendable {
     var placed = false
     // A detached window can inherit the group's offscreen frame, but not proof of parking.
     for (id, source) in delta.detached where concealer.concealed[id] == nil {
-      if let record = concealer.concealed[source] {
+      let host = key(id)
+      if let record = concealer.concealed[source], !recovery.hasPendingHide(host) {
         concealer.insert(id, Concealment(method: .unverified, restore: record.restore))
-      } else if let host = key(id) {
+      } else if let host {
         recovery.inheritHide(id, key: host, from: source)
       }
     }
@@ -153,8 +154,11 @@ public struct SpaceSession: Sendable {
       // Late tab evidence retires the tile, not the host that still owes a return.
       if let owner = delta.joined[id] {
         model.followJoin(id, to: owner)
-        if let host = key(owner) { recovery.joinHides(id, into: owner, at: host) }
-        if concealer.concealed[owner] == nil, let record = concealer.concealed[id] {
+        let host = key(owner)
+        if let host { recovery.joinHides(id, into: owner, at: host) }
+        if concealer.concealed[owner] == nil, !recovery.hasPendingHide(host),
+          let record = concealer.concealed[id]
+        {
           concealer.insert(owner, record)
           placed = true
         }

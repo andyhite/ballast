@@ -1485,13 +1485,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
       return
     }
-    if !recovery.leftover.hidden.isEmpty {
-      for id in change.retargeted {
-        if let old = key(id), let host = routes.recoveryTarget(of: id) {
-          recovery.retarget(
-            id, from: old, to: WindowKey(pid: host.pid, started: app.started, number: host.number))
-        }
-      }
+    recovery.retarget(change.retargeted, from: key) { id in
+      guard let host = routes.recoveryTarget(of: id) else { return nil }
+      return WindowKey(pid: host.pid, started: app.started, number: host.number)
     }
     app.discovery = discovery
     if sessionStore.generation != nil {
