@@ -102,6 +102,16 @@ private final class Run {
     #expect(desk.activated.isEmpty)
   }
 
+  func pass(documents: [WindowID: String], editor: Int32, key: SymmetricKey) throws {
+    let identities = try #require(
+      SessionEvidence.collect(
+        enabled: discovery.store.generation != nil, listed: desk.tracker.listed,
+        loadKey: { key }, bundleID: { $0 == editor ? "test.editor" : "test.viewer" },
+        windowKey: desk.key,
+        read: { id, _ in documents[id].map { "file:///Users/Test/Documents/\($0)" } }))
+    try pass(evidence: { identities[self.desk.key($0)!]! })
+  }
+
   var order: [WindowID] { session.model.space(home)!.windows }
 }
 
@@ -127,21 +137,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     try first.pass()
     #expect(first.collections == 0)
     preferences.setEnabled(true)
-
-    func evidence(_ run: Run, documents: [WindowID: String], editor: Int32) throws
-      -> [WindowKey: SessionMatcher.Identity]
-    {
-      try #require(
-        SessionEvidence.collect(
-          enabled: run.discovery.store.generation != nil, listed: run.desk.tracker.listed,
-          loadKey: { box.key }, bundleID: { $0 == editor ? "test.editor" : "test.viewer" },
-          windowKey: run.desk.key,
-          read: { id, _ in documents[id].map { "file:///Users/Test/Documents/\($0)" } }))
-    }
-
-    let before = try evidence(
-      first, documents: [a: "A", b: "B", c: "C", other: "D"], editor: a.pid)
-    try first.pass(evidence: { before[first.desk.key($0)!]! })
+    try first.pass(documents: [a: "A", b: "B", c: "C", other: "D"], editor: a.pid, key: box.key)
     let destination = spaces[1]
     first.rename(b, "Saved label")
     first.rename(other, "Uncertain")
@@ -173,14 +169,11 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     let uncertain = WindowID(pid: 404, number: 14)
     next.list([uncertain], pid: uncertain.pid)
     next.list([edited, right], pid: right.pid)
-    let partial = try evidence(next, documents: [right: "B"], editor: right.pid)
-    try next.pass(evidence: { partial[next.desk.key($0)!]! })
+    try next.pass(documents: [right: "B"], editor: right.pid, key: box.key)
     next.rename(edited, "New label")
     next.edit { $0.move(edited, to: home) }
     next.list([edited, right, left], pid: right.pid)
-    let complete = try evidence(
-      next, documents: [left: "A", right: "B", edited: "C"], editor: right.pid)
-    try next.pass(evidence: { complete[next.desk.key($0)!]! })
+    try next.pass(documents: [left: "A", right: "B", edited: "C"], editor: right.pid, key: box.key)
     let restored = try #require(next.session.model.space(destination))
     #expect(next.session.setup.current?.display(of: destination) == 1)
     #expect(restored.windows == [left, right])
@@ -192,6 +185,56 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(next.desk.tracker.name(of: edited)?.nickname == "New label")
     #expect(next.session.model.space(ordinary)?.floating == [uncertain])
     #expect(next.desk.tracker.name(of: uncertain)?.nickname == nil)
+    #expect(next.session.model.focusedSpace == ordinary)
+  }
+
+  @Test(arguments: [604_799, 604_800])
+  @MainActor func sameDocumentInTwoAppsExpiresPerWindowAfterAnotherRestart(age: Int) throws {
+    let box = SessionSandbox()
+    let preferences = box.launch(time: 10)
+    preferences.setEnabled(true)
+    let first = Run(store: preferences.store)
+    first.config.appRules = []
+    let viewer = WindowID(pid: 202, number: 2)
+    first.list([a])
+    first.list([viewer], pid: viewer.pid)
+    try first.pass(documents: [a: "Shared", viewer: "Shared"], editor: a.pid, key: box.key)
+    first.rename(a, "Editing")
+    first.rename(viewer, "Reading")
+    first.edit { model in
+      model.move(a, to: home)
+      model.move(viewer, to: home)
+      model.group(viewer, with: a)
+      model.selectInGroup(a)
+    }
+
+    // Only the viewer returns before the next interruption.
+    let partial = Run(store: box.launch(time: 100).store)
+    partial.desk.processStart = 90
+    partial.list([viewer], pid: viewer.pid)
+    try partial.pass(documents: [viewer: "Shared"], editor: a.pid, key: box.key)
+    #expect(partial.order == [viewer])
+    #expect(partial.desk.tracker.name(of: viewer)?.nickname == "Reading")
+
+    let next = Run(store: box.launch(time: 10 + Double(age)).store)
+    next.desk.processStart = 604_000
+    let reader = WindowID(pid: 303, number: 11)
+    next.list([b])
+    try next.pass(documents: [b: "New"], editor: b.pid, key: box.key)
+    next.list([reader], pid: reader.pid)
+    try next.pass(documents: [b: "New", reader: "Shared"], editor: b.pid, key: box.key)
+    #expect(next.order == [reader])
+    next.list([b, c])
+    try next.pass(
+      documents: [b: "New", c: "Shared", reader: "Shared"], editor: b.pid, key: box.key)
+
+    let expired = age == 604_800
+    #expect(next.order == (expired ? [reader] : [c, reader]))
+    #expect(next.group?.members == (expired ? nil : [c, reader]))
+    #expect(next.group?.active == (expired ? nil : c))
+    #expect(next.desk.tracker.name(of: reader)?.nickname == "Reading")
+    #expect(next.desk.tracker.name(of: c)?.nickname == (expired ? nil : "Editing"))
+    #expect(next.session.model.space(ordinary)?.floating == (expired ? [b, c] : [b]))
     #expect(next.session.model.focusedSpace == ordinary)
   }
 
