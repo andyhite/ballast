@@ -2503,10 +2503,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let candidate = WindowCandidate(
           id: id, role: self.attribute(element, kAXRoleAttribute),
           subrole: self.attribute(element, kAXSubroleAttribute))
-        if element == direct, !WindowClassifier.isManageable(candidate, ownPID: self.ownPID) {
-          if candidate.role == nil || candidate.subrole == nil {
+        if element == direct {
+          switch WindowClassifier.classify(candidate, ownPID: self.ownPID) {
+          case .standard: break
+          case .unresolved:
             windowLog.info("\(self.label(id), privacy: .public): awaiting AX role or subrole")
-          } else {
+          case .excluded:
             let reason =
               switch candidate.subrole {
               case "AXDialog", "AXSystemDialog": "dialog"
@@ -2521,9 +2523,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       },
       confirmed: { id, element in
         // Only the exact standalone element Ballast parked can bypass on-screen confirmation.
-        if let tile = app.routes.tile(for: id), !app.routes.isGrouped(tile),
-          self.concealer.concealed[tile] != nil, app.windows[id] == element
-        {
+        if app.windows[id] == element, app.routes.isParkedStandalone(id, in: self.concealer) {
           return true
         }
         guard Self.onScreen(id) else {

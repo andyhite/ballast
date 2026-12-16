@@ -65,6 +65,14 @@ public struct NativeTabRouting<Bar: Hashable> {
   /// Only current hosts may deliver focus, geometry or title events to a tile.
   public func tile(for host: WindowID) -> WindowID? { selected[host] }
 
+  /// A missing AX role drops selection, not ownership of a standalone window's hide.
+  package func isParkedStandalone(_ host: WindowID, in concealer: Concealer) -> Bool {
+    if let tile = selected[host] {
+      return !isGrouped(tile) && concealer.concealed[tile] != nil
+    }
+    return concealer.concealed.keys.contains { !isGrouped($0) && tiles[$0]?.last == host }
+  }
+
   /// For the recovery file only. A listing gap must not erase a parked window's owner.
   public func recoveryTarget(of tile: WindowID) -> WindowID? { tiles[tile]?.last }
 

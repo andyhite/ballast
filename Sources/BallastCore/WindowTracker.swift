@@ -19,7 +19,18 @@ public enum WindowClassifier {
   /// Ballast's own windows are left alone. Launchers and agent apps are excluded earlier:
   /// Ballast observes only regular (Dock) apps.
   public static func isManageable(_ window: WindowCandidate, ownPID: Int32) -> Bool {
-    window.id.pid != ownPID && window.role == "AXWindow" && window.subrole == "AXStandardWindow"
+    classify(window, ownPID: ownPID) == .standard
+  }
+
+  package enum Decision {
+    case standard, unresolved, excluded
+  }
+
+  package static func classify(_ window: WindowCandidate, ownPID: Int32) -> Decision {
+    if window.id.pid == ownPID { return .excluded }
+    if let role = window.role, role != "AXWindow" { return .excluded }
+    if let subrole = window.subrole, subrole != "AXStandardWindow" { return .excluded }
+    return window.role == nil || window.subrole == nil ? .unresolved : .standard
   }
 }
 
@@ -35,31 +46,35 @@ package struct WindowDiscovery<Element: Equatable> {
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
+    func manageable(_ id: WindowID, _ element: Element) -> Bool {
+      switch WindowClassifier.classify(candidate(id, element), ownPID: ownPID) {
+      case .standard: return true
+      case .unresolved: return false
+      case .excluded:
+        unlisted[id] = nil
+        return false
+      }
+    }
+
     var result: [(WindowID, Element)] = []
     var matched: Set<WindowID> = []
     let announced = direct.flatMap { listed.contains($0) ? nil : identify($0) }
     if let announced, unlisted[announced] != direct { unlisted[announced] = direct }
     for element in listed {
       guard let id = identify(element) else { continue }
-      guard WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID) else {
-        unlisted[id] = nil
-        continue
-      }
       // The list supersedes a different element at the same number, not a matching event.
       if let previous = unlisted[id], previous != element { unlisted[id] = nil }
       if element == direct, unlisted[id] == nil { unlisted[id] = element }
       if unlisted[id] != nil { matched.insert(id) }
-      result.append((id, element))
+      if manageable(id, element) { result.append((id, element)) }
     }
     for (id, element) in unlisted where !matched.contains(id) {
-      guard id == announced || identify(element) == id,
-        WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID)
-      else {
+      guard id == announced || identify(element) == id else {
         unlisted[id] = nil
         continue
       }
       // Creation can precede WindowServer visibility. Retry without routing it yet.
-      if confirmed(id, element) { result.append((id, element)) }
+      if manageable(id, element), confirmed(id, element) { result.append((id, element)) }
     }
     return result
   }

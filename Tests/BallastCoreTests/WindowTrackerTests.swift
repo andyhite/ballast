@@ -25,6 +25,28 @@ private let editorB = WindowID(pid: 20, number: 202)
     )
   }
 
+  @Test func incompleteListingCanOnlyRetainMatchingDirectEvidence() {
+    var discovery = WindowDiscovery<Int>()
+    func discover(
+      _ listed: [Int], direct: Int? = nil, role: String? = "AXWindow",
+      subrole: String? = "AXStandardWindow"
+    ) -> [Int] {
+      discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { _ in editorA },
+        candidate: { id, _ in candidate(id, role, subrole) }, confirmed: { _, _ in true }
+      ).map(\.1)
+    }
+    #expect(discover([1], direct: 1, role: nil).isEmpty)
+    #expect(discover([1], subrole: nil).isEmpty)
+    #expect(discover([]) == [1])
+    #expect(discover([2], subrole: nil).isEmpty)
+    #expect(discover([]).isEmpty)
+    #expect(discover([], direct: 3, role: nil, subrole: "AXFloatingWindow").isEmpty)
+    #expect(discover([]).isEmpty)
+    #expect(discover([], direct: 4, role: "AXSheet", subrole: nil).isEmpty)
+    #expect(discover([]).isEmpty)
+  }
+
   @Test func directEvidenceNeverOverridesAListingOrReusesAnOldIdentity() {
     var discovery = WindowDiscovery<Int>()
     var identity = editorA

@@ -79,6 +79,7 @@ private final class TabDesktop: SpaceDesktop {
 
   enum Arrival: CaseIterable {
     case neverListed, listCatchesUp, listedBeforeLeaving, listedWhileParked, delayedVisibility
+    case delayedSubrole, subroleGapBeforeLeaving, subroleGapWhileParked
   }
 
   @Test(arguments: Arrival.allCases)
@@ -94,24 +95,28 @@ private final class TabDesktop: SpaceDesktop {
         match: .init(field: .identifier, comparison: .startsWith, value: "utility")))
     var discovery = WindowDiscovery<WindowID>()
     var recovery = Recovery()
-    func observe(_ listed: [WindowID], direct: WindowID? = nil, onScreen: Bool = true) throws {
+    var known: [WindowID: WindowID] = [:]
+    func observe(
+      _ listed: [WindowID], direct: WindowID? = nil, onScreen: Bool = true,
+      missingSubrole: Bool = false
+    ) throws {
       let windows = discovery.windows(
         listed: listed, direct: direct, ownPID: 1, identify: { $0 },
         candidate: { id, _ in
-          WindowCandidate(
-            id: id, role: "AXWindow", subrole: id == c ? "AXFloatingWindow" : "AXStandardWindow")
+          let subrole = id == c ? "AXFloatingWindow" : "AXStandardWindow"
+          return WindowCandidate(
+            id: id, role: "AXWindow", subrole: id == b && missingSubrole ? nil : subrole)
         },
         confirmed: { id, element in
-          if let tile = desk.routes.tile(for: id), !desk.routes.isGrouped(tile),
-            session.concealer.concealed[tile] != nil, desk.target(tile) == element
-          {
-            return true
-          }
-          return onScreen
+          onScreen
+            || (known[id] == element && desk.routes.isParkedStandalone(id, in: session.concealer))
         })
-      var delta = desk.routes.reconcile(listed: windows.map(\.0), alive: [a, b, c, other]) {
+      let change = desk.routes.reconcile(listed: windows.map(\.0), alive: [a, b, c, other]) {
         _ in nil
-      }.delta
+      }
+      for id in change.closed { known[id] = nil }
+      for (id, element) in windows { known[id] = element }
+      var delta = change.delta
       var decisions: [WindowID: Adoption] = [:]
       for id in delta.added {
         decisions[id] = recovery.listingDecision(for: key(id), in: session.model) {
@@ -129,14 +134,21 @@ private final class TabDesktop: SpaceDesktop {
 
     try observe([a], direct: c)
     try observe([a, c], direct: other)
-    try observe([a, c, other], direct: b, onScreen: arrival != .delayedVisibility)
-    if arrival == .delayedVisibility {
+    try observe(
+      [a, c, other], direct: b, onScreen: arrival != .delayedVisibility,
+      missingSubrole: arrival == .delayedSubrole)
+    let delayed = arrival == .delayedVisibility || arrival == .delayedSubrole
+    if delayed {
       #expect(session.model.spaces.map(\.windows) == [[a], []])
       #expect(desk.routes.name(of: b) == nil && !desk.physical.moved.contains(b))
       try observe([a, c, other])  // no repeat event: the held element confirms
     }
     let first = try #require(desk.routes.name(of: b))
-    if arrival != .delayedVisibility { try observe([a, c, other], direct: b) }
+    if !delayed { try observe([a, c, other], direct: b) }
+    if arrival == .subroleGapBeforeLeaving {
+      try observe([a, c, other], missingSubrole: true)
+      #expect(desk.target(b) == nil && !desk.physical.moved.contains(b))
+    }
     if arrival == .listedBeforeLeaving { try observe([a, b, c, other]) }
     try observe([a, c, other])
     #expect(session.model.spaces.map(\.windows) == [[a, b], []])
@@ -145,6 +157,10 @@ private final class TabDesktop: SpaceDesktop {
     let hidden = try session.show(away, raise: false, desktop: desk).get()
     #expect(hidden.concealed == [a, b])
     if arrival == .listedWhileParked { try observe([a, b, c, other], onScreen: false) }
+    if arrival == .subroleGapWhileParked {
+      try observe([a, c, other], onScreen: false, missingSubrole: true)
+      #expect(desk.target(b) == nil && desk.routes.tile(for: b) == nil)
+    }
     try observe(arrival == .listCatchesUp ? [b, a, b, other, c] : [a, other, c], onScreen: false)
     #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
     #expect(desk.saved.hidden.first { $0.window == key(b) }?.restore == home)
@@ -407,6 +423,7 @@ private final class TabDesktop: SpaceDesktop {
       #expect(change.delta.isEmpty)
       #expect(desk.routes.tile(for: a) == nil && desk.routes.name(of: a)?.target == nil)
       #expect(desk.key(a) == key(a))
+      #expect(!desk.routes.isParkedStandalone(a, in: concealer))
       desk.activate(a)
       #expect(throws: ConcealError.self) {
         try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
