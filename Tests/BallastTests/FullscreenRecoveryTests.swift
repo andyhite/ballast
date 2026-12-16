@@ -48,7 +48,7 @@ import Testing
     var answer = AXError.success
     var fullscreen = true
     desk.allowsPlacement = { window in
-      let placement = gate.allowsDesktopPlacement(window, owner: { $0.pid }) { window, value in
+      let placement = gate.allowsDesktopPlacement(window, owner: \.pid) { window, value in
         if window == sibling { return .attributeUnsupported }
         reads += 1
         if answer == .success { value = NSNumber(value: fullscreen) }
@@ -111,7 +111,7 @@ import Testing
     }
     var probes = 0
     desk.allowsPlacement = { [gate = desk.gate] window in
-      gate.allowsDesktopPlacement(routes.name(of: window)?.target, owner: { $0.pid }) { _, value in
+      gate.allowsDesktopPlacement(routes.name(of: window)?.target, owner: \.pid) { _, value in
         probes += 1
         value = kCFBooleanFalse
         return .success
