@@ -940,8 +940,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     for event in DesktopOutline.Event.allCases {
-      guard AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
-        == .success
+      guard
+        AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
+          == .success
       else { return }
     }
     dock = (app, observer)
