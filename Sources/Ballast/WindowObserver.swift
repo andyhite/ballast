@@ -520,14 +520,29 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
       guard !self.stale(since: start) else { return }
-      var next = self.session
-      guard next.updateAnchor(of: name, change: .preserve(axes), tracker: self) else { return }
-      guard next.save(to: self.desktop()) else {
-        return self.report("Could not save the window’s anchor")
+      do {
+        let changed = try Self.commitAnchor(
+          axes, for: name, session: &self.session, tracker: self, restart: self.restart,
+          save: { $0.save(to: self.desktop()) })
+        if changed { self.tilePass(raising: false, only: [space]) }
+      } catch {
+        self.report("Could not save the window’s anchor")
       }
-      self.session = next
-      self.tilePass(raising: false, only: [space])
     }
+  }
+
+  static func commitAnchor(
+    _ axes: WindowAnchor.Axes, for name: WindowName, session: inout SpaceSession,
+    tracker: some WindowTracking, restart: SessionDiscovery, save: (SpaceSession) -> Bool
+  ) throws(TransitionRefusal) -> Bool {
+    var next = session
+    guard next.updateAnchor(of: name, change: .preserve(axes), tracker: tracker) else {
+      return false
+    }
+    guard save(next) else { throw .notSaved(stranded: []) }
+    session = next
+    restart.edited(name.window)
+    return true
   }
 
   func compare(_ request: CompareRequest) {

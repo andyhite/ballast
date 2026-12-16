@@ -157,8 +157,9 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
         space: space, screen: 2, layout: .stack,
         state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
     let name = try #require(first.desk.tracker.name(of: b))
-    let captured = first.session.updateAnchor(
-      of: name, change: .preserve(.width), tracker: first.desk.tracker)
+    let captured = try WindowObserver.commitAnchor(
+      .width, for: name, session: &first.session, tracker: first.desk.tracker,
+      restart: first.discovery, save: { $0.save(to: first.desk) })
     try #require(captured)
     first.checkpoint()
 
@@ -987,6 +988,43 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.session.model.space(ordinary)?.windows == (propertyOnly ? [a, b] : [b, a]))
     #expect(run.desk.moves.isEmpty)
     #expect(store.load(try #require(store.generation)).allSatisfy { $0.space == ordinary })
+  }
+
+  @Test(arguments: [true, false])
+  func delayedMatchRespectsOnlyCommittedAnchorEdits(saved: Bool) throws {
+    let previous = SessionHint(
+      id: UUID(), identity: identity(a), space: home, floating: false, lastSeen: seen, width: 0.375)
+    let store = try launch([previous])
+    let run = Run(store: store)
+    run.config.appRules = []
+    run.list([a, b])
+    try run.pass(evidence: { _ in .init(app: app) })
+    let space = try #require(run.session.model.space(ordinary))
+    let input = LayoutInput(bounds: run.desk.screens[0].frame, windows: space.windows)
+    run.session.commit(
+      LayoutPass(
+        space: space, screen: 1, layout: .stack,
+        state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
+    let name = try #require(run.desk.tracker.name(of: a))
+    do {
+      let changed = try WindowObserver.commitAnchor(
+        .width, for: name, session: &run.session, tracker: run.desk.tracker,
+        restart: run.discovery, save: { saved && $0.save(to: run.desk) })
+      try #require(saved && changed)
+      #expect(run.session.anchors[a]?.width == 0.5)
+    } catch TransitionRefusal.notSaved {
+      try #require(!saved)
+      #expect(run.session.anchors[a] == nil)
+    }
+    run.checkpoint()
+    try run.pass()
+    #expect(run.session.model.spaceID(containing: a) == (saved ? ordinary : home))
+    #expect(run.session.anchors[a]?.width == (saved ? 0.5 : 0.375))
+    if saved { #expect(run.desk.moves.isEmpty) }
+    let hints = store.load(try #require(store.generation))
+    let current = try #require(hints.first { $0.record.identity == identity(a) })
+    #expect(current.space == (saved ? ordinary : home))
+    #expect(current.width == (saved ? 0.5 : 0.375))
   }
 
   @Test func delayedResizeVetoesRestorationButOwnAndFullscreenFramesDoNot() throws {
