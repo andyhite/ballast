@@ -86,15 +86,15 @@ extension SpaceSession {
       desktop: desktop, config: config, working: working, minimums: minimums)
   }
 
-  /// Reorder, Float and tile swaps may expose a previously parked sibling. Ordinary
-  /// arrangements without a membership change still use the animated tile pass.
+  /// Stack edits, including creation of the first group, must commit visibility and
+  /// membership together. Unrelated arrangements still use the animated tile pass.
   package mutating func arrangeDetached(
     rollback: ActionRollback, desktop: some SpaceDesktop, config: Configuration = .defaults,
     working: WorkingLayouts = WorkingLayouts(), minimums: [WindowID: CGSize] = [:]
   ) -> TransitionResult? {
     guard
       let old = rollback.model.spaces.first(where: {
-        !$0.stackGroups.isEmpty && $0.stackGroups != model.space($0.id)?.stackGroups
+        $0.stackGroups != model.space($0.id)?.stackGroups
       })
     else { return nil }
     return commitMove(
@@ -156,6 +156,17 @@ extension SpaceSession {
         }
       }
       let layout = working.layout(of: id, resolved: resolved)
+      if transfers.isEmpty {
+        // Joining appends one member. Don't block ordinary moves on a minimized sibling.
+        let previous = rollback.model.space(id)
+        for group in space.stackGroups {
+          let old = previous?.stackGroup(containing: group.members[0])
+          if old?.members.contains(group.members.last!) == true { continue }
+          guard group.members.allSatisfy({ frames[$0] != nil }) else {
+            return refuse(.notPrepared, rollback, desktop)
+          }
+        }
+      }
       if snapshot != nil, transfers.count == 2, layout == .floating {
         return refuse(.notPrepared, rollback, desktop)
       }

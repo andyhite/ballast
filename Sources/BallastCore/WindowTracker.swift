@@ -315,7 +315,7 @@ public struct MinimizeReflow: Equatable, Sendable {
     arranged[space] = windows.isEmpty ? nil : Set(windows)
   }
 
-  func included(_ window: WindowID, in space: SpaceID) -> Bool {
+  package func included(_ window: WindowID, in space: SpaceID) -> Bool {
     arranged[space]?.contains(window) == true
   }
 

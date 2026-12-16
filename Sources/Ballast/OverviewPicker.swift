@@ -14,7 +14,8 @@ final class OverviewPicker {
     var id: WindowID { item.id }
     var reason: String? { refusal?.explanation }
     var label: String {
-      let base = "\(item.label), \(context)"
+      var base = "\(item.label), \(context)"
+      if let stack = item.window.stackDescription { base += ", \(stack)" }
       return reason.map { "\(base), unavailable: \($0)" } ?? base
     }
   }

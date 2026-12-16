@@ -63,6 +63,27 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
       "a direct layout key is a temporary choice, never a save")
   }
 
+  @Test func groupActionsAreUnboundAndMoveGroupRetargetsBySpace() throws {
+    var config = Configuration.defaults
+    let bound = Set(config.shortcuts.map(\.action))
+    let source = config.spaceOrder[0]
+    let destination = config.spaceOrder[1]
+    let id = source.rawValue
+    for name in [
+      "group-with", "previous-member", "next-member", "detach-window", "ungroup",
+      "move-group-to-space-\(id)",
+    ] {
+      #expect(ShortcutAction.named(name) != nil)
+      #expect(!bound.contains(name), "\(name) must start unbound")
+    }
+    config.shortcuts.append(.init(action: "move-group-to-space-\(id)", keys: "ctrl+opt+7"))
+    try config.removeSpace(source, into: destination)
+    let loaded = try Configuration.parse(config.encoded())
+    let shortcut = try #require(loaded.shortcuts.first { $0.keys == "ctrl+opt+7" })
+    #expect(ShortcutAction.named(shortcut.action)?.action == .moveFocusedGroup(to: destination))
+    #expect(Tutorial.action(for: combo(shortcut.keys), in: loaded) == nil)
+  }
+
   @Test func overviewCanBeReboundWithoutRunningInTheTutorial() throws {
     var config = Configuration.defaults
     let i = try #require(config.shortcuts.firstIndex { $0.action == "overview" })

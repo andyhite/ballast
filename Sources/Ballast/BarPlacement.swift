@@ -53,7 +53,8 @@ struct BarPlacement: Sendable {
 struct BarPlacementMenu: View {
   let window: WindowSummary
   let state: ObserverState
-  let controller: Controller
+  let miniature: @MainActor (BarPlacement) async -> SpaceMiniature?
+  let perform: (WindowAction) -> Void
 
   var body: some View {
     ForEach(state.spaces) { space in
@@ -76,10 +77,10 @@ struct BarPlacementMenu: View {
   private func option(_ target: SpaceMiniature.Target, _ placement: BarPlacement) -> some View {
     Button(WindowSummary.menuText(placement.caption(target))) {
       Task {
-        guard let miniature = await controller.miniature(placement),
+        guard let miniature = await miniature(placement),
           let drop = placement.drop(target, in: miniature)
         else { return }
-        controller.perform(.drop(drop))
+        perform(.drop(drop))
       }
     }
   }

@@ -337,9 +337,11 @@ struct BarView: View {
       }
       Color.clear.overlay(alignment: centered ? .leading : .trailing) {
         if !windows.isEmpty {
-          AppBar(
-            windows: windows, screen: screen, presentation: presentation,
-            controller: controller
+          WindowBar(
+            windows: windows, presentation: presentation, state: controller.state,
+            perform: controller.perform,
+            buttons: { controller.spaceBarItems[screen] ?? [:] }, miniature: controller.miniature,
+            rename: controller.renameWindow, clear: controller.clearNickname
           )
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
           .modifier(BarMotion(presentation: presentation, region: \.apps))
@@ -548,30 +550,37 @@ private struct WindowItem: View {
     }
     .help(item.label)
     .accessibilityLabel(item.label)
+    .accessibilityValue(item.window.stackDescription ?? "")
     .accessibilityAddTraits(item.window.active ? .isSelected : [])
   }
 }
 
 struct WindowNameCommands: View {
   let window: WindowSummary
-  let controller: Controller
+  let rename: (WindowSummary) -> Void
+  let clear: (WindowSummary) -> Void
 
   var body: some View {
-    Button("Rename Window…", systemImage: "pencil") { controller.renameWindow(window) }
+    Button("Rename Window…", systemImage: "pencil") { rename(window) }
     if window.name?.nickname != nil {
-      Button("Clear Nickname", systemImage: "xmark.circle") { controller.clearNickname(window) }
+      Button("Clear Nickname", systemImage: "xmark.circle") { clear(window) }
     }
   }
 }
 
-/// Keep Space order, including floats and windows the layout hid. On crowded displays
-/// discard the fixed title slot first, then fall back to a menu.
-private struct AppBar: View {
+/// Keep Space order, including floats and windows the layout hid. Stack Group members stay
+/// individual icons, joined by one plate. On crowded displays discard the fixed title slot
+/// first, then fall back to a menu.
+struct WindowBar: View {
   let windows: [WindowSummary]
-  let screen: UInt32
   let presentation: BarPresentation
-  let controller: Controller
-  @State private var centers: [WindowID: CGFloat] = [:]
+  let state: ObserverState
+  let perform: (WindowAction) -> Void
+  let buttons: () -> [SpaceID: CGRect]
+  let miniature: @MainActor (BarPlacement) async -> SpaceMiniature?
+  let rename: (WindowSummary) -> Void
+  let clear: (WindowSummary) -> Void
+  @State private var frames: [WindowID: CGRect] = [:]
   @GestureState private var drag: (id: WindowID, offset: CGFloat)?
   @Environment(\.self) private var environment
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -585,7 +594,7 @@ private struct AppBar: View {
         ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
           let detail = BallastCore.AppBar.detail(window, label: labels[i])
           Button {
-            controller.perform(.focusWindow(window.id))
+            perform(.focusWindow(window.id))
           } label: {
             Label {
               Text("\(window.active ? "✓ " : "")\(WindowSummary.menuText(detail))")
@@ -600,16 +609,23 @@ private struct AppBar: View {
         Divider()
         Menu("Place in Space") {
           ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
-            Menu(WindowSummary.menuText(labels[i])) {
-              BarPlacementMenu(window: window, state: controller.state, controller: controller)
+            Menu(WindowSummary.menuText(labels[i])) { placement(window) }
+          }
+        }
+        if windows.contains(where: offersStack) {
+          Menu("Stack Groups") {
+            ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+              if offersStack(window) {
+                Menu(WindowSummary.menuText(labels[i])) {
+                  StackCommands(window: window, state: state, perform: perform)
+                }
+              }
             }
           }
         }
-        Menu("Rename Window…") {
-          nameTargets(labels, clear: false)
-        }
+        Menu("Rename Window…") { nameTargets(labels, clearing: false) }
         if windows.contains(where: { $0.name?.nickname != nil }) {
-          Menu("Clear Nickname") { nameTargets(labels, clear: true) }
+          Menu("Clear Nickname") { nameTargets(labels, clearing: true) }
         }
       }
       .fixedSize()
@@ -621,12 +637,21 @@ private struct AppBar: View {
     .onDisappear { presentation.endDrag() }
   }
 
-  private func nameTargets(_ labels: [String], clear: Bool) -> some View {
+  private func placement(_ window: WindowSummary) -> some View {
+    BarPlacementMenu(window: window, state: state, miniature: miniature, perform: perform)
+  }
+
+  private func offersStack(_ window: WindowSummary) -> Bool {
+    state.canEditStack(window)
+      && (window.stack != nil || windows.contains { $0.id != window.id && state.canEditStack($0) })
+  }
+
+  private func nameTargets(_ labels: [String], clearing: Bool) -> some View {
     ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
-      if !clear || window.name?.nickname != nil {
+      if !clearing || window.name?.nickname != nil {
         let detail = BallastCore.AppBar.detail(window, label: labels[i])
         Button(WindowSummary.menuText(detail)) {
-          if clear { controller.clearNickname(window) } else { controller.renameWindow(window) }
+          if clearing { clear(window) } else { rename(window) }
         }
         .help(detail)
         .accessibilityLabel(detail)
@@ -634,16 +659,25 @@ private struct AppBar: View {
     }
   }
 
+  private func joined(_ a: Int, _ b: Int) -> Bool {
+    windows.indices.contains(a) && windows.indices.contains(b)
+      && windows[a].stack?.members.first == windows[b].stack?.members.first
+      && windows[a].stack != nil
+  }
+
   private func items(_ labels: [String], named: Bool) -> some View {
     let colors = BarSelection(accented: false, in: environment)
-    return HStack(spacing: 2) {
+    return HStack(spacing: 0) {
       ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
         let detail = BallastCore.AppBar.detail(window, label: labels[i])
+        let before = joined(i - 1, i)
+        let after = joined(i, i + 1)
         Button {
-          controller.perform(.focusWindow(window.id))
+          perform(.focusWindow(window.id))
         } label: {
           HStack(spacing: 6) {
             AppIcon(window: window.name?.target ?? window.id)
+              .foregroundStyle(window.active ? colors.ink : .primary)
               .overlay(alignment: .bottomTrailing) {
                 if BallastCore.AppBar.overflowNote(window) != nil {
                   Image(systemName: "arrow.right.circle.fill")
@@ -665,36 +699,63 @@ private struct AppBar: View {
           .padding(.horizontal, 7)
         }
         .background {
+          if let stack = window.stack {
+            let r = 11.0
+            UnevenRoundedRectangle(
+              topLeadingRadius: before ? 0 : r, bottomLeadingRadius: before ? 0 : r,
+              bottomTrailingRadius: after ? 0 : r, topTrailingRadius: after ? 0 : r
+            )
+            .fill(.primary.opacity(0.1))
+            .overlay(alignment: .leading) {
+              if before {
+                Rectangle().fill(.primary.opacity(0.25)).frame(width: 1, height: 14)
+              }
+            }
+            .overlay(alignment: .bottomLeading) {
+              if stack.active == window.id {
+                Capsule().fill(window.active ? colors.ink : .primary).frame(width: 12, height: 3)
+                  .padding(.leading, 10)
+                  .padding(.bottom, 1)
+              }
+            }
+          }
+        }
+        .background {
           let shape = RoundedRectangle(cornerRadius: 11)
           shape.fill(colors.fill.opacity(window.active ? 1 : 0))
             .strokeBorder(colors.border.opacity(window.active ? 1 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: window.active)
         }
+        .overlay { groupPreview(window.id, ink: window.active ? colors.ink : .primary) }
         .contextMenu {
-          Menu("Place in Space") {
-            BarPlacementMenu(window: window, state: controller.state, controller: controller)
-          }
-          WindowNameCommands(window: window, controller: controller)
+          Menu("Place in Space") { placement(window) }
+          WindowNameCommands(window: window, rename: rename, clear: clear)
+          StackCommands(window: window, state: state, perform: perform)
         }
         .help(detail)
         .accessibilityLabel(detail)
-        .accessibilityAction(named: "Rename Window…") { controller.renameWindow(window) }
         .accessibilityAddTraits(window.active ? .isSelected : [])
+        .accessibilityAction(named: "Rename Window…") { rename(window) }
         .accessibilityAction(named: "Move Earlier") {
-          controller.perform(.reorder(window.id, to: i - 1))
+          perform(.reorder(window.id, to: i - 1))
         }
         .accessibilityAction(named: "Move Later") {
-          controller.perform(.reorder(window.id, to: i + 1))
+          perform(.reorder(window.id, to: i + 1))
         }
         .offset(
-          x: drag?.id == window.id && presentation.drag?.cancelled != true ? drag?.offset ?? 0 : 0
+          x: drag?.id == window.id && presentation.drag?.cancelled != true
+            && presentation.drag?.grouping != true ? drag?.offset ?? 0 : 0
         )
-        .opacity(drag?.id == window.id && presentation.drag?.destination != nil ? 0.35 : 1)
+        .opacity(
+          drag?.id == window.id
+            && (presentation.drag?.destination != nil || presentation.drag?.groupTarget != nil)
+            ? 0.35 : 1
+        )
         .zIndex(drag?.id == window.id ? 1 : 0)
-        .onGeometryChange(for: CGFloat.self) {
-          $0.frame(in: .global).midX
+        .onGeometryChange(for: CGRect.self) {
+          $0.frame(in: .global)
         } action: {
-          centers[window.id] = $0
+          frames[window.id] = $0
         }
         .highPriorityGesture(
           DragGesture(minimumDistance: 6, coordinateSpace: .global)
@@ -706,24 +767,43 @@ private struct AppBar: View {
                 let display = panel.screen
               {
                 presentation.drag = BarDrag(
-                  window: window, state: controller.state,
-                  buttons: controller.spaceBarItems[screen] ?? [:],
+                  window: window, state: state, buttons: buttons(),
                   bar: panel.frame, visible: display.visibleFrame,
                   scale: display.backingScaleFactor,
-                  load: controller.miniature)
+                  grouping: NSEvent.modifierFlags.contains(.option),
+                  icons: frames,
+                  load: miniature)
               }
               presentation.drag?.move(to: value.location)
             }
             .onEnded { value in
               let action = presentation.drag?.release(
-                at: value.location, center: centers[window.id].map { $0 + value.translation.width },
-                centers: windows.map { centers[$0.id] ?? 0 })
+                at: value.location,
+                center: frames[window.id].map { $0.midX + value.translation.width },
+                centers: windows.map { frames[$0.id]?.midX ?? 0 })
               presentation.endDrag()
-              if let action { controller.perform(action) }
-            })
+              if let action { perform(action) }
+            }
+        )
+        .padding(.trailing, after ? 0 : 2)
       }
     }
     .fixedSize()
+  }
+
+  /// The eligible icons outlined while Option is held; the one under the pointer is framed
+  /// and filled, so the target is clear before release without relying on colour.
+  @ViewBuilder private func groupPreview(_ id: WindowID, ink: Color) -> some View {
+    if let drag = presentation.drag, !drag.cancelled, drag.eligible.contains(id) {
+      let target = drag.groupTarget == id
+      RoundedRectangle(cornerRadius: 11)
+        .strokeBorder(
+          ink, style: StrokeStyle(lineWidth: target ? 2.5 : 1, dash: target ? [] : [3, 2])
+        )
+        .background(.primary.opacity(target ? 0.15 : 0), in: .rect(cornerRadius: 11))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
   }
 }
 

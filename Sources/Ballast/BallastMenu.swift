@@ -273,7 +273,9 @@ private struct WindowMenuItems: View {
         menu.window.maximized
           ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
       ) { controller.perform(.toggleMaximize) }
-      WindowNameCommands(window: menu.window, controller: controller)
+      WindowNameCommands(
+        window: menu.window, rename: controller.renameWindow, clear: controller.clearNickname)
+      StackCommands(window: menu.window, state: controller.state, perform: controller.perform)
       Divider()
       resize
       if menu.showsSwap { swap }
@@ -389,6 +391,63 @@ private struct WindowMenuItems: View {
         }
       } label: {
         Label("Send to Display and Follow", systemImage: "display.and.arrow.down")
+      }
+    }
+  }
+}
+
+extension ObserverState {
+  func canEditStack(_ window: WindowSummary) -> Bool {
+    window.listed && window.inLayout && !window.floating
+      && spaces.contains { $0.id == window.space && $0.shown && $0.layout != .floating }
+  }
+
+  /// Number duplicates before filtering, so excluding the source never renumbers its peers.
+  func groupTargets(for window: WindowSummary) -> [BarWindow] {
+    guard canEditStack(window) else { return [] }
+    return SpaceBar.labeled(windows.filter { $0.space == window.space }).filter {
+      $0.id != window.id && $0.window.listed && $0.window.inLayout && !$0.window.floating
+        && window.stack?.members.contains($0.id) != true
+    }
+  }
+}
+
+/// Shared by the focused window, App Bar icons and compact Windows menu.
+struct StackCommands: View {
+  let window: WindowSummary
+  let state: ObserverState
+  let perform: (WindowAction) -> Void
+
+  var body: some View {
+    let choices = state.groupTargets(for: window)
+    if !choices.isEmpty {
+      Menu("Group With…", systemImage: "square.stack") {
+        ForEach(choices) { choice in
+          Button(WindowSummary.menuText(choice.label)) {
+            perform(.groupWindow(window.id, with: choice.id))
+          }
+          .accessibilityLabel(choice.label)
+        }
+      }
+    }
+    if window.stack != nil && state.canEditStack(window) {
+      Command("Previous Group Member", "chevron.backward") {
+        perform(.cycleMember(window.id, .previous))
+      }
+      Command("Next Group Member", "chevron.forward") {
+        perform(.cycleMember(window.id, .next))
+      }
+      Command("Detach Window", "rectangle.portrait.on.rectangle.portrait") {
+        perform(.detachWindow(window.id))
+      }
+      Command("Ungroup", "square.grid.2x2") { perform(.ungroup(window.id)) }
+      let destinations = state.spaces.filter { $0.id != window.space && $0.screen != nil }
+      if !destinations.isEmpty {
+        Menu("Move Group", systemImage: "rectangle.stack") {
+          ForEach(destinations) { space in
+            Button(space.name) { perform(.moveGroup(window.id, to: space.id)) }
+          }
+        }
       }
     }
   }

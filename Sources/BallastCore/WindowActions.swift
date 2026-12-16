@@ -31,6 +31,15 @@ public enum WindowAction: Equatable, Sendable {
   case toggleCompare
   /// Opens the nickname editor for the focused Space's focus target.
   case renameFocusedWindow
+  /// Opens the eligible targets for the focused window.
+  case groupWith
+  /// Move only the source into the target's tile and select it.
+  case groupWindow(WindowID, with: WindowID)
+  /// Menus identify a member; shortcuts use the current focus target.
+  case cycleMember(WindowID?, StackGroup.Direction)
+  case detachWindow(WindowID?)
+  case ungroup(WindowID?)
+  case moveFocusedGroup(to: SpaceID)
   /// Moves a window to a position (clamped) in its Space's order, which every layout reads.
   case reorder(WindowID, to: Int)
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
@@ -193,6 +202,23 @@ public enum WindowActions {
         return .none
       }
       return context.displays[space] == nil && space != focused ? .show(space) : .focus(target)
+    case .groupWindow(let source, let target):
+      guard context.layout != .floating, model.group(source, with: target) else { return .none }
+      model.focus(source)
+      return .arrange
+    case .cycleMember(let member, let direction):
+      guard context.layout != .floating, let id = member ?? window,
+        let next = model.cycleGroup(containing: id, direction: direction)
+      else { return .none }
+      return plan(.focusWindow(next), model: &model, context: context)
+    case .detachWindow(let member):
+      guard context.layout != .floating, let id = member ?? window, model.detachFromGroup(id)
+      else { return .none }
+      return .arrange
+    case .ungroup(let member):
+      guard context.layout != .floating, let id = member ?? window, model.ungroup(containing: id)
+      else { return .none }
+      return .arrange
     case .reorder(let target, let position):
       guard let space = model.spaceID(containing: target).flatMap(model.space),
         space.windows.firstIndex(of: target) != min(max(position, 0), space.windows.count - 1),
@@ -260,7 +286,11 @@ public enum WindowActions {
       return send(window, to: target, follow: follow, &model)
     case .sendWindow(let id, let target):
       return send(id, to: target, follow: false, &model)
+    case .moveFocusedGroup(let target):
+      guard let window else { return .none }
+      return plan(.moveGroup(window, to: target), model: &model, context: context)
     case .moveGroup(let id, let target):
+      guard context.layout != .floating else { return .none }
       return moveGroup(id, to: target, &model)
     case .drop(let drop):
       return drop.matches(model) ? .drop(drop) : .none
@@ -272,8 +302,8 @@ public enum WindowActions {
     case .moveSpaceToDisplay(let heading):
       guard let target = display(toward: heading, model, context) else { return .none }
       return .moveSpace(toDisplayOf: target)
-    case .toggleOverview, .toggleCompare, .renameFocusedWindow, .setLayout, .saveLayout,
-      .setFocusedLayout,
+    case .toggleOverview, .toggleCompare, .renameFocusedWindow, .groupWith, .setLayout,
+      .saveLayout, .setFocusedLayout,
       .saveFocusedLayout, .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack,
       .rotateTracks, .restoreWindowLayouts, .toggleTiling:
       return .none

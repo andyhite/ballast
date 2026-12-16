@@ -22,7 +22,10 @@ public struct WindowMenu: Equatable, Sendable {
     layout = space.layout
     sendTargets = spaces.filter { $0.id != space.id }
     multipleDisplays = Self.hasMultipleDisplays(spaces)
-    let main = windows.first { $0.space == space.id && $0.listed && !$0.floating }
+    let main = windows.first {
+      $0.space == space.id && $0.listed && $0.inLayout && !$0.floating
+        && ($0.stack?.active ?? $0.id) == $0.id
+    }
     showsSwapMain = layout == .stack && !window.floating && main != nil && main?.id != window.id
   }
 

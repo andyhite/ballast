@@ -703,11 +703,20 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return false
     }
     if let dragging { model.focus(dragging) }
+    // An App Bar command may come from a different display than keyboard focus.
+    let source: WindowID?
+    switch action {
+    case .groupWindow(let id, _), .moveGroup(let id, _): source = id
+    case .cycleMember(let id, _), .detachWindow(let id), .ungroup(let id): source = id
+    default: source = nil
+    }
+    let origin = source.flatMap(model.spaceID(containing:)) ?? model.focusedSpace
+    if source != nil && !isShown(origin) { return false }
     let targets = plan()?.targets ?? []
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
-      resolution: setup.current?.resolution, layout: layout(of: model.focusedSpace))
+      resolution: setup.current?.resolution, layout: layout(of: origin))
     let (step, planned) = session.beginAction(action, context: context, desktop: desktop())
     let rollback = dragging == nil ? planned : ActionRollback(model: before, setup: setup)
     switch step {
@@ -2811,7 +2820,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
           maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id },
           overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil
-            && apps[id.pid]?.info.running?.isHidden != true)
+            && apps[id.pid]?.info.running?.isHidden != true,
+          inLayout: session.reflows.included(id, in: space.id),
+          stack: layout == .floating ? nil : space.stackGroup(containing: id))
       }
     }
     let spaces = model.spaces.map {

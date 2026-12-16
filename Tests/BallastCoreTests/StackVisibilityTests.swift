@@ -72,6 +72,20 @@ private struct Scene {
 }
 
 @Suite struct StackVisibilityTests {
+  @Test(arguments: [WindowAction.focusWindow(target), .cycleMember(nil, .next)])
+  func selectingByIconOrKeyReplacesOnlyTheShownMember(action: WindowAction) throws {
+    var scene = try Scene()
+    let order = scene.session.model.spaces[0].windows
+    let tile = scene.desktop.client.frames[front]
+    let otherTile = scene.desktop.client.frames[neighbor]
+    _ = try scene.select(action).get()
+    #expect(scene.session.model.spaces[0].windows == order)
+    #expect(scene.session.model.focusTarget == target && scene.desktop.activated == [target])
+    #expect(scene.desktop.client.frames[target] == tile)
+    #expect(scene.desktop.client.frames[neighbor] == otherTile)
+    #expect(scene.session.concealer.concealed[front] != nil)
+  }
+
   @Test(arguments: [true, false])
   func observedActivationNeverActivatesTheAppAgain(acrossSpaces: Bool) throws {
     var scene = try Scene()

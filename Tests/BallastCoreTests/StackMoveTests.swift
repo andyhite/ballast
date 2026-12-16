@@ -52,6 +52,46 @@ extension DropRig {
 }
 
 @Suite struct StackMoveTests {
+  @Test func creatingAndRemovingTheFirstStackCommitsVisibilityOrRollsBack() throws {
+    var rig = try DropRig()
+    let before = rig.session.model
+    let frames = rig.desktop.client.frames
+    let action = WindowAction.groupWindow(active, with: first)
+    rig.desktop.client.minimized.insert(first)
+    let excluded = try rig.perform(action)
+    #expect(excluded == .failure(.notPrepared))
+    #expect(rig.session.model == before && rig.desktop.client.frames == frames)
+    rig.desktop.client.minimized.remove(first)
+    rig.desktop.refusesFocus = true
+    let refused = try rig.perform(action)
+    #expect(throws: TransitionRefusal.self) { try refused.get() }
+    #expect(rig.session.model == before && rig.desktop.client.frames == frames)
+    rig.desktop.refusesFocus = false
+    _ = try rig.perform(action).get()
+    #expect(rig.session.model.focusTarget == active && rig.desktop.activated.last == active)
+    #expect(rig.isParked(first) && rig.shows(active, on: 0))
+    #expect(rig.windows(rig.one) == [first, active])
+    try rig.checkJournal()
+    _ = try rig.perform(.ungroup(nil)).get()
+    #expect(rig.session.model.space(rig.one)?.stackGroups.isEmpty == true)
+    #expect(rig.shows(first, on: 0) && rig.shows(active, on: 0))
+    try rig.checkJournal()
+  }
+
+  @Test func movingOneInactiveMemberToAnotherTileLeavesItsSiblingsInPlace() throws {
+    var rig = try DropRig()
+    try rig.stack()
+    _ = try rig.perform(.groupWindow(first, with: neighbor)).get()
+    #expect(rig.windows(rig.one) == [active, last, neighbor, first])
+    #expect(rig.session.model.focusTarget == first)
+    #expect(rig.shows(active, on: 0) && rig.shows(first, on: 0))
+    #expect(rig.isParked(last) && rig.isParked(neighbor))
+    _ = try rig.perform(.detachWindow(neighbor)).get()
+    #expect(rig.windows(rig.one) == [active, last, first, neighbor])
+    #expect(rig.shows(neighbor, on: 0) && rig.isParked(last))
+    try rig.checkJournal()
+  }
+
   @Test(arguments: [false, true])
   func movingAnInactiveMemberOrItsEntireGroup(acrossDisplays: Bool) throws {
     for whole in [false, true] {

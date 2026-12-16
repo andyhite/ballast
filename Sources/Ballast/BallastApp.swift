@@ -4,6 +4,13 @@ import BallastCore
 import BallastUpdates
 import SwiftUI
 
+@MainActor
+private final class GroupMenuTarget: NSObject {
+  let run: () -> Void
+  init(_ run: @escaping () -> Void) { self.run = run }
+  @objc func pick(_ sender: Any?) { run() }
+}
+
 @main
 struct BallastApp: App {
   @NSApplicationDelegateAdaptor(BallastDelegate.self) private var delegate
@@ -636,6 +643,11 @@ final class Controller {
       working = WorkingLayouts()
       if let liveSetup { working.sync(setup: liveSetup) }
       observer?.run(action)
+    case .groupWith:
+      guard let focused = WindowMenu(spaces: state.spaces, windows: state.windows),
+        let menu = Self.groupMenu(for: focused.window, state: state, perform: perform)
+      else { return }
+      menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     case .renameFocusedWindow:
       if let menu = WindowMenu(spaces: state.spaces, windows: state.windows) {
         renameWindow(menu.window)
@@ -657,6 +669,27 @@ final class Controller {
     case .saveFocusedLayout: if let space = focusedSpace { saveToThisSetup(space) }
     default: observer?.run(action)
     }
+  }
+
+  static func groupMenu(
+    for window: WindowSummary, state: ObserverState, perform: @escaping (WindowAction) -> Void
+  ) -> NSMenu? {
+    let choices = state.groupTargets(for: window)
+    guard !choices.isEmpty else { return nil }
+    let menu = NSMenu(title: "Group With")
+    menu.autoenablesItems = false
+    for choice in choices {
+      let item = NSMenuItem(
+        title: WindowSummary.menuText(choice.label), action: #selector(GroupMenuTarget.pick(_:)),
+        keyEquivalent: "")
+      let target = GroupMenuTarget {
+        perform(.groupWindow(window.id, with: choice.id))
+      }
+      item.target = target
+      item.representedObject = target  // keeps the target alive while the menu is open
+      menu.addItem(item)
+    }
+    return menu
   }
 
   /// Changes `space`'s temporary layout until changed, a setup change or relaunch; saves

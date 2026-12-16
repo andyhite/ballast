@@ -59,6 +59,23 @@ import Testing
       })
   }
 
+  @Test func stackMembersAreSeparateRowsDescribedByGroupPosition() throws {
+    var model = SpaceModel(names: ["Work"])
+    let space = model.spaceOrder[0]
+    for window in [first, second] { model.adopt(window, into: space) }
+    model.group(second, with: first)
+    let group = try #require(model.space(space)?.stackGroup(containing: first))
+    let windows = [first, second].map {
+      WindowSummary(id: $0, app: "Notes", title: "Doc \($0.number)", space: space, stack: group)
+    }
+    let summary = SpaceSummary(
+      id: space, name: "Work", screen: 1, shown: false, focused: false, layout: .stack)
+    let picker = OverviewPicker(state: ObserverState(windows: windows, spaces: [summary]))
+    #expect(picker.rows.map(\.id) == [first, second])
+    #expect(picker.rows.first?.label.contains("Stack Group, 1 of 2") == true)
+    #expect(picker.rows.last?.label.contains("Stack Group, 2 of 2, selected") == true)
+  }
+
   private var previews: WindowPreviews {
     WindowPreviews(enabled: { false }, currentName: { _ in nil })
   }

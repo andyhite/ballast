@@ -20,11 +20,18 @@ final class BarDrag {
   private(set) var destination: SpaceID?
   @ObservationIgnored private(set) var panel: NSPanel?
   @ObservationIgnored private var preview: (BarPlacement, SpaceMiniature, BarDropGeometry)?
+  /// Option-drag: the gesture can only group onto an eligible same-Space icon, never reorder
+  /// or send, so releasing anywhere else does nothing.
+  let grouping: Bool
+  let eligible: Set<WindowID>
+  private(set) var groupTarget: WindowID?
+  @ObservationIgnored private let icons: [WindowID: CGRect]
   @ObservationIgnored private var highlight: (target: SpaceMiniature.Target, drop: SpaceDrop)?
 
   init(
     window: WindowSummary, state: ObserverState, buttons: [SpaceID: CGRect],
     bar: CGRect, visible: CGRect, scale: CGFloat, ordersPanels: Bool = true,
+    grouping: Bool = false, icons: [WindowID: CGRect] = [:],
     dwell: Duration = .milliseconds(400),
     load: @escaping @MainActor (BarPlacement) async -> SpaceMiniature?
   ) {
@@ -36,6 +43,9 @@ final class BarDrag {
     self.ordersPanels = ordersPanels
     self.dwell = dwell
     self.load = load
+    self.grouping = grouping
+    self.icons = icons
+    eligible = grouping ? Set(state.groupTargets(for: window).map(\.id)) : []
     // DragGesture and the buttons are relative to the top of the hosting panel, including
     // the extra slide canvas above an auto-hidden bar. AppKit screen coordinates grow up.
     available = CGRect(
@@ -82,7 +92,8 @@ final class BarDrag {
           current.windows.lazy.filter { $0.space == id },
           by: {
             $0.id == $1.id && $0.name == $1.name && $0.listed == $1.listed
-              && $0.floating == $1.floating
+              && $0.floating == $1.floating && $0.stack == $1.stack && $0.inLayout == $1.inLayout
+              && (!self.grouping || $0.active == $1.active)
           })
       else { return cancel() }
     }
@@ -91,6 +102,7 @@ final class BarDrag {
   func cancel() {
     guard !cancelled else { return }
     cancelled = true
+    groupTarget = nil
     clearDestination()
     for monitor in monitors { NSEvent.removeMonitor(monitor) }
     monitors.removeAll()
@@ -118,6 +130,10 @@ final class BarDrag {
 
   func move(to point: CGPoint) {
     guard !cancelled else { return }
+    if grouping {
+      groupTarget = eligibleIcon(at: point)
+      return
+    }
     let over = button(at: point)
     if let (_, miniature, geometry) = preview, let destination, let button = buttons[destination] {
       if over == destination { return show(.append) }
@@ -196,9 +212,17 @@ final class BarDrag {
     if ordersPanels { panel.orderFrontRegardless() }
   }
 
+  private func eligibleIcon(at point: CGPoint) -> WindowID? {
+    eligible.first { icons[$0]?.contains(point) == true }
+  }
+
   func release(at point: CGPoint, center: CGFloat?, centers: [CGFloat]) -> WindowAction? {
     guard !cancelled else { return nil }
     defer { cancel() }
+    if grouping {
+      guard let groupTarget, groupTarget == eligibleIcon(at: point) else { return nil }
+      return .groupWindow(window.id, with: groupTarget)
+    }
     let over = button(at: point)
     if let (_, miniature, geometry) = preview {
       let target = over == destination ? .append : geometry.target(at: point, miniature: miniature)

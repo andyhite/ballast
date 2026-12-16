@@ -31,12 +31,21 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   /// Pushed off screen by the layout's size overflow, and not the focus target (which shows
   /// over the work area anyway).
   public let overflowed: Bool
+  /// Includes parked tiles, but not user-minimized or otherwise excluded windows.
+  public let inLayout: Bool
+  public let stack: StackGroup?
+
+  public var stackDescription: String? {
+    guard let stack, let index = stack.members.firstIndex(of: id) else { return nil }
+    let selected = stack.active == id ? ", selected" : ""
+    return "Stack Group, \(index + 1) of \(stack.members.count)\(selected)"
+  }
 
   public init(
     id: WindowID, app: String, title: String = "", name: WindowName? = nil,
     space: SpaceID, active: Bool = false,
     listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false,
-    overflowed: Bool = false
+    overflowed: Bool = false, inLayout: Bool = true, stack: StackGroup? = nil
   ) {
     self.id = id
     self.app = app
@@ -49,6 +58,8 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
     self.floating = floating
     self.maximized = maximized
     self.overflowed = overflowed
+    self.inLayout = inLayout
+    self.stack = stack
   }
 }
 

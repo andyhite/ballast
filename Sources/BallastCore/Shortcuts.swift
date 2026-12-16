@@ -141,6 +141,11 @@ public struct ShortcutAction: Equatable, Sendable {
       .init("group-track-next", "Group with Next Track", .groupTrack(.next)),
       .init("split-track", "Split Out of Track", .splitTrack),
       .init("rotate-tracks", "Rotate Tracks", .rotateTracks),
+      .init("group-with", "Group With…", .groupWith),
+      .init("previous-member", "Previous Group Member", .cycleMember(nil, .previous)),
+      .init("next-member", "Next Group Member", .cycleMember(nil, .next)),
+      .init("detach-window", "Detach Window", .detachWindow(nil)),
+      .init("ungroup", "Ungroup", .ungroup(nil)),
       .init("focus-space-previous", "Previous Space", .showSpaceBefore),
       .init("focus-space-next", "Next Space", .showSpaceAfter),
       .init("previous-space", "Last Used Space", .showPreviousSpace),
@@ -172,6 +177,7 @@ public struct ShortcutAction: Equatable, Sendable {
       ("focus", "Show", { .showSpace($0) }),
       ("send-to", "Send to", { .send(to: $0, follow: false) }),
       ("follow-to", "Send and Follow to", { .send(to: $0, follow: true) }),
+      ("move-group-to", "Move Group to", { .moveFocusedGroup(to: $0) }),
     ]
 
   /// Every bindable action for these Spaces: the fixed ones, then each Space's.

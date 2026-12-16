@@ -27,6 +27,52 @@ private func plan(_ action: WindowAction, _ model: inout SpaceModel)
 @Suite struct MoveGroupActionTests {
   let other = SpaceModel(names: ["Work", "Other"]).spaceOrder[1]
 
+  @Test func groupShortcutsMatchMenuActionsWithoutCyclingThroughNeighbors() throws {
+    var model = makeModel()
+    model.focus(b)
+    let order = model.spaces[0].windows
+    for (name, expected) in [
+      ("next-member", c), ("next-member", a), ("previous-member", c),
+    ] {
+      let action = try #require(ShortcutAction.named(name)?.action)
+      #expect(plan(action, &model) == .focus(expected))
+      #expect(model.focusTarget == expected && model.spaces[0].windows == order)
+    }
+    for (name, explicit) in [
+      ("detach-window", WindowAction.detachWindow(c)), ("ungroup", .ungroup(c)),
+      ("move-group-to-space-\(other.rawValue)", .moveGroup(c, to: other)),
+    ] {
+      let action = try #require(ShortcutAction.named(name)?.action)
+      var keyboard = model
+      var menu = model
+      let step = plan(action, &keyboard)
+      #expect(step != .none && step == plan(explicit, &menu))
+      #expect(keyboard == menu)
+    }
+  }
+
+  @Test func invalidStackActionsLeaveMembershipAndFocusAlone() {
+    var model = makeModel()
+    model.focus(b)
+    model.setFloating(d, true)
+    model.move(e, to: other)
+    let before = model
+    for action in [
+      WindowAction.groupWindow(a, with: a), .groupWindow(a, with: c), .groupWindow(a, with: d),
+      .groupWindow(a, with: e), .ungroup(e), .detachWindow(d), .cycleMember(e, .next),
+    ] {
+      #expect(plan(action, &model) == .none)
+      #expect(model == before)
+    }
+    for action in [
+      WindowAction.cycleMember(nil, .next), .detachWindow(nil), .ungroup(nil),
+      .moveFocusedGroup(to: other),
+    ] {
+      #expect(WindowActions.plan(action, model: &model, context: .init(layout: .floating)) == .none)
+      #expect(model == before)
+    }
+  }
+
   @Test func sendDetachesOnlyTheChosenMember() {
     var model = makeModel()
     model.focus(b)

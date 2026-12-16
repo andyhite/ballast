@@ -149,4 +149,27 @@ import Testing
       #expect(empty.displays.isEmpty)
     }
   }
+
+  @Test func listsEveryStackMemberInStableOrderWhateverIsActiveOrConcealed() throws {
+    var model = SpaceModel(names: ["A", "B"])
+    let space = model.spaceOrder[0]
+    for n in 1...3 { model.adopt(id(n), into: space) }
+    model.group(id(2), with: id(1))
+    model.group(id(3), with: id(1))
+    func overview(active: Int, query: String = "") throws -> Overview {
+      model.selectInGroup(id(active))
+      let group = try #require(model.space(space)?.stackGroup(containing: id(1)))
+      let windows = (1...3).map { n in
+        WindowSummary(
+          id: id(n), app: "App", title: "T\(n)", space: space, active: n == active,
+          concealed: n != active, stack: group)
+      }
+      let summary = SpaceSummary(
+        id: space, name: "A", screen: 1, shown: false, focused: false, layout: .stack)
+      return Overview(placement: nil, spaces: [summary], windows: windows, query: query)
+    }
+    let expected = [id(1), id(2), id(3)]
+    for active in 1...3 { #expect(ids(of: try overview(active: active)) == expected) }
+    #expect(ids(of: try overview(active: 1, query: "T3")) == [id(3)])
+  }
 }

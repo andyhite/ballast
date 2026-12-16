@@ -45,7 +45,9 @@ public enum AppBar {
 
   /// Full text for help, VoiceOver and the compact Windows menu.
   public static func detail(_ window: WindowSummary, label: String) -> String {
-    let note = overflowNote(window).map { " — \($0)" } ?? ""
+    let note =
+      (overflowNote(window).map { " — \($0)" } ?? "")
+      + (window.stackDescription.map { " — \($0)" } ?? "")
     guard let nickname = window.name?.nickname else { return "\(window.app): \(label)\(note)" }
     // Keep the repeat number at the end so middle truncation can't hide it.
     let suffix = label == nickname ? "" : label.dropFirst(nickname.count)
