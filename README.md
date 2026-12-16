@@ -201,7 +201,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 ## Troubleshooting
 
-**Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Quit Ballast** to restore them and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
+**Where did my windows go?** Ballast moves windows from inactive Spaces and unselected Stack Group members offscreen rather than minimizing them. Focus a group member to show it in the same tile. The Floating layout shows all members until you switch back to a tiled layout. Choose **Quit Ballast** to restore windows and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
 
 **Do Stack Groups survive a restart?** Reopening or updating Ballast restores each group’s Space, window order, and selected window while those same windows are still open. Ballast doesn’t reopen apps or rebuild groups after an app relaunch or a Mac restart.
 

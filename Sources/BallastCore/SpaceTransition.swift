@@ -18,6 +18,8 @@ public protocol SpaceDesktop {
   /// False for a known exclusion; a failed read proves neither presence nor absence.
   func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError>
   func isAppHidden(_ pid: Int32) -> Bool
+  /// The observer knows temporary choices even before the first pass on a new display.
+  var workingLayouts: WorkingLayouts? { get }
   /// Where a window is animating to, if it is.
   func destination(of window: WindowID) -> CGRect?
   /// Writes the recovery state. False when it was not written.
@@ -36,6 +38,8 @@ public protocol SpaceDesktop {
 }
 
 extension SpaceDesktop {
+  public var workingLayouts: WorkingLayouts? { nil }
+
   func isConcealable(_ window: WindowID) -> Bool {
     canRecordHide(window) && desktopPlacement(window) == .success(true)
   }
@@ -91,6 +95,8 @@ public enum ExternalFocus: Equatable, Sendable {
   case ignored
   /// The window's Space is shown; only focus history changed.
   case focused
+  /// Provisional selection. Finish with a focused layout pass, not a general Space reveal.
+  case layout
   /// Its Space was hidden: the switch that showed it, or why it stayed.
   case switched(TransitionResult)
 }
@@ -198,7 +204,8 @@ public struct SpaceSession: Sendable {
     let revealing = Set(plan.reveal)
     var failed: [WindowID] = []
     for id in concealer.concealed.keys {
-      guard overflowed.contains(id) || !revealing.contains(id), desktop.isConcealable(id)
+      guard overflowed.contains(id) || !revealing.contains(id) || isInactiveMember(id, desktop),
+        desktop.isConcealable(id)
       else { continue }
       if case .failure = concealer.repark(
         id, screens: desktop.screens, client: desktop.client)
@@ -211,6 +218,29 @@ public struct SpaceSession: Sendable {
 
   public func isShown(_ space: SpaceID?) -> Bool {
     space.map { setup.visible.values.contains($0) } ?? false
+  }
+
+  private func layout(of space: SpaceID, on desktop: some SpaceDesktop) -> LayoutName {
+    let resolved = setup.current?.resolution.spaces[space]
+    if let working = desktop.workingLayouts, let resolved {
+      return working.layout(of: space, resolved: resolved)
+    }
+    if let display = setup.current?.display(of: space),
+      let state = layoutStates[LayoutKey(space: space, screen: display)]
+    {
+      return state.layout
+    }
+    return resolved?.layout ?? .stack
+  }
+
+  package func isInactiveMember(
+    _ window: WindowID, _ desktop: some SpaceDesktop, in previous: SpaceModel? = nil
+  ) -> Bool {
+    let model = previous ?? self.model
+    guard let space = model.spaceID(containing: window),
+      let group = model.space(space)?.stackGroup(containing: window)
+    else { return false }
+    return group.active != window && layout(of: space, on: desktop) != .floating
   }
 
   /// Windows of hidden Spaces to hide include uncertain ones: a record is not proof.
@@ -235,7 +265,9 @@ public struct SpaceSession: Sendable {
       now: now, force: force, concealer: &concealer, screens: desktop.screens,
       client: desktop.client)
     for (id, hidden) in taken
-    where hidden && isShown(model.spaceID(containing: id)) && isRevealable(id, desktop: desktop) {
+    where hidden && isShown(model.spaceID(containing: id)) && !isInactiveMember(id, desktop)
+      && isRevealable(id, desktop: desktop)
+    {
       _ = concealer.reveal(id, screens: desktop.screens, client: desktop.client)
     }
     return !taken.isEmpty
@@ -256,6 +288,9 @@ public struct SpaceSession: Sendable {
   public func stranded(desktop: some SpaceDesktop) -> [WindowID] {
     concealer.concealed.keys.filter { window in
       guard let space = model.spaceID(containing: window), isShown(space) else { return false }
+      if isInactiveMember(window, desktop), concealer.concealed[window]?.method != .unverified {
+        return false
+      }
       if overflowed.contains(window), reflows.included(window, in: space) { return false }
       return !desktop.isAppHidden(window.pid) && minimizedByUser(window, desktop: desktop) != true
     }
@@ -314,6 +349,17 @@ public struct SpaceSession: Sendable {
   ) -> SwitchReport? {
     var outgoing: [WindowID] = []
     for id in candidates {
+      // A failed read of the outgoing member is not proof that its owner hid it.
+      if isInactiveMember(id, desktop), isShown(model.spaceID(containing: id)) {
+        switch desktop.desktopPlacement(id) {
+        case .success(false): continue
+        case .success(true):
+          guard desktop.canRecordHide(id) else { return nil }
+          outgoing.append(id)
+          continue
+        case .failure: return nil
+        }
+      }
       switch hideEligibility(id, desktop: desktop) {
       case .success(true): outgoing.append(id)
       case .success(false): continue
@@ -335,7 +381,7 @@ public struct SpaceSession: Sendable {
     let previous = committed ?? ActionRollback(model: model, setup: setup)
     func shownSpace(_ id: WindowID) -> SpaceID? {
       guard let space = previous.model.spaceID(containing: id), !overflowed.contains(id),
-        previous.visible.values.contains(space)
+        previous.visible.values.contains(space), !isInactiveMember(id, desktop, in: previous.model)
       else { return nil }
       return space
     }
@@ -404,8 +450,15 @@ public struct SpaceSession: Sendable {
       return refuse(failure, rollback, desktop)
     }
     var outgoing = plan.conceal.filter { !isComparing($0) }
+    for target in plan.targets {
+      guard let space = model.space(target.space), !space.stackGroups.isEmpty else { continue }
+      for id in space.inactiveMembers(in: layout(of: space.id, on: desktop))
+      where !isComparing(id) && concealer.needsHide(id) {
+        outgoing.append(id)
+      }
+    }
     var incoming: [WindowID] = []
-    for id in plan.reveal where !isComparing(id) {
+    for id in plan.reveal where !isComparing(id) && !isInactiveMember(id, desktop) {
       if overflowed.contains(id) {
         if concealer.concealed[id]?.method == .unverified { outgoing.append(id) }
       } else if isRevealable(id, desktop: desktop) {
@@ -426,7 +479,11 @@ public struct SpaceSession: Sendable {
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = result.failure { return refuse(.failed(failure), rollback, desktop) }
     // Eligibility and persistence can both outlive consent, even with no visibility writes.
-    if isCurrent() { save(to: desktop) }
+    if isCurrent(), !save(to: desktop) {
+      let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])
+      desktop.moveFailed()
+      return refuse(.notSaved(stranded: stranded), rollback, desktop)
+    }
     guard isCurrent() else {
       let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])
       desktop.moveFailed()
@@ -464,7 +521,18 @@ public struct SpaceSession: Sendable {
   ) -> ExternalFocus {
     let rollback = ActionRollback(model: model, setup: setup)
     guard model.focus(window) else { return .ignored }
-    guard !isShown(model.focusedSpace) else { return .focused }
+    let space = model.focusedSpace
+    let grouped = model.space(space)?.stackGroup(containing: window) != nil
+    let shown = isShown(space)
+    if grouped
+      && (!shown || concealer.concealed[window] != nil
+        || rollback.model.space(space)?.lastFocus != window)
+      || (!shown && overflowed.contains(window))
+    {
+      guard !settling else { return .switched(refuse(.settling, rollback, desktop)) }
+      return .layout
+    }
+    guard !shown else { return .focused }
     return .switched(
       show(
         model.focusedSpace, raise: false, rollback: rollback, settling: settling,

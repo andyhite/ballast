@@ -215,6 +215,27 @@ final class Desktop: CompareDesktop, ConcealClient {
     try #require(host.panel == nil && scene.desk.selection?.id == target)
   }
 
+  @Test func inactiveSpaceStackPickRevealsOnlyTheExactMember() throws {
+    let scene = try Scene(overflow: false)
+    scene.session.model.group(draft, with: other)
+    scene.session.model.selectInGroup(other)
+    let before = scene.session.model
+    let frames = scene.desk.frames
+    try choose(draft, in: scene)
+    scene.desk.refused = draft
+    let failed = try scene.commit()
+    #expect(throws: TransitionRefusal.self) { try failed.get() }
+    #expect(scene.session.model == before && scene.desk.frames == frames)
+    #expect(scene.desk.activated.isEmpty)
+    scene.desk.refused = nil
+    let report = try scene.commit().get()
+    #expect(report.revealed == [draft] && scene.desk.activated == [draft])
+    #expect(scene.session.model.focusTarget == draft)
+    #expect(scene.session.model.spaces[2].stackGroups.first?.active == draft)
+    #expect(scene.session.concealer.concealed[other] != nil && scene.session.overflowed.isEmpty)
+    #expect(!scene.desk.moves.contains(other))
+  }
+
   @Test(arguments: [remote, draft])
   func compareBorrowsWithoutNavigatingAndRestoresBothDisplays(_ target: WindowID) throws {
     _ = NSApplication.shared

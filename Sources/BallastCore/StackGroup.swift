@@ -14,6 +14,11 @@ public struct StackGroup: Equatable, Sendable {
 }
 
 extension Space {
+  func inactiveMembers(in layout: LayoutName) -> [WindowID] {
+    guard layout != .floating else { return [] }
+    return stackGroups.flatMap { group in group.members.filter { $0 != group.active } }
+  }
+
   public func stackGroup(containing window: WindowID) -> StackGroup? {
     stackGroups.first { $0.members.contains(window) }
   }

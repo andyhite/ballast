@@ -68,6 +68,7 @@ public struct LayoutPass {
   let members: [WindowID]
   private let slideOrder: [WindowID]
   let overflow: [WindowID]
+  let inactive: [WindowID]
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
@@ -78,6 +79,7 @@ public struct LayoutPass {
   ) {
     key = LayoutKey(space: space.id, screen: screen)
     members = input.windows
+    inactive = space.inactiveMembers(in: layout)
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
     state.select(layout)
@@ -149,6 +151,7 @@ extension SpaceSession {
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
     var hide = pass.overflow.filter(concealer.needsHide)
+    hide += pass.inactive.filter(concealer.needsHide)
     // A filtered tile may still be visible if its minimize state was unreadable.
     func omittedTile(_ id: WindowID) -> Bool {
       guard pass.state.layout != .floating, !pass.members.contains(id),
@@ -180,6 +183,11 @@ extension SpaceSession {
       else {
         return refuse(.notPrepared, rollback, desktop)
       }
+      if model.space(space)?.stackGroup(containing: focus) != nil,
+        !desktop.canRecordHide(focus) || !isRevealable(focus, desktop: desktop)
+      {
+        return refuse(.notPrepared, rollback, desktop)
+      }
       // Selecting overflow on a hidden Space must not first show its old front window.
       if !isShown(space) {
         guard setup.show(space) else { return refuse(.noDisplay, rollback, desktop) }
@@ -201,15 +209,31 @@ extension SpaceSession {
       reveal.append(tile.window)
       targets[tile.window] = tile.frame
     }
+    // After Show All the new selection may already be on screen, outside its tile.
+    var relocating: [WindowFrame] = []
+    if let rollback, let focus = model.focusTarget, concealer.concealed[focus] == nil,
+      let group = rollback.model.space(space)?.stackGroup(containing: focus),
+      group.active != focus, pass.state.layout != .floating,
+      let tile = pass.placed.first(where: { $0.window == focus })
+    {
+      guard case .success(let frame) = desktop.client.frame(of: focus) else {
+        return refuse(.notPrepared, rollback, desktop)
+      }
+      if !FrameApplier.same(frame, tile.frame) {
+        relocating.append(WindowFrame(focus, frame))
+        targets[focus] = tile.frame
+      }
+    }
     // A slide between visible columns still needs the pre-move hook.
-    if hide.isEmpty, reveal.isEmpty,
+    if hide.isEmpty, reveal.isEmpty, relocating.isEmpty,
       !desktop.willMove(hiding: [], showing: [], from: [], to: [])
     {
       return refuse(.notPrepared, rollback, desktop)
     }
     guard
       var switched = switchWindows(
-        hiding: hide, showing: reveal, targets: targets, committed: rollback, desktop: desktop)
+        hiding: hide, showing: reveal, targets: targets, relocating: relocating,
+        committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
@@ -217,14 +241,23 @@ extension SpaceSession {
       concealer.concealed[focus] != nil || !desktop.activate(focus, after: rollback)
     {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
-      let rolledBack = concealer.rollback(&switched, failure, desktop.screens, desktop.client)
+      let rolledBack = concealer.rollback(
+        &switched, failure, desktop.screens, desktop.client, relocating: relocating[...])
       desktop.moveFailed()
       return refuse(.failed(rolledBack), rollback, desktop)
     }
-
+    if rollback != nil || !hide.isEmpty || !reveal.isEmpty, !save(to: desktop) {
+      let stranded = concealer.undo(
+        switched, desktop.screens, desktop.client, relocating: relocating[...])
+      desktop.moveFailed()
+      let result = refuse(.notSaved(stranded: stranded), rollback, desktop)
+      if activate, let back = rollback?.model.focusTarget, concealer.concealed[back] == nil {
+        desktop.activate(back)
+      }
+      return result
+    }
     commit(pass)
     apply(switched.revealed)
-    if rollback != nil || !hide.isEmpty || !reveal.isEmpty { save(to: desktop) }
     return .success(switched)
   }
 

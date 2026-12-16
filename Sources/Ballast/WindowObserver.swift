@@ -379,7 +379,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if let pid = self.observedPID(running), let app = self.apps[pid] {
         windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
         self.reconcile(app, alive: Self.aliveWindows())
-        if event == "unhidden" { self.appShown(app) }
+        if event == "hidden" || event == "unhidden" { self.appVisibilityChanged(app) }
         if event == "activated" { self.focus(app) }
       }
       self.refreshOutline()
@@ -714,7 +714,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .focus(let id):
       focusLayout(id, rollback: rollback, activate: true)
     case .show(let space):
-      if let id = model.space(space)?.lastFocus, overflowed.contains(id) {
+      if let id = model.space(space)?.lastFocus,
+        overflowed.contains(id) || model.space(space)?.stackGroup(containing: id) != nil
+      {
         model.focusSpace(space)
         focusLayout(id, rollback: rollback, activate: true)
         break
@@ -1095,7 +1097,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       windowLog.info("\(app.info.name, privacy: .public): \(notification, privacy: .public)")
       let created = notification == kAXWindowCreatedNotification ? element : nil
       reconcile(app, alive: Self.aliveWindows(), created: created)
-      if notification == kAXApplicationShownNotification { appShown(app) }
+      if notification == kAXApplicationShownNotification
+        || notification == kAXApplicationHiddenNotification
+      {
+        appVisibilityChanged(app)
+      }
       refreshOutline()
     case kAXFocusedWindowChangedNotification:
       reconcile(app, alive: Self.aliveWindows())
@@ -1554,15 +1560,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       guard isConcealable(id) else { continue }
       let space = model.spaceID(containing: id)
+      let inactive = session.isInactiveMember(id, desktop())
       if concealer.concealed[id] != nil {
-        if space == nil || (isShown(space) && !overflowed.contains(id)) {
+        if space == nil || (isShown(space) && !overflowed.contains(id) && !inactive) {
           guard session.isRevealable(id, desktop: desktop()),
             case .success = concealer.reveal(id, screens: screens, client: client)
           else { continue }
         } else if case .failure = concealer.repark(id, screens: screens, client: client) {
           continue
         }
-      } else if let space, !isShown(space) {
+      } else if let space, !isShown(space) || inactive {
         guard showShownSpaces(failure: "Kept windows where they were") else { continue }
       } else if let space, isTileable(id) {
         guard let frame = placedFrames[space]?.first(where: { $0.window == id }) else {
@@ -1791,6 +1798,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let space = model.focusedSpace
     guard
       session.followsFocus.contains(space) || concealer.concealed[id] != nil
+        || model.space(space)?.stackGroup(containing: id) != nil
         || hiddenByEarlierSession(id)
     else {
       if activate, !desktop().activate(id, after: rollback) {
@@ -2065,10 +2073,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     if !settling { focusBefore = focusedWindow() }
   }
 
-  private func appShown(_ app: App) {
+  private func appVisibilityChanged(_ app: App) {
     for host in app.windows.keys {
       guard let id = app.routes.tile(for: host) else { continue }
-      if concealer.concealed[id] != nil {
+      if concealer.concealed[id] != nil
+        || model.spaceID(containing: id).flatMap(model.space)?.stackGroup(containing: id) != nil
+      {
         noteMinimize(id)
       } else {
         noteFloatReturn(id)
@@ -2095,7 +2105,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let eligible: Bool
     if concealer.concealed[id] != nil {
       guard isConcealable(id), session.isRevealable(id, desktop: desktop()) else { return }
-      if !shown {
+      if !shown || session.isInactiveMember(id, desktop()) {
         if case .failure = concealer.repark(id, screens: screens, client: axClient) {
           report { "Could not hide: \($0(id))" }
         }
@@ -2251,6 +2261,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       observer.desktopPlacement(window)
     }
     func isAppHidden(_ pid: Int32) -> Bool { observer.isAppHidden(pid) }
+    var workingLayouts: WorkingLayouts? { observer.working }
     func destination(of window: WindowID) -> CGRect? { observer.applier.destination(window) }
     func persist(_ state: RecoveryState) -> Bool { observer.persist(state) }
     func willMove(
@@ -2606,9 +2617,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let space = model.spaceID(containing: id)
     let before = space.flatMap(model.space)?.lastFocus
     let rollback = ActionRollback(model: model, setup: setup)
-    if let space, !isShown(space), overflowed.contains(id), model.focus(id) {
-      return focusLayout(id, rollback: rollback, activate: false)
-    }
     let from = model.space(model.focusedSpace)?.name ?? ""
     let slide = space.flatMap { isShown($0) ? nil : self.slide(to: $0, from: setup.visible) }
     let desktop = desktop(slide: slide, showing: space)
@@ -2618,9 +2626,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     switch outcome {
     case .ignored: return
+    case .layout:
+      focusLayout(id, rollback: rollback, activate: false)
     case .switched(let result):
       finishSwitch(result, to: space.flatMap(model.space)?.name ?? "", from: from)
-    case .focused where before != id || overflowed.contains(id):
+    case .focused where before != id || overflowed.contains(id) || concealer.concealed[id] != nil:
       focusLayout(id, rollback: rollback, activate: false)
     case .focused: publish()
     }

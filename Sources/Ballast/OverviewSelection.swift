@@ -40,6 +40,7 @@ struct OverviewSelection: Sendable {
       .focusWindow(id), model: &session.model, setup: session.setup, context: context)
     guard step != .none else { return .failure(.notPrepared) }
     if case .focus = step, shown, !session.followsFocus.contains(spaceID),
+      session.model.space(spaceID)?.stackGroup(containing: id) == nil,
       session.concealer.concealed[id] == nil
     {
       guard desktop.activate(id) else {

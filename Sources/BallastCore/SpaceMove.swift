@@ -13,6 +13,7 @@ struct PreparedMove {
   ) {
     passes.append(pass)
     hide += pass.overflow.filter(concealer.needsHide)
+    hide += pass.inactive.filter { frames[$0] != nil && concealer.needsHide($0) }
     for tile in pass.placed {
       let target = tile.frame.integral
       targets[tile.window] = target

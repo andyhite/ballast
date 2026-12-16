@@ -84,6 +84,7 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   var failSaves = false
   var failSaveAt: Int?
   var unnameable: Set<WindowID> = []
+  var recoveryHost: (WindowID) -> WindowID? = { $0 }
   var displaysChange = false
   var comparisonFocus: WindowID?
   func isCurrent() -> Bool { !displaysChange }
@@ -105,8 +106,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   deinit { try? FileManager.default.removeItem(at: directory) }
 
   func key(_ window: WindowID) -> WindowKey? {
-    guard !unnameable.contains(window) else { return nil }
-    return WindowKey(pid: window.pid, started: 1, number: window.number)
+    guard !unnameable.contains(window), let host = recoveryHost(window) else { return nil }
+    return WindowKey(pid: host.pid, started: 1, number: host.number)
   }
   /// Windows excluded from moves, including those still owned by recovery.
   var unconcealable: Set<WindowID> = []
