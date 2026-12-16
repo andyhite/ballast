@@ -90,7 +90,7 @@ struct SavedAnchor: Codable, Equatable, Sendable {
 struct AnchorResize: Equatable, Sendable {
   let window: WindowID
   let axis: GridLayout.Axis
-  let fraction: CGFloat
+  let before, fraction: CGFloat
 
   func applying(to anchor: WindowAnchor) -> WindowAnchor {
     switch axis {

@@ -212,26 +212,27 @@ public struct SpaceLayoutState: Equatable, Sendable {
       return after != before
     }
     guard maximized == nil else { return false }
-    var fraction: CGFloat?
+    var change: (before: CGFloat, fraction: CGFloat)?
     switch layout {
-    case .stack where axis == .columns: fraction = resizeStack(window, by: delta, input)
+    case .stack where axis == .columns: change = resizeStack(window, by: delta, input)
     case .bsp:
       bspSizing = BSPLayout.resize(
         bspSizing, input, window: window, axis: axis, by: delta, edge: edge
-      ) { fraction = $0 }
+      ) { change = ($0, $1) }
     case .track:
       trackSizing = TrackLayout.resize(
         trackSizing, input, window: window, axis: axis, by: delta, edge: edge
-      ) { fraction = $0 }
+      ) { change = ($0, $1) }
     case .scrolling where axis == .columns:
       scrollSizing = ScrollingLayout.resize(scrollSizing, input, window: window, by: delta) {
-        fraction = $0
+        change = ($0, $1)
       }
     default: break
     }
-    guard let fraction else { return false }
+    guard let change else { return false }
     if input.anchors[window] != nil {
-      input.resize = AnchorResize(window: member, axis: axis, fraction: fraction)
+      input.resize = AnchorResize(
+        window: member, axis: axis, before: change.before, fraction: change.fraction)
     }
     return true
   }
@@ -239,7 +240,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Moves Stack's split so `window` (the primary, or one in the column) grows by `delta`,
   /// clamped so the primary and the column keep their minimum widths.
   private mutating func resizeStack(_ window: WindowID, by delta: CGFloat, _ input: LayoutInput)
-    -> CGFloat?
+    -> (before: CGFloat, fraction: CGFloat)?
   {
     let arrangement = StackLayout.arrange(input, primaryRatio: primaryRatio)
     let tiles = arrangement.tiles
@@ -254,7 +255,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     let width = min(max(primary + (i == 0 ? delta : -delta).rounded(), lower), upper)
     guard width != primary else { return nil }
     primaryRatio = width / total
-    return (i == 0 ? width : total - width) / arrangement.workArea.width
+    return (tiles[i].frame.width, (i == 0 ? width : total - width) / arrangement.workArea.width)
   }
 
   /// Call whenever a window gains focus: focusing a different window ends the maximize.
@@ -265,7 +266,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Live passes and previews use the same tile order, minimums and focus history.
   public mutating func arrange(
     _ input: LayoutInput, in space: Space, focus: WindowID?,
-    onResize: (WindowID, WindowAnchor) -> Void = { _, _ in },
+    onResize: (WindowID, WindowAnchor, GridLayout.Axis, CGFloat) -> Void = { _, _, _, _ in },
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> Arrangement {
     var members = input
@@ -292,7 +293,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
         } else {
           input.anchors[tile] = updated
         }
-        onResize(window, updated)
+        onResize(window, updated, resize.axis, resize.before)
       }
     }
     restoreFrames(in: &input, members: space.windows)

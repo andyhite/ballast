@@ -26,6 +26,16 @@ import Testing
       session.anchors[first] = .init(width: 0.4, height: 0.25)
     }
 
+    mutating func groupFirstWithWiderSibling() -> WindowID {
+      let sibling = WindowID(pid: first.pid, number: 3)
+      session.model.adopt(sibling, into: fixture.one)
+      desktop.client.frames[sibling] = desktop.client.frames[first]
+      session.model.group(first, with: sibling)
+      session.model.focus(first)
+      session.anchors[sibling] = .init(width: 0.6, height: nil)
+      return sibling
+    }
+
     mutating func prepare(_ step: ActionStep = .none) throws -> LayoutPass {
       let space = try #require(session.model.space(fixture.one))
       let key = LayoutKey(space: space.id, screen: 1)
@@ -301,6 +311,70 @@ import Testing
     #expect(rig.session.anchors[rig.second] == WindowAnchor(width: 0.53, height: 0.8))
   }
 
+  @Test(arguments: [CGFloat(-50), 0, 50])
+  func groupOnlyLearnsAKeyStepThatMovesItsDivider(_ delta: CGFloat) throws {
+    var rig = try Rig(.stack)
+    let member = rig.first
+    let sibling = rig.groupFirstWithWiderSibling()
+    let other = WindowAnchor(width: 0.6, height: nil)
+    try rig.run()
+    #expect(try rig.frame(member).width == 600)
+    #expect(rig.session.save(to: rig.desktop))
+    var writes = 0
+    rig.desktop.client.beforeWrite = { _ in writes += 1 }
+    let frames = try #require(rig.session.placedFrames[rig.fixture.one])
+    let step = WindowActions.plan(
+      .resize(.columns, by: delta), model: &rig.session.model, context: .init(frames: frames))
+    try rig.run(step)
+
+    let width: CGFloat = delta > 0 ? 650 : 600
+    let active = WindowAnchor(width: delta > 0 ? 0.65 : 0.4, height: 0.25)
+    if delta <= 0 { #expect(writes == 0) }
+    #expect(try rig.frame(member).width == width)
+    #expect(rig.desktop.client.frames[member]?.width == width)
+    #expect(rig.session.anchors == [member: active, sibling: other])
+    #expect(rig.session.anchorOutcome(for: member)?.width?.requested == (delta > 0 ? 650 : 400))
+    let saved = try rig.desktop.store.load().spaces.flatMap(\.anchors)
+    #expect(saved.first { $0.window == rig.desktop.key(member) }?.anchor == active)
+    #expect(saved.first { $0.window == rig.desktop.key(sibling) }?.anchor == other)
+  }
+
+  @Test func maskedKeyKeepsThePendingGroupDestination() throws {
+    var rig = try Rig(.stack)
+    let member = rig.first
+    let sibling = rig.groupFirstWithWiderSibling()
+    rig.session.anchors[member] = .init(width: 0.7, height: nil)
+    try rig.run()
+    rig.animated = true
+    try rig.run(.resize(member, .columns, by: -150))
+    try rig.advance(at: 1.04)
+    try rig.run(.resize(member, .columns, by: -25))
+    #expect(rig.applier.destination(member)?.width == 600)
+    #expect(rig.session.anchors[member]?.width == 0.7)
+    try rig.advance()
+    #expect(rig.desktop.client.frames[member]?.width == 600)
+    #expect(rig.session.anchors[member]?.width == 0.55)
+    #expect(rig.session.anchors[sibling]?.width == 0.6)
+  }
+
+  @Test func cancelledGrowIsNotTheBaselineForAMaskedShrink() throws {
+    var rig = try Rig(.stack)
+    let member = rig.first
+    let sibling = rig.groupFirstWithWiderSibling()
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(member, .columns, by: 50))
+    try rig.advance(cancelling: member)
+    try rig.run(.resize(member, .columns, by: -50))
+    try rig.advance()
+    #expect(rig.desktop.client.frames[member]?.width == 600)
+    #expect(rig.session.anchors[member]?.width == 0.4)
+    #expect(rig.session.anchors[sibling]?.width == 0.6)
+    let saved = try rig.desktop.store.load().spaces.flatMap(\.anchors)
+    #expect(saved.first { $0.window == rig.desktop.key(member) }?.width == 0.4)
+  }
+
   @Test(arguments: [LayoutName.track, .bsp])
   func heightUsesTheWholeUsableAreaAndOnlyTheSelectedMember(_ layout: LayoutName) throws {
     var rig = try Rig(layout)
@@ -330,6 +404,9 @@ import Testing
     #expect(rig.session.anchorOutcome(for: member)?.height?.requested == 280)
     #expect(try rig.frame(member).height == 320)
     #expect(rig.session.anchors[sibling] == other)
+    try rig.run(.resize(member, .rows, by: -20))
+    #expect(rig.session.anchors[member]?.height == 0.35)
+    #expect(rig.session.anchorOutcome(for: member)?.height?.requested == 280)
     rig.session.model.focus(sibling)
     try rig.run()
     #expect(try rig.frame(sibling).height == 320)

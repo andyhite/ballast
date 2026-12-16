@@ -126,7 +126,7 @@ public enum ScrollingLayout {
   /// and the work-area width. Unchanged for a window that is not tiled.
   public static func resize(
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, by delta: CGFloat,
-    resized: (CGFloat) -> Void = { _ in }
+    resized: (_ before: CGFloat, _ fraction: CGFloat) -> Void = { _, _ in }
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
@@ -136,7 +136,7 @@ public enum ScrollingLayout {
     let current = sizing.columns(input, area: area, gap: gap)[i]
     let width = min(max(current + delta.rounded(), input.minimum(of: window).width), area.width)
     guard width != current else { return sizing }
-    resized(width / area.width)
+    resized(current, width / area.width)
     var result = sizing
     result.widths[window] = (width + gap) / (area.width + gap)
     return result

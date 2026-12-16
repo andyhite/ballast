@@ -41,7 +41,7 @@ public enum BSPLayout {
   /// arrange with; unchanged when no divider applies.
   public static func resize(
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat,
-    edge: ResizeEdge? = nil, resized: (CGFloat) -> Void = { _ in }
+    edge: ResizeEdge? = nil, resized: (_ before: CGFloat, _ fraction: CGFloat) -> Void = { _, _ in }
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
@@ -70,7 +70,7 @@ public enum BSPLayout {
     let frame = tree.tiles[j].frame
     let before = axis == .columns ? frame.width : frame.height
     let change = leading ? node.first - first : first - node.first
-    resized((before + change) / (axis == .columns ? area.width : area.height))
+    resized(before, (before + change) / (axis == .columns ? area.width : area.height))
     var result = sizing
     while result.ratios.count <= (next ?? divider) { result.ratios.append(nil) }
     result.ratios[divider] = first / total

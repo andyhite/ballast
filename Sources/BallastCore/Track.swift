@@ -180,7 +180,7 @@ public enum TrackLayout {
   /// their minimums. Unchanged when the window is alone on that axis or overflowed.
   public static func resize(
     _ sizing: Sizing, _ input: LayoutInput, window: WindowID, axis: Axis, by delta: CGFloat,
-    edge: ResizeEdge? = nil, resized: (CGFloat) -> Void = { _ in }
+    edge: ResizeEdge? = nil, resized: (_ before: CGFloat, _ fraction: CGFloat) -> Void = { _, _ in }
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
@@ -196,18 +196,19 @@ public enum TrackLayout {
           lanes.map(\.main.length), lanes.map(\.minimum), t, delta, edge: edge,
           weights: result.tracks[..<lanes.count].map(\.width))
       else { return result }
-      resized(change.length / usable)
+      resized(lanes[t].main.length, change.length / usable)
       for (i, width) in change.lengths.enumerated() { result.tracks[i].width = width }
       result.tracks[t].manual = true
       result.tracks[change.other].manual = true
     } else {
       let lane = plan.lanes[t]
+      let index = lane.items.firstIndex(of: window)!
       guard
         let change = moved(
-          lane.cross.map(\.length), lane.crossMinimums, lane.items.firstIndex(of: window)!, delta,
+          lane.cross.map(\.length), lane.crossMinimums, index, delta,
           edge: edge, weights: Array(result.tracks[t].shares.prefix(lane.items.count)))
       else { return result }
-      resized(change.length / usable)
+      resized(lane.cross[index].length, change.length / usable)
       result.tracks[t].shares.replaceSubrange(0..<change.lengths.count, with: change.lengths)
       result.tracks[t].manual = true
     }

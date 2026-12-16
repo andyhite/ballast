@@ -83,10 +83,15 @@ struct PendingAnchor: Equatable, Sendable {
   let layout: LayoutName
   let area: CGSize
   let original, anchor: WindowAnchor
+  let axis: GridLayout.Axis
+  let before: CGFloat
+
+  func length(of frame: CGRect) -> CGFloat {
+    axis == .columns ? frame.width : frame.height
+  }
 
   func changedSize(from start: CGRect, to end: CGRect) -> Bool {
-    (original.width != anchor.width && start.width != end.width)
-      || (original.height != anchor.height && start.height != end.height)
+    length(of: start) != length(of: end)
   }
 }
 
@@ -131,13 +136,14 @@ public struct LayoutPass {
         proposed.anchors[window] = pending.anchor
       }
     }
-    var resize: (WindowID, WindowAnchor)?
+    var resize: (WindowID, WindowAnchor, GridLayout.Axis, CGFloat)?
     var arrangement = state.arrange(
-      proposed, in: space, focus: space.lastFocus, onResize: { resize = ($0, $1) }, adjust: adjust)
-    if let (window, anchor) = resize, let original = input.anchors[window] {
+      proposed, in: space, focus: space.lastFocus,
+      onResize: { resize = ($0, $1, $2, $3) }, adjust: adjust)
+    if let (window, anchor, axis, before) = resize, let original = input.anchors[window] {
       resizedAnchor = PendingAnchor(
         window: window, key: key, layout: layout, area: arrangement.workArea.size,
-        original: original, anchor: anchor)
+        original: original, anchor: anchor, axis: axis, before: before)
     } else {
       resizedAnchor = nil
     }
@@ -222,13 +228,17 @@ extension SpaceSession {
         anchors[resize.window] == resize.original,
         model.spaceID(containing: resize.window) == space, !isComparing(resize.window),
         !pass.anchorArea.suspended, pass.anchorArea.revealedOverflow != resize.window,
-        pass.placed.contains(where: { $0.window == resize.window })
+        let tile = pass.placed.first(where: { $0.window == resize.window })
       else { return .failure(.notPrepared) }
       if let area = anchorAreas[space],
         area.layout != pass.state.layout || area.screen != pass.key.screen
           || area.size != pass.anchorArea.size || area.suspended
       {
         return .failure(.notPrepared)
+      }
+      // Compare logical tiles, not the app frame: a drag may already be at its new goal.
+      if resize.length(of: tile.frame) == resize.before {
+        return .success(SwitchReport())
       }
     }
     var hide = pass.overflow.filter(concealer.needsHide)
