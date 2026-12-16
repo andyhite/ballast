@@ -27,8 +27,9 @@ public enum BSPLayout {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let tree = Tree(input, area: result.workArea, gap: gap, sizing: sizing)
-    result.tiles = zip(input.tiled, tree.panes).map { WindowFrame($0, $1) }
-    result.overflow = Array(input.tiled.dropFirst(tree.panes.count))
+    result.tiles = tree.tiles
+    result.overflow = tree.overflow
+    result.anchorOutcomes = tree.outcomes
     return result
   }
 
@@ -45,7 +46,7 @@ public enum BSPLayout {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     let tree = Tree(input, area: area, gap: gap, sizing: sizing)
-    guard delta.isFinite, let j = input.tiled.firstIndex(of: window), j < tree.panes.count
+    guard delta.isFinite, let j = tree.tiles.firstIndex(where: { $0.window == window })
     else { return sizing }
     let own = j < tree.nodes.count && tree.nodes[j].axis == axis ? j : nil
     let leading = edge.map { $0 == .leading } ?? (own == nil)
@@ -85,14 +86,17 @@ public enum BSPLayout {
       let length, first, firstMinimum, restMinimum: CGFloat
     }
 
-    var panes: [CGRect] = []
+    var tiles: [WindowFrame] = []
+    var overflow: [WindowID] = []
+    var outcomes: [WindowID: WindowAnchor.Outcome] = [:]
     var nodes: [Node] = []
 
     init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
       let range = LayoutPreferences.bspRatioRange
       let percent = min(max(input.preferences.bspRatio, range.lowerBound), range.upperBound)
       let defaultRatio = CGFloat(percent) / 100
-      let minimums = input.tiled.map(input.minimum(of:))
+      let tiled = input.tiled
+      let minimums = tiled.map(input.minimum(of:))
       guard !minimums.isEmpty else { return }
       let wide =
         switch input.preferences.bspFirstSplit {
@@ -121,31 +125,48 @@ public enum BSPLayout {
         count -= 1
       }
 
+      overflow = Array(tiled.dropFirst(count))
+      var width: LayoutGeometry.AnchorSpan?
+      var height: LayoutGeometry.AnchorSpan?
+      func append(_ frame: CGRect) {
+        let window = tiled[tiles.count]
+        tiles.append(WindowFrame(window, frame))
+        outcomes[window] = input.anchors[window]?.outcome(
+          in: area.size, frame: frame, width: width, height: height)
+      }
       var rect = area
       for i in 0..<count - 1 {
         let columns = axis(i) == .columns
         let along = { (s: CGSize) in columns ? s.width : s.height }
         let (origin, length) = columns ? (rect.minX, rect.width) : (rect.minY, rect.height)
         let ratio = sizing.ratio(i, default: defaultRatio)
-        let parts = LayoutGeometry.split(
-          origin: origin, length: length, minimums: [along(minimums[i]), along(subtree[i + 1])],
-          weights: [ratio, 1 - ratio], gap: gap)
+        // Only panes before the next same-axis cut span the entire remaining side.
+        let fraction = { (a: WindowAnchor?) in columns ? a?.width : a?.height }
+        let end = i + 3 == count ? count : i + 2
+        let restAnchor = input.anchor(for: tiled[(i + 1)..<end])
+        let parts = LayoutGeometry.anchoredSplit(
+          origin: origin, length: length, usableLength: along(area.size),
+          minimums: [along(minimums[i]), along(subtree[i + 1])],
+          weights: [ratio, 1 - ratio], gap: gap,
+          fractions: [fraction(input.anchors[tiled[i]]), fraction(restAnchor)])!
         let (first, rest) = (parts[0], parts[1])
         nodes.append(
           Node(
             axis: axis(i), length: length, first: first.length,
             firstMinimum: along(minimums[i]), restMinimum: along(subtree[i + 1])))
         if columns {
-          panes.append(
-            CGRect(x: first.origin, y: rect.minY, width: first.length, height: rect.height))
+          width = first
+          append(CGRect(x: first.origin, y: rect.minY, width: first.length, height: rect.height))
+          width = rest
           rect = CGRect(x: rest.origin, y: rect.minY, width: rest.length, height: rect.height)
         } else {
-          panes.append(
-            CGRect(x: rect.minX, y: first.origin, width: rect.width, height: first.length))
+          height = first
+          append(CGRect(x: rect.minX, y: first.origin, width: rect.width, height: first.length))
+          height = rest
           rect = CGRect(x: rect.minX, y: rest.origin, width: rect.width, height: rest.length)
         }
       }
-      panes.append(rect)
+      append(rect)
     }
   }
 }

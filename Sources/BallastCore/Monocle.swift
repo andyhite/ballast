@@ -248,6 +248,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     _ input: LayoutInput, in space: Space, focus: WindowID?,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> Arrangement {
+    let anchors = input.anchors
     var input = input
     let suspended = layout == .floating && !space.stackGroups.isEmpty
     let selected = suspended ? [:] : input.project(space.stackGroups)
@@ -265,7 +266,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
       isMonocle && !selected.isEmpty ? space.recency.map(input.tileID(for:)) : space.recency
     var result = arrange(input, focus: tile, recency: recent)
     if !suspended { follow(input, focus: tile) }
-    result.showSelections(selected)
+    result.showSelections(selected, groups: space.stackGroups, anchors: anchors)
     return result
   }
 

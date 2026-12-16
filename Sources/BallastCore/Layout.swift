@@ -92,6 +92,7 @@ public struct Arrangement: Equatable, Sendable {
   public let workArea: CGRect
   /// Tiled windows on screen, in Space order.
   public var tiles: [WindowFrame] = []
+  public internal(set) var anchorOutcomes: [WindowID: WindowAnchor.Outcome] = [:]
   /// Floating windows, in Space order.
   public var floats: [WindowFrame] = []
   /// Tiled windows that do not fit, in Space order. They are off screen until focused.
@@ -325,29 +326,34 @@ public enum StackLayout {
 
     guard !column.isEmpty else {
       result.tiles = [WindowFrame(primary, area)]
+      result.anchorOutcomes[primary] = input.anchors[primary]?.outcome(
+        in: area.size, frame: area, width: nil, height: nil)
       return result
     }
     let primaryRatio = primaryRatio ?? CGFloat(input.preferences.stackWidth) / 100
     let ratio = primaryRatio.isFinite ? min(max(primaryRatio, 0), 1) : 0.5
-    let widths = LayoutGeometry.split(
-      origin: area.minX, length: area.width, minimums: [primaryMin.width, columnMinWidth],
-      weights: [ratio, 1 - ratio], gap: gap)
+    // The minimum-only fit above guarantees both splits fit, regardless of requests.
+    let widths = LayoutGeometry.anchoredSplit(
+      origin: area.minX, length: area.width, usableLength: area.width,
+      minimums: [primaryMin.width, columnMinWidth], weights: [ratio, 1 - ratio], gap: gap,
+      fractions: [input.anchors[primary]?.width, input.anchor(for: column)?.width])!
     let right = input.preferences.stackPrimaryRight
     let primaryX = right ? area.maxX - widths[0].length : area.minX
     let columnX = right ? area.minX : widths[1].origin
-    result.tiles = [
-      WindowFrame(
-        primary,
-        CGRect(x: primaryX, y: area.minY, width: widths[0].length, height: area.height))
-    ]
-    let heights = LayoutGeometry.split(
-      origin: area.minY, length: area.height, minimums: column.map { input.minimum(of: $0).height },
-      gap: gap)
+    let primaryFrame = CGRect(
+      x: primaryX, y: area.minY, width: widths[0].length, height: area.height)
+    result.tiles = [WindowFrame(primary, primaryFrame)]
+    result.anchorOutcomes[primary] = input.anchors[primary]?.outcome(
+      in: area.size, frame: primaryFrame, width: widths[0], height: nil)
+    let heights = LayoutGeometry.anchoredSplit(
+      origin: area.minY, length: area.height, usableLength: area.height,
+      minimums: column.map { input.minimum(of: $0).height }, gap: gap,
+      fractions: column.map { input.anchors[$0]?.height }, suspended: column.count == 1)!
     for (window, h) in zip(column, heights) {
-      result.tiles.append(
-        WindowFrame(
-          window,
-          CGRect(x: columnX, y: h.origin, width: widths[1].length, height: h.length)))
+      let frame = CGRect(x: columnX, y: h.origin, width: widths[1].length, height: h.length)
+      result.tiles.append(WindowFrame(window, frame))
+      result.anchorOutcomes[window] = input.anchors[window]?.outcome(
+        in: area.size, frame: frame, width: widths[1], height: h)
     }
     return result
   }

@@ -4,7 +4,7 @@ extension LayoutGeometry {
   /// One shared row, column or split span, not one entry per window in it.
   public struct AnchorSpan: Equatable, Sendable {
     public enum Constraint: Equatable, Sendable {
-      case minimum, shortage, surplus, suspended
+      case minimum, shortage, surplus, shared, suspended
     }
 
     public let origin: CGFloat
@@ -25,18 +25,19 @@ extension LayoutGeometry {
     precondition(weights == nil || weights?.count == minimums.count)
     guard fitCount(length, minimums: minimums, gap: gap) == minimums.count else { return nil }
 
-    let requests = fractions.map { $0.map { $0 * usableLength } }
-    let anchored = requests.indices.filter { requests[$0] != nil }
-    if suspended || anchored.isEmpty {
+    if suspended || !fractions.contains(where: { $0 != nil }) {
       let parts = split(
         origin: origin, length: length, minimums: minimums, weights: weights, gap: gap)
       return parts.enumerated().map { i, part in
         AnchorSpan(
-          origin: part.origin, length: part.length, requested: requests[i],
-          constraint: requests[i] == nil ? nil : .suspended)
+          origin: part.origin, length: part.length,
+          requested: fractions[i].map { $0 * usableLength },
+          constraint: fractions[i] == nil ? nil : .suspended)
       }
     }
 
+    let requests = fractions.map { $0.map { $0 * usableLength } }
+    let anchored = requests.indices.filter { requests[$0] != nil }
     let total = length - gap * CGFloat(minimums.count - 1)
     let flexible = requests.indices.filter { requests[$0] == nil }
     let budget = total - flexible.reduce(0) { $0 + minimums[$1] }

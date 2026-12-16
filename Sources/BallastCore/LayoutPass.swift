@@ -51,8 +51,22 @@ extension LayoutInput {
 }
 
 extension Arrangement {
-  mutating func showSelections(_ selected: [WindowID: WindowID]) {
+  mutating func showSelections(
+    _ selected: [WindowID: WindowID], groups: [StackGroup], anchors: [WindowID: WindowAnchor]
+  ) {
     guard !selected.isEmpty else { return }
+    if !anchorOutcomes.isEmpty {
+      for group in groups {
+        let tile = group.members[0]
+        guard let shared = anchorOutcomes.removeValue(forKey: tile),
+          let frame = tiles.first(where: { $0.window == tile })?.frame
+        else { continue }
+        for member in group.members {
+          anchorOutcomes[member] = anchors[member]?.outcome(
+            in: workArea.size, frame: frame, width: shared.width, height: shared.height)
+        }
+      }
+    }
     for i in tiles.indices {
       if let window = selected[tiles[i].window] {
         tiles[i] = WindowFrame(window, tiles[i].frame)
@@ -104,7 +118,7 @@ public struct LayoutPass {
     } else {
       anchorArea = AnchorArea(
         screen: screen, size: arrangement.workArea.size, layout: state.layout,
-        revealedOverflow: revealedOverflow)
+        revealedOverflow: revealedOverflow, outcomes: arrangement.anchorOutcomes)
     }
     placed = arrangement.tiles + arrangement.floats
     raised = arrangement.raised

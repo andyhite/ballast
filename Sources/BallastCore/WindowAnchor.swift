@@ -25,6 +25,37 @@ public struct WindowAnchor: Equatable, Sendable {
     if height != nil { result.insert(.height) }
     return result
   }
+
+  /// The window's own requests and the spans it received, in work-area points.
+  public struct Outcome: Equatable, Sendable {
+    public let width, height: LayoutGeometry.AnchorSpan?
+  }
+
+  func outcome(
+    in area: CGSize, frame: CGRect, width: LayoutGeometry.AnchorSpan?,
+    height: LayoutGeometry.AnchorSpan?
+  ) -> Outcome {
+    func axis(
+      _ fraction: CGFloat?, _ usable: CGFloat, _ origin: CGFloat, _ actual: CGFloat,
+      _ span: LayoutGeometry.AnchorSpan?
+    ) -> LayoutGeometry.AnchorSpan? {
+      guard let fraction else { return nil }
+      let requested = fraction * usable
+      let constraint: LayoutGeometry.AnchorSpan.Constraint?
+      if span == nil || span?.constraint == .suspended {
+        constraint = .suspended
+      } else if span?.requested == requested {
+        constraint = span?.constraint
+      } else {
+        // Another member set the shared target. Compare against this member's own share.
+        constraint = abs(actual - requested) < 1 ? nil : (actual < requested ? .shortage : .shared)
+      }
+      return .init(origin: origin, length: actual, requested: requested, constraint: constraint)
+    }
+    return Outcome(
+      width: axis(self.width, area.width, frame.minX, frame.width, width),
+      height: axis(self.height, area.height, frame.minY, frame.height, height))
+  }
 }
 
 extension LayoutInput {
@@ -49,9 +80,16 @@ struct AnchorArea: Sendable {
   let size: CGSize
   let layout: LayoutName
   let revealedOverflow: WindowID?
+  var outcomes: [WindowID: WindowAnchor.Outcome]
 }
 
 extension SpaceSession {
+  /// Read only committed placement, not a preview or a refused visibility switch.
+  public func anchorOutcome(for window: WindowID) -> WindowAnchor.Outcome? {
+    guard anchors[window] != nil, let id = model.spaceID(containing: window) else { return nil }
+    return anchorAreas[id]?.outcomes[window]
+  }
+
   @discardableResult
   public mutating func updateAnchor(
     of name: WindowName, change: WindowAnchor.Change, tracker: some WindowTracking
@@ -92,6 +130,7 @@ extension SpaceSession {
     let updated = desired.isEmpty ? nil : WindowAnchor(width: width, height: height)
     guard updated != old else { return false }
     anchors[window] = updated
+    anchorAreas[id]?.outcomes[window] = nil
     return true
   }
 }
