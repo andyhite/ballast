@@ -29,12 +29,7 @@ extension Space {
 
   /// Only the arrival moves. The earlier matches still form a contiguous run because
   /// ordinary moves, closures and detachments retire their links in leaveStack.
-  mutating func restoreStack(
-    _ saved: SavedStack, arriving window: WindowID, key: WindowKey, complete: Bool
-  ) {
-    defer {
-      if complete { for member in saved.members { restoringStack[member] = nil } }
-    }
+  mutating func restoreStack(_ saved: SavedStack, arriving window: WindowID, key: WindowKey) {
     guard !floating.contains(window) else { return }
     let selected = saved.selectionOverride(in: self)
     restoringStack[key] = window

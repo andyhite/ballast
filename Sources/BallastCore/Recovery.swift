@@ -440,13 +440,16 @@ public struct Recovery: Sendable {
     placed[window] = key
     for i in leftover.spaces.indices {
       leftover.spaces[i].consume { $0 == key }
-      guard leftover.spaces[i].id == space.rawValue,
-        let j = leftover.spaces[i].stackGroups.firstIndex(where: { $0.members.contains(key) })
-      else { continue }
-      let stack = leftover.spaces[i].stackGroups[j]
-      let complete = !stack.members.contains(where: leftover.spaces[i].windows.contains)
-      model.restoreStack(stack, arriving: window, key: key, complete: complete)
-      if complete { leftover.spaces[i].stackGroups.remove(at: j) }
+      guard leftover.spaces[i].id == space.rawValue else { continue }
+      if let j = leftover.spaces[i].stackGroups.firstIndex(where: { $0.members.contains(key) }) {
+        let stack = leftover.spaces[i].stackGroups[j]
+        model.restoreStack(stack, arriving: window, key: key)
+        if !stack.members.contains(where: leftover.spaces[i].windows.contains) {
+          leftover.spaces[i].stackGroups.remove(at: j)
+        }
+      }
+      // A completed stack can still anchor neighbors, even if it dissolves before they arrive.
+      if leftover.spaces[i].windows.isEmpty { model.finishStackRecovery(in: space) }
     }
     return true
   }
@@ -502,16 +505,11 @@ public struct Recovery: Sendable {
       guard let other = saved, let spot = placement[other],
         spot.space == target.space, spot.rank < target.rank, spot.rank >= best
       else { continue }
-      if let group = space.stackGroup(containing: id) {
-        guard group.members.first == id else { continue }
-      } else {
-        // The run, not a member moved out of it, anchors the next tile.
-        guard spot.rank > best else { continue }
-        if space.restoringStack[other] == nil,
-          pending.contains(where: { $0.members.contains(other) })
-        {
-          continue
-        }
+      if let group = space.stackGroup(containing: id), group.members.first != id { continue }
+      // Only a surviving match can displace a detached member at the same saved rank.
+      if space.restoringStack[other] != id {
+        guard spot.rank > best, !pending.contains(where: { $0.members.contains(other) })
+        else { continue }
       }
       best = spot.rank
       index = i + 1

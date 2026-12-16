@@ -26,7 +26,7 @@ public struct Space: Equatable, Sendable, Identifiable {
   public internal(set) var floating: Set<WindowID> = []
   /// Disjoint tiled runs. `windows` determines the order between groups.
   public internal(set) var stackGroups: [StackGroup] = []
-  /// Exact matches still waiting for siblings. An individual move retires the match.
+  /// Stack matches anchor late arrivals in this Space. An individual move retires the match.
   var restoringStack: [WindowKey: WindowID] = [:]
   /// Members, most recently focused first.
   public internal(set) var recency: [WindowID] = []
@@ -305,11 +305,14 @@ public struct SpaceModel: Equatable, Sendable {
 
   // MARK: Stack groups
 
-  mutating func restoreStack(
-    _ saved: SavedStack, arriving window: WindowID, key: WindowKey, complete: Bool
-  ) {
+  mutating func restoreStack(_ saved: SavedStack, arriving window: WindowID, key: WindowKey) {
     guard let i = spaceIndex(containing: window) else { return }
-    spaces[i].restoreStack(saved, arriving: window, key: key, complete: complete)
+    spaces[i].restoreStack(saved, arriving: window, key: key)
+  }
+
+  mutating func finishStackRecovery(in space: SpaceID) {
+    guard let i = index(of: space) else { return }
+    spaces[i].restoringStack.removeAll()
   }
 
   /// Append one tiled window to the target's run and select it without taking focus.

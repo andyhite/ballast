@@ -202,7 +202,15 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
     place([x, b, y], &recovery, &model)
     model.reorder(b, after: moveFirst ? nil : y)
     let expected = moveFirst ? [b, x, a, c, d, y] : [x, a, c, d, y, b]
+    try checkLateOrders(
+      [a, c, d], in: model, carrying: recovery, expected: expected,
+      group: StackGroup(members: [a, c], active: c))
+  }
 
+  private func checkLateOrders(
+    _ late: [WindowID], in model: SpaceModel, carrying recovery: Recovery, expected: [WindowID],
+    group: StackGroup
+  ) throws {
     func discover(_ late: [WindowID], in model: SpaceModel, carrying recovery: Recovery) throws {
       let data = try JSONEncoder().encode(snapshot(model, recovery))
       let saved = try JSONDecoder().decode(RecoveryState.self, from: data)
@@ -211,8 +219,7 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
       var restarted = empty
       place(expected.reversed(), &resumed, &restarted)
       #expect(restarted.spaces[0].windows == expected)
-      #expect(restarted.spaces[0].stackGroups.map(\.members) == [[a, c]])
-      #expect(restarted.spaces[0].stackGroups.first?.active == c)
+      #expect(restarted.spaces[0].stackGroups == [group])
       if late.isEmpty {
         #expect(model.spaces[0].windows == expected)
         #expect(model.spaces[0].stackGroups == restarted.spaces[0].stackGroups)
@@ -224,7 +231,27 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
         try discover(late.filter { $0 != id }, in: next, carrying: remaining)
       }
     }
-    try discover([a, c, d], in: model, carrying: recovery)
+    try discover(late, in: model, carrying: recovery)
+  }
+
+  @Test(arguments: [a, b], [false, true])
+  func dissolvedStackKeepsItsSlotForLateNeighbors(moved: WindowID, bothPresent: Bool) throws {
+    let first = WindowID(pid: 100, number: 10)
+    let last = WindowID(pid: 60, number: 6)
+    let survivor = moved == a ? b : a
+    var original = empty
+    for id in [first, a, b, c, d, last] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(d, with: c)
+    var recovery = Recovery(snapshot(original))
+    var model = empty
+    place([first, moved, last], &recovery, &model)
+    if bothPresent { place([survivor], &recovery, &model) }
+    model.reorder(moved, after: nil)
+    let expected = [moved, first, survivor, c, d, last]
+    try checkLateOrders(
+      bothPresent ? [c, d] : [survivor, c, d], in: model, carrying: recovery, expected: expected,
+      group: StackGroup(members: [c, d], active: d))
   }
 
   enum Edit: CaseIterable { case move, detach, ungroup, close, float, reorder, select }
