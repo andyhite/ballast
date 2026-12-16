@@ -6,6 +6,7 @@ package struct SessionRestoration {
   private var hints: [SessionHint]
   private var live: [WindowID: SessionHint] = [:]
   private var returned: Set<WindowID> = []
+  private var pendingExactSelections: Set<WindowID> = []
   package private(set) var retired: Set<UUID> = []
 
   package init(hints: [SessionHint]) { self.hints = hints }
@@ -227,21 +228,20 @@ package struct SessionRestoration {
         }
         guard model.spaceID(containing: id) == hint.space else { continue }
         if returned.contains(id), let peer = neighbor[hint.space],
-          let windows = model.space(hint.space)?.windows, let index = windows.firstIndex(of: peer),
-          (after ? windows[..<index] : windows[index...]).contains(id)
+          let space = model.space(hint.space), let index = space.windows.firstIndex(of: peer),
+          (after ? space.windows[..<index] : space.windows[index...]).contains(id)
         {
-          if let space = model.space(hint.space),
-            let group = space.stackGroup(containing: id)
-          {
+          if let group = space.stackGroup(containing: id) {
             if !group.members.contains(peer) {
               let first = space.stackGroup(containing: peer)?.members.first ?? peer
-              let start = windows.firstIndex(of: first)!
-              model.reorderTile(id, after: after ? peer : (start == 0 ? nil : windows[start - 1]))
+              let start = space.windows.firstIndex(of: first)!
+              let anchor = start == 0 ? nil : space.windows[start - 1]
+              model.reorderTile(id, after: after ? peer : anchor)
               changed = true
             }
-          } else {
-            // Removing a window before its peer shifts the peer one slot left.
-            let linked = model.space(hint.space)?.sessionStackMembers.contains(id) == true
+          } else if !space.restoringStack.values.contains(id) {
+            // Reordering a lone exact match would retire its link to pending siblings.
+            let linked = space.sessionStackMembers.contains(id)
             model.reorder(id, to: index)
             if linked { model.linkSessionMember(id) }
             changed = true
@@ -259,11 +259,23 @@ package struct SessionRestoration {
     return changed
   }
 
-  private func restoreGroups(
+  private mutating func restoreGroups(
     in model: inout SpaceModel, claims: [UUID: WindowKey], carried: Recovery
   ) -> Bool {
     var changed = false
+    pendingExactSelections.removeAll(keepingCapacity: true)
     for space in model.spaces where !space.sessionStackMembers.isEmpty {
+      var pending: Set<WindowID> = []
+      for saved in carried.leftover.spaces where saved.id == space.id.rawValue {
+        for stack in saved.stackGroups {
+          if let active = space.restoringStack[stack.active] {
+            pendingExactSelections.insert(active)
+          }
+          for key in stack.members {
+            if let member = space.restoringStack[key] { pending.insert(member) }
+          }
+        }
+      }
       var groups: [UUID: [(window: WindowID, group: SessionHint.Group)]] = [:]
       for id in space.sessionStackMembers {
         guard let hint = live[id], hint.space == space.id, claims[hint.id]?.id == id,
@@ -275,17 +287,12 @@ package struct SessionRestoration {
         let ordered = entries.sorted { $0.group.rank < $1.group.rank }
         let members = ordered.map(\.window)
         // Let the exact run assemble before inserting an optional sibling into it.
-        if carried.leftover.spaces.contains(where: { saved in
-          saved.stackGroups.contains { stack in
-            stack.members.contains { key in
-              space.restoringStack[key].map(members.contains) == true
-            }
-          }
-        }) {
-          continue
-        }
+        guard pending.isDisjoint(with: members) else { continue }
         var selected = ordered.first { $0.group.selected }?.window
-        if let existing = members.lazy.compactMap({ space.stackGroup(containing: $0) }).first {
+        // An exact fragment may still carry an older selection than the other run.
+        if let existing = selected.flatMap(space.stackGroup(containing:))
+          ?? members.lazy.compactMap({ space.stackGroup(containing: $0) }).first
+        {
           let expected =
             existing.members.first { live[$0]?.group?.selected == true } ?? existing.members[0]
           if existing.active != expected { selected = existing.active }
@@ -298,9 +305,8 @@ package struct SessionRestoration {
 
   /// A fallback for an absent selection is temporary. Preserve holes in the saved ranks
   /// until the siblings arrive; a newly composed group starts its own sequence.
-  private func snapshotGroups(
-    in space: Space, waiting: Set<UUID>, missingSelection: Set<UUID>
-  ) -> [WindowID: SessionHint.Group] {
+  private func snapshotGroups(in space: Space, waiting: Set<UUID>) -> [WindowID: SessionHint.Group]
+  {
     var result: [WindowID: SessionHint.Group] = [:]
     for id in space.sessionStackMembers {
       if let group = live[id]?.group, waiting.contains(group.id) { result[id] = group }
@@ -313,7 +319,10 @@ package struct SessionRestoration {
         old.count == members.count && old.allSatisfy { $0.id == old[0].id }
         && zip(old, old.dropFirst()).allSatisfy { $0.rank < $1.rank }
       let id = continuing ? old[0].id : UUID()
-      let fallback = missingSelection.contains(id) && stack.active == stack.members[0]
+      // Neither a temporary first member nor an older exact selection is a new choice.
+      let fallback =
+        waiting.contains(id) && !old.contains(where: \.selected)
+        && (stack.active == stack.members[0] || pendingExactSelections.contains(stack.active))
       for (index, member) in members.enumerated() {
         result[member] = .init(
           id: id, rank: continuing ? old[index].rank : index,
@@ -329,11 +338,9 @@ package struct SessionRestoration {
   ) -> [SessionHint] {
     let bound = Set(live.values.map(\.id))
     var waiting: Set<UUID> = []
-    var missingSelection: Set<UUID> = []
     for hint in hints where !bound.contains(hint.id) && !retired.contains(hint.id) {
       guard let group = hint.group else { continue }
       waiting.insert(group.id)
-      if group.selected { missingSelection.insert(group.id) }
     }
     var verified: [SessionHint] = []
     for space in session.model.spaces {
@@ -342,12 +349,13 @@ package struct SessionRestoration {
       for id in space.sessionStackMembers {
         if let group = live[id]?.group { counts[group.id, default: 0] += 1 }
       }
-      for id in space.sessionStackMembers where space.stackGroup(containing: id) == nil {
-        guard let group = live[id]?.group, counts[group.id, default: 0] > 1 else { continue }
-        waiting.insert(group.id)
-        if group.selected { missingSelection.insert(group.id) }
+      for id in space.sessionStackMembers {
+        guard let group = live[id]?.group, let count = counts[group.id], count > 1 else { continue }
+        if count > (space.stackGroup(containing: id)?.members.count ?? 1) {
+          waiting.insert(group.id)
+        }
       }
-      let groups = snapshotGroups(in: space, waiting: waiting, missingSelection: missingSelection)
+      let groups = snapshotGroups(in: space, waiting: waiting)
       for id in space.windows {
         guard let old = live[id] else { continue }
         let floating = space.floating.contains(id)

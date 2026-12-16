@@ -347,7 +347,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[i].sessionStackMembers.insert(window)
   }
 
-  /// Insert only missing members around the existing tile. Never absorb another live group.
+  /// Exact recovery and late matches can form separate runs of the same saved stack.
   mutating func restoreSessionStack(_ members: [WindowID], selected: WindowID?) -> Bool {
     guard members.count > 1, let i = spaceIndex(containing: members[0]) else { return false }
     let space = spaces[i]
@@ -355,21 +355,17 @@ public struct SpaceModel: Equatable, Sendable {
     guard existing?.members != members,
       members.allSatisfy({ location[$0] == spaces[i].id && !spaces[i].floating.contains($0) })
     else { return false }
-    if let existing {
-      guard members.filter({ spaces[i].groupIndex(containing: $0) != nil }) == existing.members
-      else { return false }
+    let claimed = Set(members)
+    for group in space.stackGroups where !claimed.isDisjoint(with: group.members) {
+      // Never absorb an unclaimed sibling or undo a change to a run's order.
+      guard members.filter(group.members.contains) == group.members else { return false }
     }
     let anchor = existing?.members[0] ?? members[0]
-    let moving = Set(members).subtracting([anchor])
-    spaces[i].windows.removeAll { moving.contains($0) }
+    spaces[i].windows.removeAll { $0 != anchor && claimed.contains($0) }
     let start = spaces[i].windows.firstIndex(of: anchor)!
     spaces[i].windows.replaceSubrange(start...start, with: members)
-    let stack = StackGroup(members: members, active: selected ?? members[0])
-    if let index = spaces[i].groupIndex(containing: anchor) {
-      spaces[i].stackGroups[index] = stack
-    } else {
-      spaces[i].stackGroups.append(stack)
-    }
+    spaces[i].stackGroups.removeAll { claimed.contains($0.members[0]) }
+    spaces[i].stackGroups.append(StackGroup(members: members, active: selected ?? members[0]))
     return true
   }
 

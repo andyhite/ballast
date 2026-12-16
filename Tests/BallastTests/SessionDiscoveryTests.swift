@@ -9,6 +9,8 @@ import Testing
 private let a = WindowID(pid: 101, number: 1)
 private let b = WindowID(pid: 101, number: 2)
 private let c = WindowID(pid: 101, number: 3)
+private let d = WindowID(pid: 101, number: 4)
+private let e = WindowID(pid: 101, number: 5)
 private let app = Data(repeating: 7, count: 32)
 private let spaces = Configuration.defaults.spaceOrder
 private let home = spaces[2]
@@ -193,6 +195,72 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     let hints = final.load(try #require(final.generation))
     #expect(hints.map(\.group?.rank) == [0, 1, 2])
     #expect(hints.map(\.group?.selected) == [false, !select, select])
+  }
+
+  @Test(arguments: [
+    ([a, c], [b, d, a, c]), ([a, b], [c, d, a, b]), ([a, b, d], [c, d, a, b]),
+    ([a, c, e], [b, d, a, c, e]),
+  ])
+  func interruptedStackReunitesInSavedOrder(initial: [WindowID], returns: [WindowID]) throws {
+    let members = returns.sorted { $0.number < $1.number }
+    let first = Run(store: try launch(stackHints(members)))
+    for end in initial.indices {
+      first.list(Array(initial[...end]))
+      try first.pass()
+    }
+    try #require(first.session.save(to: first.desk))
+    let next = Run(store: try launch(time: 11), saved: try #require(first.desk.saved))
+    for end in returns.indices {
+      next.list(Array(returns[...end]))
+      try next.pass()
+    }
+    #expect(next.session.model.space(home)?.stackGroups.map(\.members) == [members])
+    next.discovery.changed()
+    try next.pass()
+    #expect(next.order == members)
+    #expect(next.group?.members == members)
+    #expect(next.group?.active == b)
+    let store = next.discovery.store
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.compactMap(\.group?.rank) == Array(members.indices))
+    #expect(saved.filter { $0.group?.selected == true }.map(\.record.identity) == [identity(b)])
+  }
+
+  fileprivate enum FragmentEdit: CaseIterable { case ungroup, select, selectBeforePartial, ignore }
+
+  @Test(arguments: FragmentEdit.allCases)
+  fileprivate func interruptedFragmentsRespectEdits(_ edit: FragmentEdit) throws {
+    let extra = edit == .selectBeforePartial ? [e] : []
+    let members = [a, b, c, d] + extra
+    let first = Run(store: try launch(stackHints(members)))
+    first.list([a, b] + extra)
+    try first.pass()
+    try #require(first.session.save(to: first.desk))
+    let next = Run(store: try launch(time: 11), saved: try #require(first.desk.saved))
+    next.list([c, d])
+    try next.pass()
+    #expect(next.group?.members == [c, d])
+    switch edit {
+    case .ungroup: next.edit { $0.ungroup(containing: c) }
+    case .select, .selectBeforePartial: next.edit { $0.selectInGroup(d) }
+    case .ignore: break
+    }
+    next.list([c, d, a, b])
+    if edit == .selectBeforePartial {
+      try next.pass()
+      next.list([c, d, a, b, e])
+    }
+    if edit == .ignore {
+      try next.pass(ignored: [d])
+      let space = try #require(next.session.model.space(home))
+      #expect(space.stackGroup(containing: a)?.members == [a, b])
+      #expect(space.stackGroup(containing: c)?.members == [c, d])
+      next.discovery.changed()
+    }
+    try next.pass()
+    #expect(next.group?.members == (edit == .ungroup ? [a, b] : members))
+    #expect(next.group?.active == (edit == .select || edit == .selectBeforePartial ? d : b))
+    #expect(next.session.model.space(home)?.stackGroups.count == 1)
   }
 
   @Test(arguments: [false, true])
