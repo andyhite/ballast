@@ -115,6 +115,8 @@ public struct SpaceSession: Sendable {
   /// the frames used for navigation, miniatures and minimize notifications.
   public var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
   public var placedFrames: [SpaceID: [WindowFrame]] = [:]
+  public internal(set) var anchors: [WindowID: WindowAnchor] = [:]
+  var anchorAreas: [SpaceID: AnchorArea] = [:]
   public var reflows = MinimizeReflow()
   public internal(set) var followsFocus: Set<SpaceID> = []
   public internal(set) var comparison = CompareSession()

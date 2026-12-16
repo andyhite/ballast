@@ -13,12 +13,14 @@ public struct LayoutKey: Hashable, Sendable {
 extension LayoutInput {
   public init(
     screen: ScreenArea, screens: [ScreenArea], config: Configuration, windows: [WindowID],
-    floating: Set<WindowID>, minimums: [WindowID: CGSize], frames: [WindowID: CGRect]
+    floating: Set<WindowID>, minimums: [WindowID: CGSize], frames: [WindowID: CGRect],
+    anchors: [WindowID: WindowAnchor] = [:]
   ) {
     self.init(
       bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
       gap: CGFloat(config.innerGap), outerGap: CGFloat(config.outerGap), windows: windows,
       floating: floating, minimums: minimums, frames: frames, preferences: config.layouts)
+    self.anchors = anchors
     (displayLeft, displayRight) = screen.neighbours(in: screens)
   }
 
@@ -29,6 +31,7 @@ extension LayoutInput {
     for group in groups {
       let tile = group.members[0]
       selected[tile] = group.active
+      if let shared = anchor(for: group.members) { anchors[tile] = shared }
       var size = CGSize.zero
       for member in group.members {
         tileIDs[member] = tile
@@ -69,6 +72,7 @@ public struct LayoutPass {
   private let slideOrder: [WindowID]
   let overflow: [WindowID]
   let inactive: [WindowID]
+  let anchorArea: AnchorArea?
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
@@ -88,10 +92,19 @@ public struct LayoutPass {
     followsFocus =
       layout == .monocle || layout == .scrolling || state.maximized != nil
       || !arrangement.overflow.isEmpty || !space.stackGroups.isEmpty
+    var revealedOverflow: WindowID?
     if let focus = space.lastFocus, let i = arrangement.overflow.firstIndex(of: focus) {
+      revealedOverflow = focus
       arrangement.overflow.remove(at: i)
       arrangement.floats.append(WindowFrame(focus, arrangement.workArea))
       arrangement.raised = focus
+    }
+    if state.isMonocle || state.layout == .floating || state.maximized != nil {
+      anchorArea = nil
+    } else {
+      anchorArea = AnchorArea(
+        screen: screen, size: arrangement.workArea.size, layout: state.layout,
+        revealedOverflow: revealedOverflow)
     }
     placed = arrangement.tiles + arrangement.floats
     raised = arrangement.raised
@@ -130,6 +143,7 @@ extension SpaceSession {
 
   /// A replacement keeps the Space slot, but none of the previous window's frames.
   mutating func forgetPlacement(_ window: WindowID) {
+    anchors[window] = nil
     if let space = model.spaceID(containing: window) { forgetLayout(window, in: space) }
     overflowed.remove(window)
     concealer.forget(window)
@@ -271,6 +285,7 @@ extension SpaceSession {
     overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
     layoutStates[pass.key] = pass.state
     placedFrames[space] = pass.placed.isEmpty ? nil : pass.placed
+    anchorAreas[space] = pass.placed.isEmpty ? nil : pass.anchorArea
     reflows.arranged(space, pass.members)
     if pass.followsFocus { followsFocus.insert(space) } else { followsFocus.remove(space) }
   }

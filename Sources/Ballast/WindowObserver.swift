@@ -1780,7 +1780,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) -> LayoutInput {
     LayoutInput(
       screen: screen, screens: screens, config: config, windows: windows, floating: floating,
-      minimums: applier.learnedMinimums, frames: frames)
+      minimums: applier.learnedMinimums, frames: frames, anchors: session.anchors)
   }
 
   private func layoutState(for key: LayoutKey) -> SpaceLayoutState {

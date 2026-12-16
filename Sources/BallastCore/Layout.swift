@@ -36,6 +36,8 @@ public struct LayoutInput: Equatable, Sendable {
   public var floating: Set<WindowID>
   /// Smallest size each window accepts, where known.
   public var minimums: [WindowID: CGSize]
+  /// Live preferences, projected onto tile IDs during a grouped layout pass.
+  public var anchors: [WindowID: WindowAnchor] = [:]
   /// Current frames, where known. Floating windows keep theirs.
   public var frames: [WindowID: CGRect]
   /// Per-layout settings.

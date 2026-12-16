@@ -111,7 +111,7 @@ extension SpaceSession {
       var input = LayoutInput(
         screen: screen, screens: desktop.screens, config: config,
         windows: space.windows.filter { frames[$0] != nil }, floating: space.floating,
-        minimums: minimums, frames: frames)
+        minimums: minimums, frames: frames, anchors: anchors)
       let oldScreen = desktop.screens.first { $0.id == setup.current?.display(of: id) }
       if let oldScreen, oldScreen.id != screen.id {
         for window in input.windows where layout == .floating || space.floating.contains(window) {

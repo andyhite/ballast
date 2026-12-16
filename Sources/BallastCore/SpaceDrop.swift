@@ -32,7 +32,7 @@ extension SpaceSession {
     let input = LayoutInput(
       screen: screen, screens: desktop.screens, config: config,
       windows: space.windows.filter { frames[$0] != nil }, floating: space.floating,
-      minimums: minimums, frames: frames)
+      minimums: minimums, frames: frames, anchors: anchors)
     return SpaceMiniature(model: model, dragging: window, to: id, state: state, input: input)
   }
 
@@ -88,7 +88,7 @@ extension SpaceSession {
       var input = LayoutInput(
         screen: screen, screens: desktop.screens, config: config,
         windows: space.windows.filter { frames[$0] != nil }, floating: space.floating,
-        minimums: minimums, frames: frames)
+        minimums: minimums, frames: frames, anchors: anchors)
       for member in input.windows where layout == .floating || space.floating.contains(member) {
         if let goal = desktop.destination(of: member) { input.frames[member] = goal }
       }
