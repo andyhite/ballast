@@ -11,13 +11,20 @@ private let draft = WindowID(pid: local.pid, number: 5)
 private let other = WindowID(pid: local.pid, number: 4)
 
 /// The same app has windows on both displays and two in the inactive Space.
-private final class Desktop: CompareDesktop, ConcealClient {
+final class Desktop: CompareDesktop, ConcealClient {
   let screens = [0, 1000].enumerated().map { index, x in
     let frame = CGRect(x: x, y: 0, width: 1000, height: 800)
     return ScreenArea(id: UInt32(index + 1), frame: frame, visible: frame, primaryHeight: 800)
   }
+  var displays: [DisplayDescriptor] {
+    screens.map {
+      DisplayDescriptor(
+        id: $0.id, isBuiltIn: $0.id == 1,
+        frame: DisplayFrame(x: $0.id == 1 ? 0 : 1000, y: 0, width: 1000, height: 800))
+    }
+  }
   var client: Desktop { self }
-  let carried = Recovery()
+  var carried = Recovery()
   var frames: [WindowID: CGRect] = [:]
   var moves: [WindowID] = []
   var saved: RecoveryState?
@@ -47,7 +54,10 @@ private final class Desktop: CompareDesktop, ConcealClient {
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  func isOnDesktop(_ window: WindowID) -> Bool { tracker.listed.contains(window) }
+  var allowsPlacement: (WindowID) -> Bool = { _ in true }
+  func isOnDesktop(_ window: WindowID) -> Bool {
+    tracker.listed.contains(window) && allowsPlacement(window)
+  }
   func isConcealable(_ window: WindowID) -> Bool { isOnDesktop(window) }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
@@ -110,12 +120,7 @@ private final class Desktop: CompareDesktop, ConcealClient {
       desk.tracker.reconcile(pid: local.pid, listed: [local, remote, other, draft], alive: nil)
       for id in [draft, other, remote, local] { model.focus(id) }
       session = SpaceSession(model: model)
-      let displays = desk.screens.map {
-        DisplayDescriptor(
-          id: $0.id, isBuiltIn: $0.id == 1,
-          frame: DisplayFrame(x: $0.id == 1 ? 0 : 1000, y: 0, width: 1000, height: 800))
-      }
-      session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+      session.setup.displaysChanged(desk.displays, model: model, saved: config.mappings)
       if overflow {
         session.setup.show(spaces[2])
         let pass = layoutPass(model.space(spaces[2])!, desk.screens[1])

@@ -2161,8 +2161,9 @@ final class WindowObserver: @unchecked Sendable {
     else {
       return false
     }
-    let fullscreen: Bool? = attribute(element, "AXFullScreen")
-    return fullscreen != true
+    return gate.allowsDesktopPlacement(Self.owner(element)) {
+      AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &$0)
+    }
   }
 
   private func isAppHidden(_ pid: pid_t) -> Bool {
@@ -2286,19 +2287,10 @@ final class WindowObserver: @unchecked Sendable {
     }
   }
 
-  /// One attribute through the gate. A `nil` value: the element has no such attribute or
-  /// value. Rejected: the element is gone or refused. Unresponsive: its owner timed out now or
-  /// is cooling down.
   private func read<T>(_ element: AXUIElement, _ name: String) -> Result<T?, FrameError> {
-    gate.ask(Self.owner(element)) { () -> Result<T?, FrameError> in
-      var value: CFTypeRef?
-      switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
-      case .success: return .success(value as? T)
-      case .cannotComplete: return .failure(.unresponsive)
-      case .attributeUnsupported, .noValue: return .success(nil)
-      default: return .failure(.rejected)
-      }
-    }
+    gate.readAttribute(Self.owner(element)) {
+      AXUIElementCopyAttributeValue(element, name as CFString, &$0)
+    }.map { $0 as? T }
   }
 
   /// An attribute's value, `nil` on any failure; callers that must tell a timeout use `read`.
@@ -2460,6 +2452,30 @@ final class WindowObserver: @unchecked Sendable {
         }
       }
       return .success(())
+    }
+  }
+}
+
+extension OwnerGate {
+  /// An absent optional attribute permits placement. A failed read proves nothing.
+  func allowsDesktopPlacement(_ pid: pid_t, readFullscreen: (inout CFTypeRef?) -> AXError) -> Bool {
+    guard case .success(let value) = readAttribute(pid, readFullscreen) else { return false }
+    return value == nil || (value as? Bool) == false
+  }
+
+  /// One attribute through the gate. A `nil` value: the element has no such attribute or
+  /// value. Rejected: the element is gone or refused. Unresponsive: its owner timed out now or
+  /// is cooling down.
+  fileprivate func readAttribute(
+    _ pid: pid_t, _ copy: (inout CFTypeRef?) -> AXError
+  ) -> Result<CFTypeRef?, FrameError> {
+    ask(pid) {
+      var value: CFTypeRef?
+      switch copy(&value) {
+      case .success: return .success(value)
+      case .attributeUnsupported, .noValue: return .success(nil)
+      case let error: return .failure(FrameError(error))
+      }
     }
   }
 }
