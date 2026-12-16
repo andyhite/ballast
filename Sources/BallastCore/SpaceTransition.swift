@@ -284,6 +284,19 @@ public struct SpaceSession: Sendable {
       && minimizedByUser(window, desktop: desktop) == false
   }
 
+  /// A window pick requires that exact member. Space navigation can skip an excluded last focus.
+  package func layoutFocus(
+    for target: SpaceID, action: WindowAction, desktop: some SpaceDesktop
+  ) -> WindowID? {
+    guard let space = model.space(target), let id = space.lastFocus,
+      overflowed.contains(id) || space.stackGroup(containing: id) != nil
+    else { return nil }
+    switch action {
+    case .focusWindow, .focusLast: return id
+    default: return isRevealable(id, desktop: desktop) ? id : nil
+    }
+  }
+
   /// Only a committed arrangement can confirm a parked window is intentional overflow.
   public func stranded(desktop: some SpaceDesktop) -> [WindowID] {
     concealer.concealed.keys.filter { window in
@@ -344,7 +357,7 @@ public struct SpaceSession: Sendable {
   public mutating func switchWindows(
     hiding candidates: [WindowID], showing incoming: [WindowID],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
-    committed: ActionRollback? = nil,
+    exactTarget: WindowID? = nil, committed: ActionRollback? = nil,
     desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
   ) -> SwitchReport? {
     var outgoing: [WindowID] = []
@@ -431,8 +444,8 @@ public struct SpaceSession: Sendable {
     else { return nil }
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
-      restoreFrames: originals, targets: targets, relocating: relocating, unprepared: minimized,
-      repairs: repairs, isCurrent: isCurrent)
+      restoreFrames: originals, targets: targets, relocating: relocating, exactTarget: exactTarget,
+      unprepared: minimized, repairs: repairs, isCurrent: isCurrent)
     if result.failure != nil { desktop.moveFailed() }
     return result
   }
@@ -507,7 +520,7 @@ public struct SpaceSession: Sendable {
     model.focusSpace(target)
     let result = showShown(rollback: rollback, desktop: desktop)
     if case .success = result, raise, let id = model.space(target)?.lastFocus,
-      concealer.concealed[id] == nil
+      concealer.concealed[id] == nil, isRevealable(id, desktop: desktop)
     {
       desktop.activate(id, after: rollback)
     }

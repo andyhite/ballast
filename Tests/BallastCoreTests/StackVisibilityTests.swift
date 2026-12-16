@@ -59,7 +59,14 @@ private struct Scene {
   mutating func select(_ action: WindowAction) -> TransitionResult {
     let context = ActionContext(displays: session.isShown(work) ? [work: bounds] : [:])
     let (step, rollback) = session.beginAction(action, context: context, desktop: desktop)
-    #expect(step == .focus(target) || step == .show(work))
+    if case .show(let space) = step {
+      guard session.layoutFocus(for: space, action: action, desktop: desktop) != nil else {
+        return session.show(space, raise: true, rollback: rollback, desktop: desktop)
+      }
+      session.model.focusSpace(space)
+    } else {
+      #expect(step == .focus(target))
+    }
     return place(rollback, activate: true)
   }
 }
@@ -131,6 +138,95 @@ private struct Scene {
     #expect(try desk.store.load().spaces[0].stackGroups.first?.active.id == target)
     #expect(scene.session.focus(target, desktop: desk) == .focused)
     #expect(desk.activated == [target])
+  }
+
+  enum WrongTile: CaseIterable { case redirected, clamped, ignoredAfterShowAll }
+
+  @Test(arguments: WrongTile.allCases)
+  func wrongTileRefusesSelectionBeforeActivation(_ fault: WrongTile) throws {
+    var scene = try Scene()
+    let desk = scene.desktop
+    let left = try #require(desk.client.frames[neighbor])
+    let tile = try #require(desk.client.frames[front])
+    switch fault {
+    case .redirected: desk.client.redirectNext[target] = left
+    case .clamped: desk.client.clamped[target] = left
+    case .ignoredAfterShowAll:
+      var recovery = Recovery()
+      let kept = recovery.revealAll(
+        live: { _ in true }, now: 0, concealer: &scene.session.concealer,
+        unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+      try #require(kept.isEmpty && scene.session.save(to: desk))
+      desk.client.ignoresMoves = [target]
+    }
+    let before = scene.session
+    let frames = desk.client.frames
+    let saved = try desk.store.load()
+    guard case .failure(.failed(let failure)) = scene.select(.focusWindow(target)) else {
+      Issue.record("Accepted a group member outside its tile")
+      return
+    }
+    #expect(failure.window == target && failure.step == .reveal)
+    #expect(failure.error == .notRestored(fault == .ignoredAfterShowAll ? bounds : left))
+    #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+    #expect(scene.session.placedFrames == before.placedFrames && desk.activated.isEmpty)
+    #expect(desk.client.frames[front] == tile && desk.client.frames[neighbor] == left)
+    if fault == .clamped {
+      #expect(failure.stranded == [target] && scene.session.concealer.uncertain == [target])
+      let pending = try desk.store.load()
+      #expect(pending.spaces == saved.spaces)
+      #expect(pending.hidden.contains { $0.window.id == target && $0.restore == bounds })
+    } else {
+      #expect(failure.stranded.isEmpty && desk.client.frames == frames)
+      #expect(try desk.store.load() == saved)
+    }
+    desk.client.clamped = [:]
+    desk.client.ignoresMoves = []
+    _ = try scene.select(.focusWindow(target)).get()
+    #expect(desk.activated == [target] && desk.client.frames[target] == tile)
+    #expect(scene.session.model.focusTarget == target)
+    #expect(scene.session.stranded(desktop: desk).isEmpty)
+    #expect(try desk.store.load().spaces[0].stackGroups.first?.active.id == target)
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func ownerExclusionBlocksOnlyExplicitPicks(appHidden: Bool, beforeLeaving: Bool) throws {
+    var scene = try Scene()
+    let desk = scene.desktop
+    func exclude() {
+      if appHidden { desk.hiddenApps = [front.pid] } else { desk.client.minimized = [front] }
+    }
+    if beforeLeaving { exclude() }
+    _ = try scene.session.show(scene.away, raise: false, desktop: desk).get()
+    if !beforeLeaving { exclude() }
+    let before = scene.session
+    let saved = try desk.store.load()
+    let frames = desk.client.frames
+    #expect(scene.select(.focusWindow(front)) == .failure(.notPrepared))
+    #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+    #expect(desk.client.frames == frames && desk.activated.isEmpty)
+    #expect(try desk.store.load() == saved)
+
+    let report = try scene.select(.showSpace(scene.work)).get()
+    #expect(report.revealed == [neighbor] && scene.session.isShown(scene.work))
+    #expect(scene.session.model.spaces[0] == before.model.spaces[0])
+    #expect(desk.client.frames[front] == frames[front] && desk.activated.isEmpty)
+    #expect(!scene.session.isRevealable(front, desktop: desk))
+    #expect(scene.session.concealer.concealed[front] == before.concealer.concealed[front])
+    #expect(scene.session.concealer.concealed[target] == before.concealer.concealed[target])
+    #expect(try desk.store.load().spaces[0].stackGroups.first?.active.id == front)
+  }
+
+  @Test func returningToASpaceAllowsANeighborToClampItsSize() throws {
+    var scene = try Scene()
+    let desk = scene.desktop
+    let tile = desk.client.frames[front]
+    _ = try scene.session.show(scene.away, raise: false, desktop: desk).get()
+    let smaller = CGRect(x: 0, y: 0, width: 400, height: 400)
+    desk.client.clamped[neighbor] = smaller
+    _ = try scene.select(.showSpace(scene.work)).get()
+    #expect(desk.client.frames[neighbor] == smaller && desk.client.frames[front] == tile)
+    #expect(desk.activated == [front] && scene.session.isShown(scene.work))
   }
 
   @Test func failedRollbackKeepsBothFramesUntilRetry() throws {

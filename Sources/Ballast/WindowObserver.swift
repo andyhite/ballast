@@ -714,9 +714,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .focus(let id):
       focusLayout(id, rollback: rollback, activate: true)
     case .show(let space):
-      if let id = model.space(space)?.lastFocus,
-        overflowed.contains(id) || model.space(space)?.stackGroup(containing: id) != nil
-      {
+      if let id = session.layoutFocus(for: space, action: action, desktop: desktop()) {
         model.focusSpace(space)
         focusLayout(id, rollback: rollback, activate: true)
         break

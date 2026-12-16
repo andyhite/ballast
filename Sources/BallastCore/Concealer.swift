@@ -27,7 +27,7 @@ public enum ConcealError: Error, Equatable, Sendable {
   case frame(FrameError)
   /// Every parking spot leaked onto a screen or was clamped.
   case noSafeSpot
-  /// The window did not come back onto a screen; its last frame.
+  /// The window did not reach an acceptable frame; its last frame.
   case notRestored(CGRect)
   /// The window had no saved restore frame (it was minimized when the switch was prepared)
   /// and is no longer minimized: hiding it now could strand it. Nothing was written.
@@ -269,7 +269,7 @@ public struct Concealer: Sendable {
       case .success(let readback): current = readback
       }
     }
-    // A rollback or repair must restore the committed position, not just some visible one.
+    // A group selection, rollback or repair needs its tile, not just a visible frame.
     let mustMatch = exact || (start == nil && record.method == .unverified)
     guard Self.restored(current, at: start, on: screens),
       !mustMatch || FrameApplier.same(current, target)
@@ -298,11 +298,12 @@ public struct Concealer: Sendable {
   /// A move interrupted by a switch keeps its intended restore frame. `targets` are
   /// actual destination tiles, never intermediate animation frames. `unprepared` windows have
   /// no saved restore frame: one that is no longer minimized fails the switch unmoved.
+  /// `exactTarget` must land in its tile even if the app clamps it on the right display.
   /// `repairs` restore visibility required by the old Space mapping and overflow, too.
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
-    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
+    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [], exactTarget: WindowID? = nil,
     unprepared: Set<WindowID> = [], repairs: Set<WindowID> = [], isCurrent: () -> Bool = { true }
   ) -> SwitchReport {
     var report = SwitchReport()
@@ -326,12 +327,13 @@ public struct Concealer: Sendable {
       let repairing = repairs.contains(window) && (target == nil || target == record.restore)
       if !repairing { report.prior[window] = record }
       if case .failure(let error) = reveal(
-        window, at: target, exact: repairing, screens: screens, client: client, isCurrent: isCurrent
+        window, at: target, exact: repairing || window == exactTarget, screens: screens,
+        client: client, isCurrent: isCurrent
       ) {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
         // A targeted reveal or legacy unminimize may already have exposed the window.
         if target != nil || record.method == .minimized, !repairs.contains(window),
-          case .failure = repark(window, screens: screens, client: client)
+          case .failure = repark(window, previous: record.method, screens: screens, client: client)
         {
           failure.stranded.append(window)
         }
@@ -348,7 +350,9 @@ public struct Concealer: Sendable {
         rollback(&report, failure, screens, client, relocating: relocating[..<index])
         return report
       }
-      let result = move(old.window, from: old.frame, to: target, screens: screens, client: client)
+      let result = move(
+        old.window, from: old.frame, to: target, exact: old.window == exactTarget,
+        screens: screens, client: client)
       if case .failure(let error) = result {
         let failure = SwitchFailure(window: old.window, step: .reveal, error: error)
         rollback(&report, failure, screens, client, relocating: relocating[...index])
@@ -358,16 +362,17 @@ public struct Concealer: Sendable {
     return report
   }
 
-  /// An app may clamp its size, but refusing to leave the old display fails the move.
+  /// Ordinary display moves allow size clamping; tile selection and undo do not.
   private func move(
-    _ id: WindowID, from frame: CGRect, to target: CGRect, screens: [ScreenArea],
-    client: some ConcealClient
+    _ id: WindowID, from frame: CGRect, to target: CGRect, exact: Bool,
+    screens: [ScreenArea], client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     if FrameApplier.same(frame, target) { return .success(()) }
     return client.setFrame(target, current: frame, of: id).flatMap { client.frame(of: id) }
       .mapError(ConcealError.frame)
       .flatMap { actual in
         Self.restored(actual, at: target, on: screens)
+          && (!exact || FrameApplier.same(actual, target))
           ? .success(()) : .failure(.notRestored(actual))
       }
   }
@@ -375,7 +380,8 @@ public struct Concealer: Sendable {
   /// Verify or repeat a hide after a display change or user restore. A failed re-hide
   /// keeps the original restore frame, never the newly exposed one.
   public mutating func repark(
-    _ window: WindowID, screens: [ScreenArea], client: some ConcealClient
+    _ window: WindowID, previous: Concealment.Method? = nil, screens: [ScreenArea],
+    client: some ConcealClient
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window], record.method != .minimized else { return .success(()) }
     concealed[window] = Concealment(method: .unverified, restore: record.restore)
@@ -388,7 +394,8 @@ public struct Concealer: Sendable {
     case .success: break
     }
     return conceal(
-      window, restore: nil, prepared: true, wasHidden: true, screens: screens, client: client
+      window, restore: nil, prepared: true, wasHidden: true, previous: previous, screens: screens,
+      client: client
     ).map { _ in () }
   }
 
@@ -426,7 +433,8 @@ public struct Concealer: Sendable {
     for old in relocating.reversed() {
       let id = old.window
       guard case .success(let now) = client.frame(of: id),
-        case .success = move(id, from: now, to: old.frame, screens: screens, client: client)
+        case .success = move(
+          id, from: now, to: old.frame, exact: true, screens: screens, client: client)
       else {
         concealed[id] = Concealment(method: .unverified, restore: old.frame)
         stranded.append(id)

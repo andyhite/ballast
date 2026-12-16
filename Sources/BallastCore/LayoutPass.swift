@@ -178,15 +178,18 @@ extension SpaceSession {
       let failure = SwitchFailure(window: id, step: .conceal, error: error, stranded: [id])
       return refuse(.failed(failure), rollback, desktop)
     }
+    var groupTile: WindowFrame?
     if let rollback {
-      guard let focus = model.focusTarget, pass.placed.contains(where: { $0.window == focus })
+      guard let focus = model.focusTarget,
+        let tile = pass.placed.first(where: { $0.window == focus })
       else {
         return refuse(.notPrepared, rollback, desktop)
       }
-      if model.space(space)?.stackGroup(containing: focus) != nil,
-        !desktop.canRecordHide(focus) || !isRevealable(focus, desktop: desktop)
-      {
-        return refuse(.notPrepared, rollback, desktop)
+      if model.space(space)?.stackGroup(containing: focus) != nil {
+        guard desktop.canRecordHide(focus), isRevealable(focus, desktop: desktop) else {
+          return refuse(.notPrepared, rollback, desktop)
+        }
+        if pass.state.layout != .floating { groupTile = tile }
       }
       // Selecting overflow on a hidden Space must not first show its old front window.
       if !isShown(space) {
@@ -211,17 +214,13 @@ extension SpaceSession {
     }
     // After Show All the new selection may already be on screen, outside its tile.
     var relocating: [WindowFrame] = []
-    if let rollback, let focus = model.focusTarget, concealer.concealed[focus] == nil,
-      let group = rollback.model.space(space)?.stackGroup(containing: focus),
-      group.active != focus, pass.state.layout != .floating,
-      let tile = pass.placed.first(where: { $0.window == focus })
-    {
-      guard case .success(let frame) = desktop.client.frame(of: focus) else {
+    if let tile = groupTile, concealer.concealed[tile.window] == nil {
+      guard case .success(let frame) = desktop.client.frame(of: tile.window) else {
         return refuse(.notPrepared, rollback, desktop)
       }
       if !FrameApplier.same(frame, tile.frame) {
-        relocating.append(WindowFrame(focus, frame))
-        targets[focus] = tile.frame
+        relocating.append(WindowFrame(tile.window, frame))
+        targets[tile.window] = tile.frame
       }
     }
     // A slide between visible columns still needs the pre-move hook.
@@ -233,7 +232,7 @@ extension SpaceSession {
     guard
       var switched = switchWindows(
         hiding: hide, showing: reveal, targets: targets, relocating: relocating,
-        committed: rollback, desktop: desktop)
+        exactTarget: groupTile?.window, committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
@@ -257,7 +256,9 @@ extension SpaceSession {
       return result
     }
     commit(pass)
-    apply(switched.revealed)
+    // The observer's pre-pass frames are stale for visible relocations too.
+    if let moved = relocating.first { reveal.append(moved.window) }
+    apply(reveal)
     return .success(switched)
   }
 
