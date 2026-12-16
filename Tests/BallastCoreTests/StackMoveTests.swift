@@ -96,6 +96,22 @@ extension DropRig {
     try rig.checkJournal()
   }
 
+  @Test func sendAndFollowLeavesAUserMinimizedNeighborAlone() throws {
+    var rig = try DropRig()
+    try rig.stack()
+    let destination = try #require(rig.windows(rig.two))
+    rig.desktop.client.minimized.insert(neighbor)
+    _ = try rig.perform(.send(to: rig.two, follow: true)).get()
+    #expect(rig.session.isShown(rig.two) && rig.session.model.focusTarget == active)
+    #expect(rig.desktop.activated == [active])
+    #expect(rig.windows(rig.two) == destination + [active])
+    #expect(rig.windows(rig.one) == [first, last, neighbor])
+    #expect(rig.session.model.space(rig.one)?.stackGroups.first?.members == [first, last])
+    #expect(rig.desktop.client.minimized == [neighbor])
+    #expect(rig.session.concealer.concealed[neighbor] == nil)
+    try rig.checkJournal()
+  }
+
   @Test func titleBarDisplaySendFollowsOnlyTheDraggedWindow() throws {
     var rig = try DropRig()
     try rig.stack()
@@ -143,7 +159,10 @@ extension DropRig {
     try rig.checkJournal()
   }
 
-  enum Refusal: CaseIterable { case follow, group, focus, save, clamp, missingMember }
+  enum Refusal: CaseIterable {
+    case follow, unreadableNeighbor, restoredNeighbor, refusedHide, minimizedTransfer
+    case group, focus, save, clamp, missingMember
+  }
 
   @Test(arguments: Refusal.allCases)
   func aRejectedMoveRestoresMembershipFocusAndVisibility(fault: Refusal) throws {
@@ -156,6 +175,17 @@ extension DropRig {
     case .follow:
       rig.desktop.client.writes[hidden] = 0
       action = .send(to: rig.two, follow: true)
+    case .unreadableNeighbor:
+      rig.desktop.client.minimizedRejected = [neighbor]
+      action = .send(to: rig.two, follow: true)
+    case .restoredNeighbor:
+      rig.desktop.client.minimizedAnswers[neighbor] = [true, false]
+      action = .send(to: rig.two, follow: true)
+    case .refusedHide:
+      rig.desktop.client.writes[neighbor] = 0
+      action = .send(to: rig.two, follow: true)
+    case .minimizedTransfer:
+      rig.desktop.client.minimizedAnswers[active] = [false, true]
     case .group:
       rig.desktop.client.writes[active] = 0
       action = .moveGroup(last, to: rig.three)

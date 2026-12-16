@@ -58,6 +58,7 @@ public struct SwitchReport: Equatable, Sendable {
   public var concealed: [WindowID] = []
   public var revealed: [WindowID] = []
   public var failure: SwitchFailure?
+  fileprivate(set) var skippedMinimized = 0
   // Activation or the final save can still refuse after the visibility switch.
   fileprivate var repairs: Set<WindowID> = []
   fileprivate var prior: [WindowID: Concealment] = [:]
@@ -315,7 +316,7 @@ public struct Concealer: Sendable {
         wasHidden: repairs.contains(window), screens: screens, client: client, isCurrent: isCurrent)
       {
       case .success(true): report.concealed.append(window)
-      case .success(false): continue
+      case .success(false): report.skippedMinimized += 1
       case .failure(let error):
         rollback(
           &report, SwitchFailure(window: window, step: .conceal, error: error), screens, client)

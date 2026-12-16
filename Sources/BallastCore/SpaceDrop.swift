@@ -120,6 +120,7 @@ extension SpaceSession {
         if eligible { move.hide.append(window) }
       }
     }
+    let displacedCount = move.hide.count
     for window in transfers {
       guard let id = model.spaceID(containing: window), arrangement.display(of: id) != nil
       else { return refuse(.noDisplay, rollback, desktop) }
@@ -191,7 +192,12 @@ extension SpaceSession {
         exact: { _ in true }, committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = report.failure { return refuse(.failed(failure), rollback, desktop) }
-    guard report.concealed.count == move.hide.count, save(to: desktop) else {
+    // Only bystanders on displaced Spaces may stay user-minimized instead of parking.
+    let requiredHides = move.hide.dropFirst(displacedCount)
+    guard report.concealed.count + report.skippedMinimized == move.hide.count,
+      report.skippedMinimized == 0 || requiredHides.allSatisfy({ !concealer.needsHide($0) }),
+      save(to: desktop)
+    else {
       let stranded = concealer.undo(
         report, desktop.screens, desktop.client, relocating: move.relocating[...])
       desktop.moveFailed()
