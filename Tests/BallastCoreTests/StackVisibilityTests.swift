@@ -8,6 +8,8 @@ private let front = WindowID(pid: 12, number: 1)
 private let neighbor = WindowID(pid: 13, number: 1)
 private let other = WindowID(pid: 14, number: 1)
 private let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+private let display = DisplayDescriptor(
+  id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
 
 private struct Scene {
   var session: SpaceSession
@@ -24,8 +26,6 @@ private struct Scene {
     model.adopt(other, into: away)
     model.focus(front)
     session = SpaceSession(model: model)
-    let display = DisplayDescriptor(
-      id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
     session.setup.displaysChanged([display], model: model, saved: [:])
     let frames = Dictionary(
       uniqueKeysWithValues: [neighbor, target, front, other].map { ($0, bounds) })
@@ -56,8 +56,9 @@ private struct Scene {
     }
   }
 
-  mutating func select(_ action: WindowAction) -> TransitionResult {
-    let context = ActionContext(displays: session.isShown(work) ? [work: bounds] : [:])
+  mutating func select(_ action: WindowAction, layout: LayoutName = .stack) -> TransitionResult {
+    let context = ActionContext(
+      displays: session.isShown(work) ? [work: bounds] : [:], layout: layout)
     let (step, rollback) = session.beginAction(action, context: context, desktop: desktop)
     if case .show(let space) = step {
       guard session.layoutFocus(for: space, action: action, desktop: desktop) != nil else {
@@ -67,11 +68,69 @@ private struct Scene {
     } else {
       #expect(step == .focus(target))
     }
-    return place(rollback, activate: true)
+    return place(rollback, activate: true, layout: layout)
   }
 }
 
 @Suite struct StackVisibilityTests {
+  @Test(arguments: [LayoutName.stack, .grid, .bsp, .track, .scrolling, .monocle])
+  func joinedTileSurvivesCyclingFloatingAndRelaunch(_ layout: LayoutName) throws {
+    var scene = try Scene()
+    let desk = scene.desktop
+    let third = WindowID(pid: 15, number: 1)
+    desk.client.frames[third] = bounds
+    scene.session.model.adopt(third, into: scene.work)
+    scene.session.model.reorder(third, to: 0)
+    _ = try scene.place().get()
+
+    // Join through the parked icon, not the member currently on screen.
+    let (step, rollback) = scene.session.beginAction(
+      .groupWindow(third, with: target), context: .init(), desktop: desk)
+    try #require(step == .arrange)
+    let joined = scene.session.arrangeDetached(rollback: rollback, desktop: desk)
+    _ = try #require(joined).get()
+    let order = [neighbor, target, front, third]
+    #expect(scene.session.model.spaces[0].windows == order)
+    #expect(desk.activated.last == third)
+    _ = try scene.place(layout: layout).get()
+    let tile = try #require(desk.client.frames[third])
+    let beside = try #require(desk.client.frames[neighbor])
+    let next = try #require(ShortcutAction.named("next-member")?.action)
+    _ = try scene.select(next, layout: layout).get()
+    #expect(desk.activated.last == target && desk.client.frames[target] == tile)
+    #expect(desk.client.frames[neighbor] == beside)
+    #expect(scene.session.overflowed.isDisjoint(with: [front, third]))
+    let groups = scene.session.model.spaces[0].stackGroups
+    #expect(groups.map(\.members) == [[target, front, third]] && groups.first?.active == target)
+
+    _ = try scene.place(layout: .floating).get()
+    #expect(Set(scene.session.concealer.concealed.keys) == [other])
+    _ = try scene.place().get()
+    #expect(Set(scene.session.concealer.concealed.keys) == [front, third, other])
+    let right = try #require(desk.client.frames[target])
+    var recovery = Recovery()
+    let held = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &scene.session.concealer,
+      unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+    #expect(held.isEmpty && desk.client.frames.values.allSatisfy { bounds.intersects($0) })
+    try #require(scene.session.save(to: desk))
+    let saved = try desk.store.load()
+    #expect(saved.hidden.isEmpty)
+
+    var restart = Recovery(saved)
+    var model = SpaceModel(names: ["Work", "Away"])
+    for id in (order + [other]).reversed() {
+      try #require(restart.place(id, key: desk.key(id)!, in: &model))
+    }
+    #expect(model.spaces[0].windows == order && model.spaces[0].stackGroups == groups)
+    scene.session = SpaceSession(model: model)
+    scene.session.setup.displaysChanged([display], model: model, saved: [:])
+    _ = try scene.session.showShown(desktop: desk).get()
+    _ = try scene.place().get()
+    #expect(desk.client.frames[target] == right)
+    #expect(Set(try desk.store.load().hidden.map(\.window.id)) == [front, third, other])
+  }
+
   @Test(arguments: [WindowAction.focusWindow(target), .cycleMember(nil, .next)])
   func selectingByIconOrKeyReplacesOnlyTheShownMember(action: WindowAction) throws {
     var scene = try Scene()
