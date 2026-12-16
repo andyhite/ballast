@@ -208,6 +208,7 @@ final class Controller {
   @ObservationIgnored private(set) var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
   /// Registered only when the user turns it on in Settings.
   private(set) var launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
+  let sessionPreferences = SessionPreferences()
   /// Checks only when asked, or daily once the user turns automatic checks on. An update that
   /// relaunches Ballast first shows every hidden window (`prepareForUpdate`).
   @ObservationIgnored let updates = Updates()
@@ -861,7 +862,7 @@ final class Controller {
   private func makeObserver() -> WindowObserver {
     if let observer { return observer }
     let observer = WindowObserver(
-      slides: slides,
+      slides: slides, sessionStore: sessionPreferences.store,
       onChange: { state in
         DispatchQueue.main.async {
           if self.state != state {

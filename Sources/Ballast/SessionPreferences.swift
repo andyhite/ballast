@@ -1,0 +1,65 @@
+import Foundation
+import Observation
+
+/// Device-local consent is independent of configuration imports and live-window recovery.
+@MainActor @Observable
+final class SessionPreferences {
+  private enum Consent: String { case off, on, clearing, disabling }
+  private static let key = "sessionRestoration"
+  private let defaults: UserDefaults
+  private let provision: () -> Bool
+  private var consent: Consent {
+    didSet { defaults.set(consent.rawValue, forKey: Self.key) }
+  }
+  let store: SessionStore
+  private(set) var error: String?
+  private(set) var cleared = false
+  var enabled: Bool { consent == .on || consent == .clearing }
+
+  init(
+    defaults: UserDefaults = .standard, store: SessionStore = SessionStore(),
+    provision: @escaping () -> Bool = { SessionKeyStore().provision() != nil }
+  ) {
+    self.defaults = defaults
+    self.store = store
+    self.provision = provision
+    consent = defaults.string(forKey: Self.key).flatMap(Consent.init(rawValue:)) ?? .off
+    switch consent {
+    case .on: store.setEnabled(true)
+    case .off: break
+    case .clearing, .disabling: clear()
+    }
+  }
+
+  func setEnabled(_ on: Bool) {
+    guard on != enabled else { return }
+    cleared = false
+    // Fresh consent must not adopt a leftover snapshot from a lost preference.
+    guard erase(keepingEnabled: false), on else { return }
+    guard provision() else {
+      error = "Couldn’t turn on Session Restoration. Unlock your login keychain and try again."
+      return
+    }
+    consent = .on
+    store.setEnabled(true)
+  }
+
+  func clear() {
+    cleared = erase(keepingEnabled: enabled)
+  }
+
+  private func erase(keepingEnabled: Bool) -> Bool {
+    // Remember an interrupted or refused deletion before any future launch can read hints.
+    consent = keepingEnabled ? .clearing : .disabling
+    guard store.setEnabled(false) else {
+      error =
+        "Couldn’t delete the saved session. Saving and matching are paused. "
+        + "Try Clear Saved Session again."
+      return false
+    }
+    error = nil
+    consent = keepingEnabled ? .on : .off
+    if keepingEnabled { store.setEnabled(true) }
+    return true
+  }
+}

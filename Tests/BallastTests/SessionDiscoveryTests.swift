@@ -1,10 +1,10 @@
-import BallastCore
 import CryptoKit
 import Foundation
 import Synchronization
 import Testing
 
 @testable import Ballast
+@testable import BallastCore
 
 private let a = WindowID(pid: 101, number: 1)
 private let b = WindowID(pid: 101, number: 2)
@@ -116,6 +116,127 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
 }
 
 @Suite final class SessionDiscoveryTests: Sendable {
+  @Test @MainActor func consentToRestartUsesCurrentDisplaysAndRespectsEdits() throws {
+    let box = SessionSandbox()
+    let preferences = box.launch()
+    let first = Run(store: preferences.store)
+    first.config.appRules = []
+    let other = WindowID(pid: 202, number: 4)
+    first.list([a, b, c])
+    first.list([other], pid: other.pid)
+    try first.pass()
+    #expect(first.collections == 0)
+    preferences.setEnabled(true)
+
+    func evidence(_ run: Run, documents: [WindowID: String], editor: Int32) throws
+      -> [WindowKey: SessionMatcher.Identity]
+    {
+      try #require(
+        SessionEvidence.collect(
+          enabled: run.discovery.store.generation != nil, listed: run.desk.tracker.listed,
+          loadKey: { box.key }, bundleID: { $0 == editor ? "test.editor" : "test.viewer" },
+          windowKey: run.desk.key,
+          read: { id, _ in documents[id].map { "file:///Users/Test/Documents/\($0)" } }))
+    }
+
+    let before = try evidence(
+      first, documents: [a: "A", b: "B", c: "C", other: "D"], editor: a.pid)
+    try first.pass(evidence: { before[first.desk.key($0)!]! })
+    let destination = spaces[1]
+    first.rename(b, "Saved label")
+    first.rename(other, "Uncertain")
+    first.edit { model in
+      for id in [a, b, c, other] { model.move(id, to: destination) }
+      model.group(b, with: a)
+      model.selectInGroup(b)
+    }
+    let space = try #require(first.session.model.space(destination))
+    let input = LayoutInput(bounds: first.desk.screens[1].frame, windows: space.windows)
+    first.session.commit(
+      LayoutPass(
+        space: space, screen: 2, layout: .stack,
+        state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
+    let name = try #require(first.desk.tracker.name(of: b))
+    let captured = first.session.updateAnchor(
+      of: name, change: .preserve(.width), tracker: first.desk.tracker)
+    try #require(captured)
+    first.checkpoint()
+
+    let next = Run(store: box.launch(time: 30).store)
+    next.desk.processStart = 20
+    next.desk.screens.removeLast()
+    next.session.setup.displaysChanged(next.desk.displays, model: next.session.model, saved: [:])
+    let left = WindowID(pid: 303, number: 11)
+    let right = WindowID(pid: 303, number: 12)
+    let edited = WindowID(pid: 303, number: 13)
+    let uncertain = WindowID(pid: 404, number: 14)
+    next.list([uncertain], pid: uncertain.pid)
+    next.list([edited, right], pid: right.pid)
+    let partial = try evidence(next, documents: [right: "B"], editor: right.pid)
+    try next.pass(evidence: { partial[next.desk.key($0)!]! })
+    next.rename(edited, "New label")
+    next.edit { $0.move(edited, to: home) }
+    next.list([edited, right, left], pid: right.pid)
+    let complete = try evidence(
+      next, documents: [left: "A", right: "B", edited: "C"], editor: right.pid)
+    try next.pass(evidence: { complete[next.desk.key($0)!]! })
+    let restored = try #require(next.session.model.space(destination))
+    #expect(next.session.setup.current?.display(of: destination) == 1)
+    #expect(restored.windows == [left, right])
+    #expect(restored.stackGroups.first?.members == [left, right])
+    #expect(restored.stackGroups.first?.active == right)
+    #expect(next.session.anchors[right]?.width == 0.5)
+    #expect(next.desk.tracker.name(of: right)?.nickname == "Saved label")
+    #expect(next.order == [edited])
+    #expect(next.desk.tracker.name(of: edited)?.nickname == "New label")
+    #expect(next.session.model.space(ordinary)?.floating == [uncertain])
+    #expect(next.desk.tracker.name(of: uncertain)?.nickname == nil)
+    #expect(next.session.model.focusedSpace == ordinary)
+  }
+
+  @Test(arguments: [false, true])
+  @MainActor func settingInvalidatesPendingMatchesAndCheckpoints(clear: Bool) throws {
+    let box = SessionSandbox()
+    let preferences = box.launch()
+    preferences.setEnabled(true)
+    let store = preferences.store
+    let hints = stackHints()
+    let initial = try #require(store.generation)
+    try #require(store.save(hints, generation: initial))
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    run.list([a, b])
+    let rules = run.config.appRules
+    let model = run.session.model
+    let frames = run.desk.frames
+    let emergency = try #require(run.desk.saved)
+    let stale = try #require(store.generation)
+    try run.pass(during: {
+      if clear { preferences.clear() } else { preferences.setEnabled(false) }
+    })
+    #expect(run.session.model == model)
+    #expect(run.desk.frames == frames)
+    #expect(run.desk.saved == emergency)
+    #expect(run.config.appRules == rules)
+    #expect(run.desk.tracker.name(of: a)?.nickname == "Local 1")
+    #expect(run.desk.tracker.name(of: b)?.nickname == nil)
+    #expect(try box.file.read(using: box.key) == nil)
+    if !clear {
+      try run.pass()
+      #expect(run.collections == 2)
+      preferences.setEnabled(true)
+    }
+    #expect(!store.save(hints, generation: stale))
+    run.list([a, b, c])
+    try run.pass()
+    #expect(run.order == [a])
+    #expect(run.group == nil)
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.count == 3)
+    #expect(Set(saved.map(\.id)).isDisjoint(with: hints.map(\.id)))
+  }
+
   @Test func liveLabelsAndGroupsRoundTripWithoutBecomingIdentity() throws {
     let store = try launch(time: 0)
     let first = Run(store: store)

@@ -12,7 +12,7 @@ private let other = WindowID(pid: local.pid, number: 4)
 
 /// The same app has windows on both displays and two in the inactive Space.
 final class Desktop: CompareDesktop, ConcealClient {
-  let screens = [0, 1000].enumerated().map { index, x in
+  var screens = [0, 1000].enumerated().map { index, x in
     let frame = CGRect(x: x, y: 0, width: 1000, height: 800)
     return ScreenArea(id: UInt32(index + 1), frame: frame, visible: frame, primaryHeight: 800)
   }
@@ -31,6 +31,7 @@ final class Desktop: CompareDesktop, ConcealClient {
   var activated: [WindowID] = []
   var tracker = WindowTracker()
   let gate = OwnerGate(clock: { 1 })
+  var processStart: Double = 1
   var frontmost = local.pid
   var focused: WindowID? = local
   var refused: WindowID?
@@ -56,7 +57,7 @@ final class Desktop: CompareDesktop, ConcealClient {
     current() && activate(window)
   }
   func key(_ window: WindowID) -> WindowKey? {
-    WindowKey(pid: window.pid, started: 1, number: window.number)
+    WindowKey(pid: window.pid, started: processStart, number: window.number)
   }
   var allowsPlacement: ((WindowID) -> Result<Bool, FrameError>)?
   func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {

@@ -46,6 +46,7 @@ struct GeneralSettings: View {
       } footer: {
         Text("Off by default. You can also change this in System Settings → General → Login Items.")
       }
+      SessionRestorationSettings(preferences: controller.sessionPreferences)
       Section("Menu Bar") {
         Toggle("Show the active Space’s layout next to the icon", isOn: $showLayoutInMenuBar)
       }
@@ -77,5 +78,36 @@ struct GeneralSettings: View {
       }
     }
     .onChange(of: scenePhase, initial: true) { controller.refreshLaunchAtLogin() }
+  }
+}
+
+struct SessionRestorationSettings: View {
+  let preferences: SessionPreferences
+
+  var body: some View {
+    Section {
+      Toggle(
+        "Session Restoration",
+        isOn: Binding(get: { preferences.enabled }, set: preferences.setEnabled))
+      Button("Clear Saved Session", role: .destructive) { preferences.clear() }
+        .accessibilityHint(
+          "Deletes the saved session without changing this setting or moving windows.")
+      if let error = preferences.error {
+        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+      } else if preferences.cleared {
+        Label("Previous session cleared.", systemImage: "checkmark").foregroundStyle(.secondary)
+      }
+    } header: {
+      Text("Returning Windows")
+    } footer: {
+      Text(
+        "You or macOS reopen apps. Ballast arranges only windows it can uniquely identify. "
+          + "It saves one encrypted session on this Mac: document and app fingerprints, last seen "
+          + "dates, Spaces, order, floating state, nicknames, Stack Groups and anchor percentages. "
+          + "Missing windows expire after seven days. Clearing keeps this setting. Turning it off "
+          + "also deletes the session and stops saving."
+      )
+      .fixedSize(horizontal: false, vertical: true)
+    }
   }
 }

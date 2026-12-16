@@ -47,6 +47,19 @@ Choose **Resume Tiling** to arrange windows on the displays connected now. Survi
 
 If Ballast still can’t show a window on a visible Space after you resume, choose **Retry Restore** in the menu. This retries the restore without resetting your layouts or switching focus.
 
+### Session Restoration
+
+Turn on **Settings → General → Session Restoration** to arrange returning windows after an app or Mac restart. It’s off by default, including after an upgrade. You or macOS reopen apps and documents. Ballast never launches them, restores browser tabs or takes focus to restore a session.
+
+Ballast needs a unique match for the app and a stable local document URL the app provides. A title, nickname, window number or position isn’t enough. Unsaved documents, duplicate views of a file and windows with uncertain identities follow the usual app rules. Ballast won’t ask you to pair them.
+
+- **Still open:** Even with this setting off, relaunching Ballast restores Space membership, order, Stack Groups and anchors for the same live windows. Recovery of hidden windows always takes priority.
+- **Reopened:** Ignore rules still exclude windows. For a confident match, saved placement wins over ordinary placement rules. Ballast restores the Space, relative order, floating or tiled state, nickname, Stack Group order and selection, and preferred anchor percentages. It uses the current displays, layout and minimum sizes, not old coordinates, Compare or temporary maximize. Deleted Spaces stay deleted. Your edits take priority over late matches.
+
+Ballast keeps one encrypted session on this Mac, not a history. It saves those properties, last-seen dates and keyed fingerprints of apps and documents. The key stays separate in the local login keychain. The session contains no raw titles, paths, URLs, Accessibility identifiers or screenshots. Nicknames are saved as labels, never used to identify a window. Session data and keys stay out of diagnostic reports and bug reports. A confirmed individual close retires the entry. Otherwise, a missing window expires seven days after Ballast last identified it, even if you restart again.
+
+Choose **Clear Saved Session** to delete the saved entries and cancel pending matches. If restoration is on, Ballast can save a new session from windows it observes afterward, including ones still open. Turning restoration off also deletes the session and stops collection. Neither action moves windows, changes app rules or erases live-window or emergency recovery. If deletion fails, saving and matching stop. Check write access to `~/Library/Application Support/Ballast/Session` and try **Clear Saved Session** again.
+
 ## Layouts
 
 ![Layout diagrams, from left to right: Stack, Grid, BSP, Monocle, Track, Scrolling, and Floating.](docs/layouts.svg)
@@ -119,7 +132,7 @@ Ballast saves a percentage of the whole usable display after reserved space and 
 
 Gaps and app minimums come first. Unanchored tiles absorb changes first. Competing anchors share a shortfall equally until each reaches its minimum. A Stack Group uses the largest request on each axis, even from different members. Shared rows and columns stay aligned. Ballast restores each preference when room returns.
 
-Anchors pause in Monocle, Floating, Compare and temporary maximize, and on axes without a usable split. Scrolling preserves only width. Anchors follow the same live window across Spaces, displays and Ballast restarts, not a reopened app or a Mac restart.
+Anchors pause in Monocle, Floating, Compare and temporary maximize, and on axes without a usable split. Scrolling preserves only width. Anchors follow the same live window across Spaces, displays and Ballast restarts. [Session Restoration](#session-restoration) can also restore them for reopened documents.
 
 ### Share a tile with a Stack Group
 
@@ -131,7 +144,7 @@ Click any joined icon to show that member without moving the tile. When space is
 
 An ordinary drag, send or **Float Window** takes only that window out of the group. **Detach Window** places it alongside the group. **Ungroup** separates all members. A lone remaining window becomes a normal tile. To send everyone together, choose **Move Group** and a Space, or assign a destination key in **Settings → Shortcuts → Spaces**.
 
-The tile uses the largest minimum width and the largest minimum height among its members, even if different windows need them. If it won’t fit, the usual overflow rules apply. Switching layouts or displays keeps the group. **Floating** shows all members separately until you return to a tiled layout. Ballast restores hidden windows on quit and remembers group order and selection on relaunch only for the same live windows. It won’t recreate a group from reopened apps or after a Mac restart.
+The tile uses the largest minimum width and the largest minimum height among its members, even if different windows need them. If it won’t fit, the usual overflow rules apply. Switching layouts or displays keeps the group. **Floating** shows all members separately until you return to a tiled layout. Ballast restores hidden windows on quit and remembers group order and selection on relaunch for the same live windows.
 
 ### Compare two live windows
 
@@ -178,7 +191,7 @@ Without dragging, right-click the icon and choose **Place in Space**. In the com
 
 To tell similar windows apart, right-click an App Bar icon and choose **Rename Window…**. In the compact **Windows** menu, choose **Rename Window…** and pick a window. For the focused window, use **Focused Window → Rename Window…** in the menu bar or assign a key in **Settings → Shortcuts → Windows**.
 
-**Save** trims surrounding spaces. Save a blank name or choose **Clear Nickname** to remove it. **Cancel** keeps the old name. Hover to see the app and its current title. Nicknames follow windows across Spaces, displays and title changes until the window closes or Ballast stops tracking it. They aren’t saved across restarts and don’t change app titles or rules.
+**Save** trims surrounding spaces. Save a blank name or choose **Clear Nickname** to remove it. **Cancel** keeps the old name. Hover to see the app and its current title. Nicknames follow windows across Spaces, displays and title changes without changing app titles or rules. By default they last only while Ballast tracks the window. With [Session Restoration](#session-restoration) on, Ballast also saves nicknames locally for matching reopened documents.
 
 In **Settings → Spaces**, set **Bar tint** from 0% to 60% (default 25%) and its **Tint color**: Automatic (black in Dark Mode, white in Light Mode), Accent, or a custom color (`barTintColor` in `config.json`: `"accent"` or `"#RRGGBB"`). The bars use Liquid Glass on macOS 26 and later and a blurred background on earlier versions.
 
@@ -227,7 +240,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Where did my windows go?** Ballast moves windows from inactive Spaces and unselected Stack Group members offscreen rather than minimizing them. Focus a group member to show it in the same tile. The Floating layout shows all members until you switch back to a tiled layout. Choose **Quit Ballast** to restore windows and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
 
-**Do Stack Groups survive a restart?** Reopening or updating Ballast restores each group’s Space, window order, and selected window while those same windows are still open. Ballast doesn’t reopen apps or rebuild groups after an app relaunch or a Mac restart.
+**Do Stack Groups survive a restart?** Reopening or updating Ballast restores each group’s Space, window order and selection while those same windows are still open. With [Session Restoration](#session-restoration) on, uniquely identified members can also rejoin as their apps reopen. You can use a partial group without waiting for the others.
 
 **Ballast stopped tiling.** If the menu says **Tiling Paused**, choose **Resume Tiling**. If Accessibility is off, grant access again before restoring hidden windows or resuming.
 
@@ -244,6 +257,16 @@ Not supported: tabs inside an app’s content (such as browser tabs), tabs that 
 The rule follows [observations of the shared tab bar in Finder, Terminal, and TextEdit](https://github.com/lwouis/alt-tab-macos/blob/master/src/switcher/state/TabGroupResolverSpecs.md) and [macOS 26 observations of changing window numbers and incomplete listings](https://github.com/nikitabobko/AeroSpace/discussions/2214). These are observed behaviors, not guarantees from macOS.
 
 **A shortcut doesn’t work.** If macOS or another app already uses the key, Ballast names the conflict in the menu. Assign a different key in **Settings → Shortcuts**.
+
+### Supervised hardware checklist: Session Restoration
+
+Run only by hand, with the Mac owner present and approving the restart. Save your work first. Use a disposable account with Accessibility already granted and record the starting setup, order and focus.
+
+1. Verify restoration is off, then turn it on. Open distinct local test documents in two apps and an unsaved window. Move documents to another Space, give one a nickname, group two, select a member and preserve its width.
+2. Restart the Mac without closing individual documents. Change the connected displays before login. Open Ballast and let macOS reopen the apps, or reopen them yourself in reverse order.
+3. Check Space order, group selection, nickname and width percentage against the current displays. Check that uncertain windows follow ordinary rules with no pairing prompt or focus switch. Move or rename an early return before a late member arrives and verify the edit sticks.
+4. Clear the saved session, then disable restoration. Check that windows and rules stay put. Relaunch Ballast with the same windows open to check live recovery, then restart the apps to check that optional placements no longer return.
+5. Restore the original setup, order, settings and focus. Record these results separately from automated tests.
 
 ### Supervised hardware checklist: native tabs
 
