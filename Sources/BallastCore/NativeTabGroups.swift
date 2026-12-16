@@ -89,7 +89,6 @@ public struct NativeTabGroups<Bar: Hashable> {
         }
       }
       groups[token]?.unconfirmed = unconfirmed
-      if let unconfirmed { groups[token]?.lastHost = unconfirmed }
       for (window, lifetime) in members {
         let listedElsewhere =
           present.contains(window) && bars[window] != token && unconfirmed != window

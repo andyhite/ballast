@@ -137,7 +137,7 @@ public struct WindowDelta: Equatable, Sendable {
   public var removed: [WindowID] = []
   /// A removed tile whose live host was proven to belong to another tile.
   var joined: [WindowID: WindowID] = [:]
-  /// A newly independent host and the tile it previously belonged to.
+  /// The destination tile of a detached host (new or existing) and its source tile.
   package var detached: [WindowID: WindowID] = [:]
   /// A new AX element took a tracked number without closing its slot in the Space.
   public internal(set) var replaced: Set<WindowID> = []
@@ -151,7 +151,9 @@ public struct WindowDelta: Equatable, Sendable {
     self.removed = removed
   }
 
-  public var isEmpty: Bool { added.isEmpty && removed.isEmpty && !listingChanged }
+  public var isEmpty: Bool {
+    added.isEmpty && removed.isEmpty && detached.isEmpty && !listingChanged
+  }
 }
 
 /// A snapshot for the rename field. A recycled window number must reject an old editor's save.

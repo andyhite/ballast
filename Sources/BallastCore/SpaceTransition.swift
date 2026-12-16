@@ -134,7 +134,7 @@ public struct SpaceSession: Sendable {
   ) -> Bool {
     var placed = false
     // A detached window can inherit the group's offscreen frame, but not proof of parking.
-    for (id, source) in delta.detached {
+    for (id, source) in delta.detached where concealer.concealed[id] == nil {
       if let record = concealer.concealed[source] {
         concealer.insert(id, Concealment(method: .unverified, restore: record.restore))
       } else if let host = key(id) {

@@ -191,12 +191,18 @@ public struct NativeTabRouting<Bar: Hashable> {
       tiles[id] = Tile(name: name, group: group?.id, last: host)
       selected[host] = id
       change.delta.added.append(id)
-      if !replaced.contains(host), let former = previousGroups.group(of: host),
-        let source = tiles.first(where: { $0.value.group == former.id })?.key, source != id
+      change.delta.listingChanged = true
+    }
+
+    // A tab can leave a still-live group directly for an existing tile. Resolve both
+    // ends after routing so recovery doesn't depend on which tile was visited first.
+    for id in [change.delta.added, change.retargeted].joined() {
+      if let tile = tiles[id], let host = tile.name.target, !replaced.contains(host),
+        let former = previousGroups.group(of: host), former.id != tile.group,
+        let source = tiles.first(where: { $0.value.group == former.id })?.key
       {
         change.delta.detached[id] = source
       }
-      change.delta.listingChanged = true
     }
     return change
   }

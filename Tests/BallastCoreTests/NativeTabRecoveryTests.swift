@@ -75,6 +75,60 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(physical.frames[b] == home)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func parkedHostJoinsAnotherBarBeforeItsSiblingCloses(earlyMiss: Bool, carried: Bool) throws {
+    let c = WindowID(pid: a.pid, number: 43)
+    let physical = ScriptedClient([a: home, b: home, c: home])
+    var routes = NativeTabRouting<String>(pid: a.pid)
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    var recovery = Recovery()
+    let client = RoutedClient(physical) { tile in
+      routes.target(of: tile) { host, _ in host == b }
+    }
+    func identity(_ id: WindowID) -> WindowKey? { routes.recoveryTarget(of: id).map(key) }
+    func snapshot() -> RecoveryState {
+      RecoveryState(
+        model: session.model, shown: session.model.focusedSpace, concealer: session.concealer,
+        carried: recovery, key: identity)
+    }
+    func step(_ host: WindowID, _ bar: String, alive: Set<WindowID>) {
+      var next = routes
+      let change = next.reconcile(listed: [host], alive: alive) { _ in bar }
+      for tile in change.retargeted {
+        if let from = identity(tile), let to = next.recoveryTarget(of: tile) {
+          recovery.retarget(tile, from: from, to: key(to))
+        }
+      }
+      routes = next
+      if !change.delta.isEmpty {
+        session.apply(
+          change.delta, decisions: [c: .place(space: nil, floating: true)], fixed: [],
+          recovery: &recovery, key: identity)
+      }
+    }
+
+    step(a, "X", alive: [a, b])
+    step(b, "X", alive: [a, b])
+    session.model.focusSpace(session.model.spaceOrder[1])
+    _ = try session.concealer.conceal(a, screens: screens, client: client).get()
+    if carried {
+      recovery = Recovery(snapshot())
+      recovery.retarget(a, from: key(a), to: key(b))
+      session.concealer = Concealer()
+    }
+    step(c, "Y", alive: earlyMiss ? [b, c] : [a, b, c])
+    step(b, "Y", alive: [b, c])
+    #expect(snapshot().hidden.contains { $0.window == key(b) && $0.restore == home })
+    #expect((session.model.spaceID(containing: a) == nil) == earlyMiss)
+    step(b, "Y", alive: [b, c])
+    #expect(session.model.spaceID(containing: a) == nil && routes.tile(for: b) == c)
+    #expect(snapshot().hidden.map(\.window) == [key(b)])
+    let held = recovery.revealAll(
+      live: { $0 == key(b) }, now: 10, concealer: &session.concealer, unminimizable: { _ in true },
+      screens: screens, client: client)
+    #expect(held.isEmpty && physical.frames[b] == home)
+  }
+
   @Test func replacingTheLastHostClearsTheOldTilesPendingRestore() {
     var routes = NativeTabRouting<String>(pid: a.pid)
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))

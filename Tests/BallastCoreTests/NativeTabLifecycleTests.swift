@@ -137,6 +137,20 @@ private struct Lab {
     #expect(lab.model.focusedSpace == space && lab.model.focusTarget == focus)
   }
 
+  @Test func partialBarlessListingDoesNotChangeTheSelectedHostOnDetach() throws {
+    var lab = Lab(focusSource: true, viaSession: true)
+    lab.join()
+    let gap = lab.pass([a, n, d])
+    #expect(gap.isEmpty && lab.routes.name(of: a)?.target == nil)
+    #expect(lab.routes.recoveryTarget(of: a) == a)
+
+    let split = lab.pass([a, b, n, d])
+    let detached = try #require(split.added.first)
+    #expect(lab.windows(lab.work) == [a, detached, n, d])
+    #expect(lab.model.focusTarget == a && lab.routes.tile(for: b) == a)
+    #expect(lab.routes.tile(for: a) == detached)
+  }
+
   @Test func monitorChangesBetweenProofAndDetachKeepEveryTile() {
     var lab = Lab(focusSource: false, viaSession: true)
     lab.displays([one])
