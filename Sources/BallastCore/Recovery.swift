@@ -65,6 +65,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     public var windows: [WindowKey]
     public var floating: [WindowKey]
     public var tiled: [WindowKey]
+    var stackGroups: [SavedStack] = []
 
     public init(
       id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = []
@@ -81,9 +82,30 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       windows = try c.decode([WindowKey].self, forKey: .windows)
       floating = try c.decodeIfPresent([WindowKey].self, forKey: .floating) ?? []
       tiled = try c.decodeIfPresent([WindowKey].self, forKey: .tiled) ?? []
+      // A damaged group must never make the emergency restore records unreadable.
+      if var groups = try? c.nestedUnkeyedContainer(forKey: .stackGroups) {
+        var used = Set(floating)
+        while !groups.isAtEnd, let entry = try? groups.superDecoder() {
+          guard let group = try? SavedStack(from: entry),
+            group.members.count > 1, group.members.contains(group.active),
+            used.isDisjoint(with: group.members), Set(group.members).count == group.members.count,
+            windows.contains(group.members)
+          else { continue }
+          stackGroups.append(group)
+          used.formUnion(group.members)
+        }
+      }
     }
 
     mutating func forget(where gone: (WindowKey) -> Bool) {
+      if !stackGroups.isEmpty {
+        let closed = Set(windows.filter(gone))
+        stackGroups = stackGroups.compactMap { $0.removing(closed) }
+      }
+      consume(where: gone)
+    }
+
+    mutating func consume(where gone: (WindowKey) -> Bool) {
       windows.removeAll(where: gone)
       floating.removeAll(where: gone)
       tiled.removeAll(where: gone)
@@ -139,13 +161,15 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     let unmatched = { (key: WindowKey) in !everywhere.contains(key) }
     spaces = zip(current, live).map { space, live in
       let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
-      return SavedSpace(
+      var saved = SavedSpace(
         id: space.id.rawValue,
         windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live.map(\.1)),
         floating: live.filter { space.floating.contains($0.0) }.map(\.1)
           + (left?.floating.filter(unmatched) ?? []),
         tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
           + (left?.tiled.filter(unmatched) ?? []))
+      saved.saveStacks(in: space, live: live, pending: left?.stackGroups ?? [])
+      return saved
     }
   }
 
@@ -217,15 +241,15 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   public mutating func moveSpace(_ id: UInt64, into destination: UInt64) {
     if shown == id { shown = destination }
     guard let i = spaces.firstIndex(where: { $0.id == id }) else { return }
-    let moved = spaces.remove(at: i)
+    var moved = spaces.remove(at: i)
     if let d = spaces.firstIndex(where: { $0.id == destination }) {
       spaces[d].windows += moved.windows
       spaces[d].floating += moved.floating
       spaces[d].tiled += moved.tiled
+      spaces[d].stackGroups += moved.stackGroups
     } else {
-      spaces.append(
-        SavedSpace(
-          id: destination, windows: moved.windows, floating: moved.floating, tiled: moved.tiled))
+      moved.id = destination
+      spaces.append(moved)
     }
   }
 
@@ -406,7 +430,16 @@ public struct Recovery: Sendable {
     let index = slot(for: key, among: model.space(space)!.windows) { placed[$0] }
     model.reorder(window, to: index)
     placed[window] = key
-    for i in leftover.spaces.indices { leftover.spaces[i].forget { $0 == key } }
+    for i in leftover.spaces.indices {
+      leftover.spaces[i].consume { $0 == key }
+      guard leftover.spaces[i].id == space.rawValue,
+        let j = leftover.spaces[i].stackGroups.firstIndex(where: { $0.members.contains(key) })
+      else { continue }
+      let stack = leftover.spaces[i].stackGroups[j]
+      let complete = !stack.members.contains(where: leftover.spaces[i].windows.contains)
+      model.restoreStack(stack, arriving: window, key: key, complete: complete)
+      if complete { leftover.spaces[i].stackGroups.remove(at: j) }
+    }
     return true
   }
 

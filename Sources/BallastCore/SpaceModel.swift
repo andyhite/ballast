@@ -26,6 +26,8 @@ public struct Space: Equatable, Sendable, Identifiable {
   public internal(set) var floating: Set<WindowID> = []
   /// Disjoint tiled runs. `windows` determines the order between groups.
   public internal(set) var stackGroups: [StackGroup] = []
+  /// Exact matches still waiting for siblings. An individual move retires the match.
+  var restoringStack: [WindowKey: WindowID] = [:]
   /// Members, most recently focused first.
   public internal(set) var recency: [WindowID] = []
 
@@ -119,6 +121,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[d].recency += gone.recency
     spaces[d].floating.formUnion(gone.floating)
     spaces[d].stackGroups += gone.stackGroups
+    spaces[d].restoringStack.merge(gone.restoringStack) { current, _ in current }
     for window in gone.windows { location[window] = destination }
     if focusedSpace == id { focusedSpace = destination }
     if previousSpace == id { previousSpace = nil }
@@ -302,6 +305,13 @@ public struct SpaceModel: Equatable, Sendable {
 
   // MARK: Stack groups
 
+  mutating func restoreStack(
+    _ saved: SavedStack, arriving window: WindowID, key: WindowKey, complete: Bool
+  ) {
+    guard let i = spaceIndex(containing: window) else { return }
+    spaces[i].restoreStack(saved, arriving: window, key: key, complete: complete)
+  }
+
   /// Append one tiled window to the target's run and select it without taking focus.
   @discardableResult
   public mutating func group(_ source: WindowID, with target: WindowID) -> Bool {
@@ -345,7 +355,8 @@ public struct SpaceModel: Equatable, Sendable {
     guard let i = spaceIndex(containing: window),
       let group = spaces[i].groupIndex(containing: window)
     else { return false }
-    spaces[i].stackGroups.remove(at: group)
+    let removed = spaces[i].stackGroups.remove(at: group)
+    spaces[i].stopRestoring(removed.members)
     return true
   }
 

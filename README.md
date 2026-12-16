@@ -203,6 +203,8 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Where did my windows go?** Ballast moves windows from inactive Spaces offscreen rather than minimizing them. Choose **Quit Ballast** to restore them and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
 
+**Do Stack Groups survive a restart?** Reopening or updating Ballast restores each group’s Space, window order, and selected window while those same windows are still open. Ballast doesn’t reopen apps or rebuild groups after an app relaunch or a Mac restart.
+
 **Ballast stopped tiling.** If the menu says **Tiling Paused**, choose **Resume Tiling**. If Accessibility is off, grant access again before restoring hidden windows or resuming.
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.

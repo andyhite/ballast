@@ -28,6 +28,9 @@ extension Space {
       stackGroup(containing: target)?.members.contains(source) != true
     else { return false }
     leaveStack(source)
+    if !restoringStack.isEmpty {
+      stopRestoring(stackGroup(containing: target)?.members ?? [target])
+    }
     windows.removeAll { $0 == source }
     if let index = groupIndex(containing: target) {
       let last = stackGroups[index].members.last!
@@ -45,6 +48,9 @@ extension Space {
   /// so a detach without a destination can place it immediately after the run.
   @discardableResult
   mutating func leaveStack(_ window: WindowID) -> WindowID? {
+    if let key = restoringStack.first(where: { $0.value == window })?.key {
+      restoringStack[key] = nil
+    }
     guard let i = groupIndex(containing: window) else { return nil }
     let position = stackGroups[i].members.firstIndex(of: window)!
     stackGroups[i].members.remove(at: position)

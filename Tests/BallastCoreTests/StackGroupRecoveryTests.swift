@@ -1,0 +1,180 @@
+import BallastCore
+import Foundation
+import Testing
+
+private let a = WindowID(pid: 10, number: 1)
+private let b = WindowID(pid: 20, number: 2)
+private let c = WindowID(pid: 30, number: 3)
+private let d = WindowID(pid: 40, number: 4)
+private let empty = SpaceModel(names: ["Work", "Other"])
+
+private func key(_ id: WindowID) -> WindowKey {
+  WindowKey(pid: id.pid, started: 1, number: id.number)
+}
+
+private func snapshot(_ model: SpaceModel, _ recovery: Recovery = Recovery()) -> RecoveryState {
+  RecoveryState(
+    model: model, shown: model.focusedSpace, concealer: Concealer(), carried: recovery, key: key)
+}
+
+private func saved() -> RecoveryState {
+  var model = empty
+  for id in [d, a, b, c] { model.adopt(id) }
+  model.group(b, with: a)
+  model.group(c, with: a)
+  model.selectInGroup(b)
+  return snapshot(model)
+}
+
+private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout SpaceModel) {
+  for id in ids { #expect(recovery.place(id, key: key(id), in: &model)) }
+}
+
+@Suite struct StackGroupRecoveryTests {
+  @Test func pendingSelectionAndOrderSurviveSuccessiveInterruptions() throws {
+    var state = saved()
+    for arrivals in [[], [c], [c, d, a]] {
+      var recovery = Recovery(state)
+      var model = empty
+      place(arrivals, &recovery, &model)
+      if arrivals.contains(a) {
+        #expect(model.spaces[0].stackGroups.first?.members == [a, c])
+        #expect(model.spaces[0].stackGroups.first?.active == a)
+      } else {
+        #expect(model.spaces[0].stackGroups.isEmpty)
+      }
+      let data = try JSONEncoder().encode(snapshot(model, recovery))
+      state = try JSONDecoder().decode(RecoveryState.self, from: data)
+      #expect(state.spaces[0].windows == [d, a, b, c].map(key))
+    }
+    var recovery = Recovery(state)
+    var model = empty
+    place([c, a, d, b], &recovery, &model)
+    #expect(model.spaces[0].windows == [d, a, b, c])
+    #expect(model.spaces[0].stackGroups.first?.members == [a, b, c])
+    #expect(model.spaces[0].stackGroups.first?.active == b)
+  }
+
+  enum Edit: CaseIterable { case move, detach, ungroup, close, float, reorder, select }
+
+  @Test(arguments: Edit.allCases, [true, false])
+  func aLateMemberRespectsInterveningEdits(_ edit: Edit, interrupted: Bool) {
+    var recovery = Recovery(saved())
+    var model = empty
+    place([a, d, c], &recovery, &model)
+    switch edit {
+    case .move: model.move(a, to: model.spaceOrder[1])
+    case .detach: model.detachFromGroup(a)
+    case .ungroup: model.ungroup(containing: a)
+    case .close:
+      model.remove(a)
+      model.adopt(a)  // Same number, new window.
+    case .float: model.setFloating(a, true)
+    case .reorder: model.reorder(a, to: 0)
+    case .select: model.selectInGroup(c)
+    }
+    let before = model.spaces.map(\.windows)
+    if interrupted {
+      recovery = Recovery(snapshot(model, recovery))
+      model = empty
+      place([d, c, a], &recovery, &model)
+    }
+    place([b], &recovery, &model)
+    #expect(model.spaces.map { $0.windows.filter { $0 != b } } == before)
+    let groups = model.spaces.flatMap(\.stackGroups)
+    switch edit {
+    case .ungroup: #expect(groups.isEmpty)
+    case .select:
+      #expect(groups.map(\.members) == [[a, b, c]])
+      #expect(groups.first?.active == c)
+    default:
+      #expect(groups.map(\.members) == [[b, c]])
+      #expect(groups.first?.active == b)
+      #expect(model.spaces[0].windows.contains([b, c]))
+    }
+  }
+
+  @Test func removingAStillUnmatchedSelectionDoesNotRestoreAnImpostor() {
+    var recovery = Recovery(saved())
+    var model = empty
+    place([c], &recovery, &model)
+    recovery.prune(started: { $0 == b.pid ? 2 : nil }, alive: nil)
+    let reused = WindowKey(pid: b.pid, started: 2, number: b.number)
+    #expect(!recovery.place(b, key: reused, in: &model))
+    model.adopt(b)
+    place([a], &recovery, &model)
+    #expect(model.spaces[0].stackGroups.map(\.members) == [[a, c]])
+    #expect(model.spaces[0].stackGroups.first?.active == a)
+    model.remove(c)
+    #expect(model.spaces[0].stackGroups.isEmpty)
+  }
+
+  @Test func confirmedClosureRetiresPendingMembershipBeforeNumberReuse() {
+    var recovery = Recovery(saved())
+    var model = empty
+    place([a], &recovery, &model)
+    recovery.prune(started: { _ in nil }, alive: [a, d])
+    recovery = Recovery(snapshot(model, recovery))
+    model = empty
+    place([a], &recovery, &model)
+    for id in [b, c] {
+      #expect(!recovery.place(id, key: key(id), in: &model))
+      model.adopt(id)
+    }
+    #expect(model.spaces[0].stackGroups.isEmpty)
+  }
+
+  @Test func aReplacementCannotRejoinEvenBeforeTheSecondMemberArrives() {
+    var tracker = WindowTracker()
+    var session = SpaceSession(model: empty)
+    var recovery = Recovery(saved())
+    for replaced: Set<WindowID> in [[], [a]] {
+      let delta = tracker.reconcile(pid: a.pid, listed: [a], alive: [a], replaced: replaced)
+      session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: key)
+    }
+    place([b, c], &recovery, &session.model)
+    #expect(session.model.spaces[0].stackGroups.map(\.members) == [[b, c]])
+  }
+
+  @Test func removingTheHomeSpaceKeepsPendingMembersWithTheirTile() {
+    var recovery = Recovery(saved())
+    var model = empty
+    place([a, c], &recovery, &model)
+    let config = Configuration(spaces: [.init(id: 1, name: "Other")])
+    recovery.reconcile(
+      &model, with: config, destinations: [empty.spaceOrder[0]: empty.spaceOrder[1]], key: key)
+    place([b, d], &recovery, &model)
+    #expect(model.spaces.map(\.windows) == [[d, a, b, c]])
+    #expect(model.spaces[0].stackGroups.first?.members == [a, b, c])
+    #expect(model.spaces[0].stackGroups.first?.active == b)
+  }
+
+  @Test func aPendingNativeTileUsesItsCurrentHostOnTheNextSave() throws {
+    let tile = WindowID(pid: a.pid, number: -1)
+    let host = WindowID(pid: a.pid, number: 99)
+    var model = empty
+    var recovery = Recovery(saved())
+    #expect(recovery.place(tile, key: key(a), in: &model))
+    place([c], &recovery, &model)
+    let state = RecoveryState(
+      model: model, shown: model.focusedSpace, concealer: Concealer(), carried: recovery
+    ) { key($0 == tile ? host : $0) }
+    let data = try JSONEncoder().encode(state)
+    recovery = Recovery(try JSONDecoder().decode(RecoveryState.self, from: data))
+    model = empty
+    place([c, b, host, d], &recovery, &model)
+    #expect(model.spaces[0].windows == [d, host, b, c])
+    #expect(model.spaces[0].stackGroups.map(\.members) == [[host, b, c]])
+    #expect(model.spaces[0].stackGroups.first?.active == b)
+  }
+
+  @Test func aMoveBeforeAnySiblingAppearsRetiresOnlyThatMatch() {
+    var recovery = Recovery(saved())
+    var model = empty
+    place([d, a], &recovery, &model)
+    model.reorder(a, to: 0)
+    place([c, b], &recovery, &model)
+    #expect(model.spaces[0].stackGroups.map(\.members) == [[b, c]])
+    #expect(model.spaces[0].windows.first == a)
+  }
+}
