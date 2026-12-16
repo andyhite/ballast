@@ -42,9 +42,9 @@ public enum ScrollingLayout {
       return result
     }
 
-    /// Column widths in points for the tiled windows: each window's share of `area`, counting
-    /// one gap per column so shares adding up to 1 fill it exactly; at least the window's
-    /// minimum and at most the whole width. Boundaries round from running totals along the
+    /// An anchor requests the tile width itself; only ordinary column shares include a gap.
+    /// Clamp each column independently to its minimum and the work area, never to the space
+    /// left by the other columns. Boundaries round from running totals along the
     /// strip, as `LayoutGeometry.split` does, so the remainder of an odd split goes to one
     /// column instead of every column rounding up past the work area.
     fileprivate func columns(_ input: LayoutInput, area: CGRect, gap: CGFloat) -> [CGFloat] {
@@ -54,7 +54,11 @@ public enum ScrollingLayout {
       var end: CGFloat = 0
       return input.tiled.map { window in
         let start = boundary(end)
-        end += (widths[window] ?? defaultWidth(input)) * span
+        if let width = input.anchors[window]?.width {
+          end += width * area.width + gap
+        } else {
+          end += (widths[window] ?? defaultWidth(input)) * span
+        }
         let share = boundary(end) - start - gap
         return min(max(share, input.minimum(of: window).width), area.width)
       }
@@ -103,10 +107,17 @@ public enum ScrollingLayout {
         lead = area.width - lengths[i]
         result.raised = anchor
       }
-      result.tiles.append(
-        WindowFrame(
-          window,
-          CGRect(x: area.minX + lead, y: area.minY, width: lengths[i], height: area.height)))
+      let frame = CGRect(x: area.minX + lead, y: area.minY, width: lengths[i], height: area.height)
+      result.tiles.append(WindowFrame(window, frame))
+      if let preference = input.anchors[window] {
+        let width = preference.width.map {
+          LayoutGeometry.AnchorSpan(
+            origin: frame.minX, length: frame.width, requested: $0 * area.width,
+            minimum: input.minimum(of: window).width)
+        }
+        result.anchorOutcomes[window] = preference.outcome(
+          in: area.size, frame: frame, width: width)
+      }
     }
     return result
   }

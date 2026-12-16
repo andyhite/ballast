@@ -29,7 +29,7 @@ public enum BSPLayout {
     let tree = Tree(input, area: result.workArea, gap: gap, sizing: sizing)
     result.tiles = tree.tiles
     result.overflow = tree.overflow
-    result.anchorOutcomes = tree.outcomes
+    result.anchorOutcomes.merge(tree.outcomes) { _, tile in tile }
     return result
   }
 

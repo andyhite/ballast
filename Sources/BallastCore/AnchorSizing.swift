@@ -81,19 +81,8 @@ extension LayoutGeometry {
     var position = origin
     return sizes.indices.map { i in
       defer { position += sizes[i] + gap }
-      let constraint: AnchorSpan.Constraint?
-      // Rounding adjacent boundaries can put a fractional target on either whole point.
-      if let request = requests[i], abs(sizes[i] - request) >= 1 {
-        if sizes[i] < request {
-          constraint = .shortage
-        } else {
-          constraint = request < minimums[i] ? .minimum : .surplus
-        }
-      } else {
-        constraint = nil
-      }
       return AnchorSpan(
-        origin: position, length: sizes[i], requested: requests[i], constraint: constraint)
+        origin: position, length: sizes[i], requested: requests[i], minimum: minimums[i])
     }
   }
 
@@ -126,5 +115,22 @@ extension Arrangement {
       anchorOutcomes[window] = anchor.outcome(
         in: workArea.size, frame: frame, width: width, height: height)
     }
+  }
+}
+
+extension LayoutGeometry.AnchorSpan {
+  init(origin: CGFloat, length: CGFloat, requested: CGFloat?, minimum: CGFloat) {
+    let constraint: Constraint?
+    // Rounding adjacent boundaries can put a fractional target on either whole point.
+    if let requested, abs(length - requested) >= 1 {
+      if length < requested {
+        constraint = .shortage
+      } else {
+        constraint = requested < minimum ? .minimum : .surplus
+      }
+    } else {
+      constraint = nil
+    }
+    self.init(origin: origin, length: length, requested: requested, constraint: constraint)
   }
 }

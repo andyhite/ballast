@@ -23,7 +23,9 @@ public enum MonocleLayout {
     let size = CGSize(
       width: min(area.width, max(width, minimum.width)),
       height: min(area.height, max(height, minimum.height)))
-    result.tiles = [WindowFrame(shown, LayoutGeometry.centered(size, in: area))]
+    let frame = LayoutGeometry.centered(size, in: area)
+    result.tiles = [WindowFrame(shown, frame)]
+    result.anchorOutcomes[shown] = input.anchors[shown]?.outcome(in: area.size, frame: frame)
     result.overflow = tiled.filter { $0 != shown }
     let floated = focus.flatMap { f in result.floats.contains { $0.window == f } ? f : nil }
     result.raised = floated ?? shown
@@ -294,6 +296,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     }
     result.tiles = enlarge(result.tiles)
     result.floats = enlarge(result.floats)
+    result.anchorOutcomes[window] = input.anchors[window]?.outcome(in: area.size, frame: area)
     result.raised = window
     return result
   }

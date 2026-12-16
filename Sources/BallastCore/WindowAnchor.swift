@@ -32,8 +32,8 @@ public struct WindowAnchor: Equatable, Sendable {
   }
 
   func outcome(
-    in area: CGSize, frame: CGRect, width: LayoutGeometry.AnchorSpan?,
-    height: LayoutGeometry.AnchorSpan?
+    in area: CGSize, frame: CGRect, width: LayoutGeometry.AnchorSpan? = nil,
+    height: LayoutGeometry.AnchorSpan? = nil
   ) -> Outcome {
     func axis(
       _ fraction: CGFloat?, _ usable: CGFloat, _ origin: CGFloat, _ actual: CGFloat,
@@ -103,6 +103,7 @@ struct AnchorArea: Sendable {
   let screen: UInt32
   let size: CGSize
   let layout: LayoutName
+  let suspended: Bool
   let revealedOverflow: WindowID?
   var outcomes: [WindowID: WindowAnchor.Outcome]
 }
@@ -110,7 +111,21 @@ struct AnchorArea: Sendable {
 extension SpaceSession {
   /// Read only committed placement, not a preview or a refused visibility switch.
   public func anchorOutcome(for window: WindowID) -> WindowAnchor.Outcome? {
-    guard anchors[window] != nil, let id = model.spaceID(containing: window) else { return nil }
+    guard let anchor = anchors[window], let id = model.spaceID(containing: window) else {
+      return nil
+    }
+    // Compare borrows windows without committing over either home layout.
+    if isComparing(window) {
+      switch comparison.phase {
+      case .picking(_, let split):
+        return anchor.outcome(in: split.area.size, frame: split.left)
+      case .active(let left, _, let split):
+        return anchor.outcome(
+          in: split.area.size, frame: window == left.window ? split.left : split.right)
+      case .returning, .idle:
+        return nil
+      }
+    }
     return anchorAreas[id]?.outcomes[window]
   }
 
@@ -139,7 +154,8 @@ extension SpaceSession {
     var width = desired.contains(.width) ? old?.width : nil
     var height = desired.contains(.height) ? old?.height : nil
     if !capture.isEmpty {
-      guard let area = anchorAreas[id], isShown(id), setup.current?.display(of: id) == area.screen,
+      guard let area = anchorAreas[id], !area.suspended, isShown(id),
+        setup.current?.display(of: id) == area.screen,
         area.revealedOverflow != window, !reservesLayout(id), !isComparing(window),
         model.space(id)?.floating.contains(window) == false,
         concealer.concealed[window] == nil, tracker.isPresent(window),

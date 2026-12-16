@@ -86,7 +86,7 @@ public struct LayoutPass {
   private let slideOrder: [WindowID]
   let overflow: [WindowID]
   let inactive: [WindowID]
-  let anchorArea: AnchorArea?
+  let anchorArea: AnchorArea
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
@@ -111,15 +111,14 @@ public struct LayoutPass {
       revealedOverflow = focus
       arrangement.overflow.remove(at: i)
       arrangement.floats.append(WindowFrame(focus, arrangement.workArea))
+      arrangement.anchorOutcomes[focus] = input.anchors[focus]?.outcome(
+        in: arrangement.workArea.size, frame: arrangement.workArea)
       arrangement.raised = focus
     }
-    if state.isMonocle || state.layout == .floating || state.maximized != nil {
-      anchorArea = nil
-    } else {
-      anchorArea = AnchorArea(
-        screen: screen, size: arrangement.workArea.size, layout: state.layout,
-        revealedOverflow: revealedOverflow, outcomes: arrangement.anchorOutcomes)
-    }
+    anchorArea = AnchorArea(
+      screen: screen, size: arrangement.workArea.size, layout: state.layout,
+      suspended: state.isMonocle || state.layout == .floating || state.maximized != nil,
+      revealedOverflow: revealedOverflow, outcomes: arrangement.anchorOutcomes)
     placed = arrangement.tiles + arrangement.floats
     raised = arrangement.raised
     overflow = arrangement.overflow

@@ -156,6 +156,77 @@ import Testing
     #expect(rig.saved == WindowAnchor(width: 0.4, height: nil))
   }
 
+  @Test(arguments: [LayoutName.scrolling, .bsp, .floating, .monocle, .stack])
+  func temporaryFramesSuspendBothAxesAndRestoreOnTheNewDisplay(_ layout: LayoutName) throws {
+    var rig = try Rig()
+    let saved = WindowAnchor(width: 901 / 1800, height: 0.375)
+    rig.session.anchors[rig.window] = saved
+    try rig.place(.scrolling, width: 1800)
+    #expect(rig.session.anchorOutcome(for: rig.window)?.width?.length == 901)
+
+    let floated = layout == .scrolling || layout == .bsp
+    if floated { rig.session.model.setFloating(rig.window, true) }
+    for width: CGFloat in [1800, 1200] {
+      try rig.place(layout, width: width, maximize: layout == .stack)
+      let outcome = try #require(rig.session.anchorOutcome(for: rig.window))
+      #expect(outcome.width?.constraint == .suspended)
+      #expect(outcome.height?.constraint == .suspended)
+      #expect(outcome.width?.requested == 901 / 1800 * width)
+      #expect(outcome.height?.requested == 300)
+      let floating = floated || layout == .floating
+      #expect(outcome.width?.length == (floating ? 600 : width))
+      #expect(outcome.height?.length == (floating ? 400 : 800))
+      #expect(rig.update(.resized([.width, .height])) == false)
+      #expect(rig.saved == saved)
+    }
+    if floated { rig.session.model.setFloating(rig.window, false) }
+    try rig.place(.scrolling, width: 1200)
+    let restored = try #require(rig.session.anchorOutcome(for: rig.window))
+    #expect(restored.width?.length == 601 && restored.width?.constraint == nil)
+    #expect(restored.height?.constraint == .suspended)
+    try rig.place(.bsp, width: 600)
+    let portrait = try #require(rig.session.anchorOutcome(for: rig.window))
+    #expect(portrait.height?.length == 300 && portrait.height?.constraint == nil)
+    #expect(rig.saved == saved)
+  }
+
+  @Test func movingTheSpaceDuringMonocleRestoresScrollingOnTheDestination() throws {
+    var rig = try Rig()
+    let id = rig.fixture.one
+    let saved = WindowAnchor(width: 0.625, height: nil)
+    rig.session.anchors[rig.window] = saved
+    let resolved = try #require(rig.session.setup.current?.resolution.spaces[id])
+    var working = WorkingLayouts()
+    working.set(.scrolling, for: id, resolved: resolved)
+    working.toggleMonocle(id, resolved: resolved)
+    try rig.place(.monocle)
+
+    let frame = CGRect(x: 1000, y: -800, width: 1200, height: 800)
+    let screen = ScreenArea(id: 20, frame: frame, visible: frame, primaryHeight: 0)
+    rig.desktop.screens[1] = screen
+    var config = rig.fixture.config
+    config.outerGap = 0
+    _ = try rig.session.moveSpace(
+      toDisplayOf: rig.fixture.three, desktop: rig.desktop, config: config, working: working
+    ).get()
+    #expect(rig.desktop.client.frames[rig.window]?.width == 1200)
+    #expect(rig.session.anchorOutcome(for: rig.window)?.width?.constraint == .suspended)
+
+    working.toggleMonocle(id, resolved: resolved)
+    let space = try #require(rig.session.model.space(id))
+    let state = try #require(rig.session.layoutStates[LayoutKey(space: id, screen: screen.id)])
+    let input = LayoutInput(
+      screen: screen, screens: rig.desktop.screens, config: config, windows: space.windows,
+      floating: [], minimums: [:], frames: rig.desktop.client.frames, anchors: rig.session.anchors)
+    let pass = LayoutPass(
+      space: space, screen: screen.id, layout: working.layout(of: id, resolved: resolved),
+      state: state, input: input)
+    rig.session.commit(pass)
+    #expect(pass.placed.first?.frame.width == 750)
+    #expect(rig.session.anchorOutcome(for: rig.window)?.width?.requested == 750)
+    #expect(rig.saved == saved)
+  }
+
   @Test func hidingAndIncompleteListingsKeepAnchorsUntilConfirmedClosure() throws {
     var rig = try Rig()
     try rig.place()

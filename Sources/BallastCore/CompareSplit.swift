@@ -30,7 +30,7 @@ public struct CompareSplit: Equatable, Sendable {
   var leftIsFixed: Bool { leftFixed != nil }
   var minimumLeftWidth: CGFloat { range.lowerBound }
 
-  private let area: CGRect
+  let area: CGRect
   private let gap: CGFloat
   /// Exact size of a fixed window, nil for a pane that fills.
   private let leftFixed, rightFixed: CGSize?

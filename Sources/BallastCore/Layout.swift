@@ -285,11 +285,11 @@ public enum LayoutGeometry {
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
     var result = Arrangement(workArea: area)
     result.floats = input.windows.filter(input.floating.contains).map {
-      WindowFrame(
-        $0,
-        reachable(
-          input.frames[$0], in: area, minimum: input.minimum(of: $0),
-          preferences: input.preferences))
+      let frame = reachable(
+        input.frames[$0], in: area, minimum: input.minimum(of: $0),
+        preferences: input.preferences)
+      result.anchorOutcomes[$0] = input.anchors[$0]?.outcome(in: area.size, frame: frame)
+      return WindowFrame($0, frame)
     }
     return (result, gap)
   }
