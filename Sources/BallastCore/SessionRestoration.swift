@@ -5,6 +5,7 @@ import Foundation
 package struct SessionRestoration {
   private var hints: [SessionHint]
   private var live: [WindowID: SessionHint] = [:]
+  private var deferred: [WindowID: SessionMatcher.Identity] = [:]
   private var returned: Set<WindowID> = []
   private var fragmentSelections: [[WindowID]: WindowID] = [:]
   package private(set) var retired: Set<UUID> = []
@@ -18,8 +19,15 @@ package struct SessionRestoration {
 
   package mutating func remove(_ window: WindowID, closed: Bool) {
     returned.remove(window)
-    guard let hint = live.removeValue(forKey: window), closed else { return }
-    retired.insert(hint.id)
+    let hint = live.removeValue(forKey: window)
+    let identity = deferred.removeValue(forKey: window)
+    guard closed else { return }
+    if let hint { retired.insert(hint.id) }
+    if let identity, identity != hint?.record.identity {
+      for pending in hints where pending.record.identity == identity {
+        if !live.values.contains(where: { $0.id == pending.id }) { retired.insert(pending.id) }
+      }
+    }
   }
 
   package func needsEvidence(
@@ -70,6 +78,13 @@ package struct SessionRestoration {
     // Look up anchors as well as placements. Exact survivors and edited windows may
     // identify their old slot for a peer, but never take placement from that slot.
     let candidates = arrivals.map { arrival in
+      // A confirmed close needs positive evidence even if placement is deferred or rolls back.
+      let id = arrival.key.id
+      if !pending.isEmpty, arrival.placement != .ordinary(.ignore),
+        arrival.identity.document != nil || arrival.identity.durableWindow != nil
+      {
+        deferred[id] = live[id]?.record.identity == arrival.identity ? nil : arrival.identity
+      }
       switch arrival.placement {
       case .ordinary(.place): return arrival
       case .ordinary(.ignore):

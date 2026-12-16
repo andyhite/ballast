@@ -975,6 +975,89 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(Set(run.session.concealer.concealed.keys) == [a])
   }
 
+  @Test(arguments: [false, true], [false, true])
+  @MainActor func closingBeforePeerResolutionRetiresOnlyTheClosedDocument(
+    untitledPeer: Bool, quit: Bool
+  ) throws {
+    let box = SessionSandbox()
+    let preferences = box.launch(time: 10)
+    preferences.setEnabled(true)
+    let first = Run(store: preferences.store)
+    first.list([a])
+    try first.pass(documents: [a: "Report"], editor: a.pid, key: box.key)
+    first.rename(a, "Editing")
+    first.edit { $0.move(a, to: home) }
+
+    let store = box.launch(time: 30).store
+    let second = Run(store: store)
+    second.desk.processStart = 20
+    let peers = untitledPeer ? [c] : []
+    second.list([b] + peers)
+    try second.pass(documents: [b: "Report"], editor: b.pid, key: box.key)
+    #expect(second.order == (untitledPeer ? [] : [b]))
+    #expect(second.desk.tracker.name(of: b)?.nickname == (untitledPeer ? nil : "Editing"))
+
+    // A single omission is not a close, even when the app subsequently quits.
+    second.list(peers, alive: Set(peers))
+    try second.pass(documents: [:], editor: b.pid, key: box.key)
+    #expect(store.load(try #require(store.generation)).count == 1)
+    if quit {
+      let delta = second.desk.tracker.retainApps([])
+      second.discovery.discover(
+        delta, decisions: [:], fixed: [], recovery: second.recovery, key: second.desk.key,
+        closed: false)
+      for id in delta.removed { second.session.remove(id) }
+    } else {
+      second.list(peers, alive: Set(peers))
+    }
+    try second.pass(documents: [:], editor: b.pid, key: box.key)
+    #expect(second.session.model.spaceID(containing: b) == nil)
+    #expect(store.load(try #require(store.generation)).count == (quit ? 1 : 0))
+
+    let third = Run(store: box.launch(time: 50).store)
+    third.desk.processStart = 40
+    third.list([d])
+    try third.pass(documents: [d: "Report"], editor: d.pid, key: box.key)
+    #expect(third.order == (quit ? [d] : []))
+    #expect(third.session.model.space(ordinary)?.floating == (quit ? [] : [d]))
+    #expect(third.desk.tracker.name(of: d)?.nickname == (quit ? "Editing" : nil))
+  }
+
+  @Test(arguments: [false, true])
+  func closeAfterIncompleteSweepOrRefusedHidePreservesMissingPeer(complete: Bool) throws {
+    let store = try launch([hint(a), hint(b)])
+    let run = Run(store: store)
+    run.list([a])
+    if complete {
+      run.desk.refused = a
+      #expect(throws: TransitionRefusal.self) { try run.pass() }
+    } else {
+      try run.pass(complete: false)
+    }
+    #expect(run.order.isEmpty)
+    run.list([], alive: [])
+    run.list([], alive: [])
+    try run.pass()
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.map(\.record.identity) == [identity(b)])
+    #expect(saved.first?.lastSeen == seen)
+  }
+
+  @Test func closeUsesTheLatestDocumentWhileAPeerIsUnresolved() throws {
+    let store = try launch([hint(a), hint(b), hint(c)])
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    #expect(run.order == [a])
+    run.list([a, d])
+    try run.pass(evidence: { $0 == a ? identity(b) : .init(app: app) })
+    run.list([d], alive: [d])
+    run.list([d], alive: [d])
+    try run.pass(evidence: { _ in .init(app: app) })
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.map(\.record.identity) == [identity(c)])
+  }
+
   @Test func ignoreFixedExpiryDeletedSpaceAndSameProcess() throws {
     let removed = Configuration(spaces: [.init(id: 100, name: "Gone")]).spaceOrder[0]
     let run = Run(store: try launch([hint(a), hint(b, space: removed), hint(c)]))
