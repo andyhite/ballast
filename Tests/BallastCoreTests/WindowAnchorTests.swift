@@ -112,6 +112,34 @@ import Testing
     #expect(rig.saved == original)
   }
 
+  @Test func restartUsesTodaysWorkAreaNotTheLastConstrainedFrame() throws {
+    var rig = try Rig()
+    try rig.place(width: 1800)
+    #expect(rig.update(.preserve(.width)) == true)
+    try rig.place(width: 1800, minimum: 1100)
+    let actual = try #require(rig.session.placedFrames[rig.fixture.one]?.first?.frame)
+    #expect(actual.width == 700)
+    try #require(rig.session.save(pending: [rig.window: actual], to: rig.desktop))
+    var recovery = Recovery(try rig.desktop.store.load())
+    var next = SpaceSession(model: SpaceModel(configuration: rig.fixture.config))
+    next.apply(
+      WindowDelta(added: [rig.neighbor, rig.window]), decisions: [:], fixed: [],
+      recovery: &recovery, key: rig.desktop.key)
+    let space = try #require(next.model.space(rig.fixture.one))
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1260, height: 800), reserved: EdgeInsets(left: 40),
+      gap: 12, outerGap: 10, windows: space.windows)
+    input.anchors = next.anchors
+    let (area, gap) = LayoutGeometry.workArea(
+      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
+    let split = LayoutGeometry.anchoredSplit(
+      origin: area.minX, length: area.width, usableLength: area.width,
+      minimums: [100, 100], weights: [3, 1], gap: gap,
+      fractions: space.windows.map { input.anchor(for: [$0])?.width })
+    #expect(split?.first?.requested == 600)
+    #expect(split?.first?.length == 600)
+  }
+
   @Test func invalidAndSuspendedPlacementsCannotReplaceAnAnchor() throws {
     var rig = try Rig()
     try rig.place(ratio: 0.4)

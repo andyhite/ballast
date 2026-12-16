@@ -58,6 +58,30 @@ public struct WindowAnchor: Equatable, Sendable {
   }
 }
 
+/// Only preferred shares belong on disk. A bad axis must not cost the other one.
+struct SavedAnchor: Codable, Equatable, Sendable {
+  let window: WindowKey
+  let width: CGFloat?
+  let height: CGFloat?
+
+  var anchor: WindowAnchor { WindowAnchor(width: width, height: height) }
+
+  init(window: WindowKey, anchor: WindowAnchor) {
+    self.window = window
+    width = anchor.width.flatMap { $0 > 0 && $0 <= 1 ? $0 : nil }
+    height = anchor.height.flatMap { $0 > 0 && $0 <= 1 ? $0 : nil }
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      window: try c.decode(WindowKey.self, forKey: .window),
+      anchor: WindowAnchor(
+        width: try? c.decode(CGFloat.self, forKey: .width),
+        height: try? c.decode(CGFloat.self, forKey: .height)))
+  }
+}
+
 extension LayoutInput {
   /// A shared span has one request, even when different members supply each dimension.
   public func anchor(for windows: some Sequence<WindowID>) -> WindowAnchor? {

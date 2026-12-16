@@ -1,6 +1,7 @@
-import BallastCore
 import CoreGraphics
 import Testing
+
+@testable import BallastCore
 
 private func w(_ pid: Int32, _ n: Int) -> WindowID { WindowID(pid: pid, number: n) }
 private func key(_ id: WindowID) -> WindowKey {
@@ -42,28 +43,32 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
     model.group(stacked[2], with: stacked[0])
     model.selectInGroup(stacked[1])
     model.focus(work)
-    var concealer = Concealer()
+    var session = SpaceSession(model: model)
+    let anchors: [WindowID: WindowAnchor] = [
+      work: WindowAnchor(width: 1.0 / 3.0, height: nil),
+      stacked[0]: WindowAnchor(width: nil, height: 0.123456789012345),  // inactive
+      stacked[1]: WindowAnchor(width: 2.0 / 3.0, height: 0.987654321098765),  // active
+      stacked[2]: WindowAnchor(width: 0.318309886183790, height: 0.271828182845904),  // inactive
+      loose: WindowAnchor(width: 0.141592653589793, height: nil),
+    ]
+    session.anchors = anchors
     for id in stacked + [loose] {
-      _ = try concealer.conceal(id, screens: screens, client: client).get()
+      _ = try session.concealer.conceal(id, screens: screens, client: client).get()
     }
-    func save() -> Bool {
-      desktop.persist(
-        RecoveryState(
-          model: model, shown: model.focusedSpace, concealer: concealer, key: desktop.key))
-    }
+    func save() -> Bool { session.save(to: desktop) }
     #expect(save())
 
     var quit = Recovery()
     switch exit {
     case .clean:
       let held = quit.revealAll(
-        live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },
+        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
         screens: screens, client: client)
       #expect(held.isEmpty)
       #expect(save())
     case .update:
       let held = quit.revealForUpdate(
-        live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },
+        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
         screens: screens, client: client)
       #expect(held.isEmpty)
       #expect(save())
@@ -76,6 +81,12 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
 
     let saved = try desktop.store.load()
     #expect(saved.hidden.isEmpty == (exit != .crash))
+    var restored = Recovery(saved)
+    var relaunched = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    if let shown = restored.shown { relaunched.model.focusSpace(shown) }
+    let delta = WindowDelta(added: all.reversed())
+    relaunched.apply(delta, decisions: adopting(delta), fixed: [], recovery: &restored, key: key)
+    #expect(relaunched.anchors == anchors)
     var next = SpaceModel(names: ["Work", "Home"])
     var recovery = Recovery(saved)
     if let shown = recovery.shown { next.focusSpace(shown) }
@@ -101,6 +112,8 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
     var routes = NativeTabRouting<String>(pid: 10)
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
     var recovery = Recovery()
+    let desktop = TestDesktop(ScriptedClient([:]), screens: screens)
+    desktop.recoveryHost = { routes.recoveryTarget(of: $0) }
     func identity(_ id: WindowID) -> WindowKey? { routes.recoveryTarget(of: id).map(key) }
     func list(_ hosts: [WindowID]) {
       let delta = routes.reconcile(listed: hosts, alive: [a, b, other]) {
@@ -114,10 +127,12 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
     session.model.selectInGroup(a)
     list([b, other])  // the bar's host changes; the tile stays `a`
     #expect(session.model.spaces[0].windows == [a, other])
+    let tab = WindowAnchor(width: 0.333333333333333, height: 0.777777777777777)
+    let sibling = WindowAnchor(width: nil, height: 0.123456789012345)
+    session.anchors = [a: tab, other: sibling]
 
-    let state = RecoveryState(
-      model: session.model, shown: session.model.focusedSpace, concealer: session.concealer,
-      key: identity)
+    #expect(session.save(to: desktop))
+    let state = try #require(desktop.written.last)
     #expect(state.spaces.first?.windows == [key(b), key(other)])
 
     var relaunched = NativeTabRouting<String>(pid: 10)
@@ -132,5 +147,6 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
     let group = try #require(next.model.spaces[0].stackGroups.first)
     #expect(next.model.spaces[0].windows == [b, other])
     #expect(group.members == [b, other] && group.active == b)
+    #expect(next.anchors == [b: tab, other: sibling])
   }
 }

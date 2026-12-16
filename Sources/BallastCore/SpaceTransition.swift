@@ -152,10 +152,13 @@ public struct SpaceSession: Sendable {
       }
     }
     for id in delta.added {
+      let host = key(id)
+      let anchor = host.flatMap(recovery.pendingAnchor)
       if recovery.adopt(
-        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id),
+        id, key: host, as: decisions[id], resizable: !fixed.contains(id),
         after: delta.detached[id], in: &model)
       {
+        if let anchor { anchors[id] = anchor }
         placed = true
       }
     }
@@ -313,8 +316,8 @@ public struct SpaceSession: Sendable {
 
   /// Writes the session's recovery state. `pending` windows are about to move, with their
   /// restore frames; while they move the file keeps `committed`'s model, so a crash
-  /// mid-transition comes back to the state before it. False when it was not written or a
-  /// pending window cannot be named.
+  /// mid-transition comes back to the state before it. False when it was not written or
+  /// a pending, hidden or anchored window cannot be named.
   @discardableResult
   public func save(
     pending: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
@@ -325,10 +328,12 @@ public struct SpaceSession: Sendable {
     var complete = true
     var state = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-      carried: desktop.carried
+      anchors: anchors, carried: desktop.carried
     ) { id in
       let key = desktop.key(id)
-      if key == nil, pending[id] != nil || concealer.concealed[id] != nil { complete = false }
+      if key == nil, pending[id] != nil || concealer.concealed[id] != nil || anchors[id] != nil {
+        complete = false
+      }
       return key
     }
     for (tile, original) in borrowed {

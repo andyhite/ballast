@@ -52,9 +52,8 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
   }
 }
 
-/// The least Ballast needs to give windows back after a crash or lost permission:
-/// each Space's window order, the shown Space and every window Ballast hid. Kept apart from
-/// the editable configuration; not a backup of anything else.
+/// Space membership, order and sizing preferences for surviving windows, plus the
+/// records needed to give hidden windows back. Kept apart from editable configuration.
 public struct RecoveryState: Codable, Equatable, Sendable {
   /// A Space's saved windows in order, and which of them float or tile on their own. A window
   /// in neither list (a file from before these lists, or one carried from such a file) has no
@@ -66,6 +65,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     public var floating: [WindowKey]
     public var tiled: [WindowKey]
     var stackGroups: [SavedStack] = []
+    var anchors: [SavedAnchor] = []
 
     public init(
       id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = []
@@ -82,6 +82,15 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       windows = try c.decode([WindowKey].self, forKey: .windows)
       floating = try c.decodeIfPresent([WindowKey].self, forKey: .floating) ?? []
       tiled = try c.decodeIfPresent([WindowKey].self, forKey: .tiled) ?? []
+      if var entries = try? c.nestedUnkeyedContainer(forKey: .anchors), !entries.isAtEnd {
+        var eligible = Set(windows)
+        while !entries.isAtEnd, let entry = try? entries.superDecoder() {
+          guard let saved = try? SavedAnchor(from: entry), !saved.anchor.axes.isEmpty,
+            eligible.remove(saved.window) != nil
+          else { continue }
+          anchors.append(saved)
+        }
+      }
       // A damaged group must never make the emergency restore records unreadable.
       if var groups = try? c.nestedUnkeyedContainer(forKey: .stackGroups) {
         var used = Set(floating)
@@ -109,6 +118,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       windows.removeAll(where: gone)
       floating.removeAll(where: gone)
       tiled.removeAll(where: gone)
+      anchors.removeAll { gone($0.window) }
     }
   }
 
@@ -127,9 +137,10 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   /// which keeps the frame from before the first hide.
   public init(
     model: SpaceModel, shown: SpaceID, concealer: Concealer, pending: [WindowID: CGRect] = [:],
+    anchors: [WindowID: WindowAnchor] = [:],
     carried: Recovery = Recovery(), key: (WindowID) -> WindowKey?
   ) {
-    self.init(spaces: model.spaces, carried: carried, key: key)
+    self.init(spaces: model.spaces, anchors: anchors, carried: carried, key: key)
     self.shown = shown.rawValue
     let byNumber = { (a: WindowID, b: WindowID) in (a.pid, a.number) < (b.pid, b.number) }
     let hiding = concealer.concealed.keys.sorted(by: byNumber).compactMap {
@@ -153,7 +164,10 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     hidden = hiding + moving + left
   }
 
-  fileprivate init(spaces current: [Space], carried: Recovery, key: (WindowID) -> WindowKey?) {
+  fileprivate init(
+    spaces current: [Space], anchors: [WindowID: WindowAnchor] = [:], carried: Recovery,
+    key: (WindowID) -> WindowKey?
+  ) {
     let live = current.map { space in
       space.windows.compactMap { id in key(id).map { (id, $0) } }
     }
@@ -168,6 +182,16 @@ public struct RecoveryState: Codable, Equatable, Sendable {
           + (left?.floating.filter(unmatched) ?? []),
         tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
           + (left?.tiled.filter(unmatched) ?? []))
+      if !anchors.isEmpty {
+        for (id, host) in live {
+          guard let anchor = anchors[id] else { continue }
+          let record = SavedAnchor(window: host, anchor: anchor)
+          if !record.anchor.axes.isEmpty { saved.anchors.append(record) }
+        }
+      }
+      if let left {
+        saved.anchors += left.anchors.filter { unmatched($0.window) }
+      }
       saved.saveStacks(in: space, live: live, pending: left?.stackGroups ?? [])
       return saved
     }
@@ -247,6 +271,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       spaces[d].floating += moved.floating
       spaces[d].tiled += moved.tiled
       spaces[d].stackGroups += moved.stackGroups
+      spaces[d].anchors += moved.anchors
     } else {
       moved.id = destination
       spaces.append(moved)
@@ -402,6 +427,13 @@ public struct Recovery: Sendable {
       leftover.spaces.contains(where: { $0.id == space.rawValue && $0.windows.contains(key) })
     else { return nil }
     return space
+  }
+
+  /// Placement consumes this window's record so late arrivals cannot undo user changes.
+  func pendingAnchor(for key: WindowKey) -> WindowAnchor? {
+    guard let space = placement[key]?.space else { return nil }
+    return leftover.spaces.first { $0.id == space.rawValue }?
+      .anchors.first { $0.window == key }?.anchor
   }
 
   /// Only nil goes in the observer's ignore cache. A saved member needs no rule lookup
