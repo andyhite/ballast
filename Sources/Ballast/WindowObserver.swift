@@ -2554,9 +2554,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func desktopPlacement(_ id: WindowID) -> Result<Bool, FrameError> {
-    guard let element = actionElement(id), !isAppHidden(id.pid) else { return .success(false) }
-    return gate.allowsDesktopPlacement(Self.owner(element)) {
-      AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &$0)
+    guard !isAppHidden(id.pid) else { return .success(false) }
+    return gate.allowsDesktopPlacement(actionElement(id), owner: Self.owner) { element, value in
+      AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &value)
     }
   }
 
@@ -2914,11 +2914,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 }
 
 extension OwnerGate {
-  /// An absent optional attribute permits placement. A failed read proves nothing.
-  func allowsDesktopPlacement(_ pid: pid_t, readFullscreen: (inout CFTypeRef?) -> AXError)
-    -> Result<Bool, FrameError>
-  {
-    readAttribute(pid, readFullscreen).flatMap { value in
+  /// A listing gap leaves the recovery owner intact but proves nothing about placement.
+  func allowsDesktopPlacement<Element>(
+    _ target: Element?, owner: (Element) -> pid_t,
+    readFullscreen: (Element, inout CFTypeRef?) -> AXError
+  ) -> Result<Bool, FrameError> {
+    guard let target else { return .failure(.rejected) }
+    return readAttribute(owner(target)) { readFullscreen(target, &$0) }.flatMap { value in
       guard let value else { return .success(true) }
       guard let fullscreen = value as? Bool else { return .failure(.rejected) }
       return .success(!fullscreen)

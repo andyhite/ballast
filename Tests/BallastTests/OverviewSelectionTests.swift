@@ -58,9 +58,9 @@ final class Desktop: CompareDesktop, ConcealClient {
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  var allowsPlacement: (WindowID) -> Result<Bool, FrameError> = { _ in .success(true) }
+  var allowsPlacement: ((WindowID) -> Result<Bool, FrameError>)?
   func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
-    tracker.listed.contains(window) ? allowsPlacement(window) : .success(false)
+    allowsPlacement?(window) ?? .success(tracker.listed.contains(window))
   }
   func canRecordHide(_ window: WindowID) -> Bool {
     beforeEligibility?()

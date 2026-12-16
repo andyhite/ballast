@@ -289,7 +289,7 @@ public struct SpaceSession: Sendable {
     return complete && desktop.persist(state)
   }
 
-  /// A failed fullscreen read may defer a new placement, but cannot clear a pending hide.
+  /// A missing route or failed read may defer a new placement, but cannot clear a pending hide.
   func hideEligibility(_ id: WindowID, desktop: some SpaceDesktop) -> Result<Bool, FrameError> {
     guard desktop.canRecordHide(id) else { return .success(false) }
     let placement = desktop.desktopPlacement(id)

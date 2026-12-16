@@ -48,7 +48,7 @@ import Testing
     var answer = AXError.success
     var fullscreen = true
     desk.allowsPlacement = { window in
-      let placement = gate.allowsDesktopPlacement(window.pid) { value in
+      let placement = gate.allowsDesktopPlacement(window, owner: { $0.pid }) { window, value in
         if window == sibling { return .attributeUnsupported }
         reads += 1
         if answer == .success { value = NSNumber(value: fullscreen) }
@@ -85,5 +85,84 @@ import Testing
     #expect(desk.moves == [id] && desk.frames[id] == home)
     #expect(desk.saved?.hidden == [])
     #expect(session.model == model && desk.focused == sibling && desk.activated.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func rejectedSubroleBlocksAnUnverifiedHideUntilRelisted(send: Bool) throws {
+    let desk = Desktop()
+    let id = try #require(desk.focused)
+    let home = CGRect(x: 137, y: 211, width: 600, height: 400)
+    desk.frames[id] = home
+    var session = SpaceSession(model: SpaceModel(names: ["One", "Two"]))
+    let one = session.model.focusedSpace
+    let two = session.model.spaceOrder[1]
+    var recovery = Recovery()
+    var routes = NativeTabRouting<String>(pid: id.pid)
+    var discovery = WindowDiscovery<WindowID>()
+    func poll(subrole: String?) {
+      let list = discovery.windows(
+        listed: [id], direct: nil, ownPID: 1, identify: { $0 },
+        candidate: { id, _ in WindowCandidate(id: id, role: "AXWindow", subrole: subrole) },
+        confirmed: { _, _ in true })
+      let change = routes.reconcile(listed: list.map(\.0), alive: [id]) { _ in nil }
+      session.apply(
+        change.delta, decisions: [id: .place(space: one, floating: true)], fixed: [],
+        recovery: &recovery, key: desk.key)
+    }
+    var probes = 0
+    desk.allowsPlacement = { [gate = desk.gate] window in
+      gate.allowsDesktopPlacement(routes.name(of: window)?.target, owner: { $0.pid }) { _, value in
+        probes += 1
+        value = kCFBooleanFalse
+        return .success
+      }
+    }
+    poll(subrole: "AXStandardWindow")
+    session.model.focus(id)
+    session.setup.displaysChanged([desk.displays[0]], model: session.model, saved: [:])
+    let before = session.model
+    // Lose frame readback after the first parking request. The window stayed visible.
+    desk.onWrite = { [weak desk] in desk?.frames[id] = nil }
+    let first = session.show(two, raise: true, desktop: desk)
+    guard case .failure(.failed(let failure)) = first else {
+      Issue.record("Expected failed parking, got \(first)")
+      return
+    }
+    try #require(failure.stranded == [id] && session.concealer.uncertain == [id])
+    let saved = try #require(desk.saved)
+    let key = try #require(desk.key(id))
+    try #require(saved.hidden == [RecoveryRecord(window: key, restore: home)])
+    desk.onWrite = nil
+    desk.frames[id] = home
+    desk.moves = []
+    probes = 0
+
+    func retry() -> TransitionResult {
+      if !send { return session.show(two, raise: true, desktop: desk) }
+      let (_, rollback) = session.beginAction(
+        .send(to: two, follow: false), context: .init(), desktop: desk)
+      return session.send(
+        id, from: one, to: two, follow: false, rollback: rollback, desktop: desk
+      ).sent
+    }
+    poll(subrole: nil)
+    try #require(routes.name(of: id)?.target == nil && routes.recoveryTarget(of: id) == id)
+    _ = try session.showShown(desktop: desk).get()
+    let result = retry()
+    guard case .failure(.failed(let refusal)) = result else {
+      Issue.record("Expected refusal without a route, got \(result)")
+      return
+    }
+    #expect(refusal.window == id && refusal.stranded == [id] && refusal.step == .conceal)
+    #expect(probes == 0 && desk.moves.isEmpty && desk.activated.isEmpty)
+    #expect(session.model == before && session.isShown(one) && desk.saved == saved)
+    #expect(session.concealer.uncertain == [id] && desk.frames[id] == home)
+
+    poll(subrole: "AXStandardWindow")
+    #expect(try retry().get().concealed == [id])
+    #expect(desk.moves == [id] && session.concealer.uncertain.isEmpty)
+    #expect(session.isShown(send ? one : two))
+    #expect(session.model.spaceID(containing: id) == (send ? two : one))
+    #expect(desk.saved?.hidden.count == 1 && desk.saved?.hidden.first?.restore == home)
   }
 }
