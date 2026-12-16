@@ -248,7 +248,7 @@ private final class TabDesktop: SpaceDesktop {
     for host in [b, c, b, a, c] {
       let original = desk.physical.frames
       let delta = desk.select(host)
-      #expect(delta.isEmpty)  // No adoption, rule evaluation or layout membership change.
+      #expect(delta.added.isEmpty && delta.removed.isEmpty && !delta.listingChanged)
       model.apply(delta)
       #expect(model == before)
       #expect(desk.routes.tile(for: host) == a)
@@ -453,7 +453,7 @@ private final class TabDesktop: SpaceDesktop {
       #expect(concealer.concealed[a]?.restore == home)
     }
     #expect(desk.physical.moved == [a] && desk.raised.isEmpty)
-    #expect(desk.select(b).isEmpty)
+    #expect(!desk.select(b).listingChanged)
     desk.physical.unreadable.insert(b)
     #expect(throws: ConcealError.self) {
       try concealer.repark(a, screens: desk.screens, client: desk.client).get()
@@ -471,7 +471,7 @@ private final class TabDesktop: SpaceDesktop {
     model.apply(desk.select(a))
     model.focus(a)
     let original = model
-    #expect(desk.select(b).isEmpty)
+    #expect(!desk.select(b).listingChanged)
     desk.owner = nil
     let missing = desk.routes.reconcile(listed: [a], alive: [a, b]) { _ in nil }
     #expect(missing.delta.isEmpty && missing.retargeted == [a])
@@ -502,7 +502,7 @@ private final class TabDesktop: SpaceDesktop {
     desk.select(a)
     session.model.adopt(a, floating: true)
     session.model.focus(a)
-    #expect(desk.select(b).isEmpty)
+    #expect(!desk.select(b).listingChanged)
     _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
     session.model.focusSpace(session.model.spaceOrder[1])
     let hidden = session.model
@@ -643,6 +643,19 @@ private final class TabDesktop: SpaceDesktop {
 
   @Test(arguments: [Set<WindowID>(), [a], [b], [a, b]], [a, b])
   func mergeKeepsSurvivorsHome(refused: Set<WindowID>, selected: WindowID) throws {
+    try checkMerge(firstListing: [a, b], refused: refused, selected: selected)
+  }
+
+  @Test(arguments: [Set<WindowID>(), [a]], [a, b])
+  func savedWindowFirstSeenOnSharedBarKeepsSurvivorsHome(
+    refused: Set<WindowID>, selected: WindowID
+  ) throws {
+    try checkMerge(firstListing: [a], refused: refused, selected: selected)
+  }
+
+  private func checkMerge(
+    firstListing: [WindowID], refused: Set<WindowID>, selected: WindowID
+  ) throws {
     let desk = TabDesktop()
     desk.physical.frames[b] = CGRect(x: 640, y: 70, width: 480, height: 350)
     var prior = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
@@ -659,7 +672,9 @@ private final class TabDesktop: SpaceDesktop {
     var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
     let work = session.model.focusedSpace
     session.model.focusSpace(session.model.spaceOrder[1])
-    let first = desk.routes.reconcile(listed: [a, b], alive: [a, b]) { $0 == a ? "bar" : nil }
+    let first = desk.routes.reconcile(listed: firstListing, alive: [a, b]) {
+      $0 == a ? "bar" : nil
+    }
     session.apply(first.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
     session.model.focus(a)
     session.model.focusSpace(session.model.spaceOrder[1])
@@ -669,13 +684,15 @@ private final class TabDesktop: SpaceDesktop {
     _ = session.retryRecovery(&recovery, now: 0, settling: false, desktop: desk)
     desk.physical.unreadable = []
 
-    for host in selected == a ? [b, a] : [b] {
+    for host in [b, selected] {
       desk.owner = host
       var next = desk.routes
       let change = next.reconcile(listed: [host], alive: [a, b]) { _ in "bar" }
       recovery.retarget(change.retargeted, from: desk.key) { next.recoveryTarget(of: $0).map(key) }
       desk.routes = next
-      session.apply(change.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+      if !change.delta.isEmpty {
+        session.apply(change.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+      }
       #expect(session.model.space(work)?.windows == [a])
       #expect(session.model.space(work)?.lastFocus == a)
       #expect(session.model.focusedSpace == session.model.spaceOrder[1])
@@ -764,7 +781,7 @@ private final class TabDesktop: SpaceDesktop {
     }
     desk.activate(a)
     #expect(desk.physical.moved.isEmpty && desk.raised.isEmpty)
-    #expect(desk.select(c, alive: [b, c]).isEmpty)
+    #expect(!desk.select(c, alive: [b, c]).listingChanged)
     try desk.client.setFrame(bounds, current: home, of: a).get()
     #expect(desk.physical.moved == [c] && desk.physical.frames[b] == home)
   }
@@ -777,7 +794,7 @@ private final class TabDesktop: SpaceDesktop {
     let before = session.model
     let gap = desk.routes.reconcile(listed: [], alive: []) { _ in nil }
     #expect(gap.delta.isEmpty)
-    #expect(desk.select(b, alive: [b]).isEmpty)
+    #expect(!desk.select(b, alive: [b]).listingChanged)
     for _ in 0..<WindowTracker.closureMisses {
       let change = desk.routes.reconcile(listed: [b], alive: [b]) { _ in nil }
       #expect(change.delta.isEmpty)

@@ -133,6 +133,7 @@ public struct SpaceSession: Sendable {
     recovery: inout Recovery, key: (WindowID) -> WindowKey?
   ) -> Bool {
     var placed = false
+    recovery.resolveJoins(delta, concealer: concealer, key: key)
     // A detached window can inherit the group's offscreen frame, but not proof of parking.
     for (id, source) in delta.detached where concealer.concealed[id] == nil {
       let host = key(id)
@@ -155,12 +156,6 @@ public struct SpaceSession: Sendable {
       if let owner = delta.joined[id] {
         model.followJoin(id, to: owner)
         let host = key(owner)
-        if concealer.concealed[owner] != nil {
-          // A forced takeover must not replace the surviving tile's live restore frame.
-          recovery.forgetHide(owner)
-        } else if let host {
-          recovery.joinHides(id, into: owner, at: host)
-        }
         if concealer.concealed[owner] == nil, !recovery.hasPendingHide(host),
           let record = concealer.concealed[id]
         {

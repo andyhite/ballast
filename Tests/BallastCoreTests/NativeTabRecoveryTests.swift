@@ -125,11 +125,24 @@ private func key(_ id: WindowID) -> WindowKey {
 
   @Test(arguments: [false, true], [false, true])
   func movingBetweenParkedGroupsKeepsBothHomes(destinationFirst: Bool, sourceTaken: Bool) throws {
+    try transfer(destinationFirst: destinationFirst, sourceTaken: sourceTaken, lateHost: false)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func savedHostJoiningDuringTransferKeepsBothHomes(
+    destinationFirst: Bool, sourceTaken: Bool
+  ) throws {
+    try transfer(destinationFirst: destinationFirst, sourceTaken: sourceTaken, lateHost: true)
+  }
+
+  private func transfer(destinationFirst: Bool, sourceTaken: Bool, lateHost: Bool) throws {
     let c = WindowID(pid: a.pid, number: 43)
+    let d = WindowID(pid: a.pid, number: 44)
+    let selected = lateHost ? d : a
     let other = CGRect(x: 640, y: 70, width: 480, height: 350)
-    let physical = ScriptedClient([a: home, b: home, c: other])
+    let physical = ScriptedClient([a: home, b: home, c: other, d: home.offsetBy(dx: 100, dy: 50)])
     var prior = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
-    for tile in [a, c] {
+    for tile in lateHost ? [a, c, d] : [a, c] {
       prior.model.adopt(tile)
       _ = try prior.concealer.conceal(tile, screens: screens, client: physical).get()
     }
@@ -145,7 +158,7 @@ private func key(_ id: WindowID) -> WindowKey {
     func identity(_ tile: WindowID) -> WindowKey? { routes.recoveryTarget(of: tile).map(key) }
     func step(_ x: WindowID, _ y: WindowID) {
       var next = routes
-      let change = next.reconcile(listed: [x, y], alive: [a, b, c]) { $0 == x ? "X" : "Y" }
+      let change = next.reconcile(listed: [x, y], alive: [a, b, c, d]) { $0 == x ? "X" : "Y" }
       let order = change.retargeted.sorted {
         destinationFirst ? $0.number > $1.number : $0.number < $1.number
       }
@@ -159,21 +172,23 @@ private func key(_ id: WindowID) -> WindowKey {
     session.model.focusSpace(session.model.spaceOrder[1])
     physical.unreadable = sourceTaken ? [c] : [a, c]
     _ = recovery.retry(
-      live: { _ in true }, now: 0, concealer: &session.concealer, screens: screens, client: client)
+      live: { routes.tile(for: $0.id) != nil }, now: 0, concealer: &session.concealer,
+      screens: screens, client: client)
     physical.unreadable = []
     physical.frames[b] = physical.frames[a]
     step(b, c)
     physical.frames[b] = physical.frames[c]
-    step(a, b)
+    step(selected, b)
 
     #expect(session.model.space(work)?.windows == [a, c])
     #expect(session.model.space(work)?.lastFocus == c)
     #expect(session.model.focusedSpace == session.model.spaceOrder[1])
-    #expect(routes.tile(for: a) == a && routes.tile(for: b) == c)
+    #expect(routes.tile(for: selected) == a && routes.tile(for: b) == c)
     let snapshot = RecoveryState(
       model: session.model, shown: session.model.focusedSpace, concealer: session.concealer,
       carried: recovery, key: identity)
-    #expect(snapshot.hidden.map(\.window) == [key(a), key(b)])
+    #expect(snapshot.spaces.first?.windows == [key(selected), key(b)])
+    #expect(snapshot.hidden.map(\.window) == [key(selected), key(b)])
     #expect(snapshot.hidden.map(\.restore) == [home, other])
     let early = recovery.retry(
       live: { _ in true }, now: 2, concealer: &session.concealer, screens: screens, client: client)
@@ -182,7 +197,7 @@ private func key(_ id: WindowID) -> WindowKey {
       live: { routes.tile(for: $0.id) != nil }, now: 10, concealer: &session.concealer,
       unminimizable: { _ in true }, screens: screens, client: client)
     #expect(held.isEmpty && recovery.leftover.hidden.isEmpty)
-    #expect(physical.frames[a] == home && physical.frames[b] == other)
+    #expect(physical.frames[selected] == home && physical.frames[b] == other)
   }
 
   @Test func simultaneousSwapKeepsTheRestoreFrameWithItsTile() {
@@ -211,7 +226,8 @@ private func key(_ id: WindowID) -> WindowKey {
     var recovery = Recovery(saved)
     let switched = routes.reconcile(listed: [b], alive: [b], afterPause: true) { _ in "bar" }
     recovery.retarget(a, from: key(a), to: key(b))
-    #expect(switched.delta.isEmpty)
+    #expect(switched.delta.added.isEmpty && switched.delta.removed.isEmpty)
+    #expect(!switched.delta.listingChanged)
     #expect(recovery.pending(live: { $0 == key(b) }) == [a])
 
     let replacement = routes.reconcile(listed: [b], alive: [b], replaced: [b]) { _ in nil }

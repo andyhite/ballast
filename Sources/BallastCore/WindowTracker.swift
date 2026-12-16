@@ -137,6 +137,8 @@ public struct WindowDelta: Equatable, Sendable {
   public var removed: [WindowID] = []
   /// A removed tile whose live host was proven to belong to another tile.
   var joined: [WindowID: WindowID] = [:]
+  /// Existing tiles whose selected tab was first seen on their bar.
+  var newTabHosts: [WindowID] = []
   /// The destination tile of a detached host (new or existing) and its source tile.
   package var detached: [WindowID: WindowID] = [:]
   /// A new AX element took a tracked number without closing its slot in the Space.
@@ -152,7 +154,7 @@ public struct WindowDelta: Equatable, Sendable {
   }
 
   public var isEmpty: Bool {
-    added.isEmpty && removed.isEmpty && detached.isEmpty && !listingChanged
+    added.isEmpty && removed.isEmpty && newTabHosts.isEmpty && detached.isEmpty && !listingChanged
   }
 }
 

@@ -322,9 +322,14 @@ public struct Recovery: Sendable {
 
     // A stationary record keeps its key. No predecessor in that chain can move either.
     for record in leftover.hidden where outgoing[record.window] == nil {
-      var occupied = record.window
-      while let move = incoming[occupied], outgoing.removeValue(forKey: move.old) != nil {
-        occupied = move.old
+      guard let move = incoming[record.window] else { continue }
+      var old = move.old
+      // Only the stationary record can be claimed. The blocked predecessors still
+      // need their own frames if a confirmed join frees the end of the chain.
+      while outgoing.removeValue(forKey: old) != nil,
+        let predecessor = incoming.removeValue(forKey: old)
+      {
+        old = predecessor.old
       }
     }
     let retries = schedule
@@ -639,20 +644,55 @@ public struct Recovery: Sendable {
     owners[key] = window
   }
 
+  mutating func resolveJoins(
+    _ delta: WindowDelta, concealer: Concealer, key: (WindowID) -> WindowKey?
+  ) {
+    guard !delta.newTabHosts.isEmpty || !delta.joined.isEmpty else { return }
+    for tile in delta.newTabHosts {
+      guard let host = key(tile) else { continue }
+      if placement[host] != nil {
+        for i in leftover.spaces.indices { leftover.spaces[i].forget { $0 == host } }
+      }
+      joinHides(nil, into: tile, at: host, concealed: concealer.concealed[tile] != nil)
+    }
+    for (retired, tile) in delta.joined {
+      joinHides(retired, into: tile, at: key(tile), concealed: concealer.concealed[tile] != nil)
+    }
+
+    // A join can unblock a simultaneous transfer. Finish it before a split inherits a hide.
+    guard !delta.detached.isEmpty, !leftover.hidden.isEmpty else { return }
+    var waiting: [WindowID: WindowKey] = [:]
+    for record in leftover.hidden {
+      let tile = owner(of: record.window)
+      if delta.detached[tile] != nil, record.window != key(tile) { waiting[tile] = record.window }
+    }
+    retarget(Array(waiting.keys), from: { waiting[$0] }, to: key)
+  }
+
   /// The survivor's pending move can be blocked by the retiring host's own record.
-  mutating func joinHides(_ retired: WindowID, into tile: WindowID, at host: WindowKey) {
+  private mutating func joinHides(
+    _ retired: WindowID?, into tile: WindowID, at host: WindowKey?, concealed: Bool
+  ) {
     guard !leftover.hidden.isEmpty else { return }
+    // A forced takeover must not replace the surviving tile's live restore frame.
+    if concealed {
+      forgetHide(tile)
+      return
+    }
+    guard let host else { return }
     if let previous = leftover.hidden.first(where: {
       $0.window != host && owner(of: $0.window) == tile
         && $0.window.pid == host.pid && $0.window.started == host.started
     }) {
       // Retarget may already have assigned the occupied key to the survivor.
       forgetHide(tile, except: previous.window)
-      forgetHide(retired)
+      if let retired { forgetHide(retired) }
       retarget(tile, from: previous.window, to: host)
     } else if hasPendingHide(host) {
       owners[host] = tile
-    } else if let old = leftover.hidden.first(where: { owner(of: $0.window) == retired }) {
+    } else if let retired,
+      let old = leftover.hidden.first(where: { owner(of: $0.window) == retired })
+    {
       retarget(tile, from: old.window, to: host)
     }
   }

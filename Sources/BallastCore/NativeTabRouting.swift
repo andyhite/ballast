@@ -104,10 +104,9 @@ public struct NativeTabRouting<Bar: Hashable> {
     afterPause: Bool = false, bar: (WindowID) -> Bar?
   ) -> Change {
     var change = Change()
-    change.closed =
-      tracker.reconcile(
-        pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause
-      ).removed
+    let physical = tracker.reconcile(
+      pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause)
+    change.closed = physical.removed
     let previousGroups = groups
     groups.reconcile(listed: listed, tracker: tracker, bar: bar)
     selected.removeAll(keepingCapacity: true)
@@ -128,6 +127,10 @@ public struct NativeTabRouting<Bar: Hashable> {
       }
       if let group {
         tile.name.target = group.active ?? group.standalone
+        if let host = group.active, physical.added.contains(host) {
+          // This host may have a saved placement and hide without ever having its own tile.
+          change.delta.newTabHosts.append(id)
+        }
         if let candidate = group.unconfirmed {
           tile.last = candidate
         } else if group.active == nil,
