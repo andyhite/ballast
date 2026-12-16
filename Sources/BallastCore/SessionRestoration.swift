@@ -40,7 +40,9 @@ package struct SessionRestoration {
           return true
         }
         // Exact recovery can supply either end of an unfinished rank, never a placement.
-        let pendingReturn = arrival.placement == .recovered && hint.awaitingRank == true
+        let pendingReturn =
+          arrival.placement == .recovered
+          && (hint.awaitingRank == true || hint.awaitingGroup == true)
         if pendingReturn || awaitingRank.contains(hint.space),
           model.spaceID(containing: id) == hint.space
         {
@@ -55,7 +57,8 @@ package struct SessionRestoration {
   /// the match, or leave the window assigned to a Space that isn't showing it.
   package mutating func restore(
     _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
-    session: inout SpaceSession, desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
+    session: inout SpaceSession, desktop: some SpaceDesktop,
+    rename: ((WindowID, String) -> Void)? = nil, isCurrent: () -> Bool = { true }
   ) -> TransitionResult? {
     let spaces = Set(session.model.spaceOrder)
     let bound = Set(live.values.map(\.id))
@@ -78,20 +81,28 @@ package struct SessionRestoration {
           placement: .ordinary(.place(space: nil, floating: false)))
       }
     }
+    // Recheck earlier members too: a new competitor or Ignore rule can veto a late join.
     let plan = SessionMatcher.plan(
-      records: pending.map(\.record), arrivals: candidates, completeApps: completeApps,
+      records: hints.compactMap { retired.contains($0.id) ? nil : $0.record },
+      arrivals: candidates, completeApps: completeApps,
       spaces: spaces, now: now)
     // A failed visibility change can roll back placement, not an observed duplicate.
-    retired.formUnion(plan.duplicates)
+    retired.formUnion(plan.duplicates.subtracting(bound))
     var next = self
-    let rollback = ActionRollback(model: session.model, setup: session.setup)
+    var rollback = ActionRollback(model: session.model, setup: session.setup)
+    var matches: [WindowID: SessionHint] = [:]
     guard
       next.reconcile(
         arrivals, plan: plan, pending: pending, completeApps: completeApps, now: now,
-        model: &session.model)
+        model: &session.model, matches: &matches, carried: desktop.carried)
     else {
       self = next
       return nil
+    }
+    rollback.anchors = session.anchors
+    for (id, hint) in matches where hint.width != nil || hint.height != nil {
+      session.anchors[id] = WindowAnchor(
+        width: hint.width.map { CGFloat($0) }, height: hint.height.map { CGFloat($0) })
     }
     let overflow = session.overflowed
     let moved = arrivals.compactMap { arrival -> WindowID? in
@@ -108,20 +119,26 @@ package struct SessionRestoration {
     for id in moved {
       if let old = rollback.model.spaceID(containing: id) { session.forgetLayout(id, in: old) }
     }
+    for (id, hint) in matches {
+      if let nickname = hint.nickname { rename?(id, nickname) }
+    }
     self = next
     return result
   }
 
   private mutating func reconcile(
     _ arrivals: [SessionMatcher.Arrival], plan: SessionMatcher.Plan, pending: [SessionHint],
-    completeApps: Set<Data>, now: Date, model: inout SpaceModel
+    completeApps: Set<Data>, now: Date, model: inout SpaceModel,
+    matches: inout [WindowID: SessionHint], carried: Recovery
   ) -> Bool {
     let byKey = Dictionary(uniqueKeysWithValues: arrivals.map { ($0.key, $0) })
     var anchors = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
     var previous: [SpaceID: WindowID] = [:]
+    var links: [WindowID] = []
     var restored = false
     for hint in hints where !retired.contains(hint.id) {
-      if let key = plan.claims[hint.id], let arrival = byKey[key], live[key.id] == nil,
+      if anchors[hint.id] == nil, let key = plan.claims[hint.id], let arrival = byKey[key],
+        live[key.id] == nil,
         model.spaceID(containing: key.id) != nil,
         case .restore(_, let placement) = plan.decisions[key]
       {
@@ -132,11 +149,14 @@ package struct SessionRestoration {
           model.reorder(key.id, after: previous[hint.space])
           model.setFloating(key.id, placement.floating)
           returned.insert(key.id)
+          matches[key.id] = hint
+          if hint.group != nil { links.append(key.id) }
           restored = true
-        } else if arrival.placement == .recovered, hint.awaitingRank == true,
+        } else if arrival.placement == .recovered,
           model.spaceID(containing: key.id) == hint.space
         {
-          returned.insert(key.id)
+          if hint.awaitingRank == true { returned.insert(key.id) }
+          if hint.awaitingGroup == true { links.append(key.id) }
         }
         live[key.id] = hint
         anchors[hint.id] = key.id
@@ -148,6 +168,7 @@ package struct SessionRestoration {
     if !returned.isEmpty, reconcileRanks(anchors, arrivals: arrivals, model: &model) {
       restored = true
     }
+    for id in links { model.linkSessionMember(id) }
 
     let unresolved = Set(
       arrivals.compactMap { arrival in
@@ -180,8 +201,9 @@ package struct SessionRestoration {
       live[id] = SessionHint(
         id: old?.id ?? UUID(), identity: identity, space: space.id,
         floating: space.floating.contains(id), lastSeen: now,
-        nickname: old?.nickname, group: old?.group, width: old?.width, height: old?.height)
+        group: old?.group)
     }
+    if restoreGroups(in: &model, claims: plan.claims, carried: carried) { restored = true }
     return restored
   }
 
@@ -208,9 +230,22 @@ package struct SessionRestoration {
           let windows = model.space(hint.space)?.windows, let index = windows.firstIndex(of: peer),
           (after ? windows[..<index] : windows[index...]).contains(id)
         {
-          // Removing a window before its peer shifts the peer one slot left.
-          model.reorder(id, to: index)
-          changed = true
+          if let space = model.space(hint.space),
+            let group = space.stackGroup(containing: id)
+          {
+            if !group.members.contains(peer) {
+              let first = space.stackGroup(containing: peer)?.members.first ?? peer
+              let start = windows.firstIndex(of: first)!
+              model.reorderTile(id, after: after ? peer : (start == 0 ? nil : windows[start - 1]))
+              changed = true
+            }
+          } else {
+            // Removing a window before its peer shifts the peer one slot left.
+            let linked = model.space(hint.space)?.sessionStackMembers.contains(id) == true
+            model.reorder(id, to: index)
+            if linked { model.linkSessionMember(id) }
+            changed = true
+          }
         }
         neighbor[hint.space] = protected.contains(id) ? nil : id
       }
@@ -224,17 +259,107 @@ package struct SessionRestoration {
     return changed
   }
 
+  private func restoreGroups(
+    in model: inout SpaceModel, claims: [UUID: WindowKey], carried: Recovery
+  ) -> Bool {
+    var changed = false
+    for space in model.spaces where !space.sessionStackMembers.isEmpty {
+      var groups: [UUID: [(window: WindowID, group: SessionHint.Group)]] = [:]
+      for id in space.sessionStackMembers {
+        guard let hint = live[id], hint.space == space.id, claims[hint.id]?.id == id,
+          let group = hint.group
+        else { continue }
+        groups[group.id, default: []].append((id, group))
+      }
+      for entries in groups.values where entries.count > 1 {
+        let ordered = entries.sorted { $0.group.rank < $1.group.rank }
+        let members = ordered.map(\.window)
+        // Let the exact run assemble before inserting an optional sibling into it.
+        if carried.leftover.spaces.contains(where: { saved in
+          saved.stackGroups.contains { stack in
+            stack.members.contains { key in
+              space.restoringStack[key].map(members.contains) == true
+            }
+          }
+        }) {
+          continue
+        }
+        var selected = ordered.first { $0.group.selected }?.window
+        if let existing = members.lazy.compactMap({ space.stackGroup(containing: $0) }).first {
+          let expected =
+            existing.members.first { live[$0]?.group?.selected == true } ?? existing.members[0]
+          if existing.active != expected { selected = existing.active }
+        }
+        if model.restoreSessionStack(members, selected: selected) { changed = true }
+      }
+    }
+    return changed
+  }
+
+  /// A fallback for an absent selection is temporary. Preserve holes in the saved ranks
+  /// until the siblings arrive; a newly composed group starts its own sequence.
+  private func snapshotGroups(
+    in space: Space, waiting: Set<UUID>, missingSelection: Set<UUID>
+  ) -> [WindowID: SessionHint.Group] {
+    var result: [WindowID: SessionHint.Group] = [:]
+    for id in space.sessionStackMembers {
+      if let group = live[id]?.group, waiting.contains(group.id) { result[id] = group }
+    }
+    for stack in space.stackGroups {
+      let members = stack.members.filter { live[$0] != nil }
+      guard !members.isEmpty else { continue }
+      let old = members.compactMap { live[$0]?.group }
+      let continuing =
+        old.count == members.count && old.allSatisfy { $0.id == old[0].id }
+        && zip(old, old.dropFirst()).allSatisfy { $0.rank < $1.rank }
+      let id = continuing ? old[0].id : UUID()
+      let fallback = missingSelection.contains(id) && stack.active == stack.members[0]
+      for (index, member) in members.enumerated() {
+        result[member] = .init(
+          id: id, rank: continuing ? old[index].rank : index,
+          selected: !fallback && member == stack.active)
+      }
+    }
+    return result
+  }
+
   /// A checkpoint can reflect a move or reorder, but only discovery advances lastSeen.
-  package mutating func checkpoint(_ model: SpaceModel) -> [SessionHint] {
+  package mutating func checkpoint(
+    _ session: SpaceSession, nickname: (WindowID) -> String?
+  ) -> [SessionHint] {
+    let bound = Set(live.values.map(\.id))
+    var waiting: Set<UUID> = []
+    var missingSelection: Set<UUID> = []
+    for hint in hints where !bound.contains(hint.id) && !retired.contains(hint.id) {
+      guard let group = hint.group else { continue }
+      waiting.insert(group.id)
+      if group.selected { missingSelection.insert(group.id) }
+    }
     var verified: [SessionHint] = []
-    for space in model.spaces {
+    for space in session.model.spaces {
+      // A listed peer may still be waiting for another app's complete identity sweep.
+      var counts: [UUID: Int] = [:]
+      for id in space.sessionStackMembers {
+        if let group = live[id]?.group { counts[group.id, default: 0] += 1 }
+      }
+      for id in space.sessionStackMembers where space.stackGroup(containing: id) == nil {
+        guard let group = live[id]?.group, counts[group.id, default: 0] > 1 else { continue }
+        waiting.insert(group.id)
+        if group.selected { missingSelection.insert(group.id) }
+      }
+      let groups = snapshotGroups(in: space, waiting: waiting, missingSelection: missingSelection)
       for id in space.windows {
         guard let old = live[id] else { continue }
         let floating = space.floating.contains(id)
+        let group = groups[id]
+        let label = nickname(id)
+        let anchor = session.anchors[id]
         var hint = SessionHint(
           id: old.id, identity: old.record.identity, space: space.id, floating: floating,
-          lastSeen: old.lastSeen, nickname: old.nickname, group: floating ? nil : old.group,
-          width: old.width, height: old.height)
+          lastSeen: old.lastSeen, nickname: (label?.utf8.count ?? 0) <= 4096 ? label : nil,
+          group: group, width: anchor?.width.map { Double($0) },
+          height: anchor?.height.map { Double($0) })
+        if let group, waiting.contains(group.id) { hint.awaitingGroup = true }
         if returned.contains(id) { hint.awaitingRank = true }
         live[id] = hint
         verified.append(hint)

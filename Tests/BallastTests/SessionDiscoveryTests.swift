@@ -61,12 +61,29 @@ private final class Run {
     session.apply(delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: desk.key)
   }
 
+  var group: StackGroup? { session.model.space(home)?.stackGroups.first }
+
+  func rename(_ id: WindowID, _ label: String) {
+    if let name = desk.tracker.name(of: id) { desk.tracker.rename(name, to: label) }
+  }
+
+  func checkpoint() {
+    discovery.checkpoint(session, tracker: desk.tracker)
+  }
+
+  func edit(_ change: (inout SpaceModel) -> Void) {
+    let before = session.model
+    change(&session.model)
+    discovery.edited(from: before, to: session.model)
+    checkpoint()
+  }
+
   func pass(
     complete: Bool = true, ignored: Set<WindowID> = [], during: () -> Void = {},
     evidence: (WindowID) -> SessionMatcher.Identity = identity
   ) throws {
     desk.carried = recovery
-    let result = discovery.reconcile(session: &session, desktop: desk) {
+    let result = discovery.reconcile(session: &session, desktop: desk, rename: rename) {
       collections += 1
       let listed = desk.tracker.listed.union(ignored.subtracting(desk.tracker.windows))
       let identities = Dictionary(
@@ -79,14 +96,199 @@ private final class Run {
         ignored: ignored)
     }
     _ = try result?.get()
-    discovery.checkpoint(session.model)
+    checkpoint()
     #expect(desk.activated.isEmpty)
   }
 
   var order: [WindowID] { session.model.space(home)!.windows }
 }
 
+private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home) -> [SessionHint] {
+  let group = UUID()
+  return ids.enumerated().map { index, id in
+    SessionHint(
+      id: UUID(), identity: identity(id), space: space, floating: false, lastSeen: seen,
+      nickname: "Local \(id.number)", group: .init(id: group, rank: index, selected: id == b),
+      width: 0.375, height: id == c ? 0.625 : nil)
+  }
+}
+
 @Suite final class SessionDiscoveryTests: Sendable {
+  @Test func liveLabelsAndGroupsRoundTripWithoutBecomingIdentity() throws {
+    let store = try launch(time: 0)
+    let first = Run(store: store)
+    first.config.appRules = []
+    first.list([a, b, c])
+    try first.pass()
+    first.rename(a, "  Private  ")
+    first.rename(b, "Private")
+    first.edit { model in
+      model.group(c, with: a)
+      model.group(b, with: a)
+      model.selectInGroup(c)
+    }
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.map(\.nickname) == ["Private", nil, "Private"])
+    #expect(saved.map(\.group?.rank) == [0, 1, 2])
+    #expect(!String(reflecting: saved).contains("Private"))
+    let next = Run(store: try launch())
+    next.list([b, c, a])
+    try next.pass()
+    let group = try #require(next.session.model.space(ordinary)?.stackGroups.first)
+    #expect(group.members == [a, c, b])
+    #expect(group.active == c)
+    #expect(Set(next.session.concealer.concealed.keys) == [a, b])
+    #expect(next.desk.tracker.name(of: a)?.nickname == "Private")
+    #expect(next.desk.tracker.name(of: b)?.nickname == "Private")
+    #expect(next.desk.tracker.name(of: c)?.nickname == nil)
+    next.rename(a, "")
+    next.discovery.edited(a)
+    next.checkpoint()
+    let cleared = next.discovery.store
+    #expect(cleared.load(try #require(cleared.generation)).first?.nickname == nil)
+  }
+
+  fileprivate enum Resume: CaseIterable { case uninterrupted, exactFirst, lateFirst }
+
+  @Test(arguments: Resume.allCases, [false, true])
+  fileprivate func missingSelectionAndNewerChoiceSurviveLateArrival(
+    resume: Resume, select: Bool
+  ) throws {
+    let store = try launch(stackHints())
+    var run = Run(store: store)
+    run.list([c])
+    try run.pass()
+    #expect(run.group == nil)
+    #expect(run.session.anchors[c]?.height == 0.625)
+    run.list([c, a])
+    try run.pass()
+    #expect(run.group?.members == [a, c])
+    #expect(run.group?.active == a)
+    if select { run.edit { $0.selectInGroup(c) } }
+    let saved = store.load(try #require(store.generation))
+    let selected = saved.filter { $0.group?.selected == true }.map(\.record.identity)
+    #expect(selected == [identity(select ? c : b)])
+    #expect(saved[1].lastSeen == seen)
+    if resume != .uninterrupted {
+      try #require(run.session.save(to: run.desk))
+      run = Run(store: try launch(time: 11), saved: try #require(run.desk.saved))
+      if resume == .lateFirst {
+        run.list([b])
+        try run.pass()
+        #expect(run.group == nil)
+      }
+      run.list(resume == .lateFirst ? [b, a] : [a, c])
+      try run.pass()
+      #expect(run.session.anchors[a]?.width == 0.375)
+    }
+    run.list([c, b, a])
+    try run.pass()
+    run.discovery.changed()
+    try run.pass()
+    #expect(run.order == [a, b, c])
+    #expect(run.group?.members == [a, b, c])
+    #expect(run.group?.active == (select ? c : b))
+    #expect(run.desk.tracker.name(of: b)?.nickname == "Local 2")
+    let final = run.discovery.store
+    let hints = final.load(try #require(final.generation))
+    #expect(hints.map(\.group?.rank) == [0, 1, 2])
+    #expect(hints.map(\.group?.selected) == [false, !select, select])
+  }
+
+  @Test(arguments: [false, true])
+  func lateSiblingCannotUndoDetachOrUngroup(ungroup: Bool) throws {
+    let run = Run(store: try launch(stackHints()))
+    run.list([a, c])
+    try run.pass()
+    run.edit { model in
+      if ungroup { model.ungroup(containing: a) } else { model.detachFromGroup(c) }
+    }
+    #expect(run.group == nil)
+    run.list([a, b, c])
+    try run.pass()
+    #expect(run.group?.members == (ungroup ? nil : [a, b]))
+    #expect(run.session.model.space(home)?.stackGroup(containing: c) == nil)
+    let store = run.discovery.store
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.first { $0.record.identity == identity(c) }?.group == nil)
+  }
+
+  @Test(arguments: ["", "New"])
+  func delayedEvidenceCannotUndoLabelOrGroupingEdits(label: String) throws {
+    let run = Run(store: try launch(stackHints()))
+    run.config.appRules = []
+    run.list([a, b, c])
+    try run.pass(evidence: { _ in .init(app: app) })
+    run.rename(a, "Previous")
+    run.rename(a, label)
+    run.discovery.edited(a)
+    run.edit { $0.group(c, with: b) }
+    try run.pass()
+    #expect(run.order.isEmpty)
+    #expect(run.desk.tracker.name(of: a)?.nickname == (label.isEmpty ? nil : label))
+    #expect(run.session.model.space(ordinary)?.stackGroups.first?.members == [b, c])
+    #expect(run.session.anchors.isEmpty)
+    let store = run.discovery.store
+    let saved = store.load(try #require(store.generation))
+    #expect(saved.first?.nickname == (label.isEmpty ? nil : label))
+    #expect(saved.map(\.width) == [nil, nil, nil])
+  }
+
+  @Test func duplicateIgnoredAndUnmatchedWindowsGetNoProperties() throws {
+    let extra = WindowID(pid: a.pid, number: 4)
+    let run = Run(store: try launch(stackHints()))
+    run.list([a, b, c, extra])
+    try run.pass(ignored: [c], evidence: { identity($0 == b ? a : $0) })
+    #expect(run.order.isEmpty)
+    #expect(run.session.anchors.isEmpty)
+    #expect(run.session.model.spaces.flatMap(\.stackGroups).isEmpty)
+    for id in [a, b, c, extra] { #expect(run.desk.tracker.name(of: id)?.nickname == nil) }
+  }
+
+  @Test(arguments: [false, true])
+  func lateSiblingRechecksEarlierMatch(ignore: Bool) throws {
+    let run = Run(store: try launch(stackHints([a, b])))
+    run.list([a])
+    try run.pass()
+    #expect(run.order == [a])
+    run.list([a, b, c])
+    try run.pass(
+      ignored: ignore ? [a] : [],
+      evidence: { identity(!ignore && $0 == c ? a : $0) })
+    #expect(run.order == [a, b])
+    #expect(run.group == nil)
+    #expect(run.desk.tracker.name(of: c)?.nickname == nil)
+    #expect(run.desk.tracker.name(of: b)?.nickname == "Local 2")
+  }
+
+  @Test func fixedWindowsAndOtherSpacesCannotJoinTheRun() throws {
+    var hints = stackHints()
+    hints[2] = SessionHint(
+      id: hints[2].id, identity: identity(c), space: ordinary, floating: false, lastSeen: seen,
+      group: hints[2].group)
+    let run = Run(store: try launch(hints))
+    run.list([a, b, c], fixed: [b])
+    try run.pass()
+    #expect(run.session.model.spaces.flatMap(\.stackGroups).isEmpty)
+    #expect(run.session.model.space(home)?.floating == [b])
+    #expect(run.session.model.space(ordinary)?.windows == [c])
+  }
+
+  @Test func exactRecoveryKeepsStacksAndAnchorsWithOptInOff() throws {
+    let first = Run(store: try launch(stackHints()))
+    first.list([a, b, c])
+    try first.pass()
+    let off = SessionStore(enabled: false, file: SessionFile(url: directory.appending(path: "off")))
+    let second = Run(store: off, saved: try #require(first.desk.saved))
+    second.list([c, b, a])
+    try second.pass()
+    #expect(second.collections == 0)
+    #expect(second.group?.members == [a, b, c])
+    #expect(second.group?.active == b)
+    #expect(second.session.anchors == first.session.anchors)
+    #expect(second.desk.tracker.name(of: a)?.nickname == nil)
+  }
+
   private let elapsed = Mutex<TimeInterval>(0)
   private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   deinit { try? FileManager.default.removeItem(at: directory) }
@@ -121,7 +323,7 @@ private final class Run {
     run.session.model.move(b, to: ordinary)
     run.session.model.setFloating(a, true)
     run.discovery.edited(from: before, to: run.session.model)
-    run.discovery.checkpoint(run.session.model)
+    run.checkpoint()
     run.discovery.changed()
     try run.pass()
     #expect(run.order == [c, a])
@@ -246,7 +448,7 @@ private final class Run {
     #expect(snapshot.spaces.first { $0.id == ordinary.rawValue }?.windows.map(\.id) == carriedOrder)
     if interruption == .edited {
       run.discovery.edited(a)
-      run.discovery.checkpoint(run.session.model)
+      run.checkpoint()
     } else if interruption == .ignored {
       run.discovery.changed()
       try run.pass(ignored: [a], evidence: evidence)
@@ -470,15 +672,17 @@ private final class Run {
   }
 
   @Test func failedHideDoesNotUndoDuplicateEvidence() throws {
-    let run = Run(store: try launch([hint(a), hint(c)]))
+    let run = Run(store: try launch(stackHints([a, c])))
     run.list([a, b, c])
     run.desk.refused = c
     #expect(throws: TransitionRefusal.self) {
       try run.pass(evidence: { identity($0 == b ? a : $0) })
     }
+    #expect(run.session.anchors.isEmpty)
+    #expect(run.desk.tracker.name(of: c)?.nickname == nil)
     #expect(run.session.model.space(ordinary)?.windows == [a, b, c])
     #expect(run.desk.activated.isEmpty)
-    run.discovery.checkpoint(run.session.model)
+    run.checkpoint()
     run.desk.refused = nil
     run.list([a, c], alive: [a, c])
     run.list([a, c], alive: [a, c])
@@ -559,7 +763,7 @@ private final class Run {
   }
 
   @Test func delayedResizeVetoesRestorationButOwnAndFullscreenFramesDoNot() throws {
-    let run = Run(store: try launch([hint(a), hint(b), hint(c)]))
+    let run = Run(store: try launch(stackHints()))
     run.list([a, b, c])
     try run.pass(evidence: { _ in .init(app: app) })
     var applier = FrameApplier()
@@ -580,12 +784,15 @@ private final class Run {
     try run.pass()
     #expect(run.session.model.space(ordinary)?.windows == [a])
     #expect(run.desk.frames[a] == resized)
+    #expect(run.session.anchors[a] == nil)
+    #expect(run.desk.tracker.name(of: a)?.nickname == nil)
+    #expect(run.group?.members == [b, c])
     #expect(run.order == [b, c])
     #expect(Set(run.session.concealer.concealed.keys) == [b, c])
   }
 
   @Test func lateDocumentHonorsMoveAndKeepsUnrelatedPeerEligible() throws {
-    let store = try launch([hint(a), hint(b)])
+    let store = try launch(stackHints([a, b]))
     let run = Run(store: store)
     run.list([b, a])
     try run.pass(evidence: { _ in .init(app: app) })
@@ -598,6 +805,8 @@ private final class Run {
     #expect(Set(run.session.concealer.concealed.keys) == [a])
     let saved = store.load(try #require(store.generation))
     #expect(saved.first { $0.record.identity == identity(b) }?.space == spaces[1])
+    #expect(run.session.anchors[b] == nil)
+    #expect(run.desk.tracker.name(of: b)?.nickname == nil)
   }
 
   @Test(arguments: [true, false])
@@ -645,7 +854,7 @@ private final class Run {
 
   @Test(arguments: [true, false], Phase.allCases)
   fileprivate func optOutRollsBackPlacement(clear: Bool, phase: Phase) throws {
-    let store = try launch([hint(a), hint(b)])
+    let store = try launch(stackHints([a, b]))
     let run = Run(store: store)
     run.list([a, b])
     let before = run.session.model
@@ -669,15 +878,17 @@ private final class Run {
         invalidate()
       }
     }
-    _ = run.discovery.reconcile(session: &run.session, desktop: run.desk) {
+    _ = run.discovery.reconcile(session: &run.session, desktop: run.desk, rename: run.rename) {
       .init(
         identities: Dictionary(
           uniqueKeysWithValues: run.desk.tracker.listed.map { (run.desk.key($0)!, identity($0)) }),
         completeApps: [app])
     }
-    run.discovery.checkpoint(run.session.model)
+    run.checkpoint()
     #expect(store.generation != token)
     #expect(run.session.model == before)
+    #expect(run.session.anchors.isEmpty)
+    #expect(run.desk.tracker.name(of: a)?.nickname == nil)
     #expect(run.order.isEmpty)
     #expect(run.desk.activated.isEmpty)
     let saved = try #require(run.desk.saved)

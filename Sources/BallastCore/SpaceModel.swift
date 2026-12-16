@@ -28,6 +28,8 @@ public struct Space: Equatable, Sendable, Identifiable {
   public internal(set) var stackGroups: [StackGroup] = []
   /// Stack matches anchor late arrivals in this Space. An individual move retires the match.
   var restoringStack: [WindowKey: WindowID] = [:]
+  /// Optional matches, independent of exact host recovery. A lone match is not a group.
+  var sessionStackMembers: Set<WindowID> = []
   /// Members, most recently focused first.
   public internal(set) var recency: [WindowID] = []
 
@@ -336,6 +338,39 @@ public struct SpaceModel: Equatable, Sendable {
   mutating func finishStackRecovery(in space: SpaceID) {
     guard let i = index(of: space) else { return }
     spaces[i].restoringStack.removeAll()
+  }
+
+  mutating func linkSessionMember(_ window: WindowID) {
+    guard let i = spaceIndex(containing: window), !spaces[i].floating.contains(window) else {
+      return
+    }
+    spaces[i].sessionStackMembers.insert(window)
+  }
+
+  /// Insert only missing members around the existing tile. Never absorb another live group.
+  mutating func restoreSessionStack(_ members: [WindowID], selected: WindowID?) -> Bool {
+    guard members.count > 1, let i = spaceIndex(containing: members[0]) else { return false }
+    let space = spaces[i]
+    let existing = members.lazy.compactMap { space.stackGroup(containing: $0) }.first
+    guard existing?.members != members,
+      members.allSatisfy({ location[$0] == spaces[i].id && !spaces[i].floating.contains($0) })
+    else { return false }
+    if let existing {
+      guard members.filter({ spaces[i].groupIndex(containing: $0) != nil }) == existing.members
+      else { return false }
+    }
+    let anchor = existing?.members[0] ?? members[0]
+    let moving = Set(members).subtracting([anchor])
+    spaces[i].windows.removeAll { moving.contains($0) }
+    let start = spaces[i].windows.firstIndex(of: anchor)!
+    spaces[i].windows.replaceSubrange(start...start, with: members)
+    let stack = StackGroup(members: members, active: selected ?? members[0])
+    if let index = spaces[i].groupIndex(containing: anchor) {
+      spaces[i].stackGroups[index] = stack
+    } else {
+      spaces[i].stackGroups.append(stack)
+    }
+    return true
   }
 
   /// Append one tiled window to the target's run and select it without taking focus.

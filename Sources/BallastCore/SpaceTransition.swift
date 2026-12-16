@@ -328,7 +328,7 @@ public struct SpaceSession: Sendable {
     var complete = true
     var state = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-      anchors: anchors, carried: desktop.carried
+      anchors: committed?.anchors ?? anchors, carried: desktop.carried
     ) { id in
       let key = desktop.key(id)
       if key == nil, pending[id] != nil || concealer.concealed[id] != nil || anchors[id] != nil {
@@ -610,6 +610,7 @@ public struct SpaceSession: Sendable {
     _ refusal: TransitionRefusal, _ rollback: ActionRollback?, _ desktop: some SpaceDesktop
   ) -> TransitionResult {
     rollback?.restore(&model, &setup)
+    if let original = rollback?.anchors { anchors = original }
     save(to: desktop)
     return .failure(refusal)
   }

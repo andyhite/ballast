@@ -54,6 +54,7 @@ extension Space {
   /// so a detach without a destination can place it immediately after the run.
   @discardableResult
   mutating func leaveStack(_ window: WindowID) -> WindowID? {
+    sessionStackMembers.remove(window)
     if let key = restoringStack.first(where: { $0.value == window })?.key {
       restoringStack[key] = nil
     }

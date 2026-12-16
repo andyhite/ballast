@@ -343,8 +343,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   func rename(_ name: WindowName, to input: String?) {
     perform {
-      guard self.timer != nil, self.apps[name.window.pid]?.routes.rename(name, to: input) == true
-      else { return }
+      guard self.timer != nil, let input, self.name(of: name.window) == name else { return }
+      _ = self.apps[name.window.pid]?.routes.rename(name, to: input)
       self.restart.edited(name.window)
       self.publish()
     }
@@ -1740,7 +1740,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard drag == nil, case .idle = session.comparison.phase else { return false }
     let desk = desktop()
     let current = model
-    let result = restart.reconcile(session: &session, desktop: desk) {
+    let result = restart.reconcile(session: &session, desktop: desk, rename: restoreNickname) {
       self.sessionEvidence(fullSweep: fullSweep, model: current)
     }
     switch result {
@@ -1750,6 +1750,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case nil: break
     }
     return false
+  }
+
+  private func restoreNickname(_ id: WindowID, _ nickname: String) {
+    guard let name = name(of: id), name.nickname == nil else { return }
+    _ = apps[id.pid]?.routes.rename(name, to: nickname)
   }
 
   /// Takes over the hides an earlier session left for windows that are back, when due. One
@@ -2444,7 +2449,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   @discardableResult
   private func save() -> Bool {
     let written = session.save(to: desktop())
-    if written, timer != nil || paused { restart.checkpoint(model) }
+    if written, timer != nil || paused { restart.checkpoint(session, tracker: self) }
     return written
   }
 

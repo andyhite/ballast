@@ -155,6 +155,7 @@ public struct ActionRollback: Equatable, Sendable {
   public let model: SpaceModel
   public let visible: [ScreenRole: SpaceID]
   var panes: CompareSession.Panes?
+  var anchors: [WindowID: WindowAnchor]?
 
   public init(model: SpaceModel, setup: SetupTracker) {
     self.model = model

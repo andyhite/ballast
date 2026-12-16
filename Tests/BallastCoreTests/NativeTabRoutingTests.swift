@@ -68,6 +68,45 @@ private final class TabDesktop: SpaceDesktop {
 }
 
 @Suite struct NativeTabRoutingTests {
+  @Test func optionalSessionPropertiesBelongToTheLogicalTile() throws {
+    let desk = TabDesktop()
+    var session = makeSession()
+    let space = session.model.focusedSpace
+    desk.select(a)
+    desk.owner = b
+    _ = desk.routes.reconcile(listed: [b, other], alive: [a, b, other]) { $0 == b ? "bar" : nil }
+    try #require(desk.routes.tile(for: b) == a)
+    let app = Data(repeating: 1, count: 32)
+    let group = UUID()
+    let arrivals = [a, other].map { id in
+      session.model.adopt(id)
+      return SessionMatcher.Arrival(
+        key: key(id),
+        identity: .init(app: app, document: Data(repeating: UInt8(id.number), count: 32)),
+        placement: .ordinary(.place(space: space, floating: false)))
+    }
+    let hints = arrivals.enumerated().map { rank, arrival in
+      SessionHint(
+        id: UUID(), identity: arrival.identity, space: space, floating: false,
+        lastSeen: Date(timeIntervalSince1970: 0), nickname: rank == 0 ? "Research" : nil,
+        group: .init(id: group, rank: rank, selected: rank == 1), width: rank == 0 ? 0.4 : nil)
+    }
+    var restoration = SessionRestoration(hints: hints)
+    let result = restoration.restore(
+      arrivals, completeApps: [app], now: Date(timeIntervalSince1970: 2), session: &session,
+      desktop: desk,
+      rename: { id, label in
+        if let name = desk.routes.name(of: id) { _ = desk.routes.rename(name, to: label) }
+      })
+    _ = try #require(result).get()
+    #expect(session.model.space(space)?.stackGroups.first?.members == [a, other])
+    #expect(desk.routes.name(of: a)?.nickname == "Research")
+    #expect(session.anchors[a]?.width == 0.4)
+    #expect(session.anchors[b] == nil)
+    #expect(desk.physical.moved == [b])
+    #expect(desk.raised.isEmpty)
+  }
+
   private func makeSession() -> SpaceSession {
     var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
     session.setup.displaysChanged(

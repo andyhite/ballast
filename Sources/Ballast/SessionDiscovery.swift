@@ -44,6 +44,7 @@ final class SessionDiscovery {
       placements[id] = exact ? .recovered : .ordinary(decision)
       if fixed.contains(id) { self.fixed.insert(id) }
     }
+    for id in delta.detached.keys { edited(id) }
   }
 
   func edited(_ id: WindowID) {
@@ -58,7 +59,10 @@ final class SessionDiscovery {
     guard !placements.isEmpty else { return }
     for space in before.spaces {
       let current = after.space(space.id)
-      guard current?.windows != space.windows || current?.floating != space.floating else {
+      guard
+        current?.windows != space.windows || current?.floating != space.floating
+          || current?.stackGroups != space.stackGroups
+      else {
         continue
       }
       // Sending one window shifts every later index without editing those peers.
@@ -67,6 +71,7 @@ final class SessionDiscovery {
         if after.spaceID(containing: id) != space.id
           || (reordered && current?.windows[index] != id)
           || current?.floating.contains(id) != space.floating.contains(id)
+          || current?.stackGroup(containing: id) != space.stackGroup(containing: id)
         {
           edited(id)
         }
@@ -81,7 +86,8 @@ final class SessionDiscovery {
   }
 
   func reconcile(
-    session: inout SpaceSession, desktop: some SpaceDesktop, collect: () -> Batch?
+    session: inout SpaceSession, desktop: some SpaceDesktop,
+    rename: @escaping (WindowID, String) -> Void, collect: () -> Batch?
   ) -> TransitionResult? {
     guard let token = store.generation else {
       if generation != nil { reset() }
@@ -108,7 +114,7 @@ final class SessionDiscovery {
     guard store.generation == token else { return nil }
     let result = restoration.restore(
       arrivals, completeApps: batch.completeApps, now: now, session: &session, desktop: desktop,
-      isCurrent: { store.generation == token })
+      rename: rename, isCurrent: { store.generation == token })
     guard store.generation == token else {
       reset()
       return result
@@ -121,10 +127,10 @@ final class SessionDiscovery {
     return result
   }
 
-  func checkpoint(_ model: SpaceModel) {
+  func checkpoint(_ session: SpaceSession, tracker: some WindowTracking) {
     guard let generation else { return }
     guard store.generation == generation else { return reset() }
-    let verified = restoration.checkpoint(model)
+    let verified = restoration.checkpoint(session) { tracker.name(of: $0)?.nickname }
     guard verified != saved || !restoration.retired.isEmpty,
       let token = store.checkpoint(verified, closed: restoration.retired, generation: generation)
     else { return }

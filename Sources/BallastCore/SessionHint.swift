@@ -23,12 +23,14 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
   package let floating: Bool
   package let lastSeen: Date
   package let nickname: String?
-  package let group: Group?
+  package var group: Group?
   /// Preferred fractions of usable work area, not the last applied dimensions.
   package let width: Double?
   package let height: Double?
   /// An unedited return still has an unidentified peer in this Space.
   var awaitingRank: Bool?
+  /// An exact survivor can complete this interrupted group with a later return.
+  var awaitingGroup: Bool?
 
   package var description: String { "Session hint (private)" }
   package var customMirror: Mirror { Mirror(self, children: [:]) }
@@ -76,12 +78,17 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
   /// A returned member that moved is not an anchor in its old Space.
   package static func merging(_ live: [Self], pending: [Self], closed: Set<UUID>) -> [Self] {
     let current = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0.space) })
+    let selected = Set(live.compactMap { $0.group?.selected == true ? $0.group?.id : nil })
     var predecessor: [SpaceID: UUID] = [:]
     var after: [UUID?: [Self]] = [:]
-    for hint in pending where !closed.contains(hint.id) {
+    for var hint in pending where !closed.contains(hint.id) {
       if let space = current[hint.id] {
         if space == hint.space { predecessor[space] = hint.id }
       } else {
+        // A newer selection supersedes the missing member without renewing its evidence.
+        if let group = hint.group, group.selected, selected.contains(group.id) {
+          hint.group = Group(id: group.id, rank: group.rank, selected: false)
+        }
         after[predecessor[hint.space], default: []].append(hint)
       }
     }

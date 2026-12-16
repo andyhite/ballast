@@ -23,6 +23,7 @@ struct SavedStack: Codable, Equatable, Sendable {
 
 extension Space {
   mutating func stopRestoring(_ members: [WindowID]) {
+    sessionStackMembers.subtract(members)
     guard !restoringStack.isEmpty else { return }
     restoringStack = restoringStack.filter { !members.contains($0.value) }
   }
