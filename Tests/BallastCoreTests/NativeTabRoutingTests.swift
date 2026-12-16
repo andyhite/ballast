@@ -617,12 +617,12 @@ private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSessio
     #expect(recovery.leftover.hidden.isEmpty)
   }
 
-  @Test(arguments: [false, true])
-  func lateBarProofPreservesARefusedCompareReturn(proof: Bool) throws {
+  @Test(arguments: [false, true], [false, true])
+  func lateBarProofPreservesARefusedCompareReturn(proof: Bool, ignored: Bool) throws {
     let desk = TabDesktop()
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
     desk.select(a)
-    session.model.adopt(a, floating: true)
+    if !ignored { session.model.adopt(a, floating: true) }
     desk.owner = b
     let first = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in nil }
     #expect(first.delta.added == [b])
@@ -640,7 +640,11 @@ private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSessio
     let lostPane = delta.removed.contains(where: session.isComparing)
     var recovery = Recovery()
     session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
-    if lostPane { session.endComparison(.interrupted, desktop: desk) }
+    if lostPane {
+      let interrupted = session.endComparison(.interrupted, desktop: desk)
+      #expect(!interrupted)
+    }
+    #expect((session.model.spaceID(containing: a) == nil) == ignored)
     #expect(session.save(to: desk))
     let tile = proof ? a : b
     #expect(desk.routes.tile(for: b) == tile && desk.target(tile) == b)

@@ -259,25 +259,28 @@ extension SpaceSession {
     if reserved != nil { desktop.setReservedSource(nil) }
     for index in borrowed.indices.reversed() {
       let (id, original) = borrowed[index]
+      guard desktop.isCurrent(), let host = desktop.key(id),
+        var record = original.retargeted(to: host), !desktop.isAppHidden(id.pid)
+      else { continue }
+      var screens = desktop.screens
       if let space = model.spaceID(containing: id) {
-        guard desktop.isCurrent(), let host = desktop.key(id),
-          var record = original.retargeted(to: host), !desktop.isAppHidden(id.pid)
-        else { continue }
         // A retry can follow a Space switch or undock. The old visibility is no longer binding.
         record.compareVisible = revealingAll || (isShown(space) && !overflowed.contains(id))
-        var screens = desktop.screens
         if record.compareVisible == true, let display = setup.current?.display(of: space),
           let screen = screens.first(where: { $0.id == display })
         {
           screens = [screen]
         }
-        // A failed reveal may have written a partial frame despite leaving the old hide.
-        concealer.forget(id)
-        guard
-          case .success = concealer.adopt(
-            record, as: id, screens: screens, client: desktop.client)
-        else { continue }
+      } else {
+        // Late tab proof can transfer a live borrow to an ignored route with no Space.
+        record.compareVisible = true
       }
+      // A failed reveal may have written a partial frame despite leaving the old hide.
+      concealer.forget(id)
+      guard
+        case .success = concealer.adopt(
+          record, as: id, screens: screens, client: desktop.client)
+      else { continue }
       borrowed.remove(at: index)
     }
     if borrowed.isEmpty { comparison.returned() }
