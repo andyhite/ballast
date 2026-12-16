@@ -77,8 +77,12 @@ private final class TabDesktop: SpaceDesktop {
     return session
   }
 
-  @Test(arguments: [false, true])
-  func directWindowBeforeListingFollowsItsSpace(listCatchesUp: Bool) throws {
+  enum Arrival: CaseIterable {
+    case neverListed, listCatchesUp, listedBeforeLeaving, listedWhileParked, delayedVisibility
+  }
+
+  @Test(arguments: Arrival.allCases)
+  func directWindowBeforeListingFollowsItsSpace(arrival: Arrival) throws {
     let desk = TabDesktop()
     var session = makeSession()
     let work = session.model.focusedSpace
@@ -90,13 +94,21 @@ private final class TabDesktop: SpaceDesktop {
         match: .init(field: .identifier, comparison: .startsWith, value: "utility")))
     var discovery = WindowDiscovery<WindowID>()
     var recovery = Recovery()
-    func observe(_ listed: [WindowID], direct: WindowID? = nil) throws {
+    func observe(_ listed: [WindowID], direct: WindowID? = nil, onScreen: Bool = true) throws {
       let windows = discovery.windows(
         listed: listed, direct: direct, ownPID: 1, identify: { $0 },
         candidate: { id, _ in
           WindowCandidate(
             id: id, role: "AXWindow", subrole: id == c ? "AXFloatingWindow" : "AXStandardWindow")
-        }, confirmed: { _, _ in true })
+        },
+        confirmed: { id, element in
+          if let tile = desk.routes.tile(for: id), !desk.routes.isGrouped(tile),
+            session.concealer.concealed[tile] != nil, desk.target(tile) == element
+          {
+            return true
+          }
+          return onScreen
+        })
       var delta = desk.routes.reconcile(listed: windows.map(\.0), alive: [a, b, c, other]) {
         _ in nil
       }.delta
@@ -117,16 +129,23 @@ private final class TabDesktop: SpaceDesktop {
 
     try observe([a], direct: c)
     try observe([a, c], direct: other)
-    try observe([a, c, other], direct: b)
+    try observe([a, c, other], direct: b, onScreen: arrival != .delayedVisibility)
+    if arrival == .delayedVisibility {
+      #expect(session.model.spaces.map(\.windows) == [[a], []])
+      #expect(desk.routes.name(of: b) == nil && !desk.physical.moved.contains(b))
+      try observe([a, c, other])  // no repeat event: the held element confirms
+    }
     let first = try #require(desk.routes.name(of: b))
-    try observe([a, c, other], direct: b)
+    if arrival != .delayedVisibility { try observe([a, c, other], direct: b) }
+    if arrival == .listedBeforeLeaving { try observe([a, b, c, other]) }
     try observe([a, c, other])
     #expect(session.model.spaces.map(\.windows) == [[a, b], []])
     #expect(session.model.space(work)?.floating == [b])
     #expect(desk.target(b) == b && desk.target(c) == nil)
     let hidden = try session.show(away, raise: false, desktop: desk).get()
     #expect(hidden.concealed == [a, b])
-    try observe(listCatchesUp ? [b, a, b, other, c] : [a, other, c])
+    if arrival == .listedWhileParked { try observe([a, b, c, other], onScreen: false) }
+    try observe(arrival == .listCatchesUp ? [b, a, b, other, c] : [a, other, c], onScreen: false)
     #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
     #expect(desk.saved.hidden.first { $0.window == key(b) }?.restore == home)
     let shown = try session.show(work, raise: false, desktop: desk).get()

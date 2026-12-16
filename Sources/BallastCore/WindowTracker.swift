@@ -23,9 +23,9 @@ public enum WindowClassifier {
   }
 }
 
-/// A creation or focus event can precede the app's AXWindows entry. Keep only those
-/// direct references until the list catches up, never every background tab the app owns.
+/// A creation or focus event can precede AXWindows, and a later listing can omit it again.
 package struct WindowDiscovery<Element: Equatable> {
+  /// Direct references to retry when unlisted, not proof that the window is on screen.
   package private(set) var unlisted: [WindowID: Element] = [:]
 
   package init() {}
@@ -36,24 +36,30 @@ package struct WindowDiscovery<Element: Equatable> {
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
     var result: [(WindowID, Element)] = []
+    var matched: Set<WindowID> = []
     let announced = direct.flatMap { listed.contains($0) ? nil : identify($0) }
-    if let announced { unlisted[announced] = direct }
+    if let announced, unlisted[announced] != direct { unlisted[announced] = direct }
     for element in listed {
       guard let id = identify(element) else { continue }
-      // Even a nonstandard or replacement element in the list supersedes an old event.
-      unlisted[id] = nil
-      if WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID) {
-        result.append((id, element))
+      guard WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID) else {
+        unlisted[id] = nil
+        continue
       }
+      // The list supersedes a different element at the same number, not a matching event.
+      if let previous = unlisted[id], previous != element { unlisted[id] = nil }
+      if element == direct, unlisted[id] == nil { unlisted[id] = element }
+      if unlisted[id] != nil { matched.insert(id) }
+      result.append((id, element))
     }
-    for (id, element) in unlisted {
-      guard confirmed(id, element), id == announced || identify(element) == id,
+    for (id, element) in unlisted where !matched.contains(id) {
+      guard id == announced || identify(element) == id,
         WindowClassifier.isManageable(candidate(id, element), ownPID: ownPID)
       else {
         unlisted[id] = nil
         continue
       }
-      result.append((id, element))
+      // Creation can precede WindowServer visibility. Retry without routing it yet.
+      if confirmed(id, element) { result.append((id, element)) }
     }
     return result
   }

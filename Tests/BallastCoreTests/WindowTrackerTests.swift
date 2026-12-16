@@ -43,6 +43,15 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([], direct: 1) == [editorA])
     identity = editorB
     #expect(discover([], direct: nil).isEmpty)
+    identity = editorA
+    #expect(discover([], direct: nil).isEmpty)
+    #expect(discover([1], direct: 1) == [editorA])
+    #expect(discover([], direct: nil) == [editorA])
+    #expect(discover([3], direct: nil) == [editorA])
+    #expect(discover([], direct: nil).isEmpty)
+    #expect(discover([], direct: 1, visible: false).isEmpty)
+    #expect(discover([2], direct: nil).isEmpty)
+    #expect(discover([], direct: nil).isEmpty)
   }
 }
 

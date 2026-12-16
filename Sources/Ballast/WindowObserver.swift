@@ -1408,9 +1408,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     change.preserveHides(in: &session.concealer)
-    for id in discovery.unlisted.keys where app.discovery.unlisted[id] == nil {
-      windowLog.info("\(self.label(id), privacy: .public): discovered outside AXWindows")
-    }
     app.discovery = discovery
     app.routes = routes
     for id in change.closed { app.windows[id] = nil }
@@ -2523,15 +2520,20 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         return candidate
       },
       confirmed: { id, element in
-        // A parked window can lose focus and leave the screen before AXWindows catches up.
+        // Only the exact standalone element Ballast parked can bypass on-screen confirmation.
         if let tile = app.routes.tile(for: id), !app.routes.isGrouped(tile),
-          self.concealer.concealed[tile] != nil, app.discovery.unlisted[id] == element
+          self.concealer.concealed[tile] != nil, app.windows[id] == element
         {
           return true
         }
-        if Self.onScreen(id) { return true }
-        windowLog.debug("\(self.label(id), privacy: .public): not confirmed on screen")
-        return false
+        guard Self.onScreen(id) else {
+          windowLog.debug("\(self.label(id), privacy: .public): not confirmed on screen")
+          return false
+        }
+        if app.windows[id] != element {
+          windowLog.info("\(self.label(id), privacy: .public): discovered outside AXWindows")
+        }
+        return true
       })
   }
 
