@@ -6,7 +6,7 @@ package struct SessionRestoration {
   private var hints: [SessionHint]
   private var live: [WindowID: SessionHint] = [:]
   private var returned: Set<WindowID> = []
-  private var pendingExactSelections: Set<WindowID> = []
+  private var fragmentSelections: [[WindowID]: WindowID] = [:]
   package private(set) var retired: Set<UUID> = []
 
   package init(hints: [SessionHint]) { self.hints = hints }
@@ -259,18 +259,14 @@ package struct SessionRestoration {
     return changed
   }
 
-  private mutating func restoreGroups(
+  private func restoreGroups(
     in model: inout SpaceModel, claims: [UUID: WindowKey], carried: Recovery
   ) -> Bool {
     var changed = false
-    pendingExactSelections.removeAll(keepingCapacity: true)
     for space in model.spaces where !space.sessionStackMembers.isEmpty {
       var pending: Set<WindowID> = []
       for saved in carried.leftover.spaces where saved.id == space.id.rawValue {
         for stack in saved.stackGroups {
-          if let active = space.restoringStack[stack.active] {
-            pendingExactSelections.insert(active)
-          }
           for key in stack.members {
             if let member = space.restoringStack[key] { pending.insert(member) }
           }
@@ -288,29 +284,30 @@ package struct SessionRestoration {
         let members = ordered.map(\.window)
         // Let the exact run assemble before inserting an optional sibling into it.
         guard pending.isDisjoint(with: members) else { continue }
-        var selected = ordered.first { $0.group.selected }?.window
-        // An exact fragment may still carry an older selection than the other run.
-        if let existing = selected.flatMap(space.stackGroup(containing:))
-          ?? members.lazy.compactMap({ space.stackGroup(containing: $0) }).first
-        {
-          let expected =
-            existing.members.first { live[$0]?.group?.selected == true } ?? existing.members[0]
-          if existing.active != expected { selected = existing.active }
+        let edited = space.stackGroups.first {
+          members.contains($0.active) && selectionChanged(in: $0)
         }
+        let selected = edited?.active ?? ordered.first { $0.group.selected }?.window
         if model.restoreSessionStack(members, selected: selected) { changed = true }
       }
     }
     return changed
   }
 
+  /// Recovery can give each fragment its own active member. Only a change within
+  /// the same run supersedes the saved selection for the entire group.
+  private func selectionChanged(in stack: StackGroup) -> Bool {
+    guard let previous = fragmentSelections[stack.members] else { return false }
+    return stack.active != previous
+  }
+
   /// A fallback for an absent selection is temporary. Preserve holes in the saved ranks
   /// until the siblings arrive; a newly composed group starts its own sequence.
-  private func snapshotGroups(in space: Space, waiting: Set<UUID>) -> [WindowID: SessionHint.Group]
-  {
+  private func snapshotGroups(
+    in space: Space, waiting: Set<UUID>, fragments: inout [[WindowID]: WindowID]
+  ) -> [WindowID: SessionHint.Group] {
     var result: [WindowID: SessionHint.Group] = [:]
-    for id in space.sessionStackMembers {
-      if let group = live[id]?.group, waiting.contains(group.id) { result[id] = group }
-    }
+    var choices: [UUID: WindowID] = [:]
     for stack in space.stackGroups {
       let members = stack.members.filter { live[$0] != nil }
       guard !members.isEmpty else { continue }
@@ -319,14 +316,23 @@ package struct SessionRestoration {
         old.count == members.count && old.allSatisfy { $0.id == old[0].id }
         && zip(old, old.dropFirst()).allSatisfy { $0.rank < $1.rank }
       let id = continuing ? old[0].id : UUID()
-      // Neither a temporary first member nor an older exact selection is a new choice.
-      let fallback =
-        waiting.contains(id) && !old.contains(where: \.selected)
-        && (stack.active == stack.members[0] || pendingExactSelections.contains(stack.active))
+      if continuing, waiting.contains(id), space.sessionStackMembers.contains(stack.active) {
+        fragments[stack.members] = stack.active
+        if selectionChanged(in: stack) { choices[id] = stack.active }
+        continue
+      }
       for (index, member) in members.enumerated() {
         result[member] = .init(
           id: id, rank: continuing ? old[index].rank : index,
-          selected: !fallback && member == stack.active)
+          selected: member == stack.active)
+      }
+    }
+    for member in space.sessionStackMembers where result[member] == nil {
+      guard let group = live[member]?.group, waiting.contains(group.id) else { continue }
+      if let choice = choices[group.id] {
+        result[member] = .init(id: group.id, rank: group.rank, selected: member == choice)
+      } else {
+        result[member] = group
       }
     }
     return result
@@ -343,6 +349,7 @@ package struct SessionRestoration {
       waiting.insert(group.id)
     }
     var verified: [SessionHint] = []
+    var fragments: [[WindowID]: WindowID] = [:]
     for space in session.model.spaces {
       // A listed peer may still be waiting for another app's complete identity sweep.
       var counts: [UUID: Int] = [:]
@@ -355,7 +362,7 @@ package struct SessionRestoration {
           waiting.insert(group.id)
         }
       }
-      let groups = snapshotGroups(in: space, waiting: waiting)
+      let groups = snapshotGroups(in: space, waiting: waiting, fragments: &fragments)
       for id in space.windows {
         guard let old = live[id] else { continue }
         let floating = space.floating.contains(id)
@@ -373,6 +380,7 @@ package struct SessionRestoration {
         verified.append(hint)
       }
     }
+    fragmentSelections = fragments
     hints = SessionHint.merging(verified, pending: hints, closed: retired)
     return verified
   }

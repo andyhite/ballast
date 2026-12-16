@@ -226,6 +226,44 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(saved.filter { $0.group?.selected == true }.map(\.record.identity) == [identity(b)])
   }
 
+  @Test(arguments: [false, true])
+  func selectionSupersedesAnotherLiveFragmentBeforeTheLastReturn(twoRuns: Bool) throws {
+    let members = [a, b, c, d] + (twoRuns ? [e] : [])
+    let first = Run(store: try launch(stackHints(members)))
+    for listing in [[a], [a, c], [a, c, d]] {
+      first.list(listing)
+      try first.pass()
+    }
+    try #require(first.session.save(to: first.desk))
+    let store = try launch(time: 11)
+    let next = Run(store: store, saved: try #require(first.desk.saved))
+    let returns = twoRuns ? [[b, e], [b, e, a], [b, e, a, c]] : [[a], [a, b], [a, b, c]]
+    for listing in returns {
+      next.list(listing)
+      try next.pass()
+    }
+    if twoRuns {
+      #expect(next.session.model.space(home)?.stackGroup(containing: b)?.members == [b, e])
+    }
+    #expect(next.session.model.space(home)?.stackGroup(containing: a)?.members == [a, c])
+    let choices = twoRuns ? [c, e, a] : [c]
+    for choice in choices {
+      next.edit { $0.selectInGroup(choice) }
+      next.checkpoint()
+      let saved = store.load(try #require(store.generation))
+      let selected = saved.filter { $0.group?.selected == true }.map(\.record.identity)
+      #expect(selected == [identity(choice)])
+    }
+    next.list(members)
+    try next.pass()
+    #expect(next.group?.members == members)
+    #expect(next.group?.active == choices.last)
+    next.discovery.changed()
+    try next.pass()
+    #expect(next.order == members)
+    #expect(next.group?.active == choices.last)
+  }
+
   fileprivate enum FragmentEdit: CaseIterable { case ungroup, select, selectBeforePartial, ignore }
 
   @Test(arguments: FragmentEdit.allCases)
