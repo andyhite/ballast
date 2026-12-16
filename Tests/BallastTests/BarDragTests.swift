@@ -24,7 +24,10 @@ private struct Fixture {
   let placement: BarPlacement
   let map: SpaceMiniature
 
-  init(layout: LayoutName = .stack, unlisted: WindowID? = nil, canvas: CGFloat = 0) {
+  init(
+    layout: LayoutName = .stack, unlisted: WindowID? = nil, canvas: CGFloat = 0,
+    grouped: Bool = false
+  ) {
     _ = NSApplication.shared
     var model = SpaceModel(names: ["Dest", "Source", "Empty"])
     let (a, b, c) = (model.spaceOrder[1], model.spaceOrder[0], model.spaceOrder[2])
@@ -32,6 +35,7 @@ private struct Fixture {
     model.adopt(dragged, into: a)
     model.adopt(neighbor, into: a)
     model.adopt(anchor, into: b)
+    if grouped { model.group(neighbor, with: dragged) }
     self.model = model
     var tracker = WindowTracker()
     tracker.reconcile(pid: 10, listed: [dragged, neighbor], alive: nil)
@@ -99,6 +103,25 @@ private struct Fixture {
 }
 
 @Suite @MainActor struct BarDragTests {
+  @Test func cancellingAGroupedHoverDoesNotReleaseTheInactiveMember() async throws {
+    let f = Fixture(grouped: true)
+    let gesture = await f.held()
+    let point = f.point(.exchange(anchor))
+    gesture.move(to: point)
+    let host = try #require(gesture.panel?.contentView as? NSHostingView<BarDropCard>)
+    #expect(host.rootView.projected == f.map.project(.exchange(anchor))?.preview)
+    gesture.cancel()
+    #expect(end(gesture, point) == nil)
+    let quick = f.drag()
+    quick.move(to: f.button)
+    let action = try #require(end(quick, f.button))
+    var model = f.model
+    let step = WindowActions.plan(action, model: &model, context: .init())
+    #expect(step == .send(dragged, from: f.source, at: 0, to: f.destination, follow: false))
+    #expect(model.space(f.source)?.windows == [neighbor])
+    #expect(model.space(f.source)?.stackGroups.isEmpty == true)
+  }
+
   @Test func fastReleaseSendsOnlyOnceWithoutLoading() async {
     let f = Fixture()
     let drag = f.drag { _ in

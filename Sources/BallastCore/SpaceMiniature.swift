@@ -25,6 +25,8 @@ public struct SpaceDrop: Equatable, Sendable {
   let layout: LayoutName
   let bounds: CGRect
   let frames: [WindowFrame]
+  /// The normalized destination layout the drop promises, including the incoming window.
+  package let projection: [WindowFrame]
   let eligible: [WindowID]
 
   public var from: SpaceID { source.id }
@@ -147,31 +149,37 @@ public struct SpaceMiniature: Sendable {
 
   /// Capture the same target as the projection, using names from the drag snapshot.
   public func drop(_ target: Target, name: (WindowID) -> WindowName?) -> SpaceDrop? {
-    guard let dragged = name(window), dragged.window == window else { return nil }
+    guard let dragged = name(window), dragged.window == window, let projected = project(target)
+    else { return nil }
     let anchor: WindowName?
     switch target {
     case .append: anchor = nil
     case .before(let id), .after(let id), .exchange(let id):
-      guard position(target) != nil, let tracked = name(id), tracked.window == id else {
-        return nil
-      }
+      guard let tracked = name(id), tracked.window == id else { return nil }
       anchor = tracked
     }
     return SpaceDrop(
       source: source, destination: destination, dragged: dragged, anchor: anchor, target: target,
-      layout: state.layout, bounds: input.bounds, frames: geometry.frames, eligible: input.windows)
+      layout: state.layout, bounds: input.bounds, frames: geometry.frames,
+      projection: projected.preview, eligible: input.windows)
   }
 
-  /// Resolve anchors in full membership, never in the clipped or z-ordered frame list.
+  /// Resolve insertion against the full run. Exchange only the visible member, placing
+  /// its replacement before the survivors if it was first, otherwise after them.
   private func position(_ target: Target) -> Int? {
     switch target {
     case .append: return destination.windows.count
     case .before(let anchor), .after(let anchor), .exchange(let anchor):
       guard !appendOnly, !destination.floating.contains(anchor),
-        geometry.frames.contains(where: { $0.window == anchor }),
-        let index = destination.windows.firstIndex(of: anchor)
+        geometry.frames.contains(where: { $0.window == anchor })
       else { return nil }
-      return target == .after(anchor) ? index + 1 : index
+      let group = destination.stackGroup(containing: anchor)
+      let head = group?.members.first ?? anchor
+      guard let first = destination.windows.firstIndex(of: head) else { return nil }
+      let end = first + (group?.members.count ?? 1)
+      if target == .before(anchor) { return first }
+      if target == .after(anchor) { return end }
+      return anchor == head ? first : end - 1
     }
   }
 
@@ -181,9 +189,12 @@ public struct SpaceMiniature: Sendable {
     var rank: Int?
     if case .exchange(let anchor) = target {
       rank = destination.recency.firstIndex(of: anchor)
-      guard let slot = source.windows.firstIndex(of: window),
+      // The anchor lands where the dragged window sat, or after its surviving group.
+      let group = source.stackGroup(containing: window)
+      guard let index = source.windows.firstIndex(of: group?.members.last ?? window),
         proposed.transfer(
-          anchor, to: source.id, at: slot, recency: source.recency.firstIndex(of: window))
+          anchor, to: source.id, at: group == nil ? index : index + 1,
+          recency: source.recency.firstIndex(of: window))
       else { return nil }
     }
     guard proposed.transfer(window, to: destination.id, at: position, recency: rank) else {
@@ -199,7 +210,10 @@ public struct SpaceMiniature: Sendable {
     var input = input
     input.windows = to.windows.filter { $0 == window || eligible.contains($0) }
     var state = state
-    if case .exchange(let anchor) = target { state.exchange(anchor, for: window) }
+    // A grouped anchor has no slot of its own: its sizing hint stays with the survivors.
+    if case .exchange(let anchor) = target, destination.stackGroup(containing: anchor) == nil {
+      state.exchange(anchor, for: window)
+    }
     return Projection(source: from, destination: to, preview: state.preview(of: to, input: input))
   }
 }

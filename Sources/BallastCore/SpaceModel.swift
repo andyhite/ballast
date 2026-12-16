@@ -199,7 +199,30 @@ public struct SpaceModel: Equatable, Sendable {
   /// It becomes the destination's focus target; the source falls back to its next most recent.
   @discardableResult
   public mutating func move(_ window: WindowID, to id: SpaceID, at position: Int? = nil) -> Bool {
-    transfer(window, to: id, at: position, recency: 0)
+    guard position != nil || location[window] != id else { return false }
+    return transfer(window, to: id, at: position, recency: 0)
+  }
+
+  /// Explicitly moves the whole stack containing `window` to the end of another Space, keeping
+  /// member order and the active member. The group stays one run there and its members become
+  /// the destination's most recent, in their old order. Refuses an ungrouped window, an
+  /// unknown or same Space.
+  @discardableResult
+  public mutating func moveGroup(containing window: WindowID, to id: SpaceID) -> Bool {
+    guard let from = spaceIndex(containing: window), let to = index(of: id), from != to,
+      let g = spaces[from].groupIndex(containing: window)
+    else { return false }
+    let group = spaces[from].stackGroups.remove(at: g)
+    let moved = Set(group.members)
+    spaces[from].stopRestoring(group.members)
+    spaces[from].windows.removeAll { moved.contains($0) }
+    let recent = spaces[from].recency.filter { moved.contains($0) }
+    spaces[from].recency.removeAll { moved.contains($0) }
+    spaces[to].windows += group.members
+    spaces[to].recency.insert(contentsOf: recent, at: 0)
+    spaces[to].stackGroups.append(group)
+    for member in group.members { location[member] = id }
+    return true
   }
 
   /// A precise drop keeps each surviving member's focus history. Only an exchange

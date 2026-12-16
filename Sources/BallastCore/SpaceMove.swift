@@ -31,7 +31,7 @@ extension SpaceSession {
     _ windows: some Sequence<WindowID>, desktop: some SpaceDesktop,
     into frames: inout [WindowID: CGRect]
   ) -> TransitionRefusal? {
-    for window in windows {
+    for window in windows where frames[window] == nil {
       switch hideEligibility(window, desktop: desktop) {
       case .success(true): break
       case .success(false): continue

@@ -165,7 +165,8 @@ public struct Tutorial: Equatable, Sendable {
       if let window = model.focusTarget {
         layouts[space]?.toggleMaximize(window, frame: frames[window])
       }
-    case .showSpace, .send, .sendWindow, .drop, .setLayout, .saveLayout, .saveFocusedLayout,
+    case .showSpace, .send, .sendWindow, .moveGroup, .drop, .setLayout, .saveLayout,
+      .saveFocusedLayout,
       .restoreWindowLayouts, .toggleTiling, .groupTrack, .splitTrack, .rotateTracks,
       .moveSpaceToDisplay:
       return false
@@ -258,7 +259,8 @@ public struct Tutorial: Equatable, Sendable {
     switch action {
     case .showSpace(let id):
       return configuration.spaces.firstIndex { $0.id == id.rawValue }.map { .showSpaceAt($0) }
-    case .toggleOverview, .toggleCompare, .renameFocusedWindow, .send, .sendWindow, .drop,
+    case .toggleOverview, .toggleCompare, .renameFocusedWindow, .send, .sendWindow, .moveGroup,
+      .drop,
       .setLayout,
       .saveLayout, .moveSpaceToDisplay:
       return nil

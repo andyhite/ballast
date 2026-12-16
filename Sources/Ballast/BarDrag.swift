@@ -162,10 +162,10 @@ final class BarDrag {
     var caption = "Choose a tile or append"
     var projected: [WindowFrame]?
     if let target {
-      if let drop = placement.drop(target, in: miniature), let result = miniature.project(target) {
+      if let drop = placement.drop(target, in: miniature) {
         highlight = (target, drop)
         caption = placement.caption(target)
-        projected = result.preview
+        projected = drop.projection
       } else {
         caption = "Unavailable — choose another position"
       }

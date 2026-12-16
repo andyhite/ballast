@@ -359,7 +359,7 @@ public struct SpaceSession: Sendable {
   public mutating func switchWindows(
     hiding candidates: [WindowID], showing incoming: [WindowID],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
-    exactTarget: WindowID? = nil, committed: ActionRollback? = nil,
+    exact: (WindowID) -> Bool = { _ in false }, committed: ActionRollback? = nil,
     desktop: some SpaceDesktop, isCurrent: () -> Bool = { true }
   ) -> SwitchReport? {
     var outgoing: [WindowID] = []
@@ -446,7 +446,7 @@ public struct SpaceSession: Sendable {
     else { return nil }
     let result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
-      restoreFrames: originals, targets: targets, relocating: relocating, exactTarget: exactTarget,
+      restoreFrames: originals, targets: targets, relocating: relocating, exact: exact,
       unprepared: minimized, repairs: repairs, isCurrent: isCurrent)
     if result.failure != nil { desktop.moveFailed() }
     return result
@@ -556,14 +556,21 @@ public struct SpaceSession: Sendable {
 
   /// Finishes a send the model already made (`WindowActions.begin`): hides the window when
   /// its new Space is not shown, else shows it there. On failure the model is put back as
-  /// `rollback` holds it. Committed, with `follow` the destination is shown through
-  /// `following` (default `desktop`) and the window keeps focus (`followed`; a refused follow
-  /// leaves the send committed); without, the source's next window is activated when the
-  /// source has focus and is shown.
+  /// `rollback` holds it. A grouped transfer changes both layouts and follows in the same
+  /// transaction. For a standalone send, a refused follow leaves the send committed.
   public mutating func send<Desktop: SpaceDesktop>(
     _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
-    rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil
+    rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil,
+    config: Configuration = .defaults, working: WorkingLayouts = WorkingLayouts(),
+    minimums: [WindowID: CGSize] = [:]
   ) -> (sent: TransitionResult, followed: TransitionResult?) {
+    if rollback.model.space(source)?.stackGroup(containing: window) != nil {
+      let result = sendStackMember(
+        window, from: source, to: target, follow: follow, rollback: rollback,
+        desktop: following ?? desktop, config: config, working: working, minimums: minimums)
+      if follow, case .success = result { return (result, result) }
+      return (result, nil)
+    }
     let shown = isShown(target)
     if !shown, let failure = desktop.deferredHide(where: { $0 == window }) {
       return (refuse(failure, rollback, desktop), nil)

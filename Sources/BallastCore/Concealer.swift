@@ -298,12 +298,13 @@ public struct Concealer: Sendable {
   /// A move interrupted by a switch keeps its intended restore frame. `targets` are
   /// actual destination tiles, never intermediate animation frames. `unprepared` windows have
   /// no saved restore frame: one that is no longer minimized fails the switch unmoved.
-  /// `exactTarget` must land in its tile even if the app clamps it on the right display.
+  /// An exact placement must reach its tile, not just the right display.
   /// `repairs` restore visibility required by the old Space mapping and overflow, too.
   public mutating func switchSpaces(
     conceal outgoing: [WindowID], reveal incoming: [WindowID], screens: [ScreenArea],
     client: some ConcealClient, restoreFrames: [WindowID: CGRect] = [:],
-    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [], exactTarget: WindowID? = nil,
+    targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
+    exact: (WindowID) -> Bool = { _ in false },
     unprepared: Set<WindowID> = [], repairs: Set<WindowID> = [], isCurrent: () -> Bool = { true }
   ) -> SwitchReport {
     var report = SwitchReport()
@@ -327,7 +328,7 @@ public struct Concealer: Sendable {
       let repairing = repairs.contains(window) && (target == nil || target == record.restore)
       if !repairing { report.prior[window] = record }
       if case .failure(let error) = reveal(
-        window, at: target, exact: repairing || window == exactTarget, screens: screens,
+        window, at: target, exact: repairing || exact(window), screens: screens,
         client: client, isCurrent: isCurrent
       ) {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
@@ -351,7 +352,7 @@ public struct Concealer: Sendable {
         return report
       }
       let result = move(
-        old.window, from: old.frame, to: target, exact: old.window == exactTarget,
+        old.window, from: old.frame, to: target, exact: exact(old.window),
         screens: screens, client: client)
       if case .failure(let error) = result {
         let failure = SwitchFailure(window: old.window, step: .reveal, error: error)

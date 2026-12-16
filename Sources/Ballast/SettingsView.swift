@@ -526,7 +526,7 @@ private struct ShortcutSettings: View {
         .toggleOverview, .toggleCompare, .restoreWindowLayouts, .toggleTiling:
         self = .windows
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
-        .sendWindow, .drop:
+        .sendWindow, .moveGroup, .drop:
         self = .spaces
       case .focusDisplay, .sendToDisplay, .moveSpaceToDisplay:
         self = .displays

@@ -358,4 +358,106 @@ struct DropRig {
     #expect(rig.session.model == before && rig.desktop.client.moved == moves)
     #expect(rig.desktop.activated.isEmpty)
   }
+
+  // MARK: Stack groups
+
+  /// b1 and b2 form a stack on Two (b2 shown); a1 and a2 optionally one on One.
+  private func grouped(source: Bool = false) throws -> DropRig {
+    var rig = try DropRig()
+    rig.session.model.group(b2, with: b1)
+    if source {
+      rig.session.model.group(a2, with: a1)
+      _ = try rig.session.showShown(desktop: rig.desktop).get()
+    }
+    return rig
+  }
+
+  @Test(arguments: [
+    (SpaceMiniature.Target.before(b2), [a2, b1, b2]),
+    (.after(b2), [b1, b2, a2]),
+    (.append, [b1, b2, a2]),
+  ])
+  func insertingAroundAGroupNeverSplitsOrJoinsIt(
+    target: SpaceMiniature.Target, order: [WindowID]
+  ) throws {
+    var rig = try grouped()
+    let before = rig.session.model
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    let projection = try #require(miniature.project(target))
+    #expect(projection.destination.windows == order)
+    #expect(projection.destination.stackGroups == before.space(rig.two)?.stackGroups)
+    #expect(rig.session.model == before)
+
+    _ = try rig.commit(a2, to: rig.two, target)
+    #expect(rig.windows(rig.two) == order)
+    #expect(rig.session.model.space(rig.two)?.stackGroups == before.space(rig.two)?.stackGroups)
+    #expect(rig.session.model.space(rig.two)?.stackGroup(containing: a2) == nil)
+  }
+
+  @Test func aHiddenMemberIsNotATarget() throws {
+    let rig = try grouped()
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    for target in [SpaceMiniature.Target.before(b1), .after(b1), .exchange(b1)] {
+      #expect(miniature.project(target) == nil, "\(target)")
+      #expect(miniature.drop(target, name: rig.tracker.name(of:)) == nil, "\(target)")
+    }
+  }
+
+  @Test(arguments: [(b2, [b1, a2]), (b1, [a2, b2])])
+  func exchangingWithTheVisibleMemberReplacesItBesideTheSurvivors(
+    shown: WindowID, order: [WindowID]
+  ) throws {
+    var rig = try grouped()
+    rig.session.model.selectInGroup(shown)
+    let hidden = shown == b1 ? b2 : b1
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    let projection = try #require(miniature.project(.exchange(shown)))
+    #expect(projection.destination.windows == order && projection.source.windows == [a1, shown])
+
+    _ = try rig.commit(a2, to: rig.two, .exchange(shown))
+    #expect(rig.windows(rig.two) == order && rig.windows(rig.one) == [a1, shown])
+    // The incoming window never joins the survivor, which was a pair and is now alone.
+    #expect(rig.session.model.space(rig.two)?.stackGroups.isEmpty == true)
+    #expect(rig.windows(rig.two)?.contains(hidden) == true)
+  }
+
+  @Test func aGroupedDragOnlyDetachesTheMovedMember() throws {
+    var rig = try grouped(source: true)
+    let miniature = try #require(
+      rig.session.miniature(dragging: a2, to: rig.two, desktop: rig.desktop))
+    let projection = try #require(miniature.project(.before(b2)))
+    #expect(projection.source.windows == [a1] && projection.source.stackGroups.isEmpty)
+    #expect(projection.destination.windows == [a2, b1, b2])
+
+    _ = try rig.commit(a2, to: rig.two, .before(b2))
+    #expect(rig.windows(rig.one) == [a1] && rig.windows(rig.two) == [a2, b1, b2])
+    #expect(rig.session.model.space(rig.one)?.stackGroups.isEmpty == true)
+    #expect(rig.session.model.space(rig.two)?.stackGroups.map(\.members) == [[b1, b2]])
+  }
+
+  @Test func exchangingFromAGroupPutsTheOtherWindowAfterTheSurvivors() throws {
+    var rig = try grouped(source: true)
+    let miniature = try #require(
+      rig.session.miniature(dragging: a1, to: rig.three, desktop: rig.desktop))
+    let projection = try #require(miniature.project(.exchange(c1)))
+    #expect(projection.source.windows == [a2, c1] && projection.destination.windows == [a1])
+    #expect(projection.source.stackGroups.isEmpty && projection.destination.stackGroups.isEmpty)
+
+    _ = try rig.commit(a1, to: rig.three, .exchange(c1))
+    #expect(rig.windows(rig.one) == [a2, c1] && rig.windows(rig.three) == [a1])
+    #expect(rig.session.model.space(rig.one)?.stackGroups.isEmpty == true)
+  }
+
+  @Test func changingAGroupAfterHoverMakesTheDropStale() throws {
+    var rig = try grouped()
+    let drop = try rig.drop(a2, to: rig.two, .before(b2))
+    rig.session.model.ungroup(containing: b1)
+    let before = rig.session.model
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect((try? result.get()) == nil)
+    #expect(rig.session.model == before)
+  }
 }

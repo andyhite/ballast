@@ -683,7 +683,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Plans `action` against the model, then carries it out on the desktop. True when a
   /// resize changed the layout.
   @discardableResult
-  private func act(_ action: WindowAction) -> Bool {
+  private func act(_ action: WindowAction, dragging: WindowID? = nil) -> Bool {
     let before = model
     defer { restart.edited(from: before, to: model) }
     switch action {
@@ -702,14 +702,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       report("Displays are changing: nothing moved")
       return false
     }
+    if let dragging { model.focus(dragging) }
     let targets = plan()?.targets ?? []
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
       resolution: setup.current?.resolution, layout: layout(of: model.focusedSpace))
-    let (step, rollback) = session.beginAction(action, context: context, desktop: desktop())
+    let (step, planned) = session.beginAction(action, context: context, desktop: desktop())
+    let rollback = dragging == nil ? planned : ActionRollback(model: before, setup: setup)
     switch step {
     case .none:
+      if dragging != nil { model = before }
       publish()
     case .focus(let id):
       focusLayout(id, rollback: rollback, activate: true)
@@ -753,7 +756,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         publish()
       }
     case .arrange:
-      tilePass()
+      arrangeMove(rollback)
     case .resize(let id, let axis, let delta, let edge):
       restart.edited(id)
       return adjustFocused { state, input in
@@ -761,6 +764,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     return false
+  }
+
+  private func arrangeMove(_ rollback: ActionRollback) {
+    let result = session.arrangeDetached(
+      rollback: rollback, desktop: desktop(), config: config, working: working,
+      minimums: applier.learnedMinimums)
+    if case .failure(let refusal) = result {
+      return report { "Move cancelled: \(Self.describe(refusal, label: $0))" }
+    }
+    tilePass()
   }
 
   /// Maximize and the Track operations: they change the focused Space's session state
@@ -1262,7 +1275,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     else { return nil }
     var frames: [WindowID: CGRect] = [:]
     for tile in placedFrames[id] ?? [] { frames[tile.window] = tile.frame }
-    for window in space.windows where overflowed.contains(window) {
+    for window in space.windows where concealer.concealed[window] != nil {
       frames[window] = concealer.concealed[window]?.restore
     }
     var members = space.windows.filter { frames[$0] != nil && isPresent($0) }
@@ -1319,12 +1332,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .restore:
       break
     case .exchange(let target):
-      model.focus(id)
-      restart.edited(target)
-      model.swap(id, target)
+      let rollback = ActionRollback(model: model, setup: setup)
+      if model.swap(id, target) {
+        model.focus(id)
+        arrangeMove(rollback)
+        restart.edited(from: rollback.model, to: model)
+      }
     case .run(let actions):
-      model.focus(id)
-      for action in actions { act(action) }
+      for action in actions { act(action, dragging: id) }
     }
     tilePass(raising: false)
   }
@@ -2032,7 +2047,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       follow ? desktop(slide: slide(to: target, from: setup.visible), showing: target) : nil
     let (sent, followed) = session.send(
       id, from: from, to: target, follow: follow, rollback: rollback, desktop: desktop(),
-      following: following)
+      following: following, config: config, working: working, minimums: applier.learnedMinimums)
     switch sent {
     case .failure(.notPrepared):
       return report { "Kept \($0(id)) where it was: could not save recovery state" }

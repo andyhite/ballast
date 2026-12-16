@@ -36,8 +36,7 @@ extension SpaceSession {
     return SpaceMiniature(model: model, dragging: window, to: id, state: state, input: input)
   }
 
-  /// A release never selects a Space. Keep the old model throughout the switch, including
-  /// the pending recovery write. Publish neither layout until both moves are durable.
+  /// A release never selects a Space. Revalidate the snapshot before staging either order.
   public mutating func drop(
     _ drop: SpaceDrop, tracker: some WindowTracking, desktop: some SpaceDesktop,
     config: Configuration = .defaults, working: WorkingLayouts = WorkingLayouts(),
@@ -49,40 +48,123 @@ extension SpaceSession {
       guard tracker.isPresent(id), desktop.key(id) != nil else { return nil }
       return tracker.name(of: id)
     }
-    guard drop.matches(model), let arrangement = setup.current,
+    guard drop.matches(model),
       let current = miniature(
         dragging: window, to: drop.to, desktop: desktop, config: config, working: working,
         minimums: minimums, frames: &frames),
       current.drop(drop.target, name: liveName) == drop,
       let next = current.proposed(drop.target)
     else { return .failure(.notPrepared) }
-    if isShown(drop.from),
-      let failure = moveFrames(
-        drop.source.windows.lazy.filter { $0 != window }, desktop: desktop, into: &frames)
-    {
-      return .failure(failure)
+    let rollback = ActionRollback(model: model, setup: setup)
+    model = next
+    var transfers = [window]
+    var replacements: [WindowID: WindowID] = [:]
+    if case .exchange(let other) = drop.target {
+      transfers.append(other)
+      // A grouped member leaves its slot with the survivors.
+      if drop.source.stackGroup(containing: window) == nil { replacements[window] = other }
+      if drop.destination.stackGroup(containing: other) == nil { replacements[other] = window }
     }
+    return commitMove(
+      in: [drop.to, drop.from], transfers: transfers, replacements: replacements, frames: frames,
+      rollback: rollback, desktop: desktop, config: config, working: working, minimums: minimums)
+  }
 
-    let hide = !isShown(drop.to) && concealer.needsHide(window)
-    var move = PreparedMove(hide: hide ? [window] : [])
-    if case .exchange(let other) = drop.target, !isShown(drop.from), concealer.needsHide(other) {
-      move.hide.append(other)
+  /// Only Move Group leaves the sent window grouped at its destination.
+  mutating func sendStackMember(
+    _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
+    rollback: ActionRollback, desktop: some SpaceDesktop, config: Configuration,
+    working: WorkingLayouts, minimums: [WindowID: CGSize]
+  ) -> TransitionResult {
+    let members = model.space(target)?.stackGroup(containing: window)?.members ?? [window]
+    if follow {
+      guard setup.show(target) else { return refuse(.noDisplay, rollback, desktop) }
+      model.focus(window)
     }
-    for id in [drop.to, drop.from] where isShown(id) {
-      guard let space = next.space(id), let resolved = arrangement.resolution.spaces[id],
+    return commitMove(
+      in: [target, source], transfers: members, follow: follow, rollback: rollback,
+      desktop: desktop, config: config, working: working, minimums: minimums)
+  }
+
+  /// Reorder, Float and tile swaps may expose a previously parked sibling. Ordinary
+  /// arrangements without a membership change still use the animated tile pass.
+  package mutating func arrangeDetached(
+    rollback: ActionRollback, desktop: some SpaceDesktop, config: Configuration = .defaults,
+    working: WorkingLayouts = WorkingLayouts(), minimums: [WindowID: CGSize] = [:]
+  ) -> TransitionResult? {
+    guard
+      let old = rollback.model.spaces.first(where: {
+        !$0.stackGroups.isEmpty && $0.stackGroups != model.space($0.id)?.stackGroups
+      })
+    else { return nil }
+    return commitMove(
+      in: [old.id], transfers: [], rollback: rollback, desktop: desktop, config: config,
+      working: working, minimums: minimums)
+  }
+
+  private mutating func commitMove(
+    in spaces: [SpaceID], transfers: [WindowID], replacements: [WindowID: WindowID] = [:],
+    frames snapshot: [WindowID: CGRect]? = nil, follow: Bool = false, rollback: ActionRollback,
+    desktop: some SpaceDesktop, config: Configuration, working: WorkingLayouts,
+    minimums: [WindowID: CGSize]
+  ) -> TransitionResult {
+    guard let arrangement = setup.current else { return refuse(.noDisplay, rollback, desktop) }
+    var frames = snapshot ?? [:]
+    var move = PreparedMove(hide: [])
+    for id in rollback.visible.values where !isShown(id) {
+      guard let displaced = model.space(id) else { continue }
+      for window in displaced.windows where concealer.needsHide(window) {
+        guard case .success(let eligible) = desktop.desktopPlacement(window) else {
+          return refuse(.notPrepared, rollback, desktop)
+        }
+        if eligible { move.hide.append(window) }
+      }
+    }
+    for window in transfers {
+      guard let id = model.spaceID(containing: window), arrangement.display(of: id) != nil
+      else { return refuse(.noDisplay, rollback, desktop) }
+      if !isShown(id), concealer.needsHide(window) { move.hide.append(window) }
+    }
+    if let failure = desktop.deferredHide(where: { move.hide.contains($0) }) {
+      return refuse(failure, rollback, desktop)
+    }
+    if snapshot == nil, let failure = moveFrames(transfers, desktop: desktop, into: &frames) {
+      return refuse(failure, rollback, desktop)
+    }
+    guard transfers.allSatisfy({ frames[$0] != nil && desktop.key($0) != nil })
+    else { return refuse(.notPrepared, rollback, desktop) }
+
+    for id in spaces where isShown(id) {
+      guard let space = model.space(id), let resolved = arrangement.resolution.spaces[id],
         let screen = desktop.screens.first(where: { $0.id == arrangement.display(of: id) })
-      else { return .failure(.noScreens) }
+      else { return refuse(.noScreens, rollback, desktop) }
+      // A miniature already read the destination, including its exclusions.
+      if snapshot == nil || id != spaces.first,
+        let failure = moveFrames(space.windows, desktop: desktop, into: &frames)
+      {
+        return refuse(failure, rollback, desktop)
+      }
+      for group in rollback.model.space(id)?.stackGroups ?? []
+      where !space.stackGroups.contains(group) {
+        for member in group.members where model.spaceID(containing: member) == id {
+          if (space.stackGroup(containing: member)?.active ?? member) == member,
+            frames[member] == nil
+          {
+            return refuse(.notPrepared, rollback, desktop)
+          }
+        }
+      }
       let layout = working.layout(of: id, resolved: resolved)
-      if id == drop.from, layout == .floating, case .exchange = drop.target {
-        return .failure(.notPrepared)
+      if snapshot != nil, transfers.count == 2, layout == .floating {
+        return refuse(.notPrepared, rollback, desktop)
       }
       let key = LayoutKey(space: id, screen: screen.id)
       var state = moveState(key, config: config)
-      if case .exchange(let other) = drop.target {
-        if id == drop.to {
-          state.exchange(other, for: window)
+      for old in transfers where rollback.model.spaceID(containing: old) == id {
+        if let incoming = replacements[old] {
+          state.exchange(old, for: incoming)
         } else {
-          state.exchange(window, for: other)
+          state.forget(old)
         }
       }
       var input = LayoutInput(
@@ -97,38 +179,40 @@ extension SpaceSession {
         input: input)
       move.add(pass, frames: frames, concealer: concealer)
     }
-    guard !move.hide.isEmpty || !move.relocating.isEmpty || save(to: desktop),
-      let report = switchWindows(
+    let focus = model.focusTarget
+    let activate = follow || (focus != nil && focus != rollback.model.focusTarget)
+    if activate, let focus {
+      guard move.targets[focus] != nil else { return refuse(.notPrepared, rollback, desktop) }
+      model.focus(focus)
+    }
+    guard !move.hide.isEmpty || !move.relocating.isEmpty || save(committed: rollback, to: desktop),
+      var report = switchWindows(
         hiding: move.hide, showing: move.reveal, targets: move.targets, relocating: move.relocating,
-        desktop: desktop)
-    else { return refuse(.notPrepared, nil, desktop) }
-    if let failure = report.failure { return refuse(.failed(failure), nil, desktop) }
-
-    let rollback = ActionRollback(model: model, setup: setup)
-    model = next
+        exact: { _ in true }, committed: rollback, desktop: desktop)
+    else { return refuse(.notPrepared, rollback, desktop) }
+    if let failure = report.failure { return refuse(.failed(failure), rollback, desktop) }
     guard report.concealed.count == move.hide.count, save(to: desktop) else {
       let stranded = concealer.undo(
         report, desktop.screens, desktop.client, relocating: move.relocating[...])
       desktop.moveFailed()
       return refuse(.notSaved(stranded: stranded), rollback, desktop)
     }
-    if case .exchange(let other) = drop.target {
-      exchangeLayout(other, for: window, in: drop.to)
-      exchangeLayout(window, for: other, in: drop.from)
+    if activate, let focus, !desktop.activate(focus, after: rollback) {
+      let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
+      let undone = concealer.rollback(
+        &report, failure, desktop.screens, desktop.client, relocating: move.relocating[...])
+      desktop.moveFailed()
+      return refuse(.failed(undone), rollback, desktop)
     }
-    forgetLayout(window, in: drop.from)
-    overflowed.remove(window)
-    if case .exchange(let other) = drop.target {
-      forgetLayout(other, in: drop.to)
-      overflowed.remove(other)
+    for window in transfers {
+      guard let source = rollback.model.spaceID(containing: window) else { continue }
+      if let incoming = replacements[window] {
+        exchangeLayout(window, for: incoming, in: source)
+      }
+      forgetLayout(window, in: source)
+      overflowed.remove(window)
     }
     for pass in move.passes { commit(pass) }
-    if let focus = model.focusTarget, focus != rollback.model.focusTarget,
-      move.targets[focus] != nil
-    {
-      model.focus(focus)
-      desktop.activate(focus)
-    }
     return .success(report)
   }
 }

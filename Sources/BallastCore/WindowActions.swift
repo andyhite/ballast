@@ -54,6 +54,9 @@ public enum WindowAction: Equatable, Sendable {
   case send(to: SpaceID, follow: Bool)
   /// Drops an App Bar item onto a Space without first raising the dragged window.
   case sendWindow(WindowID, to: SpaceID)
+  /// Moves the whole stack containing a window to a Space, keeping its order and selection.
+  /// Plans nothing for an ungrouped or unknown window. The only action that moves hidden siblings.
+  case moveGroup(WindowID, to: SpaceID)
   /// Commits the highlighted miniature position without following the window.
   indirect case drop(SpaceDrop)
   /// Focuses the Space shown on the display toward a heading.
@@ -209,12 +212,24 @@ public enum WindowActions {
       guard let target = model.previousWindow else { return .none }
       return plan(.focusWindow(target), model: &model, context: context)
     case .swapMain:
+      // A stack's hidden members are never the main tile; its selected member stands for it.
       guard context.layout == .stack, let window, let space = model.space(focused),
-        !space.floating.contains(window),
-        let main = context.frames.first(where: { !space.floating.contains($0.window) })?.window
-          ?? space.windows.first(where: { !space.floating.contains($0) }),
+        !space.floating.contains(window)
+      else { return .none }
+      func isTile(_ id: WindowID) -> Bool {
+        !space.floating.contains(id) && (space.stackGroup(containing: id)?.active ?? id) == id
+      }
+      guard
+        let main = context.frames.first(where: { isTile($0.window) })?.window
+          ?? space.windows.first(where: isTile),
         model.swap(window, main)
       else { return .none }
+      // A regular swap leaves the replacement after the survivors. Main must stay first.
+      if let group = space.stackGroup(containing: main),
+        let start = space.windows.firstIndex(of: group.members[0])
+      {
+        model.reorder(window, to: start)
+      }
       return .arrange
     case .resize(let axis, let delta, let edge):
       guard let window, delta.isFinite, delta != 0 else { return .none }
@@ -245,6 +260,8 @@ public enum WindowActions {
       return send(window, to: target, follow: follow, &model)
     case .sendWindow(let id, let target):
       return send(id, to: target, follow: false, &model)
+    case .moveGroup(let id, let target):
+      return moveGroup(id, to: target, &model)
     case .drop(let drop):
       return drop.matches(model) ? .drop(drop) : .none
     case .focusDisplay(let heading):
@@ -341,5 +358,16 @@ public enum WindowActions {
       model.move(window, to: target)
     else { return .none }
     return .send(window, from: from, at: position, to: target, follow: follow)
+  }
+
+  private static func moveGroup(_ window: WindowID, to target: SpaceID, _ model: inout SpaceModel)
+    -> ActionStep
+  {
+    guard let from = model.spaceID(containing: window), let space = model.space(from),
+      let group = space.stackGroup(containing: window),
+      let position = space.windows.firstIndex(of: group.members[0]),
+      model.moveGroup(containing: window, to: target)
+    else { return .none }
+    return .send(group.active, from: from, at: position, to: target, follow: false)
   }
 }

@@ -246,7 +246,7 @@ extension SpaceSession {
     guard
       var switched = switchWindows(
         hiding: hide, showing: reveal, targets: targets, relocating: relocating,
-        exactTarget: groupTile?.window, committed: rollback, desktop: desktop)
+        exact: { $0 == groupTile?.window }, committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
