@@ -593,20 +593,30 @@ struct WindowBar: View {
       Menu("Windows") {
         ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
           let detail = BallastCore.AppBar.detail(window, label: labels[i])
+          let status = AnchorStatus(window)
+          let help = status?.detail(detail) ?? detail
           Button {
             perform(.focusWindow(window.id))
           } label: {
             Label {
-              Text("\(window.active ? "✓ " : "")\(WindowSummary.menuText(detail))")
+              let prefix = (window.active ? "✓ " : "") + (status?.mark ?? "")
+              Text(prefix + WindowSummary.menuText(detail))
             } icon: {
               AppIcon(window: window.name?.target ?? window.id)
             }
           }
-          .help(detail)
-          .accessibilityLabel(detail)
+          .help(help)
+          .accessibilityLabel(help)
           .accessibilityAddTraits(window.active ? .isSelected : [])
         }
         Divider()
+        Menu("Anchor") {
+          ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
+            Menu(WindowSummary.menuText(labels[i])) {
+              AnchorCommands(window: window, perform: perform)
+            }
+          }
+        }
         Menu("Place in Space") {
           ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
             Menu(WindowSummary.menuText(labels[i])) { placement(window) }
@@ -668,6 +678,8 @@ struct WindowBar: View {
     return HStack(spacing: 0) {
       ForEach(Array(windows.enumerated()), id: \.element.id) { i, window in
         let detail = BallastCore.AppBar.detail(window, label: labels[i])
+        let status = AnchorStatus(window)
+        let help = status?.detail(detail) ?? detail
         let before = joined(i - 1, i)
         let after = joined(i, i + 1)
         Button {
@@ -676,6 +688,14 @@ struct WindowBar: View {
           HStack(spacing: 6) {
             AppIcon(window: window.name?.target ?? window.id)
               .foregroundStyle(window.active ? colors.ink : .primary)
+              .overlay(alignment: .topTrailing) {
+                if let status {
+                  AnchorMark(warning: status.warning)
+                    .offset(x: 5, y: -4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+              }
               .overlay(alignment: .bottomTrailing) {
                 if BallastCore.AppBar.overflowNote(window) != nil {
                   Image(systemName: "arrow.right.circle.fill")
@@ -727,11 +747,12 @@ struct WindowBar: View {
         .overlay { groupPreview(window.id, ink: window.active ? colors.ink : .primary) }
         .contextMenu {
           Menu("Place in Space") { placement(window) }
+          Menu("Anchor") { AnchorCommands(window: window, perform: perform) }
           WindowNameCommands(window: window, rename: rename, clear: clear)
           StackCommands(window: window, state: state, perform: perform)
         }
-        .help(detail)
-        .accessibilityLabel(detail)
+        .help(help)
+        .accessibilityLabel(help)
         .accessibilityAddTraits(window.active ? .isSelected : [])
         .accessibilityAction(named: "Rename Window…") { rename(window) }
         .accessibilityAction(named: "Move Earlier") {
@@ -802,6 +823,31 @@ struct WindowBar: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+  }
+}
+
+private struct AnchorMark: View {
+  let warning: Bool
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Path { path in
+        path.addEllipse(in: CGRect(x: 3.5, y: 0.5, width: 3, height: 3))
+        path.move(to: CGPoint(x: 5, y: 3.5))
+        path.addLine(to: CGPoint(x: 5, y: 10))
+        path.move(to: CGPoint(x: 2, y: 5))
+        path.addLine(to: CGPoint(x: 8, y: 5))
+        path.move(to: CGPoint(x: 0.5, y: 7))
+        path.addQuadCurve(to: CGPoint(x: 5, y: 10), control: CGPoint(x: 1.5, y: 10))
+        path.addQuadCurve(to: CGPoint(x: 9.5, y: 7), control: CGPoint(x: 8.5, y: 10))
+      }
+      .stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+      .frame(width: 10, height: 11)
+      if warning { Text("!").font(.system(size: 10, weight: .heavy)) }
+    }
+    .padding(1.5)
+    .foregroundStyle(Color(nsColor: .labelColor))
+    .background(Color(nsColor: .windowBackgroundColor), in: .capsule)
   }
 }
 

@@ -108,6 +108,14 @@ public struct ShortcutAction: Equatable, Sendable {
   public static let tilingToggle = ShortcutAction(
     "toggle-tiling", "Pause or Resume Tiling", .toggleTiling)
 
+  /// The three Preserve commands, then Remove Anchor, in menu order.
+  public static let anchorChoices: [ShortcutAction] = [
+    .init("preserve-width", "Preserve Width", .preserve(nil, .width)),
+    .init("preserve-height", "Preserve Height", .preserve(nil, .height)),
+    .init("preserve-size", "Preserve Size", .preserve(nil, [.width, .height])),
+    .init("remove-anchor", "Remove Anchor", .preserve(nil, [])),
+  ]
+
   /// Every action that names no Space, in Settings order.
   public static let fixed: [ShortcutAction] = {
     let step = WindowActions.resizeStep
@@ -166,6 +174,8 @@ public struct ShortcutAction: Equatable, Sendable {
       .init(
         "move-space-to-display-\($0)", "Move Space to Display \($0.title)", .moveSpaceToDisplay($0))
     }
+    all += anchorChoices
+    all.append(.init("inspect-anchor", "Inspect Anchor", .inspectAnchor))
     all.append(.init("tile", "Restore Window Layouts", .restoreWindowLayouts))
     all.append(tilingToggle)
     return all

@@ -97,6 +97,11 @@ public enum WindowAction: Equatable, Sendable {
   case restoreWindowLayouts
   /// Pauses tiling, or resumes it. Pausing keeps the model and moves nothing.
   case toggleTiling
+  /// Selects the axes a window keeps across layout changes; empty removes the anchor. Menus
+  /// name the window; nil is the focused window (shortcuts).
+  case preserve(WindowName?, WindowAnchor.Axes)
+  /// Opens the anchor details for the focused window.
+  case inspectAnchor
 }
 
 /// What the desktop does after `WindowActions.plan` changed the model.
@@ -305,7 +310,7 @@ public enum WindowActions {
     case .toggleOverview, .toggleCompare, .renameFocusedWindow, .groupWith, .setLayout,
       .saveLayout, .setFocusedLayout,
       .saveFocusedLayout, .cycleLayout, .toggleMonocle, .toggleMaximize, .groupTrack, .splitTrack,
-      .rotateTracks, .restoreWindowLayouts, .toggleTiling:
+      .rotateTracks, .restoreWindowLayouts, .toggleTiling, .preserve, .inspectAnchor:
       return .none
     }
   }

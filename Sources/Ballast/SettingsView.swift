@@ -524,7 +524,7 @@ private struct ShortcutSettings: View {
       case .focus, .focusNext, .focusPrevious, .focusWindow, .focusLast, .reorder, .swap,
         .renameFocusedWindow, .swapMain, .resize, .toggleFloat, .toggleMaximize,
         .toggleOverview, .toggleCompare, .restoreWindowLayouts, .toggleTiling, .groupWith,
-        .groupWindow, .cycleMember, .detachWindow, .ungroup:
+        .groupWindow, .cycleMember, .detachWindow, .ungroup, .preserve, .inspectAnchor:
         self = .windows
       case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace, .send,
         .sendWindow, .moveGroup, .moveFocusedGroup, .drop:

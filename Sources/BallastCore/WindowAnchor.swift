@@ -152,6 +152,20 @@ extension SpaceSession {
     return outcome
   }
 
+  /// Only a committed tile can supply a new share. Never sample the app's parking frame.
+  package func anchorSource(for window: WindowID, in id: SpaceID) -> (tile: CGSize, area: CGSize)? {
+    guard let area = anchorAreas[id], !area.suspended, isShown(id),
+      setup.current?.display(of: id) == area.screen,
+      area.revealedOverflow != window, !reservesLayout(id), !isComparing(window),
+      model.space(id)?.floating.contains(window) == false, concealer.concealed[window] == nil,
+      let frame = placedFrames[id]?.first(where: { $0.window == window })?.frame,
+      area.size.width > 0, area.size.height > 0, area.size.width.isFinite,
+      area.size.height.isFinite, frame.width > 0, frame.height > 0,
+      frame.width <= area.size.width, frame.height <= area.size.height
+    else { return nil }
+    return (frame.size, area.size)
+  }
+
   @discardableResult
   public mutating func updateAnchor(
     of name: WindowName, change: WindowAnchor.Change, tracker: some WindowTracking
@@ -177,18 +191,11 @@ extension SpaceSession {
     var width = desired.contains(.width) ? old?.width : nil
     var height = desired.contains(.height) ? old?.height : nil
     if !capture.isEmpty {
-      guard let area = anchorAreas[id], !area.suspended, isShown(id),
-        setup.current?.display(of: id) == area.screen,
-        area.revealedOverflow != window, !reservesLayout(id), !isComparing(window),
-        model.space(id)?.floating.contains(window) == false,
-        concealer.concealed[window] == nil, tracker.isPresent(window),
-        let frame = placedFrames[id]?.first(where: { $0.window == window })?.frame,
-        area.size.width > 0, area.size.height > 0, area.size.width.isFinite,
-        area.size.height.isFinite, frame.width > 0, frame.height > 0,
-        frame.width <= area.size.width, frame.height <= area.size.height
-      else { return false }
-      if capture.contains(.width) { width = frame.width / area.size.width }
-      if capture.contains(.height) { height = frame.height / area.size.height }
+      guard tracker.isPresent(window), let source = anchorSource(for: window, in: id) else {
+        return false
+      }
+      if capture.contains(.width) { width = source.tile.width / source.area.width }
+      if capture.contains(.height) { height = source.tile.height / source.area.height }
     }
     let updated = desired.isEmpty ? nil : WindowAnchor(width: width, height: height)
     guard updated != old else { return false }

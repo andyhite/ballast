@@ -109,6 +109,18 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 
 </details>
 
+### Preserve a window’s size
+
+Right-click its App Bar icon and open **Anchor**. Choose **Preserve Width**, **Preserve Height**, **Preserve Size** (both), or **Remove Anchor**. In a crowded bar, use **Windows → Anchor** and choose the window by name. You can check a different window without focusing it. Show a hidden tile before capturing a new dimension.
+
+Hover over the anchor mark to see each saved dimension. An exclamation point means the size doesn’t fit. The menu and VoiceOver give the same reason, requested size and actual size. For keyboard access, use **Focused Window → Anchor** or assign **Inspect Anchor** in **Settings → Shortcuts → Windows**. Use the arrow keys and Return to choose an action, or Escape to dismiss. All five commands start unbound.
+
+Ballast saves a percentage of the whole usable display after reserved space and outer gaps. A 900 pt width on 1,800 usable points becomes 600 pt on 1,200. Deliberately resizing that window by dragging or using a resize shortcut updates only the anchored dimension you change. Moving a neighbor or docking doesn’t change the request.
+
+Gaps and app minimums come first. Unanchored tiles absorb changes first. Competing anchors share a shortfall equally until each reaches its minimum. A Stack Group uses the largest request on each axis, even from different members. Shared rows and columns stay aligned. Ballast restores each preference when room returns.
+
+Anchors pause in Monocle, Floating, Compare and temporary maximize, and on axes without a usable split. Scrolling preserves only width. Anchors follow the same live window across Spaces, displays and Ballast restarts, not a reopened app or a Mac restart.
+
 ### Share a tile with a Stack Group
 
 Hold **Option** and drag an App Bar icon onto another tiled window’s icon in the same Space. Release when the target is outlined. Or right-click the source icon and choose **Group With…**. The same command is in **Focused Window** in the Ballast menu. The target keeps its place. Only the window you chose joins the end of the group and comes to the front. A window with native tabs counts as one member.

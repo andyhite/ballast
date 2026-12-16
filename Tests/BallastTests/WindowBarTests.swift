@@ -1,9 +1,9 @@
 import AppKit
-import BallastCore
 import SwiftUI
 import Testing
 
 @testable import Ballast
+@testable import BallastCore
 
 private let a = WindowID(pid: 10, number: 1)
 private let b = WindowID(pid: 10, number: 2)
@@ -12,7 +12,7 @@ private let x = WindowID(pid: 20, number: 1)
 
 @MainActor
 private struct Bar {
-  let state: ObserverState
+  var state: ObserverState
   let near, far: SpaceID
   let icons: [WindowID: CGRect]
 
@@ -246,6 +246,131 @@ private struct Bar {
     drag.move(to: CGPoint(x: 10, y: 14))
     #expect(drag.groupTarget == nil)
     #expect(drag.release(at: CGPoint(x: 10, y: 14), center: nil, centers: []) == nil)
+  }
+
+  @Test func keyboardInspectorShowsBothAxesAndDispatchesEveryChange() throws {
+    _ = NSApplication.shared
+    var tracker = WindowTracker()
+    tracker.reconcile(pid: a.pid, listed: [a], alive: nil)
+    let name = try #require(tracker.name(of: a))
+    let choices: [(String, WindowAnchor.Axes)] = [
+      ("Preserve Width", .width), ("Preserve Height", .height),
+      ("Preserve Size", [.width, .height]), ("Remove Anchor", []),
+    ]
+    var selected: WindowAction?
+    var anchor: WindowAnchor?
+    for (title, axes) in choices {
+      let row = WindowSummary(
+        id: a, app: "Terminal", name: name, space: SpaceID(rawValue: 1), active: true,
+        anchor: anchor, canCaptureAnchor: true)
+      let menu = Controller.anchorMenu(for: row) { selected = $0 }
+      let checked = menu.items.filter { $0.state == .on }.map(\.title)
+      #expect(checked == choices.filter { $0.1 == anchor?.axes }.map(\.0))
+      let item = try #require(menu.item(withTitle: title))
+      try #require(item.isEnabled)
+      menu.performActionForItem(at: menu.index(of: item))
+      #expect(selected == .preserve(name, axes))
+      anchor = WindowAnchor(
+        width: axes.contains(.width) ? 0.5 : nil, height: axes.contains(.height) ? 0.6 : nil)
+    }
+  }
+
+  @Test func anchorMenuTargetsTheNamedLifetimeWithoutFocusingOrSamplingAParkedMember() throws {
+    var bar = Bar(grouped: true)
+    var model = SpaceModel(names: ["Near", "Far"])
+    let space = model.focusedSpace
+    for id in [a, b, c] { model.adopt(id) }
+    model.group(b, with: a)
+    model.focus(c)
+    var session = SpaceSession(model: model)
+    var tracker = WindowTracker()
+    tracker.reconcile(pid: a.pid, listed: [a, b, c], alive: nil)
+    func place(width: Double, display: UInt32) throws {
+      let screen = DisplayDescriptor(
+        id: display, isBuiltIn: display == 1,
+        frame: DisplayFrame(x: 0, y: 0, width: width, height: 800))
+      session.setup.displaysChanged([screen], model: model, saved: [:])
+      let home = try #require(model.space(space))
+      var input = LayoutInput(
+        bounds: CGRect(x: 0, y: 0, width: width, height: 800), windows: home.windows,
+        minimums: [c: CGSize(width: 700, height: 40)])
+      input.anchors = session.anchors
+      session.commit(
+        LayoutPass(
+          space: home, screen: display, layout: .stack,
+          state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
+      bar.state.windows = home.windows.map { id in
+        WindowSummary(
+          id: id, app: "Terminal", title: "Build", name: tracker.name(of: id), space: space,
+          active: id == model.focusTarget, concealed: id == a,
+          stack: home.stackGroup(containing: id),
+          anchor: session.anchors[id], anchorOutcome: session.anchorOutcome(for: id),
+          canCaptureAnchor: session.anchorSource(for: id, in: space) != nil)
+      }
+    }
+    var action: WindowAction?
+    func menu(_ id: WindowID) throws -> NSMenu {
+      let row = try #require(bar.state.windows.first { $0.id == id })
+      return Controller.anchorMenu(for: row) { action = $0 }
+    }
+    func apply(_ action: WindowAction?) -> Bool {
+      guard case .preserve(let name?, let axes) = action else { return false }
+      return session.updateAnchor(of: name, change: .preserve(axes), tracker: tracker)
+    }
+
+    try place(width: 1800, display: 20)
+    let plain = try bar.render(width: 120, name: "no-anchor")
+    let parked = try menu(a)
+    #expect(parked.items.suffix(4).allSatisfy { !$0.isEnabled })
+    let inactive = try #require(tracker.name(of: a))
+    #expect(!apply(.preserve(inactive, .width)))
+    let target = try menu(b)
+    #expect(action == nil)
+    #expect(
+      target.items.suffix(4).map(\.title) == [
+        "Preserve Width", "Preserve Height", "Preserve Size", "Remove Anchor",
+      ])
+    target.performActionForItem(at: target.indexOfItem(withTitle: "Preserve Width"))
+    #expect(action == .preserve(tracker.name(of: b), .width))
+    try #require(apply(action))
+    #expect(session.anchors[b]?.width == 0.5)
+    #expect(session.anchors[a] == nil && session.anchors[c] == nil)
+
+    try place(width: 1200, display: 1)
+    let limited = "Width limited by other windows. Requested 50% (600 pt); available 500 pt."
+    let constrained = try menu(b)
+    let warning = try #require(constrained.item(withTitle: limited))
+    #expect(warning.accessibilityTitle() == limited)
+    let status = try #require(AnchorStatus(bar.state.windows[1]))
+    #expect(status.detail("Build (2)") == "Build (2)\n\(limited)")
+    #expect(status.mark == "Anchored width! — ")
+    #expect(constrained.item(withTitle: "Preserve Width")?.state == .on)
+    let warned = try bar.render(width: 120, name: "limited")
+    #expect(warned != plain)
+    _ = try bar.render(width: 320, name: "limited-wide")
+    _ = try bar.render(width: 90, name: "compact")
+
+    try place(width: 1800, display: 20)
+    let restored = try menu(b)
+    #expect(restored.item(withTitle: limited) == nil)
+    let resolved = try #require(AnchorStatus(bar.state.windows[1]))
+    let message = "Width fits: 50% (900 pt)."
+    #expect(resolved.detail("Build (2)") == "Build (2)\n\(message)")
+    #expect(restored.item(withTitle: message)?.accessibilityTitle() == message)
+    #expect(resolved.mark == "Anchored width — ")
+    let fit = try bar.render(width: 120, name: "redocked")
+    #expect(fit != warned && fit != plain)
+    restored.performActionForItem(at: restored.indexOfItem(withTitle: "Remove Anchor"))
+    try #require(apply(action))
+    #expect(session.anchors.isEmpty)
+    try place(width: 1800, display: 20)
+    #expect(try bar.render(width: 120, name: "removed") == plain)
+    #expect(session.model == model && session.model.focusTarget == c)
+
+    tracker.reconcile(pid: b.pid, listed: [a, b, c], alive: nil, replaced: [b])
+    target.performActionForItem(at: target.indexOfItem(withTitle: "Preserve Size"))
+    #expect(!apply(action))
+    #expect(session.anchors.isEmpty)
   }
 
   @Test(arguments: [CGFloat(320), 120, 90])

@@ -136,6 +136,40 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(model == before)
   }
 
+  @Test func anchorCommandsAreCatalogedUnboundAndPlanNothing() throws {
+    let choices = ShortcutAction.anchorChoices
+    #expect(
+      choices.map(\.name) == [
+        "preserve-width", "preserve-height", "preserve-size", "remove-anchor",
+      ])
+    #expect(
+      choices.map(\.action) == [
+        .preserve(nil, .width), .preserve(nil, .height), .preserve(nil, [.width, .height]),
+        .preserve(nil, []),
+      ])
+    let inspect = try #require(ShortcutAction.named("inspect-anchor"))
+    #expect(inspect.title == "Inspect Anchor" && inspect.action == .inspectAnchor)
+    let all = ShortcutAction.all(spaces: [])
+    let bound = Set(Configuration.defaults.shortcuts.map(\.action))
+    for entry in choices + [inspect] {
+      #expect(ShortcutAction.named(entry.name) == entry)
+      #expect(all.contains(entry) && !bound.contains(entry.name))
+      var model = SpaceModel(configuration: .defaults)
+      let before = model
+      #expect(WindowActions.plan(entry.action, model: &model, context: ActionContext()) == .none)
+      #expect(model == before)
+    }
+  }
+
+  @Test func anchorKeyDispatchesTheBoundCommand() throws {
+    var config = Configuration.defaults
+    config.shortcuts.append(.init(action: "preserve-size", keys: "ctrl+opt+shift+cmd+x"))
+    let parsed = try Configuration.parse(config.encoded())
+    let binding = try #require(
+      parsed.shortcuts.first { KeyCombo($0.keys) == combo("ctrl+opt+shift+cmd+x") })
+    #expect(ShortcutAction.named(binding.action)?.action == .preserve(nil, [.width, .height]))
+  }
+
   @Test func spaceArrowsFollowTheFocusedDisplayInCurrentOrder() throws {
     let config = Configuration.defaults
     var model = SpaceModel(configuration: config)

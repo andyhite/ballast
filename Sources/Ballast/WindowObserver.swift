@@ -502,6 +502,31 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
+  func preserve(_ axes: WindowAnchor.Axes, for name: WindowName, focused: Bool) {
+    let start = epoch.load(ordering: .relaxed)
+    perform {
+      let id = name.window
+      guard self.timer != nil, !self.settling, self.drag == nil,
+        let space = self.model.spaceID(containing: id), self.isShown(space),
+        self.name(of: id) == name, self.isLiveWindow(id),
+        !focused || (self.model.focusTarget == id && self.focusedWindow() == id)
+      else { return }
+      if !axes.isSubset(of: self.session.anchors[id]?.axes ?? []) {
+        guard self.isConcealable(id), self.axClient.isMinimized(id) == .success(false) else {
+          return
+        }
+      }
+      guard !self.stale(since: start) else { return }
+      var next = self.session
+      guard next.updateAnchor(of: name, change: .preserve(axes), tracker: self) else { return }
+      guard next.save(to: self.desktop()) else {
+        return self.report("Could not save the window’s anchor")
+      }
+      self.session = next
+      self.tilePass(raising: false, only: [space])
+    }
+  }
+
   func compare(_ request: CompareRequest) {
     let start = epoch.load(ordering: .relaxed)
     perform {
@@ -1784,10 +1809,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
         && self.isTileable(id)
     }
-    if report.hasCompletedResizes, !stale(since: motionEpoch),
-      !session.finishResizes(report, desktop: desktop())
-    {
-      onReport("Could not save the resized window’s anchor")
+    if report.hasCompletedResizes, !stale(since: motionEpoch) {
+      if !session.finishResizes(report, desktop: desktop()) {
+        onReport("Could not save the resized window’s anchor")
+      }
+      publish()
     }
     if !applier.isAnimating {
       stopMotion()
@@ -2869,7 +2895,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil
             && apps[id.pid]?.info.running?.isHidden != true,
           inLayout: session.reflows.included(id, in: space.id),
-          stack: layout == .floating ? nil : space.stackGroup(containing: id))
+          stack: layout == .floating ? nil : space.stackGroup(containing: id),
+          anchor: session.anchors[id], anchorOutcome: session.anchorOutcome(for: id),
+          canCaptureAnchor: session.anchorSource(for: id, in: space.id) != nil)
       }
     }
     let spaces = model.spaces.map {

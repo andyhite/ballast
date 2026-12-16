@@ -168,7 +168,7 @@ public struct Tutorial: Equatable, Sendable {
     case .showSpace, .send, .sendWindow, .moveGroup, .drop, .setLayout, .saveLayout,
       .saveFocusedLayout,
       .restoreWindowLayouts, .toggleTiling, .groupTrack, .splitTrack, .rotateTracks,
-      .moveSpaceToDisplay:
+      .moveSpaceToDisplay, .preserve, .inspectAnchor:
       return false
     default:
       let context = context

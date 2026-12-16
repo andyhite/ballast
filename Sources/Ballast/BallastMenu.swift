@@ -275,6 +275,7 @@ private struct WindowMenuItems: View {
       ) { controller.perform(.toggleMaximize) }
       WindowNameCommands(
         window: menu.window, rename: controller.renameWindow, clear: controller.clearNickname)
+      Menu("Anchor") { AnchorCommands(window: menu.window, perform: controller.perform) }
       StackCommands(window: menu.window, state: controller.state, perform: controller.perform)
       Divider()
       resize
@@ -391,6 +392,28 @@ private struct WindowMenuItems: View {
         }
       } label: {
         Label("Send to Display and Follow", systemImage: "display.and.arrow.down")
+      }
+    }
+  }
+}
+
+struct AnchorCommands: View {
+  let window: WindowSummary
+  let perform: (WindowAction) -> Void
+
+  var body: some View {
+    if let status = AnchorStatus(window) {
+      ForEach(status.lines, id: \.self) { line in Text(line) }
+      Divider()
+    }
+    ForEach(AnchorChoice.choices(for: window), id: \.title) { choice in
+      if choice.selected {
+        Toggle(choice.title, isOn: .constant(true)).disabled(true)
+      } else {
+        Button(choice.title) {
+          if let action = choice.action { perform(action) }
+        }
+        .disabled(choice.action == nil)
       }
     }
   }

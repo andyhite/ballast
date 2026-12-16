@@ -5,10 +5,18 @@ import BallastUpdates
 import SwiftUI
 
 @MainActor
-private final class GroupMenuTarget: NSObject {
+private final class WindowMenuTarget: NSObject {
   let run: () -> Void
   init(_ run: @escaping () -> Void) { self.run = run }
   @objc func pick(_ sender: Any?) { run() }
+
+  static func item(_ title: String, run: @escaping () -> Void) -> NSMenuItem {
+    let target = WindowMenuTarget(run)
+    let item = NSMenuItem(title: title, action: #selector(pick(_:)), keyEquivalent: "")
+    item.target = target
+    item.representedObject = target  // retains the target until the menu closes
+    return item
+  }
 }
 
 @main
@@ -624,6 +632,15 @@ final class Controller {
     if action == .toggleTiling { return toggleTiling() }
     guard managing else { return }
     switch action {
+    case .preserve(let target, let axes):
+      guard
+        let name = target ?? WindowMenu(spaces: state.spaces, windows: state.windows)?.window.name
+      else { return }
+      observer?.preserve(axes, for: name, focused: target == nil)
+    case .inspectAnchor:
+      guard let focused = WindowMenu(spaces: state.spaces, windows: state.windows) else { return }
+      let menu = Self.anchorMenu(for: focused.window, perform: perform)
+      menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     case .resize:
       if let target = state.resizeTarget { observer?.run(action, resize: target) }
     case .toggleCompare:
@@ -685,6 +702,29 @@ final class Controller {
     }
   }
 
+  static func anchorMenu(for window: WindowSummary, perform: @escaping (WindowAction) -> Void)
+    -> NSMenu
+  {
+    let menu = NSMenu(title: "Anchor")
+    menu.autoenablesItems = false
+    menu.addItem(.sectionHeader(title: WindowSummary.menuText(window.label)))
+    for line in AnchorStatus(window)?.lines ?? ["No anchor"] {
+      let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+      item.isEnabled = false
+      menu.addItem(item)
+    }
+    menu.addItem(.separator())
+    for choice in AnchorChoice.choices(for: window) {
+      let item = WindowMenuTarget.item(choice.title) {
+        if let action = choice.action { perform(action) }
+      }
+      item.state = choice.selected ? .on : .off
+      item.isEnabled = choice.action != nil
+      menu.addItem(item)
+    }
+    return menu
+  }
+
   static func groupMenu(
     for window: WindowSummary, state: ObserverState, perform: @escaping (WindowAction) -> Void
   ) -> NSMenu? {
@@ -693,15 +733,10 @@ final class Controller {
     let menu = NSMenu(title: "Group With")
     menu.autoenablesItems = false
     for choice in choices {
-      let item = NSMenuItem(
-        title: WindowSummary.menuText(choice.label), action: #selector(GroupMenuTarget.pick(_:)),
-        keyEquivalent: "")
-      let target = GroupMenuTarget {
-        perform(.groupWindow(window.id, with: choice.id))
-      }
-      item.target = target
-      item.representedObject = target  // keeps the target alive while the menu is open
-      menu.addItem(item)
+      menu.addItem(
+        WindowMenuTarget.item(WindowSummary.menuText(choice.label)) {
+          perform(.groupWindow(window.id, with: choice.id))
+        })
     }
     return menu
   }

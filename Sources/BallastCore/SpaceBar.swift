@@ -34,6 +34,9 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
   /// Includes parked tiles, but not user-minimized or otherwise excluded windows.
   public let inLayout: Bool
   public let stack: StackGroup?
+  public let anchor: WindowAnchor?
+  public let anchorOutcome: WindowAnchor.Outcome?
+  public let canCaptureAnchor: Bool
 
   public var stackDescription: String? {
     guard let stack, let index = stack.members.firstIndex(of: id) else { return nil }
@@ -45,7 +48,9 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
     id: WindowID, app: String, title: String = "", name: WindowName? = nil,
     space: SpaceID, active: Bool = false,
     listed: Bool = true, concealed: Bool = false, floating: Bool = false, maximized: Bool = false,
-    overflowed: Bool = false, inLayout: Bool = true, stack: StackGroup? = nil
+    overflowed: Bool = false, inLayout: Bool = true, stack: StackGroup? = nil,
+    anchor: WindowAnchor? = nil, anchorOutcome: WindowAnchor.Outcome? = nil,
+    canCaptureAnchor: Bool = false
   ) {
     self.id = id
     self.app = app
@@ -60,6 +65,9 @@ public struct WindowSummary: Sendable, Identifiable, Equatable {
     self.overflowed = overflowed
     self.inLayout = inLayout
     self.stack = stack
+    self.anchor = anchor
+    self.anchorOutcome = anchorOutcome
+    self.canCaptureAnchor = canCaptureAnchor
   }
 }
 
