@@ -639,12 +639,19 @@ public struct Recovery: Sendable {
     owners[key] = window
   }
 
-  /// A confirmed join can unite two pending takeovers. Keep the selected host’s debt.
+  /// The survivor's pending move can be blocked by the retiring host's own record.
   mutating func joinHides(_ retired: WindowID, into tile: WindowID, at host: WindowKey) {
     guard !leftover.hidden.isEmpty else { return }
-    if leftover.hidden.contains(where: { $0.window == host }) {
+    if let previous = leftover.hidden.first(where: {
+      $0.window != host && owner(of: $0.window) == tile
+        && $0.window.pid == host.pid && $0.window.started == host.started
+    }) {
+      // Retarget may already have assigned the occupied key to the survivor.
+      forgetHide(tile, except: previous.window)
+      forgetHide(retired)
+      retarget(tile, from: previous.window, to: host)
+    } else if hasPendingHide(host) {
       owners[host] = tile
-      forgetHide(tile, except: host)
     } else if let old = leftover.hidden.first(where: { owner(of: $0.window) == retired }) {
       retarget(tile, from: old.window, to: host)
     }

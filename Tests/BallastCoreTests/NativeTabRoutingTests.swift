@@ -641,27 +641,67 @@ private final class TabDesktop: SpaceDesktop {
     #expect(desk.saved.hidden.map(\.window) == [key(a)])
   }
 
-  @Test func joiningDuringBackoffLeavesOnlyOneRecoverableHost() throws {
+  @Test(arguments: [Set<WindowID>(), [a], [b], [a, b]], [a, b])
+  func mergeKeepsSurvivorsHome(refused: Set<WindowID>, selected: WindowID) throws {
     let desk = TabDesktop()
-    var session = shownSession(desk)
+    desk.physical.frames[b] = CGRect(x: 640, y: 70, width: 480, height: 350)
+    var prior = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    for id in [a, b] {
+      prior.model.adopt(id, floating: true)
+      _ = try prior.concealer.conceal(id, screens: desk.screens, client: desk.physical).get()
+    }
+    prior.model.focusSpace(prior.model.spaceOrder[1])
+    var saved = RecoveryState(
+      model: prior.model, shown: prior.model.focusedSpace, concealer: prior.concealer, key: key)
+    // A timeout stalls later reads for the same app. Exercise both takeover orders.
+    if selected == b { saved.hidden.reverse() }
+    var recovery = Recovery(saved)
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    let work = session.model.focusedSpace
+    session.model.focusSpace(session.model.spaceOrder[1])
     let first = desk.routes.reconcile(listed: [a, b], alive: [a, b]) { $0 == a ? "bar" : nil }
-    session.model.apply(first.delta)
-    _ = try session.show(session.model.spaceOrder[1], raise: false, desktop: desk).get()
-    var recovery = Recovery(desk.saved)
-    session.concealer = Concealer()
-    desk.physical.unreadable = [a, b]
+    session.apply(first.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    session.model.focus(a)
+    session.model.focusSpace(session.model.spaceOrder[1])
+    session.setup.displaysChanged([display], model: session.model, saved: [:])
+    session.setup.show(session.model.focusedSpace)
+    desk.physical.unreadable = refused
     _ = session.retryRecovery(&recovery, now: 0, settling: false, desktop: desk)
-    desk.owner = b
-    let joined = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in "bar" }
-    recovery.retarget(a, from: key(a), to: key(b))
-    session.apply(joined.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
-    #expect(recovery.pending(live: { _ in true }) == [a])
-    #expect(recovery.leftover.hidden.map(\.window) == [key(b)])
     desk.physical.unreadable = []
-    _ = session.retryRecovery(&recovery, now: 5, settling: false, desktop: desk)
+
+    for host in selected == a ? [b, a] : [b] {
+      desk.owner = host
+      var next = desk.routes
+      let change = next.reconcile(listed: [host], alive: [a, b]) { _ in "bar" }
+      recovery.retarget(change.retargeted, from: desk.key) { next.recoveryTarget(of: $0).map(key) }
+      desk.routes = next
+      session.apply(change.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+      #expect(session.model.space(work)?.windows == [a])
+      #expect(session.model.space(work)?.lastFocus == a)
+      #expect(session.model.focusedSpace == session.model.spaceOrder[1])
+      #expect(session.concealer.concealed.count + recovery.leftover.hidden.count == 1)
+      if !recovery.leftover.hidden.isEmpty {
+        #expect(recovery.pending(live: { _ in true }) == [a])
+      }
+      let saved = RecoveryState(
+        model: session.model, shown: session.model.focusedSpace, concealer: session.concealer,
+        carried: recovery, key: desk.key)
+      #expect(saved.spaces.first?.windows == [key(host)])
+      #expect(saved.spaces.first?.floating == [key(host)])
+      #expect(saved.hidden.map(\.window) == [key(host)])
+      #expect(saved.hidden.map(\.restore) == [home])
+    }
+
+    _ = session.retryRecovery(&recovery, now: 1, force: true, settling: false, desktop: desk)
     #expect(recovery.leftover.hidden.isEmpty && session.concealer.concealed[a]?.restore == home)
-    _ = try session.show(session.model.spaceOrder[0], raise: true, desktop: desk).get()
-    #expect(desk.physical.frames[b] == home && desk.raised == [b])
+    _ = try session.show(work, raise: true, desktop: desk).get()
+    #expect(desk.physical.frames[selected] == home && desk.raised == [selected])
+    #expect(desk.saved.hidden.isEmpty && session.model.focusTarget == a)
+    let held = recovery.revealAll(
+      live: { desk.routes.tile(for: $0.id) != nil }, now: 2, concealer: &session.concealer,
+      unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+    #expect(held.isEmpty && session.concealer.concealed.isEmpty)
+    #expect(desk.physical.frames[selected] == home)
   }
 
   @Test func ignoredDetachReturnsTheParkedWindowWithoutManagingIt() throws {
