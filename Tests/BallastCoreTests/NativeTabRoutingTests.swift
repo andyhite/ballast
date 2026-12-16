@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 private let a = WindowID(pid: 10, number: 41)
@@ -499,5 +500,120 @@ private final class TabDesktop: SpaceDesktop {
     #expect(retry == [a: true] && recovery.leftover.hidden.isEmpty)
     try concealer.reveal(a, screens: desk.screens, client: desk.client).get()
     #expect(desk.physical.moved == [b] && desk.physical.frames[b] == home)
+  }
+}
+
+extension TabDesktop: CompareDesktop {
+  func setReservedSource(_ source: WindowFrame?) {}
+  var comparisonFocus: WindowID? { owner.flatMap { routes.tile(for: $0) } }
+  func isCurrent() -> Bool { true }
+  func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
+    current() && activate(window)
+  }
+}
+
+private let display = DisplayDescriptor(
+  id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
+
+/// Tile `a` focused in a shown Work Space, with `host` selected before any Compare.
+private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSession {
+  var model = SpaceModel(names: ["Work", "Home"])
+  model.apply(desk.select(a))
+  model.focus(a)
+  if host != a { model.apply(desk.select(host)) }
+  var session = SpaceSession(model: model)
+  session.setup.displaysChanged([display], model: model, saved: [:])
+  return session
+}
+
+@Suite struct NativeTabCompareTests {
+  @Test(arguments: ["none", "before", "during"])
+  func dismissRestoresTheSelectedHostOfTheComparedTile(when: String) throws {
+    let desk = TabDesktop()
+    var session = shownSession(desk, host: when == "before" ? b : a)
+    let split = try session.startComparison(focused: a, desktop: desk)
+    if when == "during" {
+      session.model.apply(desk.select(b))
+      desk.physical.frames[b] = split.left  // The selected tab inherits the container's frame.
+      #expect(session.save(to: desk))
+    }
+    let host = try #require(desk.owner)
+    let space = try #require(session.model.spaceID(containing: a))
+    #expect(host == (when == "none" ? a : b))
+    #expect(session.isComparing(a) && !session.isComparing(b) && session.reservesLayout(space))
+    #expect(split.left != home && desk.physical.frames[host] == split.left)
+    #expect(desk.saved.hidden.map(\.window) == [key(host)])
+    #expect(desk.saved.hidden.first?.restore == home)
+    let ended = session.endComparison(.dismiss, desktop: desk)
+    #expect(ended)
+    #expect(desk.physical.frames[host] == home && desk.saved.hidden.isEmpty)
+    #expect(session.pendingComparisonReturns.isEmpty && !session.reservesLayout(space))
+  }
+
+  @Test(arguments: [false, true])
+  func anUnverifiedOwnerOrRefusedWriteKeepsTheBorrowForRetry(refused: Bool) throws {
+    let desk = TabDesktop()
+    var session = shownSession(desk)
+    let split = try session.startComparison(focused: a, desktop: desk)
+    let moved = desk.physical.moved
+    session.model.apply(desk.select(b))
+    desk.physical.frames[b] = split.left
+    if refused {
+      desk.physical.writes[b] = 0
+    } else {
+      desk.owner = nil  // The last known host no longer verifies.
+    }
+    let ended = session.endComparison(.dismiss, desktop: desk)
+    #expect(!ended)
+    #expect(session.pendingComparisonReturns == [a] && desk.physical.moved == moved)
+    #expect(desk.saved.hidden.map(\.window) == [key(b)])
+    #expect(desk.saved.hidden.first?.restore == home)
+    desk.physical.writes[b] = nil
+    desk.owner = b
+    let retried = session.endComparison(.dismiss, desktop: desk)
+    #expect(retried)
+    #expect(desk.physical.frames[b] == home && desk.saved.hidden.isEmpty)
+    #expect(session.pendingComparisonReturns.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func restartedHiddenBorrowRetriesOnTheSelectedHostAfterAFailedRead(switched: Bool) throws {
+    let desk = TabDesktop()
+    var session = shownSession(desk)
+    _ = try session.show(session.model.spaceOrder[1], raise: false, desktop: desk).get()
+    session.model.adopt(c)
+    _ = desk.routes.reconcile(listed: [a, c], alive: [a, b, c]) {
+      $0 == a ? "bar" : nil
+    }
+    session.model.focus(c)
+    try session.startComparison(focused: c, desktop: desk)
+    let split = try session.selectComparison(a, desktop: desk)
+    #expect(desk.physical.frames[a] == split.right)
+    let snapshot = try JSONDecoder().decode(
+      RecoveryState.self, from: JSONEncoder().encode(desk.saved))
+    let record = try #require(snapshot.hidden.first { $0.window == key(a) })
+    #expect(record.restore == home && record.parked != nil)
+    var recovery = Recovery(snapshot)
+    let setup = session.setup
+    session = SpaceSession(model: session.model)
+    session.setup = setup
+    desk.physical.frameTimeouts.insert(a)
+    _ = session.retryRecovery(&recovery, now: 0, settling: false, desktop: desk)
+    #expect(recovery.leftover.hidden.map(\.window) == [key(a)])
+    desk.physical.frameTimeouts.remove(a)
+    let host = switched ? b : a
+    if switched {
+      desk.owner = b
+      desk.physical.frames[b] = split.right
+      let change = desk.routes.reconcile(listed: [b, c], alive: [a, b, c]) {
+        $0 == b ? "bar" : nil
+      }
+      #expect(change.retargeted == [a])
+      recovery.retarget(a, from: key(a), to: key(b))
+    }
+    _ = session.retryRecovery(&recovery, now: 5, settling: false, desktop: desk)
+    #expect(desk.physical.frames[host] == record.parked)
+    #expect(session.concealer.concealed[a]?.restore == home)
+    #expect(recovery.leftover.hidden.isEmpty)
   }
 }

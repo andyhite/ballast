@@ -12,7 +12,7 @@ enum CompareRequest: Sendable {
   func apply(
     to session: inout SpaceSession, desktop: some CompareDesktop, config: Configuration,
     minimums: [WindowID: CGSize], isFixed: (WindowID) -> Bool, focused: () -> WindowID?,
-    tracker: WindowTracker, isLive: (WindowID) -> Bool
+    tracker: some WindowTracking, isLive: (WindowID) -> Bool
   ) throws(CompareRefusal) {
     let id: UUID
     let callback: CompareSession.Callback

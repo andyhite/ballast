@@ -28,7 +28,7 @@ public struct WindowKey: Codable, Hashable, Sendable {
 
 /// A window Ballast hid or is about to hide, and the frame to give back.
 public struct RecoveryRecord: Codable, Equatable, Sendable {
-  public let window: WindowKey
+  public fileprivate(set) var window: WindowKey
   public let restore: CGRect
   /// The verified park; nil for a pending or unverified move, or a legacy minimize.
   public let parked: CGRect?
@@ -42,6 +42,13 @@ public struct RecoveryRecord: Codable, Equatable, Sendable {
     self.restore = restore
     self.parked = parked
     self.minimized = minimized
+  }
+
+  func retargeted(to host: WindowKey?) -> Self? {
+    guard let host, host.pid == window.pid, host.started == window.started else { return nil }
+    var record = self
+    record.window = host
+    return record
   }
 }
 
@@ -307,18 +314,18 @@ public struct Recovery: Sendable {
       return
     }
     guard let index = leftover.hidden.firstIndex(where: { $0.window == old }) else { return }
-    let record = leftover.hidden[index]
-    leftover.hidden[index] = RecoveryRecord(
-      window: new, restore: record.restore, parked: record.parked, minimized: record.minimized)
+    leftover.hidden[index].window = new
     owners[old] = nil
     owners[new] = tile
     schedule[new] = schedule.removeValue(forKey: old)
   }
 
+  func owner(of key: WindowKey) -> WindowID { owners[key] ?? key.id }
+
   /// Windows that are back (`live`) but whose earlier-session hide is not taken over yet, so
   /// they may still be off screen. Reads only what is recorded.
   public func pending(live: (WindowKey) -> Bool) -> [WindowID] {
-    leftover.hidden.filter { live($0.window) }.map(\.window.id)
+    leftover.hidden.filter { live($0.window) }.map { owner(of: $0.window) }
   }
 
   /// A saved rank can still anchor other windows after this one returned or closed.
@@ -468,12 +475,22 @@ public struct Recovery: Sendable {
     live: (WindowKey) -> Bool, now: Double, force: Bool = false, concealer: inout Concealer,
     screens: [ScreenArea], client: some ConcealClient
   ) -> [WindowID: Bool] {
+    retry(
+      liveTile: { key, _ in live(key) }, now: now, force: force, concealer: &concealer,
+      screens: screens, client: client)
+  }
+
+  mutating func retry(
+    liveTile: (WindowKey, WindowID) -> Bool, now: Double, force: Bool, concealer: inout Concealer,
+    screens: [ScreenArea], client: some ConcealClient
+  ) -> [WindowID: Bool] {
     var taken: [WindowID: Bool] = [:]
     var stalled: [Int32: Double] = [:]
     var kept: [RecoveryRecord] = []
     for record in leftover.hidden {
       let key = record.window
-      guard live(key) else {
+      let tile = owner(of: key)
+      guard liveTile(key, tile) else {
         kept.append(record)
         continue
       }
@@ -486,7 +503,6 @@ public struct Recovery: Sendable {
         kept.append(record)
         continue
       }
-      let tile = owners[key] ?? key.id
       let result = concealer.adopt(record, as: tile, screens: screens, client: client)
       // A reveal that failed after adopting leaves the window with the concealer.
       if case .failure(let error) = result, concealer.concealed[tile] == nil {
@@ -573,7 +589,8 @@ public struct Recovery: Sendable {
   /// A confirmed AX replacement can reuse the entire saved key before the next retry.
   mutating func forgetHide(_ window: WindowID) {
     leftover.hidden.removeAll { record in
-      guard record.window.id == window else { return false }
+      guard (owners[record.window] ?? record.window.id) == window else { return false }
+      owners[record.window] = nil
       schedule[record.window] = nil
       return true
     }

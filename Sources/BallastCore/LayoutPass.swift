@@ -98,7 +98,7 @@ extension SpaceSession {
     if let space = model.spaceID(containing: window) { forgetLayout(window, in: space) }
     overflowed.remove(window)
     concealer.forget(window)
-    borrowed.removeAll { $0.window.id == window }
+    borrowed.removeAll { $0.tile == window }
   }
 
   public mutating func remove(_ window: WindowID) {

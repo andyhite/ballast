@@ -28,16 +28,16 @@ extension FrameClient {
 
 extension SpaceSession {
   public func isComparing(_ window: WindowID) -> Bool {
-    borrowed.contains { $0.window.id == window }
+    borrowed.contains { $0.tile == window }
   }
 
   public func reservesLayout(_ space: SpaceID) -> Bool {
-    comparison.id != nil && borrowed.contains { model.spaceID(containing: $0.window.id) == space }
+    comparison.id != nil && borrowed.contains { model.spaceID(containing: $0.tile) == space }
   }
 
   public var pendingComparisonReturns: [WindowID] {
     guard case .returning = comparison.phase else { return [] }
-    return borrowed.map(\.window.id)
+    return borrowed.map(\.tile)
   }
 
   private func comparisonFrame(_ id: WindowID, desktop: some CompareDesktop)
@@ -137,7 +137,7 @@ extension SpaceSession {
     var record = RecoveryRecord(
       window: key, restore: home.frame, parked: parked, minimized: method == .minimized)
     record.compareVisible = home.visible
-    borrowed.append(record)
+    borrowed.append((id, record))
     guard save(to: desktop) else {
       borrowed.removeLast()
       throw .unavailable(id)
@@ -202,10 +202,10 @@ extension SpaceSession {
     if concealer.concealed[id] != nil {
       let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
       // Once shown, a later minimize belongs to the user, even if the split write failed.
-      if let index = borrowed.firstIndex(where: { $0.window.id == id && $0.minimized }),
+      if let index = borrowed.firstIndex(where: { $0.tile == id && $0.record.minimized }),
         concealer.concealed[id] == nil || client.isMinimized(id) == .success(false)
       {
-        borrowed[index].minimized = false
+        borrowed[index].record.minimized = false
         guard save(to: desktop) else { throw .unavailable(id) }
       }
       guard case .success = revealed, case .success(let frame) = client.frame(of: id) else {
@@ -258,10 +258,10 @@ extension SpaceSession {
     guard case .returning = comparison.phase else { return comparison.phase == .idle }
     if reserved != nil { desktop.setReservedSource(nil) }
     for index in borrowed.indices.reversed() {
-      var record = borrowed[index]
-      let id = record.window.id
+      let (id, original) = borrowed[index]
       if let space = model.spaceID(containing: id) {
-        guard desktop.isCurrent(), desktop.key(id) == record.window, !desktop.isAppHidden(id.pid)
+        guard desktop.isCurrent(), let host = desktop.key(id),
+          var record = original.retargeted(to: host), !desktop.isAppHidden(id.pid)
         else { continue }
         // A retry can follow a Space switch or undock. The old visibility is no longer binding.
         record.compareVisible = revealingAll || (isShown(space) && !overflowed.contains(id))
@@ -275,7 +275,7 @@ extension SpaceSession {
         concealer.forget(id)
         guard
           case .success = concealer.adopt(
-            record, screens: screens, client: desktop.client)
+            record, as: id, screens: screens, client: desktop.client)
         else { continue }
       }
       borrowed.remove(at: index)

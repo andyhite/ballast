@@ -140,6 +140,8 @@ public struct NativeTabRouting<Bar: Hashable> {
         }
         tile.name.target = tile.last
         if replaced.contains(tile.last) {
+          change.delta.replaced.insert(id)
+          change.delta.listingChanged = true
           tile.name = WindowName(window: id)
           tile.name.target = tile.last
         }

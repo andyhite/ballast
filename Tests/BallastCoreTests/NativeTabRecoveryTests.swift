@@ -76,6 +76,26 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(physical.frames[b] == home)
   }
 
+  @Test func replacingTheLastHostClearsTheOldTilesPendingRestore() {
+    var routes = NativeTabRouting<String>(pid: a.pid)
+    var session = SpaceSession(model: SpaceModel(names: ["Work"]))
+    session.model.apply(routes.reconcile(listed: [a], alive: [a]) { _ in "bar" }.delta)
+    var saved = RecoveryState()
+    saved.hidden = [RecoveryRecord(window: key(a), restore: home)]
+    var recovery = Recovery(saved)
+    let switched = routes.reconcile(listed: [b], alive: [b], afterPause: true) { _ in "bar" }
+    recovery.retarget(a, from: key(a), to: key(b))
+    #expect(switched.delta.isEmpty)
+    #expect(recovery.pending(live: { $0 == key(b) }) == [a])
+
+    let replacement = routes.reconcile(listed: [b], alive: [b], replaced: [b]) { _ in nil }
+    session.apply(replacement.delta, decisions: [:], fixed: [], recovery: &recovery) {
+      routes.recoveryTarget(of: $0).map(key)
+    }
+    #expect(session.model.spaceID(containing: a) != nil)
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func pendingGroupSurvivesAnIncompletePauseListingButNotClosureOrPIDReuse() {
     let record = RecoveryRecord(window: key(a), restore: home)
     var state = RecoveryState()

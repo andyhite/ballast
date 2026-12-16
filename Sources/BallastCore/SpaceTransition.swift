@@ -40,7 +40,7 @@ extension SpaceDesktop {
   /// backoff or count a window excluded for that reason as already parked.
   func deferredHide(where required: (WindowID) -> Bool) -> TransitionRefusal? {
     for record in carried.leftover.hidden where record.parked == nil && !record.minimized {
-      let id = record.window.id
+      let id = carried.owner(of: record.window)
       guard required(id), key(id) == record.window, isOnDesktop(id) else { continue }
       return .failed(
         SwitchFailure(window: id, step: .conceal, error: .awaitingRecovery, stranded: [id]))
@@ -105,8 +105,8 @@ public struct SpaceSession: Sendable {
   public var reflows = MinimizeReflow()
   public internal(set) var followsFocus: Set<SpaceID> = []
   public internal(set) var comparison = CompareSession()
-  /// Only windows still owed a return, with the process identity from before the move.
-  var borrowed: [RecoveryRecord] = []
+  /// Compare owes the tile a return even when another tab now owns its physical key.
+  var borrowed: [(tile: WindowID, record: RecoveryRecord)] = []
 
   public init(model: SpaceModel) { self.model = model }
 
@@ -196,7 +196,7 @@ public struct SpaceSession: Sendable {
   ) -> Bool {
     guard !settling, !desktop.screens.isEmpty else { return false }
     let taken = recovery.retry(
-      live: { desktop.key($0.id) == $0 && desktop.isOnDesktop($0.id) },
+      liveTile: { key, tile in desktop.key(tile) == key && desktop.isOnDesktop(tile) },
       now: now, force: force, concealer: &concealer, screens: desktop.screens,
       client: desktop.client)
     for (id, hidden) in taken
@@ -245,9 +245,10 @@ public struct SpaceSession: Sendable {
       if key == nil, pending[id] != nil || concealer.concealed[id] != nil { complete = false }
       return key
     }
-    if !borrowed.isEmpty {
-      state.hidden.removeAll { isComparing($0.window.id) }
-      state.hidden += borrowed
+    for (tile, original) in borrowed {
+      guard let record = original.retargeted(to: desktop.key(tile)) else { return false }
+      state.hidden.removeAll { $0.window == record.window }
+      state.hidden.append(record)
     }
     return complete && desktop.persist(state)
   }

@@ -594,7 +594,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   // MARK: Worker thread
 
   private func isFixed(_ id: WindowID) -> Bool {
-    guard let element = apps[id.pid]?.windows[id] else { return false }
+    guard let element = actionElement(id) else { return false }
     return !isResizable(element)
   }
 
@@ -619,7 +619,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     try request.apply(
       to: &session, desktop: desk, config: config, minimums: applier.learnedMinimums,
-      isFixed: isFixed, focused: focusedWindow, tracker: tracker, isLive: isLiveWindow)
+      isFixed: isFixed, focused: focusedWindow, tracker: self, isLive: isLiveWindow)
   }
 
   private func interruptComparison() {
@@ -1374,6 +1374,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard !paused, !settling, !screens.isEmpty, save() else { return publish() }
     let client = axClient
     for id in app.pendingTargets {
+      // Compare owns the frame until the pane has returned, even on a hidden Space.
+      if session.isComparing(id) {
+        app.pendingTargets.remove(id)
+        continue
+      }
       guard let space = model.spaceID(containing: id), isConcealable(id) else { continue }
       if concealer.concealed[id] != nil {
         guard case .success = concealer.repark(id, screens: screens, client: client) else {
