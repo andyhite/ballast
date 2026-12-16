@@ -27,6 +27,8 @@ public enum WindowClassifier {
 public struct WindowDelta: Equatable, Sendable {
   public var added: [WindowID] = []
   public var removed: [WindowID] = []
+  /// A removed tile whose live host was proven to belong to another tile.
+  var joined: [WindowID: WindowID] = [:]
   /// A new AX element took a tracked number without closing its slot in the Space.
   public internal(set) var replaced: Set<WindowID> = []
   /// The listed elements changed, even if their window numbers stayed the same.

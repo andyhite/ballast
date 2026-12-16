@@ -616,4 +616,42 @@ private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSessio
     #expect(session.concealer.concealed[a]?.restore == home)
     #expect(recovery.leftover.hidden.isEmpty)
   }
+
+  @Test(arguments: [false, true])
+  func lateBarProofPreservesARefusedCompareReturn(proof: Bool) throws {
+    let desk = TabDesktop()
+    var session = SpaceSession(model: SpaceModel(names: ["Work"]))
+    desk.select(a)
+    session.model.adopt(a, floating: true)
+    desk.owner = b
+    let first = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in nil }
+    #expect(first.delta.added == [b])
+    session.model.adopt(b, floating: true)
+    session.model.focus(b)
+    session.setup.displaysChanged([display], model: session.model, saved: [:])
+    let split = try session.startComparison(focused: b, desktop: desk)
+    #expect(split.left != home && desk.physical.frames[b] == split.left)
+    desk.physical.writes[b] = 0
+    let dismissed = session.endComparison(.dismiss, desktop: desk)
+    #expect(!dismissed && session.pendingComparisonReturns == [b])
+    #expect(desk.saved.hidden.map(\.window) == [key(b)] && desk.saved.hidden.first?.restore == home)
+
+    let delta = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in proof ? "bar" : nil }.delta
+    let lostPane = delta.removed.contains(where: session.isComparing)
+    var recovery = Recovery()
+    session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    if lostPane { session.endComparison(.interrupted, desktop: desk) }
+    #expect(session.save(to: desk))
+    let tile = proof ? a : b
+    #expect(desk.routes.tile(for: b) == tile && desk.target(tile) == b)
+    #expect(session.pendingComparisonReturns == [tile])
+    #expect(desk.physical.frames[b] == split.left && desk.physical.frames[a] == home)
+    #expect(desk.saved.hidden.map(\.window) == [key(b)] && desk.saved.hidden.first?.restore == home)
+    desk.physical.writes[b] = nil
+    let ended = session.endComparison(.interrupted, desktop: desk)
+    #expect(ended)
+    #expect(desk.physical.frames[b] == home && desk.physical.frames[a] == home)
+    #expect(desk.physical.moved == [b, b])
+    #expect(session.pendingComparisonReturns.isEmpty && desk.saved.hidden.isEmpty)
+  }
 }

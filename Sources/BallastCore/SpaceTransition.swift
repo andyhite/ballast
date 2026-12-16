@@ -134,6 +134,12 @@ public struct SpaceSession: Sendable {
       }
     }
     for id in delta.removed {
+      // Late tab evidence retires the tile, not the host that still owes a return.
+      if let owner = delta.joined[id], !isComparing(owner),
+        let index = borrowed.firstIndex(where: { $0.tile == id })
+      {
+        borrowed[index].tile = owner
+      }
       remove(id)
       recovery.forgetHide(id)
     }

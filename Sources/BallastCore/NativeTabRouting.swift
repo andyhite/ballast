@@ -15,11 +15,10 @@ public struct NativeTabRouting<Bar: Hashable> {
     public fileprivate(set) var delta = WindowDelta()
     public fileprivate(set) var retargeted: [WindowID] = []
     public fileprivate(set) var closed: [WindowID] = []
-    fileprivate var joined: [WindowID: WindowID] = [:]
 
     /// A late bar read may retire an independent tile while its host is still parked.
     public func preserveHides(in concealer: inout Concealer) {
-      for (old, owner) in joined where concealer.concealed[owner] == nil {
+      for (old, owner) in delta.joined where concealer.concealed[owner] == nil {
         if let record = concealer.concealed[old] { concealer.insert(owner, record) }
       }
     }
@@ -132,7 +131,7 @@ public struct NativeTabRouting<Bar: Hashable> {
         tile.group = groups.group(of: tile.last)?.id
         // A late bar read can identify a window previously tracked independently.
         if let group = tile.group, let owner = tiles.first(where: { $0.value.group == group }) {
-          if !replaced.contains(tile.last) { change.joined[id] = owner.key }
+          if !replaced.contains(tile.last) { change.delta.joined[id] = owner.key }
           tiles[id] = nil
           change.delta.removed.append(id)
           change.delta.listingChanged = true
