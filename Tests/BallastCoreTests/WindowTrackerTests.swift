@@ -47,6 +47,51 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([]).isEmpty)
   }
 
+  @Test func missingNumbersDoNotAuthorizeOrReviveStaleReferences() {
+    var discovery = WindowDiscovery<Int>()
+    func discover(_ number: WindowID?, direct: Int? = nil, listed: [Int] = []) -> [Int] {
+      discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { _ in number },
+        candidate: { id, _ in candidate(id, "AXWindow", "AXStandardWindow") },
+        confirmed: { _, _ in true }
+      ).map(\.1)
+    }
+    #expect(discover(nil, direct: 1, listed: [1]).isEmpty)
+    #expect(discover(editorA) == [1])
+    #expect(discover(nil).isEmpty)
+    #expect(discover(editorB).isEmpty)
+    #expect(discover(editorA).isEmpty)
+
+    #expect(discover(editorA, direct: 2) == [2])
+    #expect(discover(nil).isEmpty)
+    #expect(discover(editorA, listed: [3]) == [3])
+    #expect(discover(editorA).isEmpty)
+
+    discovery.remember(4)
+    #expect(discover(nil).isEmpty)
+    #expect(discover(nil).isEmpty)
+    #expect(discover(editorA).isEmpty)
+  }
+
+  @Test func deferredArrivalsStayBoundedAndDoNotDisplaceKnownPeers() {
+    var discovery = WindowDiscovery<Int>()
+    func discover() -> [Int] {
+      discovery.windows(
+        listed: [], direct: nil, ownPID: 1,
+        identify: { WindowID(pid: editorA.pid, number: $0) },
+        candidate: { id, _ in candidate(id, "AXWindow", "AXStandardWindow") },
+        confirmed: { _, _ in true }
+      ).map(\.1)
+    }
+    discovery.remember(1)
+    #expect(discover() == [1])
+    for element in 2...100 { discovery.remember(element) }
+    discovery.remember(100)
+    let recovered = discover()
+    #expect(recovered.first == 1 && !recovered.contains(2))
+    #expect(recovered.last == 100 && recovered == Array(Set(recovered)).sorted())
+  }
+
   @Test func directEvidenceNeverOverridesAListingOrReusesAnOldIdentity() {
     var discovery = WindowDiscovery<Int>()
     var identity = editorA
@@ -73,6 +118,9 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([], direct: nil).isEmpty)
     #expect(discover([], direct: 1, visible: false).isEmpty)
     #expect(discover([2], direct: nil).isEmpty)
+    #expect(discover([], direct: nil).isEmpty)
+    #expect(discover([], direct: 1) == [editorA])
+    #expect(discover([], direct: 2).isEmpty)
     #expect(discover([], direct: nil).isEmpty)
   }
 }

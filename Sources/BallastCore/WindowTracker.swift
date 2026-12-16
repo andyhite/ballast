@@ -35,47 +35,98 @@ public enum WindowClassifier {
 }
 
 /// A creation or focus event can precede AXWindows, and a later listing can omit it again.
-package struct WindowDiscovery<Element: Equatable> {
-  /// Direct references to retry when unlisted, not proof that the window is on screen.
-  package private(set) var unlisted: [WindowID: Element] = [:]
+package struct WindowDiscovery<Element: Hashable> {
+  private struct Reference {
+    let element: Element
+    var id: WindowID?
+    var missedNumber = false
+  }
+
+  private enum Observation {
+    case missingNumber
+    case identified(WindowID, WindowClassifier.Decision)
+  }
+
+  private var references: [Reference] = []
 
   package init() {}
+
+  package func remembers(_ element: Element, as id: WindowID) -> Bool {
+    references.contains { $0.element == element && $0.id == id && !$0.missedNumber }
+  }
+
+  /// A stalled owner can send creations even while the gate skips all its reads.
+  package mutating func remember(_ element: Element) {
+    guard !references.contains(where: { $0.element == element }) else { return }
+    let pendingLimit = 16
+    if references.count >= pendingLimit, references.count(where: { $0.id == nil }) >= pendingLimit,
+      let oldest = references.firstIndex(where: { $0.id == nil })
+    {
+      references.remove(at: oldest)
+    }
+    references.append(Reference(element: element))
+  }
 
   package mutating func windows(
     listed: [Element], direct: Element?, ownPID: Int32,
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
-    func manageable(_ id: WindowID, _ element: Element) -> Bool {
-      switch WindowClassifier.classify(candidate(id, element), ownPID: ownPID) {
-      case .standard: return true
-      case .unresolved: return false
-      case .excluded:
-        unlisted[id] = nil
-        return false
-      }
+    if let direct { remember(direct) }
+    func observe(_ element: Element) -> Observation {
+      guard let id = identify(element) else { return .missingNumber }
+      return .identified(id, WindowClassifier.classify(candidate(id, element), ownPID: ownPID))
     }
 
     var result: [(WindowID, Element)] = []
-    var matched: Set<WindowID> = []
-    let announced = direct.flatMap { listed.contains($0) ? nil : identify($0) }
-    if let announced, unlisted[announced] != direct { unlisted[announced] = direct }
+    var observations: [Element: Observation] = [:]
+    var claimed: [WindowID: Element] = [:]
     for element in listed {
-      guard let id = identify(element) else { continue }
-      // The list supersedes a different element at the same number, not a matching event.
-      if let previous = unlisted[id], previous != element { unlisted[id] = nil }
-      if element == direct, unlisted[id] == nil { unlisted[id] = element }
-      if unlisted[id] != nil { matched.insert(id) }
-      if manageable(id, element) { result.append((id, element)) }
+      guard observations[element] == nil else { continue }
+      let observation = observe(element)
+      if !references.isEmpty { observations[element] = observation }
+      if case .identified(let id, let decision) = observation {
+        if !references.isEmpty { claimed[id] = element }
+        if decision == .standard { result.append((id, element)) }
+      }
     }
-    for (id, element) in unlisted where !matched.contains(id) {
-      guard id == announced || identify(element) == id else {
-        unlisted[id] = nil
+
+    guard !references.isEmpty else { return result }
+    // A listing (even a panel) wins, then the newest event for a reused number.
+    let listedCount = result.count
+    for index in references.indices.reversed() {
+      let reference = references[index]
+      let element = reference.element
+      let listing = observations[element]
+      if let id = reference.id, let owner = claimed[id], owner != element {
+        references.remove(at: index)
         continue
       }
-      // Creation can precede WindowServer visibility. Retry without routing it yet.
-      if manageable(id, element), confirmed(id, element) { result.append((id, element)) }
+      switch listing ?? observe(element) {
+      case .missingNumber:
+        // Retry once on the next complete poll, never twice in the same snapshot.
+        if reference.missedNumber {
+          references.remove(at: index)
+        } else {
+          references[index].missedNumber = true
+        }
+      case .identified(let id, let decision):
+        if claimed[id] == nil { claimed[id] = element }
+        guard claimed[id] == element, decision != .excluded,
+          reference.id == nil || reference.id == id
+        else {
+          references.remove(at: index)
+          continue
+        }
+        if reference.id == nil || reference.missedNumber {
+          references[index] = Reference(element: element, id: id)
+        }
+        if listing == nil, decision == .standard, confirmed(id, element) {
+          result.append((id, element))
+        }
+      }
     }
+    result[listedCount...].reverse()
     return result
   }
 }

@@ -1333,8 +1333,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var decisions: [WindowID: Adoption] = [:]
     var fixed: Set<WindowID> = []
     var titleChanged = false
+    var direct = created
     let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
-      var direct = created
       if direct == nil, app.info.running?.isActive == true {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
       }
@@ -1394,7 +1394,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return change
     }
     guard let change else {
-      if created != nil { windowLog.info("Window discovery deferred: incomplete AX listing") }
+      if let direct {
+        app.discovery.remember(direct)
+        windowLog.info("Window discovery deferred: incomplete AX listing")
+      }
       let gap = app.routes.reconcile(listed: nil, alive: nil) { _ in nil }
       if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
       return
@@ -2287,7 +2290,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let windows: [AXUIElement] = attribute(app.element, kAXWindowsAttribute)
     else { return false }
     return windows.contains(element)
-      || (app.discovery.unlisted[host] == element && Self.onScreen(host))
+      || (app.discovery.remembers(element, as: host) && Self.onScreen(host))
   }
 
   private func isCurrent(_ selection: OverviewSelection) -> Bool {

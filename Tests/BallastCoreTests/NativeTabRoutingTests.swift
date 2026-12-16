@@ -80,6 +80,7 @@ private final class TabDesktop: SpaceDesktop {
   enum Arrival: CaseIterable {
     case neverListed, listCatchesUp, listedBeforeLeaving, listedWhileParked, delayedVisibility
     case delayedSubrole, subroleGapBeforeLeaving, subroleGapWhileParked
+    case delayedNumber, numberGapBeforeLeaving, numberGapWhileParked, incompleteCreation
   }
 
   @Test(arguments: Arrival.allCases)
@@ -94,14 +95,24 @@ private final class TabDesktop: SpaceDesktop {
         bundleID: "editor", policy: .ignore,
         match: .init(field: .identifier, comparison: .startsWith, value: "utility")))
     var discovery = WindowDiscovery<WindowID>()
+    let gate = OwnerGate(clock: { 0 })
     var recovery = Recovery()
     var known: [WindowID: WindowID] = [:]
     func observe(
       _ listed: [WindowID], direct: WindowID? = nil, onScreen: Bool = true,
-      missingSubrole: Bool = false
+      missingSubrole: Bool = false, zeroNumber: Bool = false
     ) throws {
+      let identity = WindowIdentity<WindowID> { element, number in
+        number = zeroNumber && element == b ? 0 : UInt32(element.number)
+        return .success
+      }
       let windows = discovery.windows(
-        listed: listed, direct: direct, ownPID: 1, identify: { $0 },
+        listed: listed, direct: direct, ownPID: 1,
+        identify: { element in
+          identity.number(of: element, owner: a.pid, gate: gate).map {
+            WindowID(pid: a.pid, number: $0)
+          }
+        },
         candidate: { id, _ in
           let subrole = id == c ? "AXFloatingWindow" : "AXStandardWindow"
           return WindowCandidate(
@@ -134,19 +145,26 @@ private final class TabDesktop: SpaceDesktop {
 
     try observe([a], direct: c)
     try observe([a, c], direct: other)
-    try observe(
-      [a, c, other], direct: b, onScreen: arrival != .delayedVisibility,
-      missingSubrole: arrival == .delayedSubrole)
-    let delayed = arrival == .delayedVisibility || arrival == .delayedSubrole
+    if arrival == .incompleteCreation {
+      discovery.remember(b)
+    } else {
+      try observe(
+        [a, c, other], direct: b, onScreen: arrival != .delayedVisibility,
+        missingSubrole: arrival == .delayedSubrole, zeroNumber: arrival == .delayedNumber)
+    }
+    let delayed = [Arrival.delayedVisibility, .delayedSubrole, .delayedNumber, .incompleteCreation]
+      .contains(arrival)
     if delayed {
       #expect(session.model.spaces.map(\.windows) == [[a], []])
       #expect(desk.routes.name(of: b) == nil && !desk.physical.moved.contains(b))
       try observe([a, c, other])  // no repeat event: the held element confirms
     }
     let first = try #require(desk.routes.name(of: b))
-    if !delayed { try observe([a, c, other], direct: b) }
-    if arrival == .subroleGapBeforeLeaving {
-      try observe([a, c, other], missingSubrole: true)
+    if arrival == .neverListed { try observe([a, c, other], direct: b) }
+    if arrival == .subroleGapBeforeLeaving || arrival == .numberGapBeforeLeaving {
+      try observe(
+        [a, c, other], missingSubrole: arrival == .subroleGapBeforeLeaving,
+        zeroNumber: arrival == .numberGapBeforeLeaving)
       #expect(desk.target(b) == nil && !desk.physical.moved.contains(b))
     }
     if arrival == .listedBeforeLeaving { try observe([a, b, c, other]) }
@@ -157,8 +175,10 @@ private final class TabDesktop: SpaceDesktop {
     let hidden = try session.show(away, raise: false, desktop: desk).get()
     #expect(hidden.concealed == [a, b])
     if arrival == .listedWhileParked { try observe([a, b, c, other], onScreen: false) }
-    if arrival == .subroleGapWhileParked {
-      try observe([a, c, other], onScreen: false, missingSubrole: true)
+    if arrival == .subroleGapWhileParked || arrival == .numberGapWhileParked {
+      try observe(
+        [a, c, other], onScreen: false, missingSubrole: arrival == .subroleGapWhileParked,
+        zeroNumber: arrival == .numberGapWhileParked)
       #expect(desk.target(b) == nil && desk.routes.tile(for: b) == nil)
     }
     try observe(arrival == .listCatchesUp ? [b, a, b, other, c] : [a, other, c], onScreen: false)
