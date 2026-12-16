@@ -1103,6 +1103,125 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(desktop.client.frames[id] == home[id] && next.concealed[id] == nil)
   }
 
+  enum Retry: CaseIterable {
+    case direct, focus, send, overflow, omittedOverflow, hiddenSelection
+  }
+
+  @Test(arguments: Retry.allCases)
+  func uncertainHideRequiresKnownDesktopPlacement(_ retry: Retry) throws {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now }, started: { _ in 1 })
+    let client = ScriptedClient(home)
+    let desktop = TestDesktop(GatedClient(client, gate: gate), screens: screens)
+    var answer: Result<Bool, FrameError> = .success(true)
+    var reads = 0
+    desktop.placement = { id in
+      guard id == a1 else { return .success(true) }
+      return gate.ask(id.pid) {
+        reads += 1
+        return answer
+      }
+    }
+    let overflow = retry == .overflow || retry == .omittedOverflow
+    var session = SpaceSession(model: SpaceModel(configuration: config))
+    session.model.adopt(a1, into: one, floating: !overflow)
+    session.model.adopt(b1, into: overflow ? one : two)
+    session.model.adopt(c1, into: three)
+    session.model.focus(a1)
+    session.setup.displaysChanged(displays, model: session.model, saved: config.mappings)
+    _ = try session.showShown(desktop: desktop).get()
+    let original = session
+    client.ignoresMoves = [a1]
+    client.blindAfterMove = [a1]
+    let first = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = first else {
+      throw RefusalMissing(result: "\(first)")
+    }
+    try #require(failure.stranded == [a1] && gate.cooling == [a1.pid])
+    let saved = try desktop.store.load()
+    let pending = RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!)
+    try #require(saved.hidden.filter { $0.window.id == a1 } == [pending])
+    client.ignoresMoves = []
+    client.blindAfterMove = []
+    client.frameTimeouts = []
+    var writes: [WindowID] = []
+    client.beforeWrite = { writes.append($0) }
+
+    func attempt() throws -> TransitionResult {
+      switch retry {
+      case .direct: return session.show(two, raise: true, desktop: desktop)
+      case .focus:
+        guard case .switched(let result) = session.focus(b1, desktop: desktop) else {
+          throw RefusalMissing(result: "focus did not switch")
+        }
+        return result
+      case .send:
+        let (_, rollback) = begin(.send(to: two, follow: false), &session)
+        return session.send(
+          a1, from: one, to: two, follow: false, rollback: rollback, desktop: desktop
+        ).sent
+      case .overflow, .omittedOverflow, .hiddenSelection:
+        let (_, rollback) = begin(.focusWindow(b1), &session)
+        let space = try #require(session.model.space(overflow ? one : two))
+        let omit = retry == .omittedOverflow && answer != .success(true)
+        let pass = LayoutPass(
+          space: space, screen: screens[0].id, layout: .monocle, state: SpaceLayoutState(),
+          input: LayoutInput(
+            bounds: screens[0].visible, windows: omit ? [b1] : space.windows, frames: home))
+        return session.place(pass, rollback: rollback, activate: true, desktop: desktop) { _ in }
+      }
+    }
+
+    func refuse(_ error: FrameError, probes: Int) throws {
+      let before = reads
+      let result = try attempt()
+      guard case .failure(.failed(let failed)) = result else {
+        throw RefusalMissing(result: "\(result)")
+      }
+      #expect(failed.window == a1 && failed.step == .conceal && failed.stranded == [a1])
+      #expect(failed.error == .frame(error) && reads == before + probes)
+      #expect(session.model == original.model && session.setup == original.setup)
+      #expect(session.overflowed.isEmpty && session.placedFrames.isEmpty)
+      #expect(writes.isEmpty && desktop.activated.isEmpty && client.frames[a1] == home[a1])
+      #expect(session.concealer.uncertain == [a1])
+      #expect(try desktop.store.load() == saved)
+    }
+    now = 1
+    answer = .failure(.rejected)
+    try refuse(.unresponsive, probes: 0)
+    now = OwnerGate.cooldown
+    try refuse(.rejected, probes: 1)
+    answer = .failure(.unresponsive)
+    try refuse(.unresponsive, probes: 1)
+    answer = .success(true)
+    try refuse(.unresponsive, probes: 0)
+    now += OwnerGate.cooldown
+    #expect(try attempt().get().concealed == [a1])
+    #expect(writes.filter { $0 == a1 } == [a1] && !writes.contains(c1))
+    #expect(session.isShown(three) && session.concealer.uncertain.isEmpty)
+    #expect(Concealer.exposure(client.frames[a1]!, on: screens) == 0)
+    #expect(session.save(to: desktop))
+    let records = try desktop.store.load().hidden.filter { $0.window.id == a1 }
+    #expect(records.count == 1 && records.first?.restore == home[a1])
+    #expect(records.first?.parked == client.frames[a1])
+  }
+
+  @Test(arguments: ["fullscreen", "hidden", "minimized"])
+  func confirmedExclusionDoesNotBlockAnUncertainHide(_ exclusion: String) throws {
+    var (session, desktop) = try start()
+    try leaveA1Uncertain(&session, desktop)
+    heal(desktop)
+    if exclusion == "fullscreen" { desktop.fullscreen = [a1] }
+    if exclusion == "hidden" { desktop.hiddenApps = [a1.pid] }
+    if exclusion == "minimized" { desktop.client.minimized = [a1] }
+    desktop.placement = { $0 == a1 ? .failure(.rejected) : .success(true) }
+    let report = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(!report.concealed.contains(a1) && !desktop.client.moved.contains(a1))
+    #expect(session.isShown(two) && session.concealer.uncertain == [a1])
+    let records = try desktop.store.load().hidden.filter { $0.window.id == a1 }
+    #expect(records == [RecoveryRecord(window: desktop.key(a1)!, restore: home[a1]!)])
+  }
+
   /// (a) The uncertain window is still where it was: the retry hides it, keeping its frame.
   @Test func aRetryHidesAnUncertainWindowLeftShowing() throws {
     var (session, desktop) = try start()

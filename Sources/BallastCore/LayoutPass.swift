@@ -127,12 +127,17 @@ extension SpaceSession {
       return refuse(failure, rollback, desktop)
     }
     for (id, record) in concealer.concealed
-    where record.method == .unverified && omittedTile(id) && desktop.isOnDesktop(id) {
+    where record.method == .unverified && omittedTile(id) {
       let error: ConcealError
-      switch desktop.client.isMinimized(id) {
-      case .success(true): continue
-      case .success(false): error = .unprepared
+      switch hideEligibility(id, desktop: desktop) {
+      case .success(false): continue
       case .failure(let cause): error = .frame(cause)
+      case .success(true):
+        switch desktop.client.isMinimized(id) {
+        case .success(true): continue
+        case .success(false): error = .unprepared
+        case .failure(let cause): error = .frame(cause)
+        }
       }
       let failure = SwitchFailure(window: id, step: .conceal, error: error, stranded: [id])
       return refuse(.failed(failure), rollback, desktop)
@@ -153,7 +158,7 @@ extension SpaceSession {
         }
         hide += plan.conceal.filter {
           guard let old = model.spaceID(containing: $0) else { return false }
-          return rollback.visible.values.contains(old) && desktop.isConcealable($0)
+          return rollback.visible.values.contains(old)
         }
       }
     }

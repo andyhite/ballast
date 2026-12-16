@@ -48,12 +48,17 @@ import Testing
     var answer = AXError.success
     var fullscreen = true
     desk.allowsPlacement = { window in
-      gate.allowsDesktopPlacement(window.pid) { value in
+      let placement = gate.allowsDesktopPlacement(window.pid) { value in
         if window == sibling { return .attributeUnsupported }
         reads += 1
         if answer == .success { value = NSNumber(value: fullscreen) }
         return answer
       }
+      if window == id && answer != .success {
+        let cause: FrameError = answer == .cannotComplete ? .unresponsive : .rejected
+        #expect(placement == .failure(cause))
+      }
+      return placement
     }
     func retry(force: Bool) throws {
       _ = session.retryRecovery(
@@ -68,7 +73,9 @@ import Testing
       #expect(desk.moves.isEmpty && desk.frames[id] == frame)
       #expect(desk.saved?.hidden == saved.hidden)
       #expect(session.model == model && desk.focused == sibling && desk.activated.isEmpty)
-      #expect(desk.isOnDesktop(sibling) == (answer != .cannotComplete))
+      let siblingPlacement = desk.desktopPlacement(sibling)
+      let timedOut = answer == .cannotComplete
+      #expect(siblingPlacement == (timedOut ? .failure(.unresponsive) : .success(true)))
     }
     #expect(reads == (error == .cannotComplete ? 2 : 3))
     answer = .success

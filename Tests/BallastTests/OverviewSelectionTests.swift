@@ -54,11 +54,11 @@ final class Desktop: CompareDesktop, ConcealClient {
   func key(_ window: WindowID) -> WindowKey? {
     WindowKey(pid: window.pid, started: 1, number: window.number)
   }
-  var allowsPlacement: (WindowID) -> Bool = { _ in true }
-  func isOnDesktop(_ window: WindowID) -> Bool {
-    tracker.listed.contains(window) && allowsPlacement(window)
+  var allowsPlacement: (WindowID) -> Result<Bool, FrameError> = { _ in .success(true) }
+  func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
+    tracker.listed.contains(window) ? allowsPlacement(window) : .success(false)
   }
-  func isConcealable(_ window: WindowID) -> Bool { isOnDesktop(window) }
+  func canRecordHide(_ window: WindowID) -> Bool { key(window) != nil }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
   func persist(_ state: RecoveryState) -> Bool {
@@ -160,7 +160,7 @@ final class Desktop: CompareDesktop, ConcealClient {
       try request.apply(
         to: &session, desktop: desk, config: .defaults, minimums: minimums,
         isFixed: { _ in false }, focused: { self.desk.focused },
-        tracker: desk.tracker, isLive: desk.isOnDesktop)
+        tracker: desk.tracker, isLive: { self.desk.desktopPlacement($0) == .success(true) })
     }
 
     func layoutPass(_ space: Space, _ screen: ScreenArea) -> LayoutPass {

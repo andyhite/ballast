@@ -36,8 +36,10 @@ private final class TabDesktop: SpaceDesktop {
     routes.recoveryTarget(of: window).map { WindowKey(pid: $0.pid, started: 1, number: $0.number) }
   }
 
-  func isConcealable(_ window: WindowID) -> Bool { target(window) != nil }
-  func isOnDesktop(_ window: WindowID) -> Bool { target(window) != nil }
+  func canRecordHide(_ window: WindowID) -> Bool { key(window) != nil }
+  func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
+    .success(target(window) != nil)
+  }
   func isAppHidden(_ pid: Int32) -> Bool { false }
   func destination(of window: WindowID) -> CGRect? { nil }
   func persist(_ state: RecoveryState) -> Bool {

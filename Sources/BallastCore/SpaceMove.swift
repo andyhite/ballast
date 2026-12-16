@@ -30,7 +30,14 @@ extension SpaceSession {
     _ windows: some Sequence<WindowID>, desktop: some SpaceDesktop,
     into frames: inout [WindowID: CGRect]
   ) -> TransitionRefusal? {
-    for window in windows where desktop.isConcealable(window) {
+    for window in windows {
+      switch hideEligibility(window, desktop: desktop) {
+      case .success(true): break
+      case .success(false): continue
+      case .failure(let error):
+        return .failed(
+          SwitchFailure(window: window, step: .conceal, error: .frame(error), stranded: [window]))
+      }
       let hidden = concealer.concealed[window]
       switch desktop.client.isMinimized(window) {
       case .failure(let error):
@@ -88,7 +95,7 @@ extension SpaceSession {
     }) {
       return refuse(failure, nil, desktop)
     }
-    var move = PreparedMove(hide: plan.conceal.filter(desktop.isConcealable))
+    var move = PreparedMove(hide: plan.conceal)
     for destination in plan.targets {
       let id = destination.space
       let screen = destination.screen

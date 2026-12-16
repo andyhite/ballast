@@ -2104,8 +2104,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let current: [WindowID: CGRect]
 
     func key(_ window: WindowID) -> WindowKey? { observer.key(window) }
-    func isConcealable(_ window: WindowID) -> Bool { observer.isConcealable(window) }
-    func isOnDesktop(_ window: WindowID) -> Bool { observer.isOnDesktop(window) }
+    func canRecordHide(_ window: WindowID) -> Bool { observer.canRecordHide(window) }
+    func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
+      observer.desktopPlacement(window)
+    }
     func isAppHidden(_ pid: Int32) -> Bool { observer.isAppHidden(pid) }
     func destination(of window: WindowID) -> CGRect? { observer.applier.destination(window) }
     func persist(_ state: RecoveryState) -> Bool { observer.persist(state) }
@@ -2394,15 +2396,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// not fullscreen (macOS gives those their own Space), app not hidden by the user.
   /// Minimized ones are passed on; the concealer leaves them alone.
   private func isConcealable(_ id: WindowID) -> Bool {
-    // A hide left by an earlier session stays as it is until the takeover resolves it.
-    key(id) != nil && !hiddenByEarlierSession(id) && isOnDesktop(id)
+    canRecordHide(id) && desktopPlacement(id) == .success(true)
   }
 
-  private func isOnDesktop(_ id: WindowID) -> Bool {
-    guard let element = actionElement(id), !isAppHidden(id.pid)
-    else {
-      return false
-    }
+  private func canRecordHide(_ id: WindowID) -> Bool {
+    key(id) != nil && !hiddenByEarlierSession(id)
+  }
+
+  private func desktopPlacement(_ id: WindowID) -> Result<Bool, FrameError> {
+    guard let element = actionElement(id), !isAppHidden(id.pid) else { return .success(false) }
     return gate.allowsDesktopPlacement(Self.owner(element)) {
       AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &$0)
     }
@@ -2757,9 +2759,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
 extension OwnerGate {
   /// An absent optional attribute permits placement. A failed read proves nothing.
-  func allowsDesktopPlacement(_ pid: pid_t, readFullscreen: (inout CFTypeRef?) -> AXError) -> Bool {
-    guard case .success(let value) = readAttribute(pid, readFullscreen) else { return false }
-    return value == nil || (value as? Bool) == false
+  func allowsDesktopPlacement(_ pid: pid_t, readFullscreen: (inout CFTypeRef?) -> AXError)
+    -> Result<Bool, FrameError>
+  {
+    readAttribute(pid, readFullscreen).flatMap { value in
+      guard let value else { return .success(true) }
+      guard let fullscreen = value as? Bool else { return .failure(.rejected) }
+      return .success(!fullscreen)
+    }
   }
 
   /// One attribute through the gate. A `nil` value: the element has no such attribute or

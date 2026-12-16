@@ -13,10 +13,10 @@ public protocol SpaceDesktop {
   var carried: Recovery { get }
   /// Names a window across sessions; nil when it cannot be named.
   func key(_ window: WindowID) -> WindowKey?
-  /// Windows Ballast may hide: present, nameable, not fullscreen, app not hidden by the user.
-  func isConcealable(_ window: WindowID) -> Bool
-  /// Still on this desktop, even if an earlier session's hide prevents moving it.
-  func isOnDesktop(_ window: WindowID) -> Bool
+  /// Nameable and not still owned by an earlier session's recovery.
+  func canRecordHide(_ window: WindowID) -> Bool
+  /// False for a known exclusion; a failed read proves neither presence nor absence.
+  func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError>
   func isAppHidden(_ pid: Int32) -> Bool
   /// Where a window is animating to, if it is.
   func destination(of window: WindowID) -> CGRect?
@@ -36,12 +36,17 @@ public protocol SpaceDesktop {
 }
 
 extension SpaceDesktop {
+  func isConcealable(_ window: WindowID) -> Bool {
+    canRecordHide(window) && desktopPlacement(window) == .success(true)
+  }
+
   /// Recovery owns the original until takeover. Don't probe the window again during
   /// backoff or count a window excluded for that reason as already parked.
   func deferredHide(where required: (WindowID) -> Bool) -> TransitionRefusal? {
     for record in carried.leftover.hidden where record.parked == nil && !record.minimized {
       let id = carried.owner(of: record.window)
-      guard required(id), key(id) == record.window, isOnDesktop(id) else { continue }
+      guard required(id), key(id) == record.window, desktopPlacement(id) != .success(false)
+      else { continue }
       return .failed(
         SwitchFailure(window: id, step: .conceal, error: .awaitingRecovery, stranded: [id]))
     }
@@ -202,7 +207,9 @@ public struct SpaceSession: Sendable {
   ) -> Bool {
     guard !settling, !desktop.screens.isEmpty else { return false }
     let taken = recovery.retry(
-      liveTile: { key, tile in desktop.key(tile) == key && desktop.isOnDesktop(tile) },
+      liveTile: { key, tile in
+        desktop.key(tile) == key && desktop.desktopPlacement(tile) == .success(true)
+      },
       now: now, force: force, concealer: &concealer, screens: desktop.screens,
       client: desktop.client)
     for (id, hidden) in taken
@@ -219,7 +226,8 @@ public struct SpaceSession: Sendable {
   }
 
   public func isRevealable(_ window: WindowID, desktop: some SpaceDesktop) -> Bool {
-    desktop.isOnDesktop(window) && minimizedByUser(window, desktop: desktop) == false
+    desktop.desktopPlacement(window) == .success(true)
+      && minimizedByUser(window, desktop: desktop) == false
   }
 
   /// Only a committed arrangement can confirm a parked window is intentional overflow.
@@ -259,17 +267,41 @@ public struct SpaceSession: Sendable {
     return complete && desktop.persist(state)
   }
 
-  /// Hides `outgoing` and shows `incoming`, all or nothing. The restore frames are saved
+  /// A failed fullscreen read may defer a new placement, but cannot clear a pending hide.
+  func hideEligibility(_ id: WindowID, desktop: some SpaceDesktop) -> Result<Bool, FrameError> {
+    guard desktop.canRecordHide(id) else { return .success(false) }
+    let placement = desktop.desktopPlacement(id)
+    if case .failure = placement {
+      guard concealer.concealed[id]?.method == .unverified,
+        minimizedByUser(id, desktop: desktop) != true
+      else { return .success(false) }
+    }
+    return placement
+  }
+
+  /// Hides eligible candidates and shows `incoming`, all or nothing. The restore frames are saved
   /// before anything moves; without that record nothing moves, and a window minimized while
   /// this was prepared (so with no record) refuses the switch if it is restored meanwhile.
   /// `targets` are tiles to show incoming windows at directly. Nil when nothing moved
   /// because it could not start.
   public mutating func switchWindows(
-    hiding outgoing: [WindowID], showing incoming: [WindowID],
+    hiding candidates: [WindowID], showing incoming: [WindowID],
     targets: [WindowID: CGRect] = [:], relocating: [WindowFrame] = [],
     committed: ActionRollback? = nil,
     desktop: some SpaceDesktop
   ) -> SwitchReport? {
+    var outgoing: [WindowID] = []
+    for id in candidates {
+      switch hideEligibility(id, desktop: desktop) {
+      case .success(true): outgoing.append(id)
+      case .success(false): continue
+      case .failure(let error):
+        var report = SwitchReport()
+        report.failure = SwitchFailure(
+          window: id, step: .conceal, error: .frame(error), stranded: [id])
+        return report
+      }
+    }
     guard !outgoing.isEmpty || !incoming.isEmpty || !relocating.isEmpty else {
       return SwitchReport()
     }
@@ -349,13 +381,11 @@ public struct SpaceSession: Sendable {
     if let failure = desktop.deferredHide(in: plan, rollback: rollback) {
       return refuse(failure, rollback, desktop)
     }
-    var outgoing = plan.conceal.filter { !isComparing($0) && desktop.isConcealable($0) }
+    var outgoing = plan.conceal.filter { !isComparing($0) }
     var incoming: [WindowID] = []
     for id in plan.reveal where !isComparing(id) {
       if overflowed.contains(id) {
-        if concealer.concealed[id]?.method == .unverified && desktop.isConcealable(id) {
-          outgoing.append(id)
-        }
+        if concealer.concealed[id]?.method == .unverified { outgoing.append(id) }
       } else if isRevealable(id, desktop: desktop) {
         incoming.append(id)
       }
@@ -415,13 +445,13 @@ public struct SpaceSession: Sendable {
     _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
     rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil
   ) -> (sent: TransitionResult, followed: TransitionResult?) {
-    if !isShown(target), let failure = desktop.deferredHide(where: { $0 == window }) {
+    let shown = isShown(target)
+    if !shown, let failure = desktop.deferredHide(where: { $0 == window }) {
       return (refuse(failure, rollback, desktop), nil)
     }
-    let outgoing = !isShown(target) && desktop.isConcealable(window) ? [window] : []
     guard
       let result = switchWindows(
-        hiding: outgoing, showing: isShown(target) ? [window] : [], committed: rollback,
+        hiding: shown ? [] : [window], showing: shown ? [window] : [], committed: rollback,
         desktop: desktop)
     else { return (refuse(.notPrepared, rollback, desktop), nil) }
     if let failure = result.failure {

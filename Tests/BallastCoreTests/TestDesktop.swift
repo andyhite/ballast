@@ -110,13 +110,15 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   }
   /// Windows excluded from moves, including those still owned by recovery.
   var unconcealable: Set<WindowID> = []
-  func isConcealable(_ window: WindowID) -> Bool {
-    !unconcealable.contains(window) && isOnDesktop(window)
+  func canRecordHide(_ window: WindowID) -> Bool {
+    !unconcealable.contains(window)
       && !carried.leftover.hidden.contains { $0.window == key(window) }
   }
   var fullscreen: Set<WindowID> = []
-  func isOnDesktop(_ window: WindowID) -> Bool {
-    !fullscreen.contains(window) && !isAppHidden(window.pid)
+  var placement: ((WindowID) -> Result<Bool, FrameError>)?
+  func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
+    guard !fullscreen.contains(window), !isAppHidden(window.pid) else { return .success(false) }
+    return placement?(window) ?? .success(true)
   }
   func isAppHidden(_ pid: Int32) -> Bool { hiddenApps.contains(pid) }
   func destination(of window: WindowID) -> CGRect? { nil }
