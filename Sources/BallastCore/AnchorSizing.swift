@@ -14,6 +14,17 @@ extension LayoutGeometry {
     public let constraint: Constraint?
   }
 
+  /// Grid and Track have already fitted the visible spans by minimum size. A lone
+  /// span fills the axis without a divider, so its request is suspended.
+  static func fittedSplit(
+    origin: CGFloat, length: CGFloat, minimums: [CGFloat], weights: [CGFloat]? = nil,
+    gap: CGFloat, fractions: [CGFloat?]
+  ) -> [AnchorSpan] {
+    anchoredSplit(
+      origin: origin, length: length, usableLength: length, minimums: minimums,
+      weights: weights, gap: gap, fractions: fractions, suspended: minimums.count == 1)!
+  }
+
   /// `length` includes internal gaps; `usableLength` is the whole work area on this axis.
   /// Supply whole-point geometry and one fraction (nil for flexible) per span in layout order.
   /// On nil, apply the layout's normal overflow policy and retry with its visible spans.
@@ -99,6 +110,21 @@ extension LayoutGeometry {
       let change = max(minimums[i] - sizes[i], remaining / CGFloat(order.count - offset))
       sizes[i] += change
       remaining -= change
+    }
+  }
+}
+
+extension Arrangement {
+  mutating func place(
+    _ window: WindowID, width: LayoutGeometry.AnchorSpan, height: LayoutGeometry.AnchorSpan,
+    anchor: WindowAnchor?
+  ) {
+    let frame = CGRect(
+      x: width.origin, y: height.origin, width: width.length, height: height.length)
+    tiles.append(WindowFrame(window, frame))
+    if let anchor {
+      anchorOutcomes[window] = anchor.outcome(
+        in: workArea.size, frame: frame, width: width, height: height)
     }
   }
 }

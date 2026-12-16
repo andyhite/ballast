@@ -106,7 +106,14 @@ public enum TrackLayout {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let plan = Plan(input, area: result.workArea, gap: gap, sizing: sizing)
-    result.tiles = plan.frames
+    let columns = plan.sizing.orientation == .columns
+    for lane in plan.lanes {
+      for (window, cross) in zip(lane.items, lane.cross) {
+        result.place(
+          window, width: columns ? lane.main : cross, height: columns ? cross : lane.main,
+          anchor: input.anchors[window])
+      }
+    }
     let placed = Set(result.tiles.map(\.window))
     result.overflow = input.tiled.filter { !placed.contains($0) }
     return result
@@ -243,16 +250,15 @@ public enum TrackLayout {
   /// One arrangement's geometry: every track on screen with its windows that fit.
   struct Plan {
     struct Lane {
-      let main: (origin: CGFloat, length: CGFloat)
+      let main: LayoutGeometry.AnchorSpan
       let minimum: CGFloat
       let items: [WindowID]
-      let cross: [(origin: CGFloat, length: CGFloat)]
+      let cross: [LayoutGeometry.AnchorSpan]
       let crossMinimums: [CGFloat]
     }
 
     let sizing: Sizing
     var lanes: [Lane] = []
-    var frames: [WindowFrame] = []
 
     init(_ input: LayoutInput, area: CGRect, gap: CGFloat, sizing: Sizing) {
       let tiled = input.tiled
@@ -271,27 +277,24 @@ public enum TrackLayout {
       }
       let minimums = fitted.map { $0.map { along(input.minimum(of: $0)) }.max() ?? 0 }
       let count = LayoutGeometry.fitCount(mainLength, minimums: minimums, gap: gap)
-      let mains = LayoutGeometry.split(
+      let mains = LayoutGeometry.fittedSplit(
         origin: mainOrigin, length: mainLength, minimums: Array(minimums[..<count]),
-        weights: self.sizing.tracks[..<count].map(\.width), gap: gap)
+        weights: self.sizing.tracks[..<count].map(\.width), gap: gap,
+        fractions: fitted[..<count].map {
+          let anchor = input.anchor(for: $0)
+          return columns ? anchor?.width : anchor?.height
+        })
       for (t, main) in mains.enumerated() {
         let items = fitted[t]
         let crossMinimums = items.map { across(input.minimum(of: $0)) }
-        let cross = LayoutGeometry.split(
+        let cross = LayoutGeometry.fittedSplit(
           origin: crossOrigin, length: crossLength, minimums: crossMinimums,
-          weights: Array(self.sizing.tracks[t].shares.prefix(items.count)), gap: gap)
+          weights: Array(self.sizing.tracks[t].shares.prefix(items.count)), gap: gap,
+          fractions: items.map { columns ? input.anchors[$0]?.height : input.anchors[$0]?.width })
         lanes.append(
           Lane(
             main: main, minimum: minimums[t], items: items, cross: cross,
             crossMinimums: crossMinimums))
-        for (window, c) in zip(items, cross) {
-          frames.append(
-            WindowFrame(
-              window,
-              columns
-                ? CGRect(x: main.origin, y: c.origin, width: main.length, height: c.length)
-                : CGRect(x: c.origin, y: main.origin, width: c.length, height: main.length)))
-        }
       }
     }
   }

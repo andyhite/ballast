@@ -402,10 +402,14 @@ public enum GridLayout {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let tiled = input.tiled
-    let grid = Grid(
-      tiled.map(input.minimum(of:)), area: result.workArea, gap: gap, sizing: sizing,
-      preferences: input.preferences)
-    result.tiles = zip(tiled, grid.cells).map { WindowFrame($0, $1) }
+    let grid = Grid(input, tiled: tiled, area: result.workArea, gap: gap, sizing: sizing)
+    for i in 0..<grid.shape.count {
+      let (row, column) = (i / grid.shape.columns, i % grid.shape.columns)
+      let widths = row == grid.shape.rows - 1 ? grid.last : grid.columns
+      let window = tiled[i]
+      result.place(
+        window, width: widths[column], height: grid.rows[row], anchor: input.anchors[window])
+    }
     result.overflow = Array(tiled.dropFirst(grid.shape.count))
     return result
   }
@@ -425,9 +429,7 @@ public enum GridLayout {
   ) -> Sizing {
     let (area, gap) = LayoutGeometry.workArea(
       bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
-    let grid = Grid(
-      input.tiled.map(input.minimum(of:)), area: area, gap: gap, sizing: sizing,
-      preferences: input.preferences)
+    let grid = Grid(input, tiled: input.tiled, area: area, gap: gap, sizing: sizing)
     var lengths = (axis == .columns ? grid.columns : grid.rows).map(\.length)
     let mins = axis == .columns ? grid.columnMinimums : grid.rowMinimums
     guard divider >= 0, divider + 1 < lengths.count, delta.isFinite else { return sizing }
@@ -441,17 +443,17 @@ public enum GridLayout {
     return result
   }
 
-  /// One grid's geometry: column and row segments, the partial last row and every cell.
+  /// The shared rows and columns, and the widths used by the final row.
   struct Grid {
     let shape: Shape
-    let columns, rows: [(origin: CGFloat, length: CGFloat)]
+    let columns, rows, last: [LayoutGeometry.AnchorSpan]
     let columnMinimums, rowMinimums: [CGFloat]
-    let cells: [CGRect]
 
     init(
-      _ minimums: [CGSize], area: CGRect, gap: CGFloat, sizing: Sizing,
-      preferences: LayoutPreferences
+      _ input: LayoutInput, tiled: [WindowID], area: CGRect, gap: CGFloat, sizing: Sizing
     ) {
+      let minimums = tiled.map(input.minimum(of:))
+      let preferences = input.preferences
       let shape = Grid.shape(minimums, area: area, gap: gap, columns: preferences.gridColumns)
       let (fullMinimums, rowMinimums, lastMinimums) = Grid.minimums(shape, minimums)
       var columnMinimums = fullMinimums
@@ -464,25 +466,32 @@ public enum GridLayout {
           LayoutGeometry.fitCount(area.width, minimums: columnMinimums, gap: gap) == shape.columns
         if !aligned { columnMinimums = fullMinimums }
       }
-      let columns = LayoutGeometry.split(
+      // A stretched row has its own dividers and contributes no requests to the columns.
+      let lastStart = shape.count - shape.lastRow
+      let sharedEnd = aligned ? shape.count : lastStart
+      let widths = columnMinimums.indices.map { c in
+        let indices = stride(from: c, to: sharedEnd, by: shape.columns)
+        return input.anchor(for: indices.lazy.map { tiled[$0] })?.width
+      }
+      let heights = rowMinimums.indices.map { r in
+        let start = r * shape.columns
+        return input.anchor(for: tiled[start..<min(start + shape.columns, shape.count)])?.height
+      }
+      columns = LayoutGeometry.fittedSplit(
         origin: area.minX, length: area.width, minimums: columnMinimums,
-        weights: sizing.columns.count == shape.columns ? sizing.columns : nil, gap: gap)
-      let rows = LayoutGeometry.split(
+        weights: sizing.columns.count == shape.columns ? sizing.columns : nil, gap: gap,
+        fractions: widths)
+      rows = LayoutGeometry.fittedSplit(
         origin: area.minY, length: area.height, minimums: rowMinimums,
-        weights: sizing.rows.count == shape.rows ? sizing.rows : nil, gap: gap)
-      let last =
+        weights: sizing.rows.count == shape.rows ? sizing.rows : nil, gap: gap, fractions: heights)
+      last =
         aligned
         ? columns
-        : LayoutGeometry.split(
-          origin: area.minX, length: area.width, minimums: lastMinimums, gap: gap)
+        : LayoutGeometry.fittedSplit(
+          origin: area.minX, length: area.width, minimums: lastMinimums, gap: gap,
+          fractions: tiled[lastStart..<shape.count].map { input.anchors[$0]?.width })
       self.shape = shape
-      (self.columns, self.rows) = (columns, rows)
       (self.columnMinimums, self.rowMinimums) = (columnMinimums, rowMinimums)
-      cells = (0..<shape.count).map { i in
-        let (r, c) = (i / shape.columns, i % shape.columns)
-        let x = r == shape.rows - 1 ? last[c] : columns[c]
-        return CGRect(x: x.origin, y: rows[r].origin, width: x.length, height: rows[r].length)
-      }
     }
 
     /// Minimum widths of the columns (over full rows) and of the last row's tiles, and
