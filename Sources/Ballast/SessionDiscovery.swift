@@ -116,7 +116,7 @@ final class SessionDiscovery {
     // Discovery events invalidate this immediately. Refresh long-lived evidence even if
     // the app never creates another window; a save alone cannot renew its seven days.
     refresh =
-      restoration.needsEvidence(for: arrivals, now: now)
+      restoration.needsEvidence(for: arrivals, in: session.model, now: now)
       ? .distantPast : now.addingTimeInterval(3600)
     return result
   }

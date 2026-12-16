@@ -21,18 +21,38 @@ package struct SessionRestoration {
     retired.insert(hint.id)
   }
 
-  package func needsEvidence(for arrivals: [SessionMatcher.Arrival], now: Date) -> Bool {
-    let bound = Set(live.values.map(\.id))
-    return arrivals.contains { arrival in
-      guard case .ordinary(let rule) = arrival.placement, rule != .ignore,
-        live[arrival.key.id] == nil
-      else { return false }
-      return hints.contains { hint in
-        !bound.contains(hint.id) && !retired.contains(hint.id) && hint.record.isFresh(at: now)
-          && arrival.key.started > hint.lastSeen.timeIntervalSince1970
-          && hint.record.identity.app == arrival.identity.app
+  package func needsEvidence(
+    for arrivals: [SessionMatcher.Arrival], in model: SpaceModel, now: Date
+  ) -> Bool {
+    guard arrivals.contains(where: { live[$0.key.id] == nil }) else { return false }
+    let bound = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
+    var awaitingSuccessor: Set<SpaceID> = []
+    for hint in hints where !retired.contains(hint.id) {
+      if let id = bound[hint.id] {
+        if returned.contains(id) { awaitingSuccessor.insert(hint.space) }
+        continue
+      }
+      let record = hint.record
+      guard record.isFresh(at: now) else { continue }
+      for arrival in arrivals where arrival.identity.app == record.identity.app {
+        let id = arrival.key.id
+        guard live[id] == nil, arrival.placement != .edited, arrival.placement != .ordinary(.ignore)
+        else { continue }
+        if case .ordinary = arrival.placement,
+          arrival.key.started > hint.lastSeen.timeIntervalSince1970
+        {
+          return true
+        }
+        // Exact recovery can supply either end of an unfinished rank, never a placement.
+        let pendingReturn = arrival.placement == .recovered && hint.awaitingRank == true
+        if pendingReturn || awaitingSuccessor.contains(hint.space),
+          model.spaceID(containing: id) == hint.space
+        {
+          return true
+        }
       }
     }
+    return false
   }
 
   /// Keep the ordinary adoption until visibility commits. A refused hide must not consume

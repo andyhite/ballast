@@ -1,6 +1,7 @@
 import BallastCore
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Ballast
@@ -35,17 +36,12 @@ private final class Run {
     discovery = SessionDiscovery(store: store)
     recovery = Recovery(saved)
     config.appRules = [.init(bundleID: "test.editor", space: ordinary.rawValue, policy: .float)]
-    let displays = desk.screens.map {
-      DisplayDescriptor(
-        id: $0.id, isBuiltIn: $0.id == 1,
-        frame: DisplayFrame(x: $0.id == 1 ? 0 : 1000, y: 0, width: 1000, height: 800))
-    }
     let assignments = Dictionary(
       uniqueKeysWithValues: spaces.map {
         ($0, SpaceAssignment(role: $0 == spaces[1] ? .external(1) : .builtIn, layout: .stack))
       })
     session.setup.displaysChanged(
-      displays, model: session.model,
+      desk.displays, model: session.model,
       saved: [.init(hasBuiltIn: true, externalCount: 1): SetupMapping(assignments: assignments)])
   }
 
@@ -90,7 +86,8 @@ private final class Run {
   var order: [WindowID] { session.model.space(home)!.windows }
 }
 
-@Suite final class SessionDiscoveryTests {
+@Suite final class SessionDiscoveryTests: Sendable {
+  private let elapsed = Mutex<TimeInterval>(0)
   private let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   deinit { try? FileManager.default.removeItem(at: directory) }
 
@@ -98,7 +95,7 @@ private final class Run {
     let store = SessionStore(
       enabled: true, file: SessionFile(url: directory.appending(path: "Session/latest")),
       loadKey: { SymmetricKey(data: Data(repeating: 9, count: 32)) },
-      clock: { Date(timeIntervalSince1970: time) })
+      clock: { [self] in Date(timeIntervalSince1970: time + elapsed.withLock { $0 }) })
     if let hints {
       let generation = try #require(store.generation)
       try #require(store.save(hints, generation: generation))
@@ -277,6 +274,70 @@ private final class Run {
     // Once every rank is settled, even a conflicting exact order must win.
     run = Run(store: try launch(time: 12), saved: snapshot)
     try check(all, expected: carriedOrder, saved: carriedOrder)
+  }
+
+  fileprivate enum DelayedRank: CaseIterable {
+    case survivor, survivorAfterRestart, returnAfterRestart
+    case editedReturn, ignoredReturn, editedSurvivor, ignoredSurvivor, expired
+  }
+
+  @Test(arguments: DelayedRank.allCases)
+  fileprivate func lateDocumentOnAnUnchangedListing(delay: DelayedRank) throws {
+    let second = WindowID(pid: 202, number: 2)
+    let last = WindowID(pid: 303, number: 3)
+    let all = [a, second, last]
+    func evidence(_ id: WindowID) -> SessionMatcher.Identity {
+      .init(app: Data(repeating: UInt8(id.number), count: 32), document: identity(id).document)
+    }
+    let hints = all.map { id in
+      SessionHint(
+        id: UUID(), identity: evidence(id), space: ordinary, floating: id == second,
+        lastSeen: id == a ? seen : seen.addingTimeInterval(2))
+    }
+    let keys = all.dropFirst().compactMap(Desktop().key)
+    var exact = RecoveryState()
+    exact.spaces = [.init(id: ordinary.rawValue, windows: keys, tiled: keys)]
+    var run = Run(store: try launch(hints), saved: exact)
+    for id in [a, last] { run.list([id], pid: id.pid, alive: Set(all)) }
+    try run.pass(evidence: evidence)
+    if delay == .survivorAfterRestart || delay == .returnAfterRestart {
+      run = Run(store: try launch(time: 11), saved: try #require(run.desk.saved))
+    }
+    for id in all { run.list([id], pid: id.pid, alive: Set(all)) }
+    let missing = delay == .returnAfterRestart ? a : second
+    func incomplete(_ id: WindowID) -> SessionMatcher.Identity {
+      id == missing ? .init(app: evidence(id).app) : evidence(id)
+    }
+    try run.pass(evidence: incomplete)
+    let store = run.discovery.store
+    let carried = [second, a, last]
+    #expect(run.session.model.space(ordinary)?.windows == carried)
+    #expect(store.load(try #require(store.generation)).map(\.id) == hints.map(\.id))
+
+    var ignored: Set<WindowID> = []
+    switch delay {
+    case .editedReturn: run.discovery.edited(a)
+    case .editedSurvivor: run.discovery.edited(second)
+    case .ignoredReturn: ignored.insert(a)
+    case .ignoredSurvivor: ignored.insert(second)
+    default: break
+    }
+    let eligible = [.survivor, .survivorAfterRestart, .returnAfterRestart].contains(delay)
+    let expiry = hints[1].lastSeen.addingTimeInterval(7 * 24 * 60 * 60)
+    let advance = delay == .expired ? expiry.timeIntervalSince(store.now) : 5
+    elapsed.withLock { $0 = advance }
+    let collections = run.collections
+    try run.pass(ignored: ignored, evidence: eligible ? evidence : incomplete)
+    #expect(run.collections == collections + 1)
+    try run.pass(ignored: ignored, evidence: evidence)
+    #expect(run.collections == collections + 1)
+    #expect(run.session.model.space(ordinary)?.windows == (eligible ? all : carried))
+    #expect(run.session.model.space(ordinary)?.floating.isEmpty == true)
+    #expect(run.session.concealer.concealed.isEmpty)
+    #expect(run.desk.moves.isEmpty)
+    let saved = store.load(try #require(store.generation))
+    let expected = delay == .expired ? [hints[0], hints[2]] : hints
+    #expect(saved.map(\.id) == expected.map(\.id))
   }
 
   @Test func incompleteListingAndAmbiguousDocumentsDoNotRetarget() throws {
