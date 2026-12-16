@@ -77,6 +77,19 @@ extension Arrangement {
   }
 }
 
+struct PendingAnchor: Equatable, Sendable {
+  let window: WindowID
+  let key: LayoutKey
+  let layout: LayoutName
+  let area: CGSize
+  let original, anchor: WindowAnchor
+
+  func changedSize(from start: CGRect, to end: CGRect) -> Bool {
+    (original.width != anchor.width && start.width != end.width)
+      || (original.height != anchor.height && start.height != end.height)
+  }
+}
+
 /// A proposed arrangement. Computing one never advances the live viewport or consumes a
 /// pending float restoration. SpaceSession installs it only after the visibility switch.
 public struct LayoutPass {
@@ -87,13 +100,14 @@ public struct LayoutPass {
   let overflow: [WindowID]
   let inactive: [WindowID]
   let anchorArea: AnchorArea
-  fileprivate let resizedAnchor: (window: WindowID, anchor: WindowAnchor)?
+  let resizedAnchor: PendingAnchor?
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
 
   public init(
     space: Space, screen: UInt32, layout: LayoutName, state: SpaceLayoutState, input: LayoutInput,
+    motion: FrameApplier? = nil,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) {
     key = LayoutKey(space: space.id, screen: screen)
@@ -102,10 +116,31 @@ public struct LayoutPass {
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
     state.select(layout)
+    var proposed = input
+    if let motion, motion.isAnimating, !input.anchors.isEmpty, state.maximized == nil {
+      for window in members {
+        guard let pending = motion.pendingResize(window), pending.key == key,
+          pending.layout == layout, pending.original == input.anchors[window],
+          !input.floating.contains(window),
+          pending.area
+            == LayoutGeometry.workArea(
+              bounds: input.bounds, reserved: input.reserved, gap: input.gap,
+              outerGap: input.outerGap
+            ).area.size
+        else { continue }
+        proposed.anchors[window] = pending.anchor
+      }
+    }
     var resize: (WindowID, WindowAnchor)?
     var arrangement = state.arrange(
-      input, in: space, focus: space.lastFocus, onResize: { resize = ($0, $1) }, adjust: adjust)
-    resizedAnchor = resize
+      proposed, in: space, focus: space.lastFocus, onResize: { resize = ($0, $1) }, adjust: adjust)
+    if let (window, anchor) = resize, let original = input.anchors[window] {
+      resizedAnchor = PendingAnchor(
+        window: window, key: key, layout: layout, area: arrangement.workArea.size,
+        original: original, anchor: anchor)
+    } else {
+      resizedAnchor = nil
+    }
     self.state = state
     followsFocus =
       layout == .monocle || layout == .scrolling || state.maximized != nil
@@ -126,14 +161,6 @@ public struct LayoutPass {
     placed = arrangement.tiles + arrangement.floats
     raised = arrangement.raised
     overflow = arrangement.overflow
-  }
-
-  package func acceptsResize(_ report: FrameReport) -> Bool {
-    guard let resize = resizedAnchor else { return true }
-    switch report.outcomes[resize.window] {
-    case .moved, .unchanged, .animating, .clamped: return true
-    case .failed, nil: return false
-    }
   }
 
   public func slide(
@@ -184,13 +211,15 @@ extension SpaceSession {
   /// roll back and may legitimately leave out a minimized or temporarily absent member.
   public mutating func place(
     _ pass: LayoutPass, rollback: ActionRollback? = nil, activate: Bool = false,
-    desktop: some SpaceDesktop, resizeAccepted: () -> Bool = { true }, apply: ([WindowID]) -> Void
+    desktop: some SpaceDesktop, resizeOutcome: () -> FrameOutcome? = { nil },
+    apply: ([WindowID]) -> Void
   ) -> TransitionResult {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
     if let resize = pass.resizedAnchor {
       guard isShown(space), setup.current?.display(of: space) == pass.key.screen,
+        anchors[resize.window] == resize.original,
         model.spaceID(containing: resize.window) == space, !isComparing(resize.window),
         !pass.anchorArea.suspended, pass.anchorArea.revealedOverflow != resize.window,
         pass.placed.contains(where: { $0.window == resize.window })
@@ -311,16 +340,43 @@ extension SpaceSession {
     if let moved = relocating.first { reveal.append(moved.window) }
     apply(reveal)
     if let resize = pass.resizedAnchor {
-      guard resizeAccepted() else { return .failure(.notPrepared) }
-      let previous = anchors[resize.window]
-      anchors[resize.window] = resize.anchor
-      guard save(to: desktop) else {
-        anchors[resize.window] = previous
-        return .failure(.notSaved(stranded: []))
+      switch resizeOutcome() {
+      case .animating: break
+      case .failed, nil: return .failure(.notPrepared)
+      case .moved, .unchanged, .clamped:
+        guard saveResize(resize, to: desktop) else { return .failure(.notSaved(stranded: [])) }
       }
     }
     commit(pass)
     return .success(switched)
+  }
+
+  package mutating func finishResizes(_ report: FrameReport, desktop: some SpaceDesktop) -> Bool {
+    var saved = true
+    for resize in report.completedResizes {
+      let space = resize.key.space
+      let window = resize.window
+      guard anchors[window] == resize.original, model.spaceID(containing: window) == space,
+        isShown(space), setup.current?.display(of: space) == resize.key.screen,
+        !reservesLayout(space), !isComparing(window), concealer.concealed[window] == nil,
+        model.space(space)?.floating.contains(window) == false,
+        let area = anchorAreas[space], area.screen == resize.key.screen,
+        area.layout == resize.layout, area.size == resize.area, !area.suspended,
+        area.revealedOverflow != window, let outcome = area.outcomes[window],
+        resize.anchor.matches(outcome, in: area.size)
+      else { continue }
+      if !saveResize(resize, to: desktop) { saved = false }
+    }
+    return saved
+  }
+
+  private mutating func saveResize(_ resize: PendingAnchor, to desktop: some SpaceDesktop) -> Bool {
+    anchors[resize.window] = resize.anchor
+    guard save(to: desktop) else {
+      anchors[resize.window] = resize.original
+      return false
+    }
+    return true
   }
 
   mutating func commit(_ pass: LayoutPass) {

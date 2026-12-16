@@ -31,6 +31,11 @@ public struct WindowAnchor: Equatable, Sendable {
     public let width, height: LayoutGeometry.AnchorSpan?
   }
 
+  func matches(_ outcome: Outcome, in area: CGSize) -> Bool {
+    width.map { $0 * area.width } == outcome.width?.requested
+      && height.map { $0 * area.height } == outcome.height?.requested
+  }
+
   func outcome(
     in area: CGSize, frame: CGRect, width: LayoutGeometry.AnchorSpan? = nil,
     height: LayoutGeometry.AnchorSpan? = nil
@@ -141,7 +146,10 @@ extension SpaceSession {
         return nil
       }
     }
-    return anchorAreas[id]?.outcomes[window]
+    guard let area = anchorAreas[id], let outcome = area.outcomes[window],
+      anchor.matches(outcome, in: area.size)
+    else { return nil }
+    return outcome
   }
 
   @discardableResult

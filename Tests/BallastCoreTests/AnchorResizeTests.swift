@@ -40,7 +40,7 @@ import Testing
       input.anchors = session.anchors
       return LayoutPass(
         space: space, screen: 1, layout: layout, state: session.layoutStates[key] ?? .init(),
-        input: input
+        input: input, motion: applier
       ) { state, input in
         if case .resize(let window, let axis, let delta, let edge) = step {
           state.resize(window, axis: axis, by: delta, edge: edge, in: &input)
@@ -52,16 +52,30 @@ import Testing
       var report = FrameReport()
       let desktop = desktop
       let animated = animated
+      let current = desktop.client.frames
       var applier = applier
       defer { self.applier = applier }
       let result = session.place(
-        pass, desktop: desktop, resizeAccepted: { pass.acceptsResize(report) },
+        pass, desktop: desktop,
+        resizeOutcome: { applier.resizeOutcome(for: pass, current: current, report: report) },
         apply: { _ in
           applier.apply(
-            pass.placed, current: desktop.client.frames, now: 1, client: desktop.client,
+            pass.placed, current: current, now: 1, client: desktop.client,
             report: &report, animated: animated)
         })
       _ = try result.get()
+    }
+
+    mutating func advance(at now: Double = 2, cancelling window: WindowID? = nil) throws {
+      var report = FrameReport()
+      applier.advance(now: now, client: desktop.client, report: &report) { $0 != window }
+      guard session.finishResizes(report, desktop: desktop) else {
+        throw TransitionRefusal.notSaved(stranded: [])
+      }
+    }
+
+    func savedAnchor() throws -> WindowAnchor? {
+      try desktop.store.load().spaces.flatMap(\.anchors).first?.anchor
     }
 
     mutating func run(_ step: ActionStep = .none) throws {
@@ -100,18 +114,99 @@ import Testing
       try rig.run(step)
       let width = CGFloat(450 + 50 * i)
       #expect(try rig.frame(window).width == width)
-      #expect(rig.session.anchors == [window: .init(width: width / 1000, height: 0.25)])
+      #expect(rig.session.anchors == [window: .init(width: 0.4, height: 0.25)])
       #expect(rig.desktop.client.frames[window]?.width == start.width)
       #expect(rig.applier.destination(window)?.width == width)
     }
-    let saved = try rig.desktop.store.load().spaces.flatMap(\.anchors)
-    #expect(saved.first?.anchor == WindowAnchor(width: 0.55, height: 0.25))
-    var report = FrameReport()
-    rig.applier.advance(now: 2, client: rig.desktop.client, report: &report, finish: true)
+    try rig.advance(at: 1.04)
+    #expect(rig.session.save(to: rig.desktop))
+    #expect(try rig.savedAnchor() == WindowAnchor(width: 0.4, height: 0.25))
+    try rig.advance()
+    let saved = try rig.savedAnchor()
+    #expect(saved == WindowAnchor(width: 0.55, height: 0.25))
     let final = try #require(rig.desktop.client.frames[window])
     #expect(rig.applier.note(window, frame: final) == .own)
     try rig.run()
-    #expect(rig.session.anchors[window] == saved.first?.anchor)
+    #expect(rig.session.anchors[window] == saved)
+  }
+
+  @Test(arguments: [false, true])
+  func rejectedOrCancelledMotionDiscardsOnlyThePendingResize(cancel: Bool) throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    #expect(rig.applier.destination(window)?.width == 450)
+    if !cancel { rig.desktop.client.writes[window] = 0 }
+    try rig.advance(cancelling: cancel ? window : nil)
+    #expect(rig.desktop.client.frames[window]?.width == 400)
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    #expect(try rig.savedAnchor()?.width == 0.4)
+    rig.desktop.client.writes[window] = nil
+    try rig.run(.resize(window, .columns, by: 25))
+    try rig.advance()
+    #expect(rig.desktop.client.frames[window]?.width == 425)
+    #expect(try rig.savedAnchor()?.width == 0.425)
+  }
+
+  @Test func changedLayoutOrNewerPreferenceSupersedesPendingMotion() throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    try rig.run()
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    rig.layout = .scrolling
+    try rig.run()
+    try rig.advance()
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    try rig.run(.resize(window, .columns, by: 50))
+    rig.session.anchors[window] = .init(width: 0.6, height: nil)
+    #expect(rig.session.save(to: rig.desktop))
+    try rig.advance()
+    #expect(rig.session.anchors[window]?.width == 0.6)
+    #expect(try rig.savedAnchor()?.width == 0.6)
+  }
+
+  @Test func ignoredOrPartiallyWrittenMotionDoesNotTeachTheTarget() throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    rig.desktop.client.ignoresMoves.insert(window)
+    try rig.advance()
+    #expect(try rig.savedAnchor()?.width == 0.4)
+    #expect(throws: TransitionRefusal.notPrepared) {
+      try rig.run(.resize(window, .columns, by: 50))
+    }
+    rig.animated = false
+    #expect(throws: TransitionRefusal.notPrepared) {
+      try rig.run(.resize(window, .columns, by: 60))
+    }
+    #expect(try rig.savedAnchor()?.width == 0.4)
+    rig.animated = true
+    rig.desktop.client.ignoresMoves.remove(window)
+    try rig.run(.resize(window, .columns, by: 75))
+    try rig.advance(at: 1.04)
+    rig.desktop.client.writes[window] = 0
+    try rig.advance()
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    #expect(try rig.savedAnchor()?.width == 0.4)
+  }
+
+  @Test func failedSaveAfterMotionKeepsThePreviousShare() throws {
+    var rig = try Rig(.stack)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(rig.first, .columns, by: 50))
+    rig.desktop.failSaves = true
+    #expect(throws: TransitionRefusal.notSaved(stranded: [])) { try rig.advance() }
+    #expect(rig.session.anchors[rig.first]?.width == 0.4)
+    #expect(try rig.savedAnchor()?.width == 0.4)
   }
 
   @Test func changingLayoutInvalidatesThePreparedResizeButNotTheNextKey() throws {

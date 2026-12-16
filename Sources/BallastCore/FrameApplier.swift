@@ -120,6 +120,8 @@ public enum FrameOutcome: Equatable, Sendable {
 /// What one pass did.
 public struct FrameReport: Equatable, Sendable {
   public var outcomes: [WindowID: FrameOutcome] = [:]
+  var completedResizes: [PendingAnchor] = []
+  package var hasCompletedResizes: Bool { !completedResizes.isEmpty }
   /// `setFrame` calls made.
   public var writes = 0
 
@@ -221,6 +223,25 @@ public struct FrameApplier: Sendable {
   /// The logical frame for a resize, floating layout or recovery record, never a slide offset.
   public func destination(_ window: WindowID) -> CGRect? { motion[window]?.goal }
 
+  func pendingResize(_ window: WindowID) -> PendingAnchor? { motion[window]?.resize }
+
+  /// Tie the request to this move. Cancelling or replacing the move drops it too.
+  package mutating func resizeOutcome(
+    for pass: LayoutPass, current: [WindowID: CGRect], report: FrameReport
+  ) -> FrameOutcome? {
+    guard let resize = pass.resizedAnchor else { return nil }
+    let outcome = report.outcomes[resize.window]
+    if outcome == .animating {
+      motion[resize.window]?.resize = resize
+    } else if let clamp = settled[resize.window], !Self.same(clamp.target, clamp.actual),
+      let start = current[resize.window], !resize.changedSize(from: start, to: clamp.actual)
+    {
+      // An ignored write and a repeat at that settled target are both no-ops.
+      return nil
+    }
+    return outcome
+  }
+
   public mutating func cancelMotion(_ window: WindowID) { motion[window] = nil }
 
   public mutating func cancelAllMotion() { motion.removeAll() }
@@ -232,30 +253,38 @@ public struct FrameApplier: Sendable {
     finish: Bool = false, canMove: (WindowID) -> Bool = { _ in true }
   ) {
     for (window, move) in motion {
-      guard let frame = applied[window], canMove(window), client.isAvailable(window.pid) else {
+      guard var frame = applied[window], canMove(window), client.isAvailable(window.pid) else {
         motion[window] = nil
         continue
       }
       let next = finish ? move.goal : move.frame(at: now)
       if next == frame && next != move.goal { continue }
-      if next == move.goal {
-        motion[window] = nil
-        apply(window, goal: next, from: frame, now: now, client: client, report: &report)
-        continue
-      }
-      report.writes += 1
-      let written = client.setFrame(next, current: frame, of: window).flatMap {
-        client.frame(of: window)
-      }
-      switch written {
-      case .failure(let error):
-        motion[window] = nil
-        fail(window, error, &report)
-      case .success(let actual):
-        applied[window] = actual
-        if !Self.same(actual, next) {
+      if next != move.goal {
+        report.writes += 1
+        let written = client.setFrame(next, current: frame, of: window).flatMap {
+          client.frame(of: window)
+        }
+        switch written {
+        case .failure(let error):
           motion[window] = nil
-          apply(window, goal: move.goal, from: actual, now: now, client: client, report: &report)
+          fail(window, error, &report)
+          continue
+        case .success(let actual):
+          applied[window] = actual
+          if Self.same(actual, next) { continue }
+          frame = actual
+        }
+      }
+      motion[window] = nil
+      apply(window, goal: move.goal, from: frame, now: now, client: client, report: &report)
+      if let resize = move.resize {
+        switch report.outcomes[window] {
+        case .moved, .unchanged: report.completedResizes.append(resize)
+        case .clamped(let actual):
+          if resize.changedSize(from: move.start, to: actual) {
+            report.completedResizes.append(resize)
+          }
+        case .failed, .animating, nil: break
         }
       }
     }

@@ -1784,6 +1784,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
         && self.isTileable(id)
     }
+    if report.hasCompletedResizes, !stale(since: motionEpoch),
+      !session.finishResizes(report, desktop: desktop())
+    {
+      onReport("Could not save the resized window’s anchor")
+    }
     if !applier.isAnimating {
       stopMotion()
       refreshOutline()
@@ -1899,12 +1904,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       return nil
     }
-    var accepted = false
+    var outcome: FrameOutcome?
     let result = session.place(
-      pass, rollback: rollback, activate: activate, desktop: desk, resizeAccepted: { accepted },
+      pass, rollback: rollback, activate: activate, desktop: desk, resizeOutcome: { outcome },
       apply: {
         applyTiles(desk, revealed: $0, report: &report)
-        accepted = !stale(since: start) && pass.acceptsResize(report)
+        if !stale(since: start) {
+          outcome = applier.resizeOutcome(for: pass, current: desk.current, report: report)
+        }
       })
     if case .failure(let refusal) = result {
       failures.append { Self.describe(refusal, label: $0) }
@@ -1952,7 +1959,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let key = LayoutKey(space: space.id, screen: screen.id)
     let state = layoutState(for: key)
     let pass = LayoutPass(
-      space: space, screen: screen.id, layout: layout, state: state, input: input, adjust: adjust)
+      space: space, screen: screen.id, layout: layout, state: state, input: input,
+      motion: applier, adjust: adjust)
     let slide: WindowSlide?
     if switching {
       slide = self.slide(to: space.id, from: setup.visible)
