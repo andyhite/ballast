@@ -43,7 +43,6 @@ private func key(_ id: WindowID) -> WindowKey {
           recovery.retarget(tile, from: key(from), to: key(to))
         }
       }
-      change.preserveHides(in: &session.concealer)
       routes = next
       var decisions: [WindowID: Adoption] = [:]
       for id in change.delta.added {

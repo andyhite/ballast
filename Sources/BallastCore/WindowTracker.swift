@@ -137,6 +137,8 @@ public struct WindowDelta: Equatable, Sendable {
   public var removed: [WindowID] = []
   /// A removed tile whose live host was proven to belong to another tile.
   var joined: [WindowID: WindowID] = [:]
+  /// A newly independent host and the tile it previously belonged to.
+  package var detached: [WindowID: WindowID] = [:]
   /// A new AX element took a tracked number without closing its slot in the Space.
   public internal(set) var replaced: Set<WindowID> = []
   /// The listed elements changed, even if their window numbers stayed the same.
@@ -336,9 +338,28 @@ public struct MinimizeReflow: Equatable, Sendable {
 }
 
 extension SpaceModel {
-  /// Applies a tracker delta: new windows join the focused Space, closed ones leave theirs.
+  /// A detached tab joins its source without changing either Space's focus history.
+  mutating func adoptDetached(_ window: WindowID, after source: WindowID, floating: Bool) -> Bool {
+    guard let space = spaceID(containing: source), adopt(window, into: space, floating: floating)
+    else { return false }
+    return reorder(window, after: source)
+  }
+
+  mutating func followJoin(_ retired: WindowID, to owner: WindowID) {
+    if focusTarget == retired, spaceID(containing: owner) == focusedSpace { focus(owner) }
+  }
+
   public mutating func apply(_ delta: WindowDelta) {
-    for window in delta.added { adopt(window) }
-    for window in delta.removed { remove(window) }
+    for window in delta.added {
+      if let source = delta.detached[window], adoptDetached(window, after: source, floating: false)
+      {
+        continue
+      }
+      adopt(window)
+    }
+    for window in delta.removed {
+      if let owner = delta.joined[window] { followJoin(window, to: owner) }
+      remove(window)
+    }
   }
 }

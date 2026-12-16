@@ -54,12 +54,14 @@ extension Configuration {
   /// the rule says, since a tile it cannot fill would only overlap its neighbours. Panels and
   /// dialogs never get here: only standard windows are adopted at all.
   public func adoption(
-    of bundleID: String?, resizable: Bool, title: String? = nil, identifier: String? = nil
+    of bundleID: String?, resizable: Bool, title: String? = nil, identifier: String? = nil,
+    ruleDefaultSpace: SpaceID? = nil
   ) -> Adoption {
     let rule = rule(for: bundleID, title: title, identifier: identifier)
     if rule?.policy == .ignore { return .ignore }
     let floating = rule?.policy == .float || !resizable
-    return .place(space: rule?.space.map(SpaceID.init(rawValue:)), floating: floating)
+    let space = rule.flatMap { $0.space.map(SpaceID.init(rawValue:)) ?? ruleDefaultSpace }
+    return .place(space: space, floating: floating)
   }
 
   /// Adds a rule, replacing the one with the same bundle identifier and match.

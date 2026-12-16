@@ -133,19 +133,34 @@ public struct SpaceSession: Sendable {
     recovery: inout Recovery, key: (WindowID) -> WindowKey?
   ) -> Bool {
     var placed = false
+    // A detached window can inherit the group's offscreen frame, but not proof of parking.
+    for (id, source) in delta.detached {
+      if let record = concealer.concealed[source] {
+        concealer.insert(id, Concealment(method: .unverified, restore: record.restore))
+      } else if let host = key(id) {
+        recovery.inheritHide(id, key: host, from: source)
+      }
+    }
     for id in delta.added {
       if recovery.adopt(
-        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id), in: &model)
+        id, key: key(id), as: decisions[id], resizable: !fixed.contains(id),
+        after: delta.detached[id], in: &model)
       {
         placed = true
       }
     }
     for id in delta.removed {
       // Late tab evidence retires the tile, not the host that still owes a return.
-      if let owner = delta.joined[id], !isComparing(owner),
-        let index = borrowed.firstIndex(where: { $0.tile == id })
-      {
-        borrowed[index].tile = owner
+      if let owner = delta.joined[id] {
+        model.followJoin(id, to: owner)
+        if let host = key(owner) { recovery.joinHides(id, into: owner, at: host) }
+        if concealer.concealed[owner] == nil, let record = concealer.concealed[id] {
+          concealer.insert(owner, record)
+          placed = true
+        }
+        if !isComparing(owner), let index = borrowed.firstIndex(where: { $0.tile == id }) {
+          borrowed[index].tile = owner
+        }
       }
       remove(id)
       recovery.forgetHide(id)
@@ -391,6 +406,13 @@ public struct SpaceSession: Sendable {
       } else if isRevealable(id, desktop: desktop) {
         incoming.append(id)
       }
+    }
+    // A rule can exclude the surviving route. Return its window without adopting it.
+    for id in concealer.concealed.keys
+    where model.spaceID(containing: id) == nil && !isComparing(id)
+      && isRevealable(id, desktop: desktop)
+    {
+      incoming.append(id)
     }
     guard
       let result = switchWindows(

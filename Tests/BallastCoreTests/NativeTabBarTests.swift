@@ -34,6 +34,21 @@ import Testing
     #expect(find(owner: nil) == nil)
   }
 
+  @Test func browserContentDoesNotProveNativeMembership() {
+    let tree = ["window": ["web"], "web": ["tabs"], "tabs": ["one", "two"]]
+    let bar = NativeTabBar.find(
+      in: "window", children: { tree[$0] },
+      string: { element, attribute in
+        if attribute == kAXSubroleAttribute { return "AXTabButton" }
+        switch element {
+        case "web": return "AXWebArea"
+        case "tabs": return kAXTabGroupRole
+        default: return kAXRadioButtonRole
+        }
+      }, belongs: { _ in true })
+    #expect(bar == nil)
+  }
+
   @Test func unreadableOrPartialTreesCannotProveIdentity() {
     #expect(find(controls: nil) == nil)
     #expect(find(controls: ["bar", "unreadable"]) == nil)

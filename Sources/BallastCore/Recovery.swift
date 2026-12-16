@@ -382,7 +382,7 @@ public struct Recovery: Sendable {
   /// that returns late can belong to a hidden Space without any hide record.
   public mutating func adopt(
     _ window: WindowID, key: WindowKey?, as decision: Adoption?, resizable: Bool = true,
-    in model: inout SpaceModel
+    after source: WindowID? = nil, in model: inout SpaceModel
   ) -> Bool {
     // A tile whose proven host differs owns that host's pending hide.
     if let key, key.id != window, leftover.hidden.contains(where: { $0.window == key }) {
@@ -394,6 +394,16 @@ public struct Recovery: Sendable {
         window, key: key, floating: decision?.floating ?? false, resizable: resizable, in: &model)
     {
       return true
+    }
+    if let source {
+      if decision == .ignore { return false }
+      if let decision, case .place(.some, _) = decision {
+        return model.adopt(window, as: decision)
+      }
+      let floating = !resizable || decision?.floating == true
+      if model.adoptDetached(window, after: source, floating: floating) {
+        return true
+      }
     }
     if let decision, model.adopt(window, as: decision) { return true }
     model.adopt(window)
@@ -586,10 +596,34 @@ public struct Recovery: Sendable {
     return unresolved.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
+  /// A split during takeover can leave both hosts parked, even if only one was saved.
+  mutating func inheritHide(_ window: WindowID, key: WindowKey, from source: WindowID) {
+    guard !leftover.hidden.isEmpty else { return }
+    if !leftover.hidden.contains(where: { $0.window == key }) {
+      guard let original = leftover.hidden.first(where: { owner(of: $0.window) == source }),
+        let copy = original.retargeted(to: key)
+      else { return }
+      leftover.hidden.append(copy)
+    }
+    owners[key] = window
+  }
+
+  /// A confirmed join can unite two pending takeovers. Keep the selected host’s debt.
+  mutating func joinHides(_ retired: WindowID, into tile: WindowID, at host: WindowKey) {
+    guard !leftover.hidden.isEmpty else { return }
+    if leftover.hidden.contains(where: { $0.window == host }) {
+      owners[host] = tile
+      forgetHide(tile, except: host)
+    } else if let old = leftover.hidden.first(where: { owner(of: $0.window) == retired }) {
+      retarget(tile, from: old.window, to: host)
+    }
+  }
+
   /// A confirmed AX replacement can reuse the entire saved key before the next retry.
-  mutating func forgetHide(_ window: WindowID) {
+  mutating func forgetHide(_ window: WindowID, except retained: WindowKey? = nil) {
     leftover.hidden.removeAll { record in
-      guard (owners[record.window] ?? record.window.id) == window else { return false }
+      guard record.window != retained, (owners[record.window] ?? record.window.id) == window
+      else { return false }
       owners[record.window] = nil
       schedule[record.window] = nil
       return true

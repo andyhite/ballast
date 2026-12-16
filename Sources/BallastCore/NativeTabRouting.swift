@@ -15,13 +15,6 @@ public struct NativeTabRouting<Bar: Hashable> {
     public fileprivate(set) var delta = WindowDelta()
     public fileprivate(set) var retargeted: [WindowID] = []
     public fileprivate(set) var closed: [WindowID] = []
-
-    /// A late bar read may retire an independent tile while its host is still parked.
-    public func preserveHides(in concealer: inout Concealer) {
-      for (old, owner) in delta.joined where concealer.concealed[owner] == nil {
-        if let record = concealer.concealed[old] { concealer.insert(owner, record) }
-      }
-    }
   }
 
   private let pid: Int32
@@ -115,6 +108,7 @@ public struct NativeTabRouting<Bar: Hashable> {
       tracker.reconcile(
         pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause
       ).removed
+    let previousGroups = groups
     groups.reconcile(listed: listed, tracker: tracker, bar: bar)
     selected.removeAll(keepingCapacity: true)
 
@@ -124,12 +118,20 @@ public struct NativeTabRouting<Bar: Hashable> {
       let previous = tile.name.target
       let oldOwner = tile.last
       let wasGrouped = tile.group != nil
+      // The last selection can close in the same listing that proves a sibling joined
+      // another bar. Resolve that live member before treating the old tile as closed.
+      if group == nil, let former = tile.group.flatMap(previousGroups.group(id:)),
+        tracker.name(of: tile.last) == nil || replaced.contains(tile.last),
+        let survivor = listed?.first(where: { former.contains($0) && !replaced.contains($0) })
+      {
+        tile.last = survivor
+      }
       if let group {
         tile.name.target = group.active ?? group.standalone
         if let candidate = group.unconfirmed {
           tile.last = candidate
         } else if group.active == nil,
-          tracker.name(of: tile.last) == nil || replaced.contains(tile.last),
+          !group.contains(tile.last),
           let survivor = group.members.min(by: { $0.number < $1.number })
         {
           // Retain recovery during a listing gap, without guessing the selected tab.
@@ -177,7 +179,7 @@ public struct NativeTabRouting<Bar: Hashable> {
 
     for host in listed ?? [] where selected[host] == nil {
       let group = groups.group(of: host)
-      if group?.unconfirmed == host { continue }
+      if let group, group.active != host { continue }
       var id = host
       // A former host's number may be reused while its group still owns the tile ID.
       if tiles[id] != nil || change.delta.removed.contains(id) {
@@ -189,6 +191,11 @@ public struct NativeTabRouting<Bar: Hashable> {
       tiles[id] = Tile(name: name, group: group?.id, last: host)
       selected[host] = id
       change.delta.added.append(id)
+      if !replaced.contains(host), let former = previousGroups.group(of: host),
+        let source = tiles.first(where: { $0.value.group == former.id })?.key, source != id
+      {
+        change.delta.detached[id] = source
+      }
       change.delta.listingChanged = true
     }
     return change

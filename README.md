@@ -207,13 +207,27 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.
 
+- **Merge:** Once Ballast sees the same bar on both windows, it removes the extra tile. A missing window alone doesn’t prove a merge.
+- **Detach:** When previously grouped windows appear separately, the original bar keeps the tile. If both lose the bar, the last selected window keeps it. Ballast places the detached window immediately after that tile without changing focus, unless an app rule or saved placement applies.
+- **Close:** Closing a tab leaves the tile in place until Ballast confirms the last window is gone.
+
 The bar must belong to the listed window and expose at least two distinct native tab buttons. If macOS temporarily stops reporting the bar or the selected window, Ballast keeps the tile and its recovery record. Before acting, it checks that the bar still belongs to the window or that macOS still lists the window without a tab bar. Matching titles, frames, or process IDs never establish membership.
 
-This rule can’t identify tabs that haven’t shown their bar, bars that macOS hides or rebuilds (including some full-screen transitions), or tabs inside app content. Ambiguous windows stay independent. The rule uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
+Not supported: tabs inside an app’s content (such as browser tabs), tabs that haven’t shown their bar, and bars macOS hides or rebuilds (including some full-screen transitions). Ambiguous windows stay independent. This uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
 
 The rule follows [observations of the shared tab bar in Finder, Terminal, and TextEdit](https://github.com/lwouis/alt-tab-macos/blob/master/src/switcher/state/TabGroupResolverSpecs.md) and [macOS 26 observations of changing window numbers and incomplete listings](https://github.com/nikitabobko/AeroSpace/discussions/2214). These are observed behaviors, not guarantees from macOS.
 
 **A shortcut doesn’t work.** If macOS or another app already uses the key, Ballast names the conflict in the menu. Assign a different key in **Settings → Shortcuts**.
+
+### Supervised hardware checklist: native tabs
+
+Run these checks by hand on a Mac with Accessibility enabled. Use a test session with only disposable windows, since **Merge All Windows** affects the entire app. Record the starting display setup, layouts, Space membership, window order, and focus.
+
+1. In Finder, open three windows, including two showing the same folder. Verify separate tiles. Choose **Window → Merge All Windows** and select each tab. Check for one tile and one App Bar item with the selected title.
+2. Drag a tab into a new window. Check that the original group keeps its position and the detached window appears once beside it. Merge again, select each tab, and close all but one. Check that the remaining window keeps the tile.
+3. Switch to another Ballast Space and back. Check that the window returns on screen. If available, disconnect and reconnect an external display and check membership, order, and focus. Close the last test window and check that its tile disappears.
+4. Repeat in Terminal using idle shells. In a browser, switch between ordinary tabs and check that Ballast still sees only the browser window.
+5. Restore the starting setup, layout, order, and focus. Record Finder and Terminal results separately from automated tests.
 
 ## Updates and removal
 

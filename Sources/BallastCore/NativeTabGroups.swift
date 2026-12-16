@@ -7,11 +7,14 @@ public struct NativeTabGroups<Bar: Hashable> {
     public let id = UUID()
     public fileprivate(set) var active: WindowID?
     fileprivate(set) var unconfirmed: WindowID?
+    fileprivate var lastHost: WindowID?
     fileprivate var lifetimes: [WindowID: UUID] = [:]
 
     public var members: Set<WindowID> { Set(lifetimes.keys) }
 
     var standalone: WindowID? { lifetimes.count == 1 ? unconfirmed : nil }
+
+    func contains(_ window: WindowID) -> Bool { lifetimes[window] != nil }
   }
 
   private let pid: Int32
@@ -55,49 +58,56 @@ public struct NativeTabGroups<Bar: Hashable> {
   ) {
     var hosts: [Bar: WindowID] = [:]
     var ambiguous: Set<Bar> = []
-    var withBar: Set<WindowID> = []
+    var bars: [WindowID: Bar] = [:]
     // Read each host once, even if AX repeats it while the selected tab is changing.
     let present = Set(listed ?? [])
     for window in present where window.pid == pid && window.number > 0 {
       guard tracker.listed.contains(window), let token = bar(window) else { continue }
-      withBar.insert(window)
+      bars[window] = token
       if hosts.updateValue(window, forKey: token) != nil {
         ambiguous.insert(token)
       }
     }
-    for token in ambiguous {
-      hosts[token] = nil
-      groups[token] = nil
-    }
+    for token in ambiguous { hosts[token] = nil }
 
     for token in groups.keys {
       groups[token]?.active = nil
       guard let members = groups[token]?.lifetimes else { continue }
-      // A missed bar read is not a detach. Reserve only a lone, previously proven host.
+      // If the final two tabs split and both lose the bar, keep the last host in its slot.
+      // A lone listed member with unlisted siblings is still only a candidate.
       var unconfirmed: WindowID?
-      if hosts[token] == nil, let candidate = members.keys.first(where: present.contains),
-        !withBar.contains(candidate), tracker.name(of: candidate)?.lifetime == members[candidate],
-        !members.keys.contains(where: { $0 != candidate && present.contains($0) })
-      {
-        unconfirmed = candidate
+      if hosts[token] == nil, !ambiguous.contains(token) {
+        for (window, lifetime) in members
+        where present.contains(window) && bars[window] == nil
+          && tracker.name(of: window)?.lifetime == lifetime
+        {
+          if window == groups[token]?.lastHost {
+            unconfirmed = window
+            break
+          }
+          if window.number < (unconfirmed?.number ?? .max) { unconfirmed = window }
+        }
       }
       groups[token]?.unconfirmed = unconfirmed
+      if let unconfirmed { groups[token]?.lastHost = unconfirmed }
       for (window, lifetime) in members {
         let listedElsewhere =
-          present.contains(window) && hosts[token] != window && unconfirmed != window
+          present.contains(window) && bars[window] != token && unconfirmed != window
         if listedElsewhere || tracker.name(of: window)?.lifetime != lifetime {
           groups[token]?.lifetimes[window] = nil
         }
       }
-      // A listing gap can age out the old host in the very pass that proves the next.
+      // A new host can prove continuity as the previous one detaches or ages out.
+      // Reusing the last member's number and bar is not continuity.
       if groups[token]?.lifetimes.isEmpty == true,
-        hosts[token] == nil || members.keys.contains(where: present.contains)
+        hosts[token].map({ members[$0] != nil }) ?? true
       {
         groups[token] = nil
       }
     }
     for (token, window) in hosts {
       groups[token, default: Group()].active = window
+      groups[token]?.lastHost = window
       groups[token]?.lifetimes[window] = tracker.name(of: window)?.lifetime
     }
   }

@@ -1452,9 +1452,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
             let identifier: String? =
               needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
             return config.adoption(
-              of: bundleID, resizable: resizable, title: title, identifier: identifier)
+              of: bundleID, resizable: resizable, title: title, identifier: identifier,
+              ruleDefaultSpace: model.focusedSpace)
           }
-          guard let decision else {
+          guard let decision, decision != .ignore || change.delta.detached[id] == nil else {
             windowLog.info("\(self.label(host), privacy: .public): excluded by Ignore rule")
             continue
           }
@@ -1492,7 +1493,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
     }
-    change.preserveHides(in: &session.concealer)
     app.discovery = discovery
     if sessionStore.generation != nil {
       for id in change.retargeted {
@@ -1530,6 +1530,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       !delta.removed.isEmpty && sessionStore.generation != nil && answered
       && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
     apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed, closed: closed)
+    for id in delta.detached.keys where concealer.concealed[id] != nil {
+      app.pendingTargets.insert(id)
+    }
     guard !paused else { return }
     if !change.retargeted.isEmpty || !app.pendingTargets.isEmpty {
       targetsChanged(change.retargeted, in: app)
@@ -1541,7 +1544,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Switching tabs is not a layout change. Keep the last tile (including float size)
   /// and the original restore frame. Save the new physical key before any parking write.
   private func targetsChanged(_ changed: [WindowID], in app: App) {
-    for id in changed where model.spaceID(containing: id) != nil {
+    for id in changed where model.spaceID(containing: id) != nil || concealer.concealed[id] != nil {
       if drag?.window == id { clearDrag() }
       if outline?.window == id { setOutline(nil) }
       applier.cancelMotion(id)
@@ -1555,14 +1558,19 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         app.pendingTargets.remove(id)
         continue
       }
-      guard let space = model.spaceID(containing: id), isConcealable(id) else { continue }
+      guard isConcealable(id) else { continue }
+      let space = model.spaceID(containing: id)
       if concealer.concealed[id] != nil {
-        guard case .success = concealer.repark(id, screens: screens, client: client) else {
+        if space == nil || (isShown(space) && !overflowed.contains(id)) {
+          guard session.isRevealable(id, desktop: desktop()),
+            case .success = concealer.reveal(id, screens: screens, client: client)
+          else { continue }
+        } else if case .failure = concealer.repark(id, screens: screens, client: client) {
           continue
         }
-      } else if !isShown(space) {
+      } else if let space, !isShown(space) {
         guard showShownSpaces(failure: "Kept windows where they were") else { continue }
-      } else if isTileable(id) {
+      } else if let space, isTileable(id) {
         guard let frame = placedFrames[space]?.first(where: { $0.window == id }) else {
           noteMinimize(id)
           app.pendingTargets.remove(id)
