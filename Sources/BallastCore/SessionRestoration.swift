@@ -10,6 +10,11 @@ package struct SessionRestoration {
 
   package init(hints: [SessionHint]) { self.hints = hints }
 
+  /// Keep the binding as an anchor, but never reposition this return for a late survivor.
+  package mutating func preserveOrder(of window: WindowID) {
+    returned.remove(window)
+  }
+
   package mutating func remove(_ window: WindowID, closed: Bool) {
     returned.remove(window)
     guard let hint = live.removeValue(forKey: window), closed else { return }
@@ -46,8 +51,12 @@ package struct SessionRestoration {
     // identify their old slot for a peer, but never take placement from that slot.
     let candidates = arrivals.map { arrival in
       switch arrival.placement {
-      case .ordinary: return arrival
+      case .ordinary(.place): return arrival
+      case .ordinary(.ignore):
+        returned.remove(arrival.key.id)
+        return arrival
       case .recovered, .edited:
+        returned.remove(arrival.key.id)
         return SessionMatcher.Arrival(
           key: arrival.key, identity: arrival.identity,
           placement: .ordinary(.place(space: nil, floating: false)))
@@ -99,11 +108,6 @@ package struct SessionRestoration {
         guard byKey[key]?.placement == .recovered, live[key.id] == nil else { return nil }
         return model.spaceID(containing: key.id)
       })
-    let ordinary = Set(
-      arrivals.compactMap { arrival -> WindowID? in
-        guard case .ordinary(let rule) = arrival.placement, rule != .ignore else { return nil }
-        return arrival.key.id
-      })
     var anchors = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
     var previous: [SpaceID: WindowID] = [:]
     var restored = false
@@ -124,7 +128,7 @@ package struct SessionRestoration {
         live[key.id] = hint
         anchors[hint.id] = key.id
       } else if newAnchors.contains(hint.space), let id = anchors[hint.id],
-        returned.contains(id), ordinary.contains(id), model.spaceID(containing: id) == hint.space
+        returned.contains(id), model.spaceID(containing: id) == hint.space
       {
         model.reorder(id, after: previous[hint.space])
         restored = true

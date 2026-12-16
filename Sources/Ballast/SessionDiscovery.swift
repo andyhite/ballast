@@ -49,6 +49,7 @@ final class SessionDiscovery {
   func edited(_ id: WindowID) {
     guard placements[id] != nil else { return }
     placements[id] = .edited
+    restoration.preserveOrder(of: id)
     changed()
   }
 
@@ -95,6 +96,8 @@ final class SessionDiscovery {
     }
     guard store.now >= refresh, let batch = collect(), store.generation == token else { return nil }
     let now = store.now
+    // Ignore can change while a tracked window is absent from the evidence batch.
+    for id in batch.ignored { restoration.preserveOrder(of: id) }
     let arrivals = batch.identities.map { key, identity in
       SessionMatcher.Arrival(
         key: key, identity: identity,

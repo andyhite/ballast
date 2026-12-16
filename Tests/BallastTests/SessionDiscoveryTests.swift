@@ -49,8 +49,10 @@ private final class Run {
       saved: [.init(hasBuiltIn: true, externalCount: 1): SetupMapping(assignments: assignments)])
   }
 
-  func list(_ ids: [WindowID], fixed: Set<WindowID> = [], alive: Set<WindowID>? = nil) {
-    let delta = desk.tracker.reconcile(pid: a.pid, listed: ids, alive: alive)
+  func list(
+    _ ids: [WindowID], pid: Int32 = a.pid, fixed: Set<WindowID> = [], alive: Set<WindowID>? = nil
+  ) {
+    let delta = desk.tracker.reconcile(pid: pid, listed: ids, alive: alive)
     var decisions: [WindowID: Adoption] = [:]
     for id in delta.added {
       desk.frames[id] = CGRect(x: 30, y: 20, width: 400, height: 500)
@@ -69,12 +71,15 @@ private final class Run {
   ) throws {
     let result = discovery.reconcile(session: &session, desktop: desk) {
       collections += 1
+      let listed = desk.tracker.listed.union(ignored.subtracting(desk.tracker.windows))
       let identities = Dictionary(
-        uniqueKeysWithValues: desk.tracker.listed.union(ignored).map {
+        uniqueKeysWithValues: listed.map {
           (desk.key($0)!, evidence($0))
         })
       during()
-      return .init(identities: identities, completeApps: complete ? [app] : [], ignored: ignored)
+      return .init(
+        identities: identities, completeApps: complete ? Set(identities.values.map(\.app)) : [],
+        ignored: ignored)
     }
     _ = try result?.get()
     discovery.checkpoint(session.model)
@@ -147,6 +152,61 @@ private final class Run {
     #expect(restart.order == [a, b, c])
     #expect(restart.session.model.space(home)?.floating == [b])
     #expect(Set(restart.session.concealer.concealed.keys) == [a, b, c])
+  }
+
+  fileprivate enum Listing: CaseIterable {
+    case uninterrupted, missing, edited, ignored
+  }
+
+  @Test(arguments: Listing.allCases)
+  fileprivate func exactSurvivorJoinsAnEarlierReturn(listing: Listing) throws {
+    let survivor = WindowID(pid: 202, number: 2)
+    let other = SessionMatcher.Identity(
+      app: Data(repeating: 8, count: 32), document: identity(survivor).document)
+    let first = hint(a, space: ordinary)
+    let second = SessionHint(
+      id: UUID(), identity: other, space: ordinary, floating: false,
+      lastSeen: seen.addingTimeInterval(2))
+    let store = try launch([first, second])
+    var exact = RecoveryState()
+    let key = try #require(Desktop().key(survivor))
+    exact.spaces = [.init(id: ordinary.rawValue, windows: [key], tiled: [key])]
+    let run = Run(store: store, saved: exact)
+    run.config.appRules = [.init(bundleID: "test.editor", space: home.rawValue, policy: .float)]
+    run.list([a])
+    try run.pass()
+    #expect(run.session.model.space(ordinary)?.windows == [a])
+
+    let both: Set<WindowID> = [a, survivor]
+    if listing == .edited { run.discovery.edited(a) }
+    if listing != .uninterrupted { run.list([], alive: both) }
+    run.list([survivor], pid: survivor.pid, alive: both)
+    let protected = listing == .edited || listing == .ignored
+    let frames = run.desk.frames
+    let expected = protected ? [survivor, a] : [a, survivor]
+    func checkOrder() throws {
+      try run.pass(
+        ignored: listing == .ignored ? [a] : [],
+        evidence: { $0 == survivor ? other : identity($0) })
+      #expect(run.desk.tracker.windows == both)
+      #expect(run.session.model.space(ordinary)?.windows == expected)
+      let saved = store.load(try #require(store.generation))
+      #expect(saved.map(\.id) == (protected ? [second.id, first.id] : [first.id, second.id]))
+      #expect(saved.first { $0.id == second.id }?.lastSeen == store.now)
+      #expect(run.session.concealer.concealed.isEmpty)
+      #expect(run.desk.frames == frames)
+      #expect(run.desk.moves.isEmpty)
+    }
+
+    #expect(run.desk.tracker.listed.contains(a) == (listing == .uninterrupted))
+    try checkOrder()
+    run.list([a], alive: both)
+    #expect(run.desk.tracker.listed == both)
+    try checkOrder()
+    let collections = run.collections
+    run.discovery.changed()
+    try checkOrder()
+    #expect(run.collections == collections + 1)
   }
 
   @Test func incompleteListingAndAmbiguousDocumentsDoNotRetarget() throws {

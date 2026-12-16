@@ -255,7 +255,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Count ignored windows as competitors, never as candidates. A second process of the
   /// same app needs a fresh listing in the same sweep, not yesterday's cached answer.
-  private func sessionEvidence(fullSweep: Bool) -> SessionDiscovery.Batch? {
+  private func sessionEvidence(fullSweep: Bool, model: SpaceModel) -> SessionDiscovery.Batch? {
     var incomplete = Set(awaitingOwner.compactMap(\.bundleIdentifier))
     var bundles: Set<String> = []
     var excluded: Set<WindowID> = []
@@ -284,20 +284,26 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       identities[WindowKey(pid: tile.pid, started: host.started, number: tile.number)] = identity
     }
     var complete = Set(identities.values.map(\.app))
-    for (key, identity) in identities {
-      guard let app = apps[key.pid], let bundle = app.info.bundleID else { continue }
-      if !excluded.contains(key.id),
-        config.appRules.contains(where: {
-          $0.bundleID == bundle && $0.policy == .ignore
-        })
-      {
-        let identifier: String? = actionElement(key.id).flatMap {
-          attribute($0, kAXIdentifierAttribute)
-        }
-        if config.ignores(bundle, title: app.routes.title(of: key.id), identifier: identifier) {
-          excluded.insert(key.id)
+    // A tracked return can still hold a rank while missing from this listing.
+    for app in apps.values {
+      guard let bundle = app.info.bundleID,
+        config.appRules.contains(where: { $0.bundleID == bundle && $0.policy == .ignore })
+      else { continue }
+      let needsIdentifier = config.appRules.contains {
+        $0.bundleID == bundle && $0.match?.field == .identifier
+      }
+      for id in model.spaces.lazy.flatMap(\.windows)
+      where id.pid == app.info.pid && !excluded.contains(id) {
+        let element = app.routes.recoveryTarget(of: id).flatMap { app.windows[$0] }
+        let identifier: String? =
+          needsIdentifier ? element.flatMap { attribute($0, kAXIdentifierAttribute) } : nil
+        if config.ignores(bundle, title: app.routes.title(of: id), identifier: identifier) {
+          excluded.insert(id)
         }
       }
+    }
+    for (key, identity) in identities {
+      guard let app = apps[key.pid], let bundle = app.info.bundleID else { continue }
       if incomplete.contains(bundle) || !gate.isAvailable(key.pid) {
         complete.remove(identity.app)
       }
@@ -1648,8 +1654,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func restoreSession(fullSweep: Bool) -> Bool {
     guard drag == nil, case .idle = session.comparison.phase else { return false }
     let desk = desktop()
+    let current = model
     let result = restart.reconcile(session: &session, desktop: desk) {
-      self.sessionEvidence(fullSweep: fullSweep)
+      self.sessionEvidence(fullSweep: fullSweep, model: current)
     }
     switch result {
     case .success: return true
