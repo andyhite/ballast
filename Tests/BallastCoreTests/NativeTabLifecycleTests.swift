@@ -67,6 +67,64 @@ private struct Lab {
 }
 
 @Suite struct NativeTabLifecycleTests {
+  @Test func resizedTileAndBarItemSurviveDetachingAndRejoiningTheOriginalHost() throws {
+    var lab = Lab(focusSource: true, viaSession: true)
+    lab.displays([one])
+    let key = LayoutKey(space: lab.work, screen: one.id)
+    var input = LayoutInput(
+      bounds: .init(x: 0, y: 0, width: 1200, height: 800), windows: lab.windows(lab.work))
+    var state = SpaceLayoutState(layout: .stack)
+    let resized = state.resize(a, axis: .columns, by: 60, in: &input)
+    #expect(resized)
+    lab.session.layoutStates[key] = state
+
+    func tiles() throws -> [WindowFrame] {
+      let space = try #require(lab.model.space(lab.work))
+      let screen = try #require(lab.session.setup.current?.display(of: lab.work))
+      let saved = try #require(lab.session.layoutStates[LayoutKey(space: space.id, screen: screen)])
+      let current = LayoutInput(bounds: input.bounds, windows: space.windows)
+      return LayoutPass(space: space, screen: screen, layout: .stack, state: saved, input: current)
+        .placed
+    }
+
+    func checkBar(_ labels: [String], hosts: [WindowID]) {
+      let rows = lab.windows(lab.work).map { id in
+        WindowSummary(
+          id: id, app: "Editor", title: lab.routes.title(of: id), name: lab.routes.name(of: id),
+          space: lab.work, active: lab.model.focusTarget == id)
+      }
+      #expect(AppBar.labels(rows) == labels)
+      #expect(rows.compactMap { $0.name?.target } == hosts)
+      #expect(rows.filter(\.active).map(\.id) == [a])
+      #expect(lab.windows(lab.other) == [o])
+    }
+
+    let original = try tiles()
+    #expect(original.map(\.window) == [a, n, d])
+    checkBar(["Notes", "Editor", "Notes (2)"], hosts: [a, n, d])
+    lab.pass([n, b, d], bars: [b: "X"])
+    lab.routes.updateTitle("Draft", of: b)
+    checkBar(["Draft", "Editor", "Notes"], hosts: [b, n, d])
+    #expect(try tiles() == original)
+
+    // The detached host's physical number is still the group's logical tile ID.
+    lab.displays([two])
+    let split = lab.pass([d, b, a, n], bars: [b: "X"])
+    let detached = try #require(split.added.first)
+    lab.routes.updateTitle("Notes", of: a)
+    #expect(lab.windows(lab.work) == [a, detached, n, d])
+    checkBar(["Draft", "Notes", "Editor", "Notes (2)"], hosts: [b, a, n, d])
+    lab.pass([a, n, d])
+    #expect(lab.windows(lab.work) == [a, detached, n, d])
+
+    lab.pass([a, n, d], bars: [a: "X"])
+    lab.routes.updateTitle("Notes", of: a)
+    lab.displays([one])
+    checkBar(["Notes", "Editor", "Notes (2)"], hosts: [a, n, d])
+    #expect(lab.routes.name(of: detached) == nil)
+    #expect(try tiles() == original)
+  }
+
   @Test(arguments: [true, false], [true, false])
   func standaloneWindowMergesAfterSharedBarProofAndKeepsTheSameTitleWindow(
     focusSource: Bool, viaSession: Bool
