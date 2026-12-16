@@ -69,6 +69,7 @@ private final class Run {
     complete: Bool = true, ignored: Set<WindowID> = [], during: () -> Void = {},
     evidence: (WindowID) -> SessionMatcher.Identity = identity
   ) throws {
+    desk.carried = recovery
     let result = discovery.reconcile(session: &session, desktop: desk) {
       collections += 1
       let listed = desk.tracker.listed.union(ignored.subtracting(desk.tracker.windows))
@@ -207,6 +208,75 @@ private final class Run {
     run.discovery.changed()
     try checkOrder()
     #expect(run.collections == collections + 1)
+  }
+
+  fileprivate enum Interruption: CaseIterable {
+    case uninterrupted, together, returnFirst, survivorFirst, edited, ignored, editedSurvivor
+  }
+
+  @Test(arguments: Interruption.allCases, [false, true])
+  fileprivate func missingSurvivorAcrossLaunches(interruption: Interruption, middle: Bool) throws {
+    let second = WindowID(pid: 202, number: 2)
+    let last = WindowID(pid: 303, number: 3)
+    let all = middle ? [a, second, last] : [a, second]
+    let present = all.filter { $0 != second }
+    func evidence(_ id: WindowID) -> SessionMatcher.Identity {
+      .init(app: Data(repeating: UInt8(id.number), count: 32), document: identity(id).document)
+    }
+    let hints = all.map { id in
+      SessionHint(
+        id: UUID(), identity: evidence(id), space: ordinary, floating: false,
+        lastSeen: id == a ? seen : seen.addingTimeInterval(2))
+    }
+    let keys = all.dropFirst().compactMap(Desktop().key)
+    var exact = RecoveryState()
+    exact.spaces = [.init(id: ordinary.rawValue, windows: keys, tiled: keys)]
+    var run = Run(store: try launch(hints), saved: exact)
+    func check(_ listing: [WindowID], expected: [WindowID], saved: [WindowID]) throws {
+      for id in listing { run.list([id], pid: id.pid, alive: Set(all)) }
+      try run.pass(evidence: evidence)
+      #expect(run.session.model.space(ordinary)?.windows == expected)
+      let store = run.discovery.store
+      let checkpoint = store.load(try #require(store.generation))
+      #expect(checkpoint.map(\.record.identity) == saved.map(evidence))
+      #expect(run.session.concealer.concealed.isEmpty)
+      #expect(run.desk.moves.isEmpty)
+    }
+
+    try check(present, expected: present, saved: all)
+    let snapshot = try #require(run.desk.saved)
+    let carriedOrder = [second] + present
+    #expect(snapshot.spaces.first { $0.id == ordinary.rawValue }?.windows.map(\.id) == carriedOrder)
+    if interruption == .edited {
+      run.discovery.edited(a)
+      run.discovery.checkpoint(run.session.model)
+    } else if interruption == .ignored {
+      run.discovery.changed()
+      try run.pass(ignored: [a], evidence: evidence)
+    }
+    if interruption != .uninterrupted {
+      run = Run(store: try launch(time: 11), saved: snapshot)
+    }
+    if interruption == .returnFirst {
+      try check(present, expected: present, saved: all)
+    } else if interruption == .survivorFirst {
+      let survivors = Array(all.dropFirst())
+      try check(survivors, expected: survivors, saved: all)
+    }
+    if interruption == .editedSurvivor {
+      run.list([second], pid: second.pid, alive: Set(all))
+      run.discovery.edited(second)
+    }
+    let protected = [.edited, .ignored, .editedSurvivor].contains(interruption)
+    let expected = protected ? carriedOrder : all
+    try check(all, expected: expected, saved: expected)
+    try check(all, expected: expected, saved: expected)
+    run.discovery.changed()
+    try check(all, expected: expected, saved: expected)
+
+    // Once every rank is settled, even a conflicting exact order must win.
+    run = Run(store: try launch(time: 12), saved: snapshot)
+    try check(all, expected: carriedOrder, saved: carriedOrder)
   }
 
   @Test func incompleteListingAndAmbiguousDocumentsDoNotRetarget() throws {

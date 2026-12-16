@@ -56,7 +56,7 @@ package struct SessionRestoration {
         returned.remove(arrival.key.id)
         return arrival
       case .recovered, .edited:
-        returned.remove(arrival.key.id)
+        if arrival.placement == .edited { returned.remove(arrival.key.id) }
         return SessionMatcher.Arrival(
           key: arrival.key, identity: arrival.identity,
           placement: .ordinary(.place(space: nil, floating: false)))
@@ -101,13 +101,6 @@ package struct SessionRestoration {
     completeApps: Set<Data>, now: Date, model: inout SpaceModel
   ) -> Bool {
     let byKey = Dictionary(uniqueKeysWithValues: arrivals.map { ($0.key, $0) })
-    // A survivor can answer after a restarted peer. Exact recovery doesn't know that
-    // peer's rank. Insert only unedited returns around the newly established anchors.
-    let newAnchors = Set(
-      plan.claims.values.compactMap { key -> SpaceID? in
-        guard byKey[key]?.placement == .recovered, live[key.id] == nil else { return nil }
-        return model.spaceID(containing: key.id)
-      })
     var anchors = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
     var previous: [SpaceID: WindowID] = [:]
     var restored = false
@@ -124,18 +117,20 @@ package struct SessionRestoration {
           model.setFloating(key.id, placement.floating)
           returned.insert(key.id)
           restored = true
+        } else if arrival.placement == .recovered, hint.awaitingRank == true,
+          model.spaceID(containing: key.id) == hint.space
+        {
+          returned.insert(key.id)
         }
         live[key.id] = hint
         anchors[hint.id] = key.id
-      } else if newAnchors.contains(hint.space), let id = anchors[hint.id],
-        returned.contains(id), model.spaceID(containing: id) == hint.space
-      {
-        model.reorder(id, after: previous[hint.space])
-        restored = true
       }
       if let id = anchors[hint.id], model.spaceID(containing: id) == hint.space {
         previous[hint.space] = id
       }
+    }
+    if !returned.isEmpty, reconcileRanks(anchors, arrivals: arrivals, model: &model) {
+      restored = true
     }
 
     let unresolved = Set(
@@ -174,6 +169,38 @@ package struct SessionRestoration {
     return restored
   }
 
+  /// Exact recovery can insert a previously missing survivor ahead of a restarted peer.
+  /// Move only the return, and only far enough to precede its known successor.
+  private mutating func reconcileRanks(
+    _ anchors: [UUID: WindowID], arrivals: [SessionMatcher.Arrival], model: inout SpaceModel
+  ) -> Bool {
+    let protected = Set(
+      arrivals.compactMap {
+        $0.placement == .edited || $0.placement == .ordinary(.ignore) ? $0.key.id : nil
+      })
+    var missing: Set<SpaceID> = []
+    var next: [SpaceID: WindowID] = [:]
+    var changed = false
+    for hint in hints.reversed() where !retired.contains(hint.id) {
+      guard let id = anchors[hint.id] else {
+        missing.insert(hint.space)
+        continue
+      }
+      guard model.spaceID(containing: id) == hint.space else { continue }
+      if returned.contains(id) {
+        if let successor = next[hint.space], let windows = model.space(hint.space)?.windows,
+          let index = windows.firstIndex(of: successor), windows[index...].contains(id)
+        {
+          model.reorder(id, to: index)
+          changed = true
+        }
+        if !missing.contains(hint.space) { returned.remove(id) }
+      }
+      next[hint.space] = protected.contains(id) ? nil : id
+    }
+    return changed
+  }
+
   /// A checkpoint can reflect a move or reorder, but only discovery advances lastSeen.
   package mutating func checkpoint(_ model: SpaceModel) -> [SessionHint] {
     var verified: [SessionHint] = []
@@ -181,10 +208,11 @@ package struct SessionRestoration {
       for id in space.windows {
         guard let old = live[id] else { continue }
         let floating = space.floating.contains(id)
-        let hint = SessionHint(
+        var hint = SessionHint(
           id: old.id, identity: old.record.identity, space: space.id, floating: floating,
           lastSeen: old.lastSeen, nickname: old.nickname, group: floating ? nil : old.group,
           width: old.width, height: old.height)
+        if returned.contains(id) { hint.awaitingRank = true }
         live[id] = hint
         verified.append(hint)
       }
