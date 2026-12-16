@@ -202,18 +202,23 @@ public struct FrameApplier: Sendable {
       guard let frame = current[target.window] else { continue }
       let window = target.window
       let goal = target.frame.integral
-      if animated, !Self.same(frame, goal), client.isAvailable(window.pid),
+      let continuing = motion[window]?.goal == goal && applied[window] == frame
+      // Leave the last point of an active resize to its normal completion tick.
+      if animated, !Self.same(frame, goal) || (continuing && motion[window]?.resize != nil),
+        client.isAvailable(window.pid),
         !isSettled(window, goal: goal, frame: frame)
       {
-        if motion[window]?.goal != goal || applied[window] != frame {
+        if !continuing {
           motion[window] = WindowMotion(start: frame, goal: goal, began: now)
           applied[window] = frame
           settled[window] = nil
         }
         report.outcomes[window] = .animating
+      } else if continuing, let move = motion[window] {
+        finish(window, move, from: frame, client: client, report: &report)
       } else {
         motion[window] = nil
-        apply(window, goal: goal, from: frame, now: now, client: client, report: &report)
+        apply(window, goal: goal, from: frame, client: client, report: &report)
       }
     }
   }
@@ -233,13 +238,19 @@ public struct FrameApplier: Sendable {
     let outcome = report.outcomes[resize.window]
     if outcome == .animating {
       motion[resize.window]?.resize = resize
-    } else if let clamp = settled[resize.window], !Self.same(clamp.target, clamp.actual),
-      let start = current[resize.window], !resize.changedSize(from: start, to: clamp.actual)
-    {
-      // An ignored write and a repeat at that settled target are both no-ops.
+    } else if let start = current[resize.window], ignored(resize, from: start) {
       return nil
     }
     return outcome
+  }
+
+  /// A tolerated readback can still be an ignored resize. A drag already at its goal is not.
+  private func ignored(_ resize: PendingAnchor, from start: CGRect) -> Bool {
+    guard let clamp = settled[resize.window], let actual = applied[resize.window] else {
+      return false
+    }
+    return resize.changedSize(from: actual, to: clamp.target)
+      && !resize.changedSize(from: start, to: actual)
   }
 
   public mutating func cancelMotion(_ window: WindowID) { motion[window] = nil }
@@ -275,18 +286,20 @@ public struct FrameApplier: Sendable {
           frame = actual
         }
       }
-      motion[window] = nil
-      apply(window, goal: move.goal, from: frame, now: now, client: client, report: &report)
-      if let resize = move.resize {
-        switch report.outcomes[window] {
-        case .moved, .unchanged: report.completedResizes.append(resize)
-        case .clamped(let actual):
-          if resize.changedSize(from: move.start, to: actual) {
-            report.completedResizes.append(resize)
-          }
-        case .failed, .animating, nil: break
-        }
-      }
+      self.finish(window, move, from: frame, client: client, report: &report)
+    }
+  }
+
+  private mutating func finish(
+    _ window: WindowID, _ move: WindowMotion, from frame: CGRect, client: some FrameClient,
+    report: inout FrameReport
+  ) {
+    motion[window] = nil
+    apply(window, goal: move.goal, from: frame, client: client, report: &report)
+    guard let resize = move.resize, !ignored(resize, from: move.start) else { return }
+    switch report.outcomes[window] {
+    case .moved, .unchanged, .clamped: report.completedResizes.append(resize)
+    case .failed, .animating, nil: break
     }
   }
 
@@ -296,12 +309,13 @@ public struct FrameApplier: Sendable {
   }
 
   private mutating func apply(
-    _ window: WindowID, goal: CGRect, from initial: CGRect, now: Double, client: some FrameClient,
+    _ window: WindowID, goal: CGRect, from initial: CGRect, client: some FrameClient,
     report: inout FrameReport
   ) {
     var frame = initial
     // A one-point gap edit is a new target, not rounding noise from the previous write.
     if frame == goal || isSettled(window, goal: goal, frame: frame) {
+      if frame == goal { settled[window] = nil }
       settle(window, at: frame, &report, .unchanged)
       return
     }

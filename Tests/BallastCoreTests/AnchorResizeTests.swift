@@ -64,6 +64,9 @@ import Testing
             report: &report, animated: animated)
         })
       _ = try result.get()
+      guard session.finishResizes(report, desktop: desktop) else {
+        throw TransitionRefusal.notSaved(stranded: [])
+      }
     }
 
     mutating func advance(at now: Double = 2, cancelling window: WindowID? = nil) throws {
@@ -195,6 +198,65 @@ import Testing
     try rig.advance()
     #expect(rig.session.anchors[window]?.width == 0.4)
     #expect(try rig.savedAnchor()?.width == 0.4)
+  }
+
+  @Test(arguments: [true, false])
+  func sameGoalReflowKeepsTheAnimatedResizeAndLearnsTheFinalWidth(animatedReflow: Bool) throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    try rig.advance(at: 1.11)
+    #expect(rig.desktop.client.frames[window]?.width == 449)
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    rig.animated = animatedReflow
+    try rig.run()
+    if animatedReflow {
+      #expect(rig.session.anchors[window]?.width == 0.4)
+      try rig.advance()
+    }
+    #expect(rig.desktop.client.frames[window]?.width == 450)
+    #expect(rig.session.anchors[window]?.width == 0.45)
+    #expect(try rig.savedAnchor()?.width == 0.45)
+    try rig.run()
+    #expect(rig.session.anchors[window]?.width == 0.45)
+    #expect(try rig.frame(window).width == 450)
+  }
+
+  @Test(arguments: [false, true])
+  func onePointResizeAtTheNeighborMinimumRequiresMovement(ignored: Bool) throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    rig.input.minimums[rig.second] = CGSize(width: 589, height: 100)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    let step = ActionStep.resize(window, .columns, by: 50)
+    if ignored {
+      rig.desktop.client.ignoresMoves.insert(window)
+      for _ in 0..<2 {
+        #expect(throws: TransitionRefusal.notPrepared) { try rig.run(step) }
+      }
+    } else {
+      try rig.run(step)
+    }
+    let width: CGFloat = ignored ? 400 : 401
+    #expect(rig.desktop.client.frames[window]?.width == width)
+    #expect(rig.session.anchors[window]?.width == width / 1000)
+    #expect(try rig.savedAnchor()?.width == width / 1000)
+  }
+
+  @Test func edgeDragAlreadyAtTheTargetStillSavesTheShare() throws {
+    var rig = try Rig(.stack)
+    let window = rig.first
+    try rig.run()
+    rig.desktop.client.frames[window]?.size.width = 450
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50, edge: .trailing))
+    #expect(rig.session.anchors[window]?.width == 0.45)
+    #expect(try rig.savedAnchor()?.width == 0.45)
   }
 
   @Test func failedSaveAfterMotionKeepsThePreviousShare() throws {

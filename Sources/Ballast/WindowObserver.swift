@@ -1917,6 +1917,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       failures.append { Self.describe(refusal, label: $0) }
       return nil
     }
+    if report.hasCompletedResizes, !stale(since: start),
+      !session.finishResizes(report, in: id, desktop: desk)
+    {
+      failures.append { _ in "Could not save the resized window’s anchor" }
+    }
     return pass.raised
   }
 

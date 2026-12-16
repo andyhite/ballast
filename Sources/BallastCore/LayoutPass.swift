@@ -351,9 +351,11 @@ extension SpaceSession {
     return .success(switched)
   }
 
-  package mutating func finishResizes(_ report: FrameReport, desktop: some SpaceDesktop) -> Bool {
+  package mutating func finishResizes(
+    _ report: FrameReport, in space: SpaceID? = nil, desktop: some SpaceDesktop
+  ) -> Bool {
     var saved = true
-    for resize in report.completedResizes {
+    for resize in report.completedResizes where space == nil || resize.key.space == space {
       let space = resize.key.space
       let window = resize.window
       guard anchors[window] == resize.original, model.spaceID(containing: window) == space,
