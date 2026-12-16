@@ -293,9 +293,9 @@ public struct StrandedSpaces: Error, Equatable, Sendable, CustomStringConvertibl
 /// matches only the live window with the same number in the same process (pid and start
 /// time); titles play no part, so a reused pid or window number never matches.
 public struct Recovery: Sendable {
-  private var placement: [WindowKey: (space: SpaceID, rank: Int)]
+  private var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
   /// Saved float state per window; absent when the state did not record one.
-  private var floats: [WindowKey: Bool]
+  private var floats: [WindowKey: Bool] = [:]
   /// Live identities that anchor late arrivals, including new windows at a Space transfer.
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
@@ -310,17 +310,24 @@ public struct Recovery: Sendable {
     // One record per window: the first, which holds the frame from before the first hide.
     var seen = Set<WindowKey>()
     leftover.hidden.removeAll { !seen.insert($0.window).inserted }
-    var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
-    var floats: [WindowKey: Bool] = [:]
     for space in state.spaces {
-      for (rank, key) in space.windows.enumerated() {
-        placement[key] = (SpaceID(rawValue: space.id), rank)
-      }
+      indexSlots(in: space)
       for key in space.floating { floats[key] = true }
       for key in space.tiled { floats[key] = false }
     }
-    self.placement = placement
-    self.floats = floats
+  }
+
+  /// Placement and intermediate saves both compare tile ranks, not member offsets.
+  /// A detached member must never become a predecessor of its pending siblings.
+  private mutating func indexSlots(in space: RecoveryState.SavedSpace) {
+    let id = SpaceID(rawValue: space.id)
+    for (rank, key) in space.windows.enumerated() {
+      placement[key] = (id, rank)
+    }
+    for group in space.stackGroups {
+      let slot = placement[group.members[0]]
+      for key in group.members.dropFirst() { placement[key] = slot }
+    }
   }
 
   /// The Space shown when the state was saved.
@@ -487,14 +494,25 @@ public struct Recovery: Sendable {
     identity: (Window) -> (WindowID, WindowKey?)
   ) -> Int {
     guard let target = placement[key] else { return live.count }
+    let pending = leftover.spaces.first { $0.id == space.id.rawValue }?.stackGroups ?? []
     var best = -1
     var index = 0
     for (i, window) in live.enumerated() {
       let (id, saved) = identity(window)
       guard let other = saved, let spot = placement[other],
-        spot.space == target.space, spot.rank < target.rank, spot.rank > best
+        spot.space == target.space, spot.rank < target.rank, spot.rank >= best
       else { continue }
-      if let group = space.stackGroup(containing: id), group.members.first != id { continue }
+      if let group = space.stackGroup(containing: id) {
+        guard group.members.first == id else { continue }
+      } else {
+        // The run, not a member moved out of it, anchors the next tile.
+        guard spot.rank > best else { continue }
+        if space.restoringStack[other] == nil,
+          pending.contains(where: { $0.members.contains(other) })
+        {
+          continue
+        }
+      }
       best = spot.rank
       index = i + 1
       if best == target.rank - 1 { break }
@@ -538,9 +556,9 @@ public struct Recovery: Sendable {
       else { continue }
       let unmatched = Set(leftover.spaces[i].windows)
       leftover.spaces[i].windows = space.windows.filter(unmatched.contains)
-      for (rank, key) in space.windows.enumerated() {
-        placement[key] = (destination, rank)
-        if !unmatched.contains(key) { placed[key.id] = key }
+      indexSlots(in: space)
+      for key in space.windows where !unmatched.contains(key) {
+        placed[key.id] = key
       }
     }
   }

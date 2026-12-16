@@ -1,6 +1,7 @@
-import BallastCore
 import Foundation
 import Testing
+
+@testable import BallastCore
 
 private let a = WindowID(pid: 10, number: 1)
 private let b = WindowID(pid: 20, number: 2)
@@ -129,6 +130,101 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
         #expect(space.stackGroup(containing: d)?.active == e)
       }
     }
+  }
+
+  enum SoloEdit: CaseIterable { case reorder, float, send }
+
+  @Test(arguments: SoloEdit.allCases, [a, b, c])
+  func whollyPendingStackKeepsItsSlot(_ edit: SoloEdit, source: WindowID) throws {
+    let siblings = [a, b, c].filter { $0 != source }
+    let selected = siblings[1]
+    var original = empty
+    for id in [a, b, c, d] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(c, with: a)
+    original.selectInGroup(selected)
+    let state = snapshot(original)
+    let expected =
+      switch edit {
+      case .reorder: siblings + [d, source]
+      case .float: siblings + [source, d]
+      case .send: siblings + [d]
+      }
+
+    func check(_ model: SpaceModel) {
+      #expect(model.spaces.map(\.windows) == [expected, edit == .send ? [source] : []])
+      #expect(model.spaces[0].floating == (edit == .float ? [source] : []))
+      #expect(model.spaces.flatMap(\.stackGroups).map(\.members) == [siblings])
+      #expect(model.spaces[0].stackGroups.first?.active == selected)
+    }
+
+    for early in [[source, d], [d, source]] {
+      var recovery = Recovery(state)
+      var model = empty
+      place(early, &recovery, &model)
+      switch edit {
+      case .reorder: model.reorder(source, after: d)
+      case .float: model.setFloating(source, true)
+      case .send: model.move(source, to: model.spaceOrder[1])
+      }
+      for late in [siblings, Array(siblings.reversed())] {
+        var current = model
+        var pending = recovery
+        for index in late.indices {
+          let data = try JSONEncoder().encode(snapshot(current, pending))
+          let saved = try JSONDecoder().decode(RecoveryState.self, from: data)
+          let home = saved.spaces[0]
+          #expect(home.windows == expected.map(key))
+          #expect(home.stackGroups.map(\.members) == [siblings.map(key)])
+          #expect(home.stackGroups.first?.active == key(selected))
+
+          var restarted = empty
+          var resumed = Recovery(saved)
+          place(early.reversed() + late, &resumed, &restarted)
+          check(restarted)
+          place([late[index]], &pending, &current)
+        }
+        check(current)
+      }
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func detachedWindowCannotPullLateNeighborsWithIt(moveFirst: Bool) throws {
+    let x = WindowID(pid: 50, number: 5)
+    let y = WindowID(pid: 60, number: 6)
+    var original = empty
+    for id in [x, a, b, c, d, y] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(c, with: a)
+    var recovery = Recovery(snapshot(original))
+    var model = empty
+    place([x, b, y], &recovery, &model)
+    model.reorder(b, after: moveFirst ? nil : y)
+    let expected = moveFirst ? [b, x, a, c, d, y] : [x, a, c, d, y, b]
+
+    func discover(_ late: [WindowID], in model: SpaceModel, carrying recovery: Recovery) throws {
+      let data = try JSONEncoder().encode(snapshot(model, recovery))
+      let saved = try JSONDecoder().decode(RecoveryState.self, from: data)
+      #expect(saved.spaces[0].windows == expected.map(key))
+      var resumed = Recovery(saved)
+      var restarted = empty
+      place(expected.reversed(), &resumed, &restarted)
+      #expect(restarted.spaces[0].windows == expected)
+      #expect(restarted.spaces[0].stackGroups.map(\.members) == [[a, c]])
+      #expect(restarted.spaces[0].stackGroups.first?.active == c)
+      if late.isEmpty {
+        #expect(model.spaces[0].windows == expected)
+        #expect(model.spaces[0].stackGroups == restarted.spaces[0].stackGroups)
+      }
+      for id in late {
+        var next = model
+        var remaining = recovery
+        place([id], &remaining, &next)
+        try discover(late.filter { $0 != id }, in: next, carrying: remaining)
+      }
+    }
+    try discover([a, c, d], in: model, carrying: recovery)
   }
 
   enum Edit: CaseIterable { case move, detach, ungroup, close, float, reorder, select }
