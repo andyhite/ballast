@@ -81,6 +81,56 @@ private func place(_ ids: [WindowID], _ recovery: inout Recovery, _ model: inout
     #expect(model.spaces[0].stackGroups.first?.active == e)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func lateNeighborsFollowTheExtendedStack(groupedSource: Bool, interrupted: Bool) throws {
+    let e = WindowID(pid: 50, number: 5)
+    let f = WindowID(pid: 60, number: 6)
+    let g = WindowID(pid: 70, number: 7)
+    var original = empty
+    for id in [a, b, c, d, e, f] { original.adopt(id) }
+    original.group(b, with: a)
+    original.group(c, with: a)
+    original.group(e, with: d)
+    if groupedSource {
+      original.adopt(g)
+      original.group(g, with: f)
+    }
+
+    let arrivals =
+      groupedSource
+      ? [[a, c, f, g], [a, c, g], [a, c, f]]
+      : [[a, c, f], [a, f], [c, f], [a, b, c, f]]
+    for early in arrivals {
+      let source = early.last!
+      let other = groupedSource ? [source == g ? f : g] : []
+      let expected = [a, b, c, source, d, e] + other
+      let late = [a, b, c, d, e].filter { !early.contains($0) }
+      let remaining = other.filter { !early.contains($0) }
+      for order in [late + remaining, late.reversed() + remaining] {
+        var recovery = Recovery(snapshot(original))
+        var model = empty
+        place(early, &recovery, &model)
+        #expect(model.group(source, with: early[0]) == true)
+        let partial = snapshot(model, recovery)
+        #expect(partial.spaces[0].windows == expected.map(key))
+        if interrupted {
+          let data = try JSONEncoder().encode(partial)
+          recovery = Recovery(try JSONDecoder().decode(RecoveryState.self, from: data))
+          model = empty
+          place(early.reversed(), &recovery, &model)
+        }
+        place(order, &recovery, &model)
+        let space = model.spaces[0]
+        #expect(space.windows == expected)
+        #expect(space.stackGroups.count == 2)
+        #expect(space.stackGroup(containing: a)?.members == [a, b, c, source])
+        #expect(space.stackGroup(containing: a)?.active == source)
+        #expect(space.stackGroup(containing: d)?.members == [d, e])
+        #expect(space.stackGroup(containing: d)?.active == e)
+      }
+    }
+  }
+
   enum Edit: CaseIterable { case move, detach, ungroup, close, float, reorder, select }
 
   @Test(arguments: Edit.allCases, [true, false])

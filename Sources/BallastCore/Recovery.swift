@@ -163,7 +163,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
       var saved = SavedSpace(
         id: space.id.rawValue,
-        windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live.map(\.1)),
+        windows: carried.interleave(left?.windows.filter(unmatched) ?? [], into: live, in: space),
         floating: live.filter { space.floating.contains($0.0) }.map(\.1)
           + (left?.floating.filter(unmatched) ?? []),
         tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
@@ -427,8 +427,9 @@ public struct Recovery: Sendable {
     let floating = !resizable || (floats[key] ?? fallback)
     guard let space = unmatchedSpace(for: key), model.adopt(window, into: space, floating: floating)
     else { return false }
-    let index = slot(for: key, among: model.space(space)!.windows) { placed[$0] }
-    model.reorder(window, to: index)
+    let home = model.space(space)!
+    let index = slot(for: key, among: home.windows, in: home) { ($0, placed[$0]) }
+    model.reorder(window, after: index == 0 ? nil : home.windows[index - 1])
     placed[window] = key
     for i in leftover.spaces.indices {
       leftover.spaces[i].consume { $0 == key }
@@ -479,18 +480,21 @@ public struct Recovery: Sendable {
     return false
   }
 
-  /// Anchor to the nearest saved predecessor still in this Space. Use its current index,
-  /// not its rank: the user may have moved another window ahead of it.
+  /// A stack keeps its target's position. Appended members must not anchor late neighbors
+  /// at their old ranks. Both reorder(after:) and saveStacks keep the run together.
   private func slot<Window>(
-    for key: WindowKey, among live: [Window], identity: (Window) -> WindowKey?
+    for key: WindowKey, among live: [Window], in space: Space,
+    identity: (Window) -> (WindowID, WindowKey?)
   ) -> Int {
     guard let target = placement[key] else { return live.count }
     var best = -1
     var index = 0
     for (i, window) in live.enumerated() {
-      guard let other = identity(window), let spot = placement[other],
+      let (id, saved) = identity(window)
+      guard let other = saved, let spot = placement[other],
         spot.space == target.space, spot.rank < target.rank, spot.rank > best
       else { continue }
+      if let group = space.stackGroup(containing: id), group.members.first != id { continue }
       best = spot.rank
       index = i + 1
       if best == target.rank - 1 { break }
@@ -501,15 +505,17 @@ public struct Recovery: Sendable {
   /// `live`, a Space's windows as they are now, with its `unmatched` saved windows put back
   /// where they were saved: right after the live window saved nearest before each, else
   /// first. The live windows keep their order, so a user's reorder or move stands.
-  func interleave(_ unmatched: [WindowKey], into live: [WindowKey]) -> [WindowKey] {
-    guard !unmatched.isEmpty else { return live }
+  func interleave(_ unmatched: [WindowKey], into live: [(WindowID, WindowKey)], in space: Space)
+    -> [WindowKey]
+  {
+    guard !unmatched.isEmpty else { return live.map(\.1) }
     // slots[0] goes first, slots[i + 1] right after live[i].
     var slots = Array(repeating: [WindowKey](), count: live.count + 1)
     for key in unmatched {
-      let index = slot(for: key, among: live) { $0 }
+      let index = slot(for: key, among: live, in: space) { $0 }
       slots[index].append(key)
     }
-    return slots[0] + live.indices.flatMap { [live[$0]] + slots[$0 + 1] }
+    return slots[0] + live.indices.flatMap { [live[$0].1] + slots[$0 + 1] }
   }
 
   /// Append whole Spaces as a save just before removal would, including windows still missing
