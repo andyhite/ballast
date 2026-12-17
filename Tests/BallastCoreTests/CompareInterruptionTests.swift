@@ -60,6 +60,41 @@ import Testing
     #expect(spaces.model.spaces.map(\.windows) == order)
   }
 
+  @Test(arguments: [false, true])
+  func sleepOrAccessLossKeepsBothReturnsUntilRecovery(accessLost: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    let writes = desktop.client.moved
+    spaces.interruptComparison(desktop: desktop)
+    let saved = try desktop.store.load()
+    for pane in [first, remote] {
+      #expect(saved.hidden.first { $0.window.id == pane }?.restore == home[pane])
+    }
+    #expect(desktop.client.moved == writes)
+    if accessLost {
+      var recovery = Recovery(saved)
+      var fresh = Concealer()
+      desktop.client.unreadable = [first, remote]
+      _ = recovery.retry(
+        live: { _ in true }, now: 0, concealer: &fresh, screens: desktop.screens,
+        client: desktop.client)
+      #expect(Set(recovery.leftover.hidden.map(\.window.id)) == [first, remote])
+      desktop.client.unreadable = []
+      _ = recovery.retry(
+        live: { _ in true }, now: 10, concealer: &fresh, screens: desktop.screens,
+        client: desktop.client)
+      #expect(recovery.leftover.hidden.isEmpty)
+    } else {
+      spaces.interruptComparison(desktop: desktop)
+      #expect(desktop.client.moved == writes)
+      spaces.endComparison(.interrupted, desktop: desktop)
+      try settled(spaces, desktop, home: home)
+    }
+    #expect(desktop.client.frames == home && desktop.activated == [remote])
+  }
+
   @Test func deniedReturnRetriesAfterNavigationWithCurrentVisibility() throws {
     var (spaces, desktop) = try fixture.start()
     let home = desktop.client.frames

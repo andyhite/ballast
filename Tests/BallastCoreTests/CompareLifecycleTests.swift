@@ -80,12 +80,72 @@ import Testing
     #expect(spaces.comparison == pair && spaces.concealer.concealed[hidden] == nil)
   }
 
+  enum ExitPath: CaseIterable { case focusKey, appBar, dismiss, click, close }
+
+  @Test(arguments: ExitPath.allCases)
+  func releasedHomesApplyTheCurrentLayoutAndMembership(_ path: ExitPath) throws {
+    var (spaces, desktop) = try fixture.start()
+    let closed = WindowID(pid: 30, number: 2)
+    let opened = WindowID(pid: 10, number: 3)
+    spaces.model.adopt(closed, into: fixture.three)
+    desktop.client.frames[closed] = desktop.client.frames[remote]
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    let pair = spaces.comparison
+    spaces.remove(closed)
+    spaces.model.adopt(opened, into: fixture.one)
+    desktop.client.frames[opened] = desktop.client.frames[first]
+    #expect(!spaces.comparison.needsPlacement(after: pair, desktop: desktop))
+    #expect(spaces.reservesLayout(fixture.one) && spaces.reservesLayout(fixture.three))
+
+    switch path {
+    case .focusKey, .appBar:
+      let context = ActionContext(frames: [
+        WindowFrame(first, CGRect(x: 0, y: 0, width: 500, height: 800)),
+        WindowFrame(sibling, CGRect(x: 500, y: 0, width: 500, height: 800)),
+      ])
+      let (step, _) = spaces.beginAction(
+        path == .focusKey ? .focus(.right) : .focusWindow(sibling), context: context,
+        desktop: desktop)
+      #expect(step == .focus(sibling))
+    case .dismiss:
+      try spaces.updateComparison(.dismiss, id: #require(pair.id), desktop: desktop)
+    case .click:
+      desktop.comparisonFocus = sibling
+      spaces.endComparisonIfFocusMoved(desktop: desktop)
+    case .close:
+      spaces.remove(first)
+      spaces.endComparison(.interrupted, desktop: desktop)
+    }
+    try #require(spaces.comparison.needsPlacement(after: pair, desktop: desktop))
+    let plan = try #require(spaces.plan(screens: desktop.screens))
+    for target in plan.targets {
+      let space = try #require(spaces.model.space(target.space))
+      let pass = LayoutPass(
+        space: space, screen: target.screen.id, layout: .grid, state: SpaceLayoutState(),
+        input: LayoutInput(bounds: target.screen.visible, windows: space.windows))
+      _ = try spaces.place(pass, desktop: desktop) { _ in
+        var applier = FrameApplier()
+        var report = FrameReport()
+        applier.apply(
+          pass.placed, current: desktop.client.frames, now: 0, client: desktop.client,
+          report: &report)
+      }.get()
+      let key = LayoutKey(space: space.id, screen: target.screen.id)
+      #expect(spaces.layoutStates[key]?.layout == .grid)
+    }
+    #expect(spaces.placedFrames[fixture.one]?.contains { $0.window == opened } == true)
+    #expect(desktop.client.frames[remote] == desktop.screens[1].visible)
+    #expect(!spaces.comparison.needsPlacement(after: spaces.comparison, desktop: desktop))
+  }
+
   @Test func displayEventDuringResizeDefersTheSecondWriteAndRejectsLateDismissal() throws {
     var (spaces, desktop) = try fixture.start()
     let frames = desktop.client.frames
     try spaces.startComparison(focused: first, desktop: desktop)
     try spaces.selectComparison(remote, desktop: desktop)
     let id = try #require(spaces.comparison.id)
+    let pairBeforeResize = spaces.comparison
     let moved = desktop.client.moved.count
     desktop.client.beforeWrite = { [weak desktop] _ in desktop?.displaysChange = true }
     #expect(throws: CompareRefusal.wrongPhase) {
@@ -93,6 +153,7 @@ import Testing
     }
     #expect(desktop.client.moved.dropFirst(moved) == [first])
     #expect(desktop.reserved.last == .some(nil) && spaces.comparison.id == nil)
+    #expect(!spaces.comparison.needsPlacement(after: pairBeforeResize, desktop: desktop))
     #expect(spaces.pendingComparisonReturns == [first, remote])
     desktop.client.beforeWrite = nil
     desktop.displaysChange = false

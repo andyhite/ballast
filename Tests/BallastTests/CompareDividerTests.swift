@@ -113,6 +113,15 @@ private final class Owner {
     #expect(o.deltas == [CompareDivider.step, -CompareDivider.step])
   }
 
+  @Test func accessibilityValueIsLeftSharePercentInitiallyAndAfterChanges() throws {
+    let o = try Owner(gap: 50)
+    #expect(o.view.accessibilityValue() as? String == "50%")
+    o.view.beginDrag(atScreenX: o.view.split.dividerX)
+    o.view.drag(toScreenX: o.view.split.dividerX + 85)
+    o.settle()
+    #expect(o.view.accessibilityValue() as? String == "60%")
+  }
+
   @Test func rendersAVisibleLineOverATransparentHandle() throws {
     let o = try Owner()
     let view = o.view

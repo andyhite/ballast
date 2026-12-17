@@ -84,6 +84,7 @@ extension CompareRefusal {
     switch self {
     case .wrongPhase: "Compare is not ready"
     case .unavailable: "Window is no longer available"
+    case .notOnDesktop: "Window is minimized, hidden or in full screen"
     case .duplicate: "Already one of the windows"
     case .invalidSize: "Window size cannot be compared"
     case .tooNarrow: "Too narrow to fit side by side"

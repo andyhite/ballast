@@ -21,6 +21,8 @@ public struct CompareSplit: Equatable, Sendable {
   package var dividerFrame: CGRect {
     CGRect(x: area.minX + leftWidth, y: area.minY, width: gap, height: area.height)
   }
+  /// The left pane's share of the two panes' combined width (the gap excluded), 0...1.
+  package var leftShare: CGFloat { leftWidth / (area.width - gap) }
 
   /// Where `dividerX` can travel; one point when a fixed window pins it.
   package var dividerXRange: ClosedRange<CGFloat> {

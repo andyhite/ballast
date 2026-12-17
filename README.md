@@ -148,11 +148,13 @@ The tile uses the largest minimum width and the largest minimum height among its
 
 ### Compare two live windows
 
-Focus a window and choose **Compare Windows** from the Ballast menu or press **Control + Option + D**. The focused window moves to the left. On the right, search Overview for another window, including one from the same app, another Space or another display. Use **↑** and **↓**, then **Return**, or click a result. Dimmed results explain why the pair won’t fit. Press **Escape** or click **Cancel** to leave without choosing.
+Focus a window and choose **Compare Windows** from the Ballast menu or press **Control + Option + D**. The focused window moves to the left. On the right, search Overview for another window, including one from the same app, another Space or another display. Use **↑** and **↓**, then **Return**, or click a result. Dimmed results explain why a window can’t be compared. Press **Escape** or click **Cancel** to leave without choosing.
 
 Compare brings the window to you without switching Spaces. If it was visible on another display, the same app-icon plate used for Space transitions holds its place. Neither window changes Space or order. The split starts as close to half as the windows allow. Drag the divider or choose **Move Divider Left** or **Move Divider Right** from the Ballast menu. Resizing here doesn’t change your layout.
 
 Once you’ve chosen, type in either app as usual, including **Escape**. Press the Compare shortcut again or click **Compare ×** in the Space Bar to return both windows and focus the original. Switching Spaces or focusing a third window ends Compare and keeps your new destination. Closing either window returns the other. Display changes, pausing, quitting and loss of Accessibility access also end Compare.
+
+When Compare ends, Ballast applies your current layout, tiles new windows and fills gaps left by closed windows. If you borrowed an unselected Stack Group member, Ballast hides it again without changing the group’s selection.
 
 ### Move a Space
 

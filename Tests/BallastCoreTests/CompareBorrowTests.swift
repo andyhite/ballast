@@ -2,15 +2,20 @@ import BallastCore
 import CoreGraphics
 import Testing
 
-/// The write succeeds, but the app enforces a minimum on readback.
+/// A client that enforces minimum widths or rounds its size down to character cells.
 private struct ClampClient: ConcealClient {
   let base: ScriptedClient
   let minWidth: [WindowID: CGFloat]
+  var stepped: Set<WindowID> = []
   func frame(of window: WindowID) -> Result<CGRect, FrameError> { base.frame(of: window) }
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
     var landed = target
     landed.size.width = max(target.width, minWidth[window] ?? 0)
+    if stepped.contains(window) {
+      landed.size.width = (landed.width / 10).rounded(.down) * 10
+      landed.size.height = (landed.height / 20).rounded(.down) * 20
+    }
     return base.setFrame(landed, current: current, of: window)
   }
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { base.isMinimized(window) }
@@ -82,6 +87,80 @@ private struct ClampClient: ConcealClient {
     #expect(desktop.reserved.last == .some(nil))
     #expect(desktop.client.frames == frames && spaces.model == model)
     #expect(try stored(desktop) == [hidden, WindowID(pid: 20, number: 2)])
+  }
+
+  /// A is selected, B is parked and C has its own tile beside the group.
+  private func grouped() throws -> (SpaceSession, ScriptedDesktop, WindowID) {
+    var (spaces, desktop) = try fixture.start()
+    let third = WindowID(pid: 40, number: 1)
+    desktop.client.frames[third] = CGRect(x: 100, y: 200, width: 600, height: 400)
+    spaces.model.adopt(third, into: fixture.one)
+    spaces.model.group(sibling, with: first)
+    spaces.model.focus(first)
+    _ = try spaces.showShown(desktop: desktop).get()
+    try #require(spaces.concealer.concealed[sibling] != nil)
+    return (spaces, desktop, third)
+  }
+
+  enum Leave: CaseIterable {
+    case dismiss, focusKey, appBar, click, overview, navigate, interrupted, retried, crash
+  }
+
+  @Test(arguments: Leave.allCases)
+  func inactiveGroupMemberReparksDirectlyOnEveryExit(_ leave: Leave) throws {
+    var (spaces, desktop, third) = try grouped()
+    let parked = try #require(desktop.client.frames[sibling])
+    let logical = try #require(spaces.concealer.concealed[sibling]?.restore)
+    let context = ActionContext(
+      frames: [
+        WindowFrame(first, CGRect(x: 0, y: 0, width: 500, height: 800)),
+        WindowFrame(third, CGRect(x: 500, y: 0, width: 500, height: 800)),
+      ])
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(sibling, desktop: desktop)
+    let saved = try desktop.store.load()
+    let crashed = try #require(saved.hidden.first { $0.window.id == sibling })
+    #expect(crashed.restore == logical)
+    let mark = desktop.client.moved.count
+    switch leave {
+    case .dismiss:
+      let token = try #require(spaces.comparison.id)
+      try spaces.updateComparison(.dismiss, id: token, desktop: desktop)
+    case .focusKey, .appBar:
+      let (step, _) = spaces.beginAction(
+        leave == .focusKey ? .focus(.right) : .focusWindow(third), context: context,
+        desktop: desktop)
+      #expect(step == .focus(third))
+    case .click:
+      desktop.comparisonFocus = third
+      spaces.endComparisonIfFocusMoved(desktop: desktop)
+    case .overview: spaces.endComparison(.activated(third), desktop: desktop)
+    case .navigate: spaces.endComparison(.navigate(fixture.three), desktop: desktop)
+    case .interrupted, .retried:
+      spaces.interruptComparison(desktop: desktop)
+      if leave == .retried {
+        desktop.client.writes[sibling] = 0
+        let ended = spaces.endComparison(.interrupted, desktop: desktop)
+        #expect(!ended && spaces.pendingComparisonReturns == [sibling])
+        desktop.client.writes = [:]
+      }
+      spaces.endComparison(.interrupted, desktop: desktop)
+    case .crash:
+      var recovery = Recovery(saved)
+      var fresh = Concealer()
+      let taken = recovery.retry(
+        live: { _ in true }, now: 0, force: true, concealer: &fresh,
+        screens: desktop.screens, client: desktop.client)
+      #expect(taken[sibling] == true && fresh.concealed[sibling]?.restore == logical)
+      #expect(desktop.client.frames[sibling] == parked)
+      return
+    }
+    #expect(spaces.comparison.phase == .idle)
+    #expect(desktop.client.moved[mark...].filter { $0 == sibling }.count == 1)
+    #expect(desktop.client.frames[sibling] == parked)
+    #expect(spaces.concealer.concealed[sibling]?.restore == logical)
+    #expect(try stored(desktop).contains(sibling))
+    #expect(spaces.model.space(fixture.one)?.stackGroups.first?.active == first)
   }
 
   @Test func sameDisplayAndHiddenPartnersReserveNoPlate() throws {
@@ -177,17 +256,28 @@ private struct ClampClient: ConcealClient {
     }
     intact()
     desktop.client.minimized = [sibling]
-    #expect(throws: CompareRefusal.unavailable(sibling)) {
+    #expect(throws: CompareRefusal.notOnDesktop(sibling)) {
       try spaces.selectComparison(sibling, desktop: desktop)
     }
     intact()
     desktop.client.minimized = []
     desktop.hiddenApps = [hidden.pid]
-    #expect(throws: CompareRefusal.unavailable(hidden)) {
+    #expect(throws: CompareRefusal.notOnDesktop(hidden)) {
       try spaces.selectComparison(hidden, desktop: desktop)
     }
     intact()
     desktop.hiddenApps = []
+    desktop.fullscreen = [remote]
+    #expect(throws: CompareRefusal.notOnDesktop(remote)) {
+      try spaces.selectComparison(remote, desktop: desktop)
+    }
+    intact()
+    desktop.fullscreen = []
+    desktop.client.minimizedRejected = [sibling]
+    #expect(throws: CompareRefusal.unavailable(sibling)) {
+      try spaces.selectComparison(sibling, desktop: desktop)
+    }
+    desktop.client.minimizedRejected = []
     spaces.remove(sibling)
     #expect(throws: CompareRefusal.unavailable(sibling)) {
       try spaces.selectComparison(sibling, desktop: desktop)
@@ -330,6 +420,45 @@ private struct ClampClient: ConcealClient {
   {
     TestDesktop(
       ClampClient(base: scripted.client, minWidth: minimums), screens: scripted.screens)
+  }
+
+  @Test(arguments: [false, true])
+  func steppedWindowsStayInsideTheirPanesThroughResize(widePartner: Bool) throws {
+    var (spaces, scripted) = try fixture.start()
+    let homes = scripted.client.frames
+    let client = ClampClient(
+      base: scripted.client, minWidth: widePartner ? [remote: 550] : [:],
+      stepped: widePartner ? [first] : [first, remote])
+    let desktop = TestDesktop(client, screens: scripted.screens)
+    let picker = try spaces.startComparison(focused: first, desktop: desktop)
+    let left = try #require(scripted.client.frames[first])
+    #expect(left.origin == picker.left.origin && left.width < picker.left.width)
+    #expect(left.height < picker.left.height)
+    let pair = try spaces.selectComparison(remote, desktop: desktop)
+    let resized = try spaces.resizeComparison(by: -37, desktop: desktop)
+    #expect(resized.dividerX == pair.dividerX - 37)
+    for (id, pane) in [(first, resized.left), (remote, resized.right)] {
+      let frame = try #require(scripted.client.frames[id])
+      #expect(frame.origin == pane.origin && pane.contains(frame))
+      if client.stepped.contains(id) {
+        #expect(frame.width < pane.width && frame.height < pane.height)
+      }
+    }
+    spaces.endComparison(.dismiss, desktop: desktop)
+    #expect(spaces.comparison.phase == .idle && scripted.client.frames == homes)
+  }
+
+  @Test func anOversizeHeightRefusesThePairAndRestoresBothWindows() throws {
+    var (spaces, desktop) = try fixture.start()
+    let homes = desktop.client.frames
+    let picker = try spaces.startComparison(focused: first, desktop: desktop)
+    var tall = picker.right
+    tall.size.height += 1
+    desktop.client.redirectNext[remote] = tall
+    #expect(throws: CompareRefusal.tooShort) {
+      try spaces.selectComparison(remote, desktop: desktop)
+    }
+    #expect(spaces.comparison.phase == .idle && desktop.client.frames == homes)
   }
 
   @Test(arguments: [-300, 300])

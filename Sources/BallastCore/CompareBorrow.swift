@@ -43,11 +43,14 @@ extension SpaceSession {
   private func comparisonFrame(_ id: WindowID, desktop: some CompareDesktop)
     throws(CompareRefusal) -> CGRect
   {
-    guard desktop.isConcealable(id), isRevealable(id, desktop: desktop),
-      let key = desktop.key(id),
+    guard desktop.canRecordHide(id), let key = desktop.key(id),
       !desktop.carried.leftover.hidden.contains(where: { $0.window == key }),
-      case .success(let frame) = desktop.client.frame(of: id)
+      case .success(let eligible) = desktop.desktopPlacement(id)
     else { throw .unavailable(id) }
+    guard eligible else { throw .notOnDesktop(id) }
+    guard let minimized = minimizedByUser(id, desktop: desktop) else { throw .unavailable(id) }
+    guard !minimized else { throw .notOnDesktop(id) }
+    guard case .success(let frame) = desktop.client.frame(of: id) else { throw .unavailable(id) }
     return frame
   }
 
@@ -167,21 +170,19 @@ extension SpaceSession {
     do throws(CompareRefusal) {
       var split = proposed
       let left = try placePane(panes.original, at: split.left, desktop: desktop)
-      if left != split.left {
-        split = try comparison.fit(left.width, for: panes.original)
-        guard left == split.left else { throw .unavailable(panes.original) }
+      if !split.left.contains(left) {
+        split = try comparison.fit(left, in: split.left, for: panes.original)
+        guard split.left.contains(left) else { throw .unavailable(panes.original) }
       }
       guard let partner = panes.partner else { return split }
       let right = try placePane(partner, at: split.right, desktop: desktop)
-      if right != split.right {
+      if !split.right.contains(right) {
         // A wider right pane also moves its origin. Shrink the left before moving it over.
-        split = try comparison.fit(right.width, for: partner)
-        guard try placePane(panes.original, at: split.left, desktop: desktop) == split.left else {
-          throw .tooNarrow
-        }
-        guard try placePane(partner, at: split.right, desktop: desktop) == split.right else {
-          throw .unavailable(partner)
-        }
+        split = try comparison.fit(right, in: split.right, for: partner)
+        let adjusted = try placePane(panes.original, at: split.left, desktop: desktop)
+        guard split.left.contains(adjusted) else { throw .tooNarrow }
+        let repositioned = try placePane(partner, at: split.right, desktop: desktop)
+        guard split.right.contains(repositioned) else { throw .unavailable(partner) }
       }
       return split
     } catch {
@@ -220,8 +221,8 @@ extension SpaceSession {
       throw .unavailable(id)
     }
     // Even a one-point position error can cross a zero-gap divider.
-    guard actual.origin == target.origin, actual.height == target.height,
-      actual.width >= target.width
+    guard actual.origin == target.origin, actual.size.width > 0, actual.size.height > 0,
+      actual.width.isFinite, actual.height.isFinite
     else { throw .unavailable(id) }
     return actual
   }
@@ -265,7 +266,9 @@ extension SpaceSession {
       var screens = desktop.screens
       if let space = model.spaceID(containing: id) {
         // A retry can follow a Space switch or undock. The old visibility is no longer binding.
-        record.compareVisible = revealingAll || (isShown(space) && !overflowed.contains(id))
+        record.compareVisible =
+          revealingAll
+          || (isShown(space) && !overflowed.contains(id) && !isInactiveMember(id, desktop))
         if record.compareVisible == true, let display = setup.current?.display(of: space),
           let screen = screens.first(where: { $0.id == display })
         {

@@ -313,6 +313,7 @@ final class Desktop: CompareDesktop, ConcealClient {
     #expect(desk.frames[local]?.width == left.width + CompareDivider.step)
     try scene.compare(.escape(id))
     #expect(scene.session.comparison.id == id && desk.focused == target)
+    let beforeExit = scene.session.comparison
     if target == remote {
       let button = CompareButton { pending = .dismiss(id) }
       #if compiler(>=6.4)
@@ -327,9 +328,26 @@ final class Desktop: CompareDesktop, ConcealClient {
       try scene.compare(.toggle)
     }
     refresh()
+    #expect(scene.session.comparison.needsPlacement(after: beforeExit, desktop: desk))
     #expect(host.divider == nil && scene.state.comparisonID(on: 1) == nil)
     #expect(desk.frames == frames && desk.reserved == nil && desk.focused == local)
     #expect(scene.session.model == before.model && scene.session.setup == before.setup)
+  }
+
+  @Test func overviewActivationReleasesTheComparisonForPlacement() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    try scene.compare(.choose(id, #require(desk.tracker.name(of: draft))))
+    let pair = scene.session.comparison
+    desk.moves = []
+    try choose(remote, in: scene)
+    let selection = try #require(desk.selection)
+    scene.session.endComparison(.activated(selection.id), desktop: desk)
+    _ = try scene.commit().get()
+    #expect(desk.focused == remote && scene.session.model.focusTarget == remote)
+    #expect(scene.session.comparison.needsPlacement(after: pair, desktop: desk))
   }
 
   @Test(arguments: [false, true])

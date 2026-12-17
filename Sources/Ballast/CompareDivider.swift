@@ -48,6 +48,10 @@ final class CompareDivider: NSPanel {
   }
 }
 
+extension CompareSplit {
+  fileprivate var leftPercent: String { "\(Int((leftShare * 100).rounded()))%" }
+}
+
 final class DividerView: NSView {
   var split: CompareSplit {
     didSet {
@@ -55,7 +59,7 @@ final class DividerView: NSView {
       if grabOffset == nil || !split.dividerXRange.contains(requestedX) {
         requestedX = split.dividerX
       }
-      setAccessibilityValue(Int(split.dividerX.rounded()))
+      setAccessibilityValue(split.leftPercent)
     }
   }
   private let resize: (CGFloat) -> Void
@@ -71,7 +75,7 @@ final class DividerView: NSView {
     setAccessibilityElement(true)
     setAccessibilityRole(.splitter)
     setAccessibilityLabel("Compare divider")
-    setAccessibilityValue(Int(split.dividerX.rounded()))
+    setAccessibilityValue(split.leftPercent)
   }
 
   @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

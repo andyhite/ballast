@@ -284,7 +284,7 @@ public struct SpaceSession: Sendable {
   }
 
   /// An unreadable minimize state blocks a move, but isn't evidence of a user hide.
-  private func minimizedByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
+  func minimizedByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
     guard case .success(let minimized) = desktop.client.isMinimized(window) else { return nil }
     return minimized && concealer.concealed[window]?.method != .minimized
   }

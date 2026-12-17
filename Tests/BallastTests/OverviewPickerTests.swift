@@ -375,6 +375,18 @@ import Testing
       compare: chosen)
   }
 
+  @Test func compareDistinguishesOffDesktopWindowsFromClosedOnes() throws {
+    let panel = comparePanel(
+      try comparing(refusing: [second: .notOnDesktop(second), hidden: .unavailable(hidden)])
+    ) { _ in Issue.record("A disabled row was accepted") }
+    let rows = panel.picker.rows
+    #expect(rows[0].reason == "Window is minimized, hidden or in full screen")
+    #expect(rows[0].label.hasSuffix("Window is minimized, hidden or in full screen"))
+    #expect(rows[1].reason == "Window is no longer available")
+    try snapshot(panel, named: "compare-off-desktop")
+    panel.dismiss(restore: false)
+  }
+
   @Test func compareDimsInfeasibleRowsAndGuardsReturnAndPointer() throws {
     var chosen: [WindowSummary?] = []
     let panel = comparePanel(try comparing(refusing: [second: .tooNarrow])) { chosen.append($0) }

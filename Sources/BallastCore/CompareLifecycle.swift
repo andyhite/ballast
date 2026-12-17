@@ -20,6 +20,11 @@ extension CompareSession {
 
   package func contains(_ id: WindowID) -> Bool { panes?.contains(id) == true }
 
+  /// Both home layouts were reserved. A display change has its own settled placement pass.
+  package func needsPlacement(after prior: CompareSession, desktop: some CompareDesktop) -> Bool {
+    prior.id != nil && id == nil && desktop.isCurrent()
+  }
+
   package enum Callback: Sendable {
     case select(WindowID)
     case resize(CGFloat)

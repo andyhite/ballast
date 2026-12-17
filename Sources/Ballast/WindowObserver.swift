@@ -574,14 +574,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       guard self.timer != nil else { return }
       var desk = self.desktop()
-      desk.selection = selection
+      let previous = self.session.comparison
       desk.start = start
+      let placement = desk
+      defer { self.finishComparison(previous, desktop: placement, syncFocus: false) }
+      desk.selection = selection
       if self.session.comparison.id != nil, !self.settling, desk.isCurrent() {
         if self.session.isComparing(selection.id) {
           _ = desk.activate(selection.id)
           return
         }
-        self.session.endComparison(.activated(selection.id), desktop: self.desktop())
+        self.session.endComparison(.activated(selection.id), desktop: placement)
         self.publish()
       }
       // Preparation reads the last committed layout while the proposed model holds the choice.
@@ -724,9 +727,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let desk = desktop()
     let previous = session.comparison
     defer {
-      if previous.id != nil, session.comparison.id == nil, desk.isCurrent() {
-        finishComparison(previous, desktop: desk)
-      }
+      finishComparison(previous, desktop: desk)
       publish()
     }
     switch request {
@@ -793,7 +794,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       frames: placedFrames[model.focusedSpace] ?? [],
       displays: Dictionary(uniqueKeysWithValues: targets.map { ($0.space, $0.screen.frame) }),
       resolution: setup.current?.resolution, layout: layout(of: origin))
-    let (step, planned) = session.beginAction(action, context: context, desktop: desktop())
+    let previous = session.comparison
+    let desk = desktop()
+    defer { finishComparison(previous, desktop: desk, syncFocus: false) }
+    let (step, planned) = session.beginAction(action, context: context, desktop: desk)
     let rollback = dragging == nil ? planned : ActionRollback(model: before, setup: setup)
     switch step {
     case .none:
@@ -2757,13 +2761,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard !settling, session.comparison.id != nil else { return }
     let desk = desktop()
     let previous = session.comparison
-    guard session.endComparisonIfFocusMoved(desktop: desk), desk.isCurrent() else { return }
+    session.endComparisonIfFocusMoved(desktop: desk)
     finishComparison(previous, desktop: desk)
   }
 
-  private func finishComparison(_ previous: CompareSession, desktop: Desktop) {
-    if let id = desktop.comparisonFocus, !previous.contains(id) { focus(id) }
-    // The reserved Spaces skipped ordinary layout passes while the pair was live.
+  private func finishComparison(
+    _ previous: CompareSession, desktop: Desktop, syncFocus: Bool = true
+  ) {
+    guard session.comparison.needsPlacement(after: previous, desktop: desktop) else { return }
+    if syncFocus, let id = desktop.comparisonFocus, !previous.contains(id) { focus(id) }
     applyPlacement()
   }
 

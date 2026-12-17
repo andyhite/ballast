@@ -5,6 +5,7 @@ import Foundation
 public enum CompareRefusal: Error, Equatable, Sendable {
   case wrongPhase
   case unavailable(WindowID)
+  case notOnDesktop(WindowID)
   case duplicate
   case invalidSize
   case tooNarrow
@@ -128,14 +129,17 @@ public struct CompareSession: Equatable, Sendable {
     return result
   }
 
-  mutating func fit(_ width: CGFloat, for window: WindowID) throws(CompareRefusal) -> CompareSplit {
+  mutating func fit(_ actual: CGRect, in pane: CGRect, for window: WindowID)
+    throws(CompareRefusal) -> CompareSplit
+  {
+    guard actual.height <= pane.height else { throw .tooShort }
     switch phase {
     case .picking(let left, var split):
-      try split.requireWidth(width, onLeft: true)
+      try split.requireWidth(actual.width, onLeft: true)
       phase = .picking(left, split)
       return split
     case .active(let left, let right, var split):
-      try split.requireWidth(width, onLeft: window == left.window)
+      try split.requireWidth(actual.width, onLeft: window == left.window)
       phase = .active(left, right, split)
       return split
     case .idle, .returning: throw .wrongPhase
