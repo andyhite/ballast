@@ -364,6 +364,8 @@ Use Conventional Commits. Since the latest `vX.Y.Z` tag on `origin`, `fix:` and 
 
 Preview with `scripts/release --dry-run`, then run `scripts/release --publish` from a clean `main` checkout synced with GitHub on Apple Silicon with GitHub CLI authenticated. Append `--patch`, `--minor`, or `--major` to either command to override the inferred bump. Use `--major` to ship 1.0.
 
+Stable releases and release candidates run `scripts/check` after checking signing credentials, including on retries and rebuilds. If the checks fail, the script stops before changing the version, pushing to `main`, or uploading files.
+
 Publishing uses Python 3 and the authenticated GitHub CLI. It reports elapsed time for each GitHub draft operation. Each upload has a five-minute limit; other draft requests have 45 seconds. On transient failures, the script retries reads and uploads up to twice. It checks what GitHub received before retrying an upload and verifies every file’s size and SHA-256 hash before publishing.
 
 If publishing stops after the version commit, retry without a version override. If more commits landed, review `scripts/release --dry-run --rebuild` first. Run `scripts/release --publish --rebuild` to include those changes under the same unpublished version with a new build number. Keep `--rc` for a pending candidate. An already tagged release cannot be rebuilt.

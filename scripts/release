@@ -128,7 +128,6 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
       || fail "v$current is not on origin. Retry with scripts/release $retry and no override."
     resume=yes
     if [ "$pending" = "$revision" ]; then
-      rebuild=no
       warn "Resuming v$current (build $build) without another version bump."
     else
       [ "$rebuild" = yes ] || fail "New commits landed after v$current. Review them, then run scripts/release $retry --rebuild to include them in build $((build + 1)). Nothing published."
@@ -213,10 +212,11 @@ if [ "$mode" = --publish ] && [ "$rc" = no ]; then
 fi
 
 if [ "$mode" = --publish ]; then
+  BALLAST_NESTED=1 scripts/check
   step "Preparing $tag on main"
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'Checkout changed during release planning.'
-  if [ "$resume" = no ] || [ "$rebuild" = yes ]; then
+  if [ "$resume" = no ] || [ "$pending" != "$revision" ]; then
     plutil -replace CFBundleShortVersionString -string "$version" "$plist"
     plutil -replace CFBundleVersion -string "$build" "$plist"
     run git commit --only -m "chore(release): $tag" -- "$plist"
