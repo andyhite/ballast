@@ -55,10 +55,15 @@ public struct SwitchFailure: Equatable, Sendable {
 public struct SwitchReport: Equatable, Sendable {
   public var concealed: [WindowID] = []
   public var revealed: [WindowID] = []
+  // Public counts describe Space members. Focus release and undo also cover attached parks.
+  var attachedParks: [WindowID] = []
+  var parked: [WindowID] {
+    attachedParks.isEmpty ? concealed : concealed + attachedParks
+  }
   public var failure: SwitchFailure?
   fileprivate(set) var skippedMinimized = 0
   // Activation or the final save can still refuse after the visibility switch.
-  fileprivate var repairs: Set<WindowID> = []
+  var repairs: Set<WindowID> = []
   fileprivate var prior: [WindowID: Concealment] = [:]
   // A refused resize restores the actual frame, not an interrupted animation's goal.
   var interrupted: [WindowID: CGRect] = [:]
@@ -470,7 +475,7 @@ public struct Concealer: Sendable {
         stranded.append(window)
       }
     }
-    for window in report.concealed.reversed() where !report.repairs.contains(window) {
+    for window in report.parked.reversed() where !report.repairs.contains(window) {
       if case .failure = restoreShown(window, screens, client, at: interrupted[window]) {
         stranded.append(window)
       }

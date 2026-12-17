@@ -596,13 +596,23 @@ public struct SpaceSession: Sendable {
       incoming.append(id)
     }
     guard
-      let result = switchWindows(
+      var result = switchWindows(
         hiding: outgoing, showing: incoming, committed: rollback, desktop: desktop,
         isCurrent: isCurrent)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = result.failure { return refuse(.failed(failure), rollback, desktop) }
-    // Attached windows follow best-effort: a refusal leaves one where it is.
-    if isCurrent() { syncAttached(desktop: desktop) }
+    // Only verified attached parks participate in focus release and rollback.
+    if isCurrent() {
+      syncAttached(desktop: desktop) { id in
+        result.attachedParks.append(id)
+        // A repair on a Space that was already hidden must survive rollback.
+        if let rollback, let space = rollback.model.spaceID(containing: id),
+          !rollback.visible.values.contains(space)
+        {
+          result.repairs.insert(id)
+        }
+      }
+    }
     // Eligibility and persistence can both outlive consent, even with no visibility writes.
     if isCurrent(), !save(to: desktop) {
       return undoMove(result, rollback, desktop)
@@ -640,8 +650,11 @@ public struct SpaceSession: Sendable {
       desktop.activate(id, after: rollback)
     } else if let id = space.recency.first(where: { $0 != preferred && available($0) }) {
       if desktop.activate(id, after: rollback) { model.focus(id) }
-    } else if !report.concealed.isEmpty, let stuck = desktop.releaseFocus(from: report.concealed) {
-      return undoFocus(report, window: stuck, rollback: rollback, desktop: desktop)
+    } else {
+      let parked = report.parked
+      if !parked.isEmpty, let stuck = desktop.releaseFocus(from: parked) {
+        return undoFocus(report, window: stuck, rollback: rollback, desktop: desktop)
+      }
     }
     return result
   }

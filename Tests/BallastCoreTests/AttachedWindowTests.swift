@@ -164,7 +164,7 @@ private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
   ]
   private let a1 = w(1)
   private let b1 = w(2)
-  private let onOne = w(8)
+  private let onOne = WindowID(pid: 2, number: 8)
   private let onTwo = w(9)
   var config: Configuration = {
     var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
@@ -208,6 +208,77 @@ private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
     #expect(desktop.client.frames[onTwo] == CGRect(x: 100, y: 100, width: 300, height: 200))
     let saved = try desktop.store.load().hidden.map(\.window.id).sorted { $0.number < $1.number }
     #expect(saved == [a1, onOne])
+  }
+
+  @Test(arguments: [false, true])
+  func emptySwitchReleasesAParkedDialog(withOtherOwner: Bool) throws {
+    var (session, desktop) = try start()
+    if !withOtherOwner { session.model.remove(a1) }
+    session.model.remove(b1)
+    session.model.remove(onTwo)
+    let focused = session.model.focus(onOne)
+    #expect(focused)
+    _ = try session.show(config.spaceOrder[1], raise: true, desktop: desktop).get()
+
+    let frame = try #require(desktop.client.frames[onOne])
+    #expect(Concealer.exposure(frame, on: desktop.screens) == 0)
+    let expected: Set<WindowID> = withOtherOwner ? [a1, onOne] : [onOne]
+    #expect(desktop.released.map { Set($0) } == [expected])
+    #expect(desktop.activated.isEmpty)
+  }
+
+  @Test func visibleTargetTakesFocusInsteadOfReleasingTheDialog() throws {
+    var (session, desktop) = try start()
+    session.model.focus(onOne)
+    _ = try session.show(config.spaceOrder[1], raise: true, desktop: desktop).get()
+    #expect(session.concealer.concealed[onOne] != nil)
+    #expect(desktop.activated == [b1] && desktop.released.isEmpty)
+  }
+
+  @Test func refusedDialogReleaseRestoresItsFrameAndSpace() throws {
+    var (session, desktop) = try start()
+    session.model.remove(a1)
+    session.model.remove(b1)
+    session.model.remove(onTwo)
+    let home = try #require(desktop.client.frames[onOne])
+    desktop.refusesFocus = true
+    let result = session.show(config.spaceOrder[1], raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("Expected refused dialog release, got \(result)")
+      return
+    }
+    #expect(failure.step == .focus && failure.window == onOne && failure.stranded.isEmpty)
+    #expect(session.isShown(config.spaceOrder[0]) && desktop.client.frames[onOne] == home)
+    #expect(session.concealer.concealed[onOne] == nil)
+    #expect(try desktop.store.load().hidden.isEmpty)
+  }
+
+  @Test func refusedReleaseDoesNotExposeADialogFromAnAlreadyHiddenSpace() throws {
+    var (session, desktop) = try start()
+    session.model.remove(a1)
+    session.model.remove(b1)
+    desktop.refusesFocus = true
+    let result = session.show(config.spaceOrder[0], raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("Expected refused dialog release, got \(result)")
+      return
+    }
+    #expect(failure.step == .focus && failure.window == onTwo)
+    let frame = try #require(desktop.client.frames[onTwo])
+    #expect(Concealer.exposure(frame, on: desktop.screens) == 0)
+    #expect(try desktop.store.load().hidden.map(\.window.id) == [onTwo])
+  }
+
+  @Test(arguments: [false, true])
+  func unparkedDialogKeepsFocus(minimized: Bool) throws {
+    var (session, desktop) = try start(refusing: minimized ? [] : [onOne])
+    if minimized { desktop.client.minimized = [onOne] }
+    session.model.remove(a1)
+    session.model.remove(b1)
+    session.model.remove(onTwo)
+    _ = try session.show(config.spaceOrder[1], raise: true, desktop: desktop).get()
+    #expect(session.isShown(config.spaceOrder[1]))
+    #expect(session.concealer.concealed[onOne] == nil && desktop.released.isEmpty)
   }
 
   @Test func anAttachedWindowThatWillNotParkNeverCancelsTheSwitch() throws {

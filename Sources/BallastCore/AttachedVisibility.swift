@@ -5,7 +5,9 @@ extension SpaceSession {
   /// whichever transition changed what the displays show (`PlacementPlan` decides). Best
   /// effort, unlike members: a window that will not park stays where it is and the transition
   /// still stands. The hides are recorded before any moves, so a crash cannot strand one.
-  mutating func syncAttached(desktop: some SpaceDesktop) {
+  mutating func syncAttached(
+    desktop: some SpaceDesktop, didPark: (WindowID) -> Void = { _ in }
+  ) {
     guard let plan = plan(screens: desktop.screens) else { return }
     let client = desktop.client
     var hide: [WindowID] = []
@@ -22,9 +24,12 @@ extension SpaceSession {
     }
     if !pending.isEmpty, !save(pending: pending, to: desktop) { hide.removeAll() }
     for id in hide {
-      _ = concealer.conceal(
+      if case .success(true) = concealer.conceal(
         id, restore: nil, wasHidden: concealer.concealed[id] != nil,
         screens: desktop.screens, client: client)
+      {
+        didPark(id)
+      }
     }
     for id in plan.reveal
     where model.isAttached(id) && !isComparing(id) && isRevealable(id, desktop: desktop) {
