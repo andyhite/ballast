@@ -56,6 +56,15 @@ extension CompareDesktop {
 }
 
 extension SpaceSession {
+  /// Release both home layouts before the first pass with the new geometry.
+  package mutating func prepareConfigurationRetile(
+    geometryChanged: Bool, displaysChanged: Bool, desktop: some CompareDesktop
+  ) -> Bool {
+    guard geometryChanged || displaysChanged else { return false }
+    endComparison(.interrupted, desktop: desktop)
+    return true
+  }
+
   /// Only the presentation that issued a callback can change the pair. Escape is picker-only.
   package mutating func updateComparison(
     _ callback: CompareSession.Callback, id: UUID, desktop: some CompareDesktop,

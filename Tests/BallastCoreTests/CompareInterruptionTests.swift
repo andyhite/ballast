@@ -30,6 +30,107 @@ import Testing
     #expect(Set(saved.hidden.map(\.window.id)) == Set(spaces.concealer.concealed.keys))
   }
 
+  enum Exclusion: CaseIterable { case minimize, hideApp, fullscreen }
+
+  @Test(arguments: Exclusion.allCases, [false, true])
+  func excludedPaneWaitsForVerifiedReturn(_ exclusion: Exclusion, onRight: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames
+    let (pane, peer) = onRight ? (remote, first) : (first, remote)
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    desktop.comparisonFocus = peer
+    let split = desktop.client.frames[pane]
+    switch exclusion {
+    case .minimize: desktop.client.minimized = [pane]
+    case .hideApp:
+      desktop.hiddenApps = [pane.pid]
+      #expect(spaces.needsAppVisibilityCheck(pane))
+    case .fullscreen: desktop.fullscreen = [pane]
+    }
+    spaces.checkComparisonPanes(pane, desktop: desktop)
+    #expect(exit(spaces) == .interrupted && spaces.pendingComparisonReturns == [pane])
+    #expect(desktop.reserved.last == .some(nil) && desktop.activated == [remote])
+    #expect(desktop.client.frames[peer] == home[peer] && desktop.client.frames[pane] == split)
+    let saved = try desktop.store.load()
+    #expect(!saved.hidden.contains { $0.window.id == peer })
+    #expect(saved.hidden.first { $0.window.id == pane }?.restore == home[pane])
+
+    let blocked = spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(!blocked && desktop.client.frames[pane] == split)
+    desktop.client.minimized = []
+    desktop.hiddenApps = []
+    desktop.fullscreen = []
+    desktop.client.ignoresMoves = [pane]
+    let ignored = spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(!ignored && spaces.pendingComparisonReturns == [pane])
+    #expect(try desktop.store.load().hidden.contains { $0.window.id == pane })
+    desktop.client.ignoresMoves = []
+    spaces.endComparison(.interrupted, desktop: desktop)
+    #expect(spaces.comparison.phase == .idle && desktop.activated == [remote])
+    try settled(spaces, desktop, home: home)
+  }
+
+  @Test func sweepCatchesAMissedChangeWithoutTreatingFailedReadsAsMoves() throws {
+    var (spaces, desktop) = try fixture.start()
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let picker = spaces.comparison
+    desktop.client.unreadable = [first]
+    desktop.placement = { _ in .failure(.unresponsive) }
+    spaces.checkComparisonPanes(first, desktop: desktop)
+    #expect(spaces.comparison == picker)
+    desktop.client.unreadable = []
+    desktop.placement = nil
+    desktop.fullscreen = [first]
+    spaces.checkComparisonPanes(desktop: desktop)
+    #expect(exit(spaces) == .interrupted && spaces.pendingComparisonReturns == [first])
+  }
+
+  enum Setting: CaseIterable { case innerGap, outerGap, barAutoHide, border }
+
+  @Test(arguments: Setting.allCases)
+  func workAreaChangesReleaseBothLayoutsBeforeRetiling(_ setting: Setting) throws {
+    var (spaces, desktop) = try fixture.start()
+    let bounds = desktop.screens[0].frame
+    desktop.screens[0] = ScreenArea(
+      id: 1, frame: bounds, visible: bounds, primaryHeight: bounds.height, bars: true)
+    let home = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    var config = fixture.config
+    switch setting {
+    case .innerGap: config.innerGap += 1
+    case .outerGap: config.outerGap += 1
+    case .barAutoHide: config.barAutoHide.toggle()
+    case .border: config.borderWidth += 1
+    }
+    let retile = spaces.prepareConfigurationRetile(
+      geometryChanged: config.changesWorkArea(from: fixture.config), displaysChanged: false,
+      desktop: desktop)
+    if setting == .border {
+      #expect(!retile && spaces.comparison.id != nil && spaces.reservesLayout(fixture.one))
+      return
+    }
+    #expect(retile && spaces.comparison.phase == .idle)
+    #expect(!spaces.reservesLayout(fixture.one) && !spaces.reservesLayout(fixture.three))
+    #expect(desktop.reserved.last == .some(nil) && desktop.activated == [remote])
+    try settled(spaces, desktop, home: home)
+
+    let space = try #require(spaces.model.space(fixture.one))
+    let screen = desktop.screens[0]
+    func pass(_ settings: Configuration) -> LayoutPass {
+      let input = LayoutInput(
+        screen: screen, screens: desktop.screens, config: settings, windows: space.windows,
+        floating: [], minimums: [:], frames: home)
+      return LayoutPass(
+        space: space, screen: screen.id, layout: .grid, state: SpaceLayoutState(), input: input)
+    }
+    let updated = pass(config)
+    _ = try spaces.place(updated, desktop: desktop) { _ in }.get()
+    #expect(spaces.placedFrames[fixture.one] == updated.placed)
+    #expect(updated.placed != pass(fixture.config).placed)
+  }
+
   @Test(arguments: [false, true])
   func displayLossReturnsEverySideToTheNewSetup(active: Bool) throws {
     var (spaces, desktop) = try fixture.start()

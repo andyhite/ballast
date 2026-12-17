@@ -98,8 +98,10 @@ private func route(_ name: String, paused: Bool = false) -> WindowNotification {
     let bare = Tile(id, comparing: true)
     let outlined = Tile(id, comparing: true, outlined: true)
     for event in [WindowEvent.move, .resize] {
-      #expect(event.action(for: bare, buttonDown: false) == .ignore)
-      #expect(event.action(for: outlined, buttonDown: false) == .refreshOutline)
+      #expect(
+        event.action(for: bare, buttonDown: false) == .checkComparison(id, refreshOutline: false))
+      #expect(
+        event.action(for: outlined, buttonDown: true) == .checkComparison(id, refreshOutline: true))
     }
   }
 

@@ -159,6 +159,8 @@ Compare brings the window to you without switching Spaces. If it was visible on 
 
 Once you’ve chosen, type in either app as usual, including **Escape**. Press the Compare shortcut again or click **Compare ×** in the Space Bar to return both windows and focus the original. Switching Spaces or focusing a third window ends Compare and keeps your new destination. Closing either window returns the other. Display changes, pausing, quitting and loss of Accessibility access also end Compare.
 
+Use the divider to resize the split. Moving or resizing a window directly, changing the gaps or toggling bar auto-hide ends Compare. Minimizing a window, hiding its app or taking it full screen also ends Compare. Ballast returns the other window right away and retries the unavailable one when it’s back on the desktop.
+
 Window commands such as sending a window to another Space, moving it, floating it or grouping it depend on which side has focus. With the left window focused, Compare ends and the command applies to that window. With the right window focused, the command only ends Compare and returns both windows to their places.
 
 When Compare ends, Ballast applies your current layout, tiles new windows and fills gaps left by closed windows. If you borrowed an unselected Stack Group member, Ballast hides it again without changing the group’s selection.

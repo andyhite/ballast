@@ -137,7 +137,7 @@ public struct SpaceSession: Sendable {
   public internal(set) var followsFocus: Set<SpaceID> = []
   public internal(set) var comparison = CompareSession()
   /// Compare owes the tile a return even when another tab now owns its physical key.
-  var borrowed: [(tile: WindowID, record: RecoveryRecord)] = []
+  var borrowed: [(tile: WindowID, record: RecoveryRecord, placed: CGRect?)] = []
 
   public init(model: SpaceModel) { self.model = model }
 
@@ -379,7 +379,7 @@ public struct SpaceSession: Sendable {
     }
     // A live tab may have claimed a missing tile's old host. Never write two owners.
     guard complete, missing.isEmpty || Set(keys.values).count == keys.count else { return false }
-    for (tile, original) in borrowed {
+    for (tile, original, _) in borrowed {
       guard let record = original.retargeted(to: desktop.recoveryKey(tile)) else { return false }
       state.hidden.removeAll { $0.window == record.window }
       state.hidden.append(record)

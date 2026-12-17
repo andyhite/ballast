@@ -191,6 +191,34 @@ private struct ClampClient: ConcealClient {
     #expect(desktop.client.frames[hidden] == parked && !spaces.isShown(fixture.two))
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func handChangesEndCompareButPlacementEchoesDoNot(resize: Bool, onRight: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    let token = try #require(spaces.comparison.id)
+    spaces.checkComparisonPanes(first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    spaces.checkComparisonPanes(desktop: desktop)
+    try spaces.resizeComparison(by: 40, desktop: desktop)
+    let writes = desktop.client.moved
+    for pane in [remote, first, remote] {
+      spaces.checkComparisonPanes(pane, desktop: desktop)
+    }
+    #expect(spaces.comparison.id == token && desktop.client.moved == writes)
+
+    let pane = onRight ? remote : first
+    if resize {
+      desktop.client.frames[pane]?.size.width -= 25
+    } else {
+      desktop.client.frames[pane]?.origin.x += onRight ? -30 : 30
+    }
+    spaces.checkComparisonPanes(pane, desktop: desktop)
+    #expect(spaces.comparison.phase == .idle && desktop.client.frames == home)
+    #expect(desktop.reserved.last == .some(nil) && desktop.activated == [remote])
+    #expect(try stored(desktop).isDisjoint(with: [first, remote]))
+  }
+
   @Test(arguments: [false, true])
   func replacementDoesNotInheritABorrowedReturn(afterRestart: Bool) throws {
     var (spaces, desktop) = try fixture.start()
@@ -444,6 +472,8 @@ private struct ClampClient: ConcealClient {
         #expect(frame.width < pane.width && frame.height < pane.height)
       }
     }
+    spaces.checkComparisonPanes(desktop: desktop)
+    #expect(spaces.comparison.id != nil)
     spaces.endComparison(.dismiss, desktop: desktop)
     #expect(spaces.comparison.phase == .idle && scripted.client.frames == homes)
   }

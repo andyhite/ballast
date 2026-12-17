@@ -44,6 +44,10 @@ public struct Configuration: Codable, Equatable, Sendable {
   /// Never empty or repeating once written; direct shortcuts still reach every layout.
   public var cycleLayouts: [String]?
 
+  package func changesWorkArea(from prior: Configuration) -> Bool {
+    innerGap != prior.innerGap || outerGap != prior.outerGap || barAutoHide != prior.barAutoHide
+  }
+
   public static let gapRange = 0...64
   public static let defaultGap = 8
   public static let borderWidthRange = 1...8

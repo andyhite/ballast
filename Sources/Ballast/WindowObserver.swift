@@ -438,10 +438,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) {
     perform {
       let layoutsChanged = config.layouts != self.config.layouts
-      let geometryChanged =
-        layoutsChanged || config.innerGap != self.config.innerGap
-        || config.outerGap != self.config.outerGap
-        || config.barAutoHide != self.config.barAutoHide
+      let geometryChanged = layoutsChanged || config.changesWorkArea(from: self.config)
       if geometryChanged { self.dragResize = nil }
       if layoutsChanged {
         for key in self.layoutStates.keys {
@@ -1377,7 +1374,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) {
     switch action {
     case .ignore: return
-    case .refreshOutline: refreshOutline()
+    case .checkComparison(let id, let outlined):
+      checkComparisonPanes(id)
+      if outlined { refreshOutline() }
     case .watchMove(let id): watchAttachedMove(id)
     case .reattach(let id): reattachMoved(id)
     case .minimize(let id):
@@ -1687,6 +1686,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
     }
+    checkComparisonPanes()
     checkComparisonFocus()
     let required = retryRecovery() || returned || needsPlacement
     if required || sessionStore.generation != nil {
@@ -2338,12 +2338,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// pending placement pass reads the new configuration instead.
   private func applyConfiguration(geometryChanged: Bool) {
     guard !settling else { return publish() }
-    guard setup.displaysChanged(displays, model: model, saved: config.mappings) else {
-      if geometryChanged { return tilePass(raising: false) }
-      return publish()
-    }
-    session.endComparison(.interrupted, desktop: desktop())
-    guard showShownSpaces(failure: "Kept windows where they were") else { return publish() }
+    let changed = setup.displaysChanged(displays, model: model, saved: config.mappings)
+    guard
+      session.prepareConfigurationRetile(
+        geometryChanged: geometryChanged, displaysChanged: changed, desktop: desktop())
+    else { return publish() }
+    if changed, !showShownSpaces(failure: "Kept windows where they were") { return publish() }
     tilePass(raising: false)
   }
 
@@ -2465,7 +2465,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// starts a pass. One whose state differs from its Space's arrangement schedules one
   /// reflow. A window returning to an inactive Space may now cover a new display.
   private func noteMinimize(_ id: WindowID) {
-    guard !session.isComparing(id) else { return }
+    if session.isComparing(id) { return checkComparisonPanes(id) }
     guard timer != nil, !settling, let space = model.spaceID(containing: id) else { return }
     let shown = isShown(space)
     let eligible: Bool
@@ -2962,6 +2962,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return read(kAXPositionAttribute, .cgPoint, &origin).flatMap {
       read(kAXSizeAttribute, .cgSize, &size).map { CGRect(origin: origin, size: size) }
     }
+  }
+
+  private func checkComparisonPanes(_ window: WindowID? = nil) {
+    guard !settling, session.comparison.id != nil else { return }
+    let desk = desktop()
+    let previous = session.comparison
+    session.checkComparisonPanes(window, desktop: desk)
+    finishComparison(previous, desktop: desk, syncFocus: false)
+    if session.comparison.id == nil { publish() }
   }
 
   /// A creation or AX notification can arrive late, or a background app can change its

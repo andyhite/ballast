@@ -140,7 +140,7 @@ extension SpaceSession {
     var record = RecoveryRecord(
       window: key, restore: home.frame, parked: parked, minimized: method == .minimized)
     record.compareVisible = home.visible
-    borrowed.append((id, record))
+    borrowed.append((id, record, nil))
     guard save(to: desktop) else {
       borrowed.removeLast()
       throw .unavailable(id)
@@ -198,12 +198,13 @@ extension SpaceSession {
       interruptComparison(desktop: desktop)
       throw .wrongPhase
     }
+    guard let index = borrowed.firstIndex(where: { $0.tile == id }) else { throw .wrongPhase }
     let client = desktop.client
     let actual: CGRect
     if concealer.concealed[id] != nil {
       let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
       // Once shown, a later minimize belongs to the user, even if the split write failed.
-      if let index = borrowed.firstIndex(where: { $0.tile == id && $0.record.minimized }),
+      if borrowed[index].record.minimized,
         concealer.concealed[id] == nil || client.isMinimized(id) == .success(false)
       {
         borrowed[index].record.minimized = false
@@ -224,7 +225,29 @@ extension SpaceSession {
     guard actual.origin == target.origin, actual.size.width > 0, actual.size.height > 0,
       actual.width.isFinite, actual.height.isFinite
     else { throw .unavailable(id) }
+    // Clients can round down to character cells. Only the readback identifies a write echo.
+    borrowed[index].placed = actual
     return actual
+  }
+
+  /// AX notifications can arrive late or not at all. A sweep checks both live panes.
+  package mutating func checkComparisonPanes(
+    _ window: WindowID? = nil, desktop: some CompareDesktop
+  ) {
+    guard comparison.id != nil, desktop.isCurrent() else { return }
+    let changed = borrowed.contains { pane in
+      let id = pane.tile
+      guard window == nil || window == id else { return false }
+      if desktop.desktopPlacement(id) == .success(false)
+        || minimizedByUser(id, desktop: desktop) == true
+      {
+        return true
+      }
+      guard let placed = pane.placed, case .success(let live) = desktop.client.frame(of: id)
+      else { return false }
+      return live != placed
+    }
+    if changed { endComparison(.interrupted, desktop: desktop) }
   }
 
   /// Invalidate callbacks and remove the plate now; wait for settled screens before writing.
@@ -259,9 +282,9 @@ extension SpaceSession {
     guard case .returning = comparison.phase else { return comparison.phase == .idle }
     if reserved != nil { desktop.setReservedSource(nil) }
     for index in borrowed.indices.reversed() {
-      let (id, original) = borrowed[index]
+      let (id, original, _) = borrowed[index]
       guard desktop.isCurrent(), let host = desktop.key(id),
-        var record = original.retargeted(to: host), !desktop.isAppHidden(id.pid)
+        var record = original.retargeted(to: host), desktop.desktopPlacement(id) == .success(true)
       else { continue }
       var screens = desktop.screens
       if let space = model.spaceID(containing: id) {

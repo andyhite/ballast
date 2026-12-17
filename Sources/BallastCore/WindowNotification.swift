@@ -62,7 +62,8 @@ package enum WindowEvent: Equatable {
   }
 
   package enum Action: Equatable {
-    case ignore, refreshOutline
+    case ignore
+    case checkComparison(WindowID, refreshOutline: Bool)
     case minimize(WindowID?)
     case readTitle(WindowID)
     case watchMove(WindowID)
@@ -92,7 +93,7 @@ package enum WindowEvent: Equatable {
       guard self == .move else { return .ignore }
       return buttonDown ? .watchMove(tile.id) : .reattach(tile.id)
     }
-    if tile.comparing { return tile.outlined ? .refreshOutline : .ignore }
+    if tile.comparing { return .checkComparison(tile.id, refreshOutline: tile.outlined) }
     return .readFrame(tile.id, tryLiveDrag: tile.dragging)
   }
 
