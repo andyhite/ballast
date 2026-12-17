@@ -199,8 +199,7 @@ final class Controller {
   /// the menu ask whether to reload the file (dropping it) or keep it (applying it on top of
   /// the file). No other save runs until that is answered.
   private(set) var heldEdit: ConfigurationStore.HeldEdit?
-  /// Runs once the held edit is written, never on Reload File or a refused keep.
-  @ObservationIgnored private var heldSaved: () -> Void = {}
+  @ObservationIgnored private var heldLayout: WorkingLayouts.LayoutSave?
   /// Spaces the file on disk drops that still hold windows. Removing them in Settings asks for
   /// each one's destination; nothing else accepts that file.
   private(set) var stranded: StrandedSpaces?
@@ -342,10 +341,9 @@ final class Controller {
     write({ try $0.removeSpaces(destinations) }, destinations: destinations)
   }
 
-  /// `saved` runs once the change is written: now, or after Keep My Change.
   private func write(
     _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID],
-    saved: @escaping () -> Void = {}
+    saving layout: WorkingLayouts.LayoutSave? = nil
   ) {
     guard settingsStatus.holdReason == nil else {
       settingsStatus.configError =
@@ -368,15 +366,14 @@ final class Controller {
       try store.save(next, moving: destinations, in: tracksLive ? nil : RecoveryStore())
     } catch let stale as ConfigurationStore.StaleFile {
       heldEdit = .init(change: change, destinations: destinations, file: stale.found)
-      heldSaved = saved
+      heldLayout = layout
       return
     } catch {
       settingsStatus.configError = "\(error)"
       return
     }
     settingsStatus.configError = nil
-    apply(store.active, destinations: destinations)
-    saved()
+    apply(store.active, destinations: destinations, saving: layout)
   }
 
   /// Reads the file again through the same validation as Settings. An unchanged file applies
@@ -429,9 +426,9 @@ final class Controller {
   /// Spaces that file drops. A changed file requires fresh destination choices.
   func resolveHeldEdit(keep: Bool) {
     guard let held = heldEdit else { return }
-    let saved = heldSaved
+    let layout = heldLayout
     heldEdit = nil
-    heldSaved = {}
+    heldLayout = nil
     guard keep else {
       reload()
       return
@@ -446,8 +443,7 @@ final class Controller {
         held, over: config, recovery: RecoveryStore(), moveSaved: !tracksLive)
       settingsStatus.configError = nil
       stranded = nil
-      apply(next, destinations: held.destinations)
-      saved()
+      apply(next, destinations: held.destinations, saving: layout)
     } catch let stale as ConfigurationStore.StaleFile {
       if !held.destinations.isEmpty {
         stranded = nil
@@ -456,7 +452,7 @@ final class Controller {
         return
       }
       heldEdit = .init(change: held.change, destinations: held.destinations, file: stale.found)
-      heldSaved = saved
+      heldLayout = layout
     } catch let refused as StrandedSpaces {
       stranded = refused
       settingsStatus.configError = "Not saved: \(refused)"
@@ -477,13 +473,17 @@ final class Controller {
 
   /// `destinations` reach a running session's live windows here; with none, the save already
   /// moved them in the recovery state.
-  private func apply(_ next: Configuration, destinations: [SpaceID: SpaceID]) {
+  private func apply(
+    _ next: Configuration, destinations: [SpaceID: SpaceID],
+    saving layout: WorkingLayouts.LayoutSave? = nil
+  ) {
     slides.setCaptureEnabled(next.windowSnapshots && managing)
     windowPreviews.refresh()
     let updateBars = config.barAutoHide != next.barAutoHide
+    working.reconcile(from: config, to: next, saving: layout)
     config = next
     ring.configure(next)
-    observer?.setConfiguration(next, destinations: destinations)
+    observer?.setConfiguration(next, working: working, destinations: destinations)
     if updateBars { refreshBars() }
     registerShortcuts()
   }
@@ -785,12 +785,7 @@ final class Controller {
       {
         try move?.apply(to: &$0)
         try layout?.apply(to: &$0)
-      }, destinations: [:],
-      saved: { [weak self] in
-        guard let self, let layout else { return }
-        working.committed(layout)
-        observer?.setWorking(working)
-      })
+      }, destinations: [:], saving: layout)
   }
 
   private func refreshDisplays() {
@@ -904,8 +899,7 @@ final class Controller {
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer = makeObserver()
     watchWorkspace(observer)
-    observer.setWorking(working)
-    observer.setConfiguration(config)
+    observer.setConfiguration(config, working: working)
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications) { why in
       DispatchQueue.main.async { self.hold(why) }

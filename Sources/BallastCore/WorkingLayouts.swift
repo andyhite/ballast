@@ -22,6 +22,26 @@ public struct WorkingLayouts: Equatable, Sendable {
     session = setup
   }
 
+  /// Settings replaces temporary choices only where the live saved layout changed.
+  /// A held shortcut save may have been overtaken by a newer temporary choice.
+  public mutating func reconcile(
+    from previous: Configuration, to next: Configuration, saving save: LayoutSave? = nil
+  ) {
+    guard let session, !overrides.isEmpty || !monocleFrom.isEmpty else { return }
+    let before = previous.resolution(for: session).spaces
+    let after = next.resolution(for: session).spaces
+    for (space, layout) in overrides {
+      let saved = after[space]?.layout
+      let committing = save?.setup == session && save?.space == space
+      if saved == nil || saved == layout || (!committing && before[space]?.layout != saved) {
+        overrides[space] = nil
+      }
+    }
+    for space in monocleFrom.keys where after[space] == nil {
+      monocleFrom[space] = nil
+    }
+  }
+
   /// The layout to apply to `space`: its temporary one, else the saved one in `resolved`.
   public func layout(of space: SpaceID, resolved: ResolvedSpace) -> LayoutName {
     overrides[space] ?? resolved.layout

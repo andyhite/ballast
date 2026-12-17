@@ -423,7 +423,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// windows go to `destinations`, unmatched recovery windows too, in Space order) and the
   /// desktop changes only where the arrangement does, raising nothing. Stopped, it takes
   /// effect when permission returns; the save already moved removed Spaces' saved windows.
-  func setConfiguration(_ config: Configuration, destinations: [SpaceID: SpaceID] = [:]) {
+  func setConfiguration(
+    _ config: Configuration, working: WorkingLayouts, destinations: [SpaceID: SpaceID] = [:]
+  ) {
     perform {
       let layoutsChanged = config.layouts != self.config.layouts
       let geometryChanged =
@@ -437,6 +439,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
       self.config = config
+      self.working = working
       self.restart.changed()
       guard self.timer != nil || self.paused else { return }
       self.recovery.reconcile(

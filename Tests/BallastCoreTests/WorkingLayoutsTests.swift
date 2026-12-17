@@ -49,6 +49,40 @@ private struct Fixture {
 }
 
 @Suite struct WorkingLayoutsTests {
+  @Test(arguments: [LayoutName.bsp, .grid])
+  func settingsEndsTemporaryLayout(_ first: LayoutName) throws {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let empty = f.working
+    f.working.set(.grid, for: f.code, resolved: f.resolvedCode)
+    let original = f.config
+    try f.config.assign(\.layout, .grid, to: f.code, in: laptop)
+    f.working.reconcile(from: original, to: f.config)
+    #expect(f.codeLayout == .grid)
+
+    for layout in [first, .bsp] {
+      let previous = f.config
+      try f.config.assign(\.layout, layout, to: f.code, in: docked)
+      f.working.reconcile(from: previous, to: f.config)
+      let resolution = f.config.resolution(for: docked)
+      let resolved = try #require(resolution.spaces[f.code])
+      #expect(f.working.layout(of: f.code, resolved: resolved) == layout)
+      #expect(f.working.saveCheck(f.code, resolution: resolution, setup: docked) == .nothingUnsaved)
+      #expect(f.working == empty)
+    }
+  }
+
+  @Test func removalForgetsMonocleAndItsReturnLayout() throws {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    let empty = f.working
+    f.working.toggleMonocle(f.code, resolved: f.resolvedCode)
+    let previous = f.config
+    try f.config.removeSpaces([f.code: f.model.spaceOrder[0]])
+    f.working.reconcile(from: previous, to: f.config)
+    #expect(f.working == empty)
+  }
+
   @Test func temporaryLayoutSurvivesSpaceSwitchButNotUndock() {
     var f = Fixture()
     f.displays([panel, monitor])
@@ -214,6 +248,10 @@ private struct Fixture {
     #expect(save == .init(space: f.code, setup: docked, layout: .grid))
 
     f.working.set(.track, for: f.code, resolved: f.resolvedCode)  // a later choice
+    var kept = f.config
+    try save.apply(to: &kept)
+    f.working.reconcile(from: f.config, to: kept, saving: save)
+    #expect(f.codeLayout == .track)
     f.working.committed(save)
     #expect(f.codeLayout == .track)
 
