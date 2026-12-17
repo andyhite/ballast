@@ -174,7 +174,12 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     tracker.displaysChanged([], model: model, saved: config.mappings)
     let alive: Set<WindowID> = [w(10, 1), w(10, 3)]
     for _ in 0..<3 {
-      model.apply(windows.reconcile(pid: 10, listed: [w(10, 1), w(10, 3)], alive: alive))
+      var recovery = Recovery()
+      var session = SpaceSession(model: model)
+      session.apply(
+        windows.reconcile(pid: 10, listed: [w(10, 1), w(10, 3)], alive: alive),
+        decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
+      model = session.model
     }
     tracker.displaysChanged(clamshell.displays, model: model, saved: config.mappings)
 

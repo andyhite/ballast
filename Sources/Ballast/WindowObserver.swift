@@ -370,7 +370,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   func rename(_ name: WindowName, to input: String?) {
     perform {
-      guard self.timer != nil, let input, self.name(of: name.window) == name else { return }
+      guard self.timer != nil, let input,
+        self.name(of: name.window)?.canRename(from: name) == true
+      else { return }
       _ = self.apps[name.window.pid]?.routes.rename(name, to: input)
       self.restart.edited(name.window)
       self.publish()

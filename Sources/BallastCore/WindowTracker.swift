@@ -256,8 +256,12 @@ public struct WindowName: Equatable, Sendable {
     target = window
   }
 
+  package func canRename(from original: WindowName) -> Bool {
+    window == original.window && lifetime == original.lifetime && nickname == original.nickname
+  }
+
   mutating func rename(_ original: WindowName, to input: String?) -> Bool {
-    guard let input, self == original else { return false }
+    guard let input, canRename(from: original) else { return false }
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     let updated = trimmed.isEmpty ? nil : trimmed
     guard nickname != updated else { return false }
@@ -442,21 +446,6 @@ extension SpaceModel {
 
   mutating func followJoin(_ retired: WindowID, to owner: WindowID) {
     if focusTarget == retired, spaceID(containing: owner) == focusedSpace { focus(owner) }
-  }
-
-  public mutating func apply(_ delta: WindowDelta) {
-    for window in delta.added {
-      if let source = delta.detached[window], adoptDetached(window, after: source, floating: false)
-      {
-        continue
-      }
-      adopt(window)
-    }
-    for window in delta.removed {
-      if let owner = delta.joined[window] { followJoin(window, to: owner) }
-      remove(window)
-    }
-    for window in delta.replaced { detachFromGroup(window) }
   }
 }
 

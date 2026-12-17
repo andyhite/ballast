@@ -220,7 +220,10 @@ private func key(_ id: WindowID) -> WindowKey {
   @Test func replacingTheLastHostClearsTheOldTilesPendingRestore() {
     var routes = NativeTabRouting<String>(pid: a.pid)
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
-    session.model.apply(routes.reconcile(listed: [a], alive: [a]) { _ in "bar" }.delta)
+    var setup = Recovery()
+    session.apply(
+      routes.reconcile(listed: [a], alive: [a]) { _ in "bar" }.delta, decisions: [:], fixed: [],
+      recovery: &setup, key: { _ in nil })
     var saved = RecoveryState()
     saved.hidden = [RecoveryRecord(window: key(a), restore: home)]
     var recovery = Recovery(saved)

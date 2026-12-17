@@ -206,9 +206,10 @@ private let editorB = WindowID(pid: 20, number: 202)
   func earlyWindowTypeResolvesWithoutAnotherEvent(unknownRole: Bool) throws {
     var discovery = WindowDiscovery<Int>()
     var tracker = WindowTracker()
-    var model = SpaceModel(names: ["One", "Two"])
-    model.focusSpace(model.spaceOrder[1])
-    model.adopt(editorA)
+    var session = SpaceSession(model: SpaceModel(names: ["One", "Two"]))
+    var recovery = Recovery()
+    session.model.focusSpace(session.model.spaceOrder[1])
+    session.model.adopt(editorA)
     func observe(direct: Int? = nil, numbered: Bool = true, ready: Bool = false, poll: Bool) {
       let windows = discovery.windows(
         listed: [1], direct: direct, ownPID: 1, isPoll: poll,
@@ -221,16 +222,16 @@ private let editorB = WindowID(pid: 20, number: 202)
         }, confirmed: { _, _ in true })
       let delta = tracker.reconcile(
         pid: editorA.pid, listed: windows.map(\.0), alive: [editorA, editorB])
-      model.apply(delta)
+      session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
     }
 
     observe(direct: 2, numbered: false, poll: false)
     observe(numbered: false, poll: false)
     observe(poll: true)
-    #expect(model.spaceID(containing: editorB) == nil)
+    #expect(session.model.spaceID(containing: editorB) == nil)
     observe(ready: true, poll: true)
     observe(ready: true, poll: true)
-    let space = try #require(model.space(model.focusedSpace))
+    let space = try #require(session.model.space(session.model.focusedSpace))
     #expect(space.windows == [editorA, editorB])
     let input = LayoutInput(
       bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: space.windows,
@@ -332,25 +333,34 @@ private let editorB = WindowID(pid: 20, number: 202)
     let pid = try #require(resolve([other, owner]))
     #expect(pid == owner.pid)
     var tracker = WindowTracker()
-    var model = SpaceModel(names: ["One", "Two"])
-    model.apply(tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]))
-    model.move(owner, to: model.spaceOrder[1])
-    model.apply(tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]))
-    #expect(model.spaces.map(\.windows) == [[], [owner]])
+    var session = SpaceSession(model: SpaceModel(names: ["One", "Two"]))
+    var recovery = Recovery()
+    let none: (WindowID) -> WindowKey? = { _ in nil }
+    session.apply(
+      tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]),
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
+    session.model.move(owner, to: session.model.spaceOrder[1])
+    session.apply(
+      tracker.reconcile(pid: pid, listed: [owner], alive: [owner, other]),
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
+    #expect(session.model.spaces.map(\.windows) == [[], [owner]])
   }
 
   @Test func missedNotificationsReconcileWithoutDuplicates() {
     var tracker = WindowTracker()
-    var model = SpaceModel(names: ["One"])
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    var recovery = Recovery()
     let alive: Set = [editorA, editorB]
     // A created notification was missed; the periodic pass finds both windows once.
-    model.apply(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: alive))
+    session.apply(
+      tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: alive),
+      decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
     // A late notification and further passes change nothing.
     for _ in 0..<3 {
       #expect(
         tracker.reconcile(pid: 20, listed: [editorB, editorA, editorA], alive: alive).isEmpty)
     }
-    #expect(model.space(model.spaceOrder[0])?.windows == [editorA, editorB])
+    #expect(session.model.space(session.model.spaceOrder[0])?.windows == [editorA, editorB])
   }
 
   @Test func sameTitledWindowsAreDistinctByIdentity() {
@@ -400,9 +410,15 @@ private let editorB = WindowID(pid: 20, number: 202)
   func remainingTileFillsTheGapOnCloseOrQuit(quit: Bool) throws {
     var finder = NativeTabRouting<String>(pid: 10)
     var editor = NativeTabRouting<String>(pid: 20)
-    var model = SpaceModel(names: ["One"])
-    model.apply(finder.reconcile(listed: [finderTab1], alive: nil) { _ in nil }.delta)
-    model.apply(editor.reconcile(listed: [editorA], alive: nil) { _ in nil }.delta)
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    var recovery = Recovery()
+    let none: (WindowID) -> WindowKey? = { _ in nil }
+    session.apply(
+      finder.reconcile(listed: [finderTab1], alive: nil) { _ in nil }.delta,
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
+    session.apply(
+      editor.reconcile(listed: [editorA], alive: nil) { _ in nil }.delta,
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
     let change: WindowDelta
     if quit {
       change = editor.terminate()
@@ -410,8 +426,8 @@ private let editorB = WindowID(pid: 20, number: 202)
       change = editor.reconcile(listed: [], alive: [finderTab1, editorA]) { _ in nil }.delta
     }
     try #require(change.listingChanged)
-    model.apply(change)
-    let space = try #require(model.space(model.focusedSpace))
+    session.apply(change, decisions: [:], fixed: [], recovery: &recovery, key: none)
+    let space = try #require(session.model.space(session.model.focusedSpace))
     let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let listed = space.windows.filter { finder.listed.contains($0) || editor.listed.contains($0) }
     let input = LayoutInput(bounds: bounds, windows: listed)
@@ -467,14 +483,20 @@ private let editorB = WindowID(pid: 20, number: 202)
   @Test func quittingRemovesEveryWindowOfTheApp() {
     var finder = NativeTabRouting<String>(pid: 10)
     var editor = NativeTabRouting<String>(pid: 20)
-    var model = SpaceModel(names: ["One"])
-    model.apply(finder.reconcile(listed: [finderTab1], alive: [finderTab1]) { _ in nil }.delta)
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    var recovery = Recovery()
+    let none: (WindowID) -> WindowKey? = { _ in nil }
+    session.apply(
+      finder.reconcile(listed: [finderTab1], alive: [finderTab1]) { _ in nil }.delta,
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
     let both = [editorA, editorB]
-    model.apply(editor.reconcile(listed: both, alive: Set(both)) { _ in nil }.delta)
+    session.apply(
+      editor.reconcile(listed: both, alive: Set(both)) { _ in nil }.delta,
+      decisions: [:], fixed: [], recovery: &recovery, key: none)
     let delta = editor.terminate()
     #expect(delta.removed == [editorA, editorB])
-    model.apply(delta)
-    #expect(model.space(model.spaceOrder[0])?.windows == [finderTab1])
+    session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: none)
+    #expect(session.model.space(session.model.spaceOrder[0])?.windows == [finderTab1])
     #expect(editor.terminate().isEmpty)
   }
 }
@@ -510,11 +532,14 @@ private let editorB = WindowID(pid: 20, number: 202)
 
   @Test func minimizeAndRestoreReflowWithoutAListingChange() {
     var tracker = WindowTracker()
-    var model = SpaceModel(names: ["One"])
-    let space = model.focusedSpace
-    model.apply(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA, editorB]))
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    var recovery = Recovery()
+    let space = session.model.focusedSpace
+    session.apply(
+      tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA, editorB]),
+      decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
     var reflow = MinimizeReflow()
-    let before = pass(model, space, minimized: [], &reflow)
+    let before = pass(session.model, space, minimized: [], &reflow)
     #expect(before.tiles.map(\.window) == [editorA, editorB])
 
     // Minimize B: the listing stays [A, B], so only the window's state asks for a pass.
@@ -523,7 +548,7 @@ private let editorB = WindowID(pid: 20, number: 202)
     // The duplicate notification joins the scheduled reflow.
     #expect(!note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
     #expect(take(&reflow, settling: false) == [space])
-    let gap = pass(model, space, minimized: [editorB], &reflow)
+    let gap = pass(session.model, space, minimized: [editorB], &reflow)
     #expect(gap.tiles == [WindowFrame(editorA, bounds)])
     // A late repeat after the pass changes nothing.
     #expect(!note(&reflow, editorB, in: space, eligible: false, shown: true, settling: false))
@@ -533,8 +558,8 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
     #expect(!note(&reflow, editorB, in: space, eligible: true, shown: true, settling: false))
     #expect(take(&reflow, settling: false) == [space])
-    #expect(pass(model, space, minimized: [], &reflow) == before)
-    #expect(model.space(space)?.windows == [editorA, editorB])
+    #expect(pass(session.model, space, minimized: [], &reflow) == before)
+    #expect(session.model.space(space)?.windows == [editorA, editorB])
     #expect(tracker.windows == [editorA, editorB])
   }
 

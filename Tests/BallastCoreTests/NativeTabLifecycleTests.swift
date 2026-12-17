@@ -19,13 +19,11 @@ private struct Lab {
   var routes = NativeTabRouting<String>(pid: 10)
   var session = SpaceSession(model: SpaceModel(names: ["Work", "Other"]))
   var recovery = Recovery()
-  let viaSession: Bool
   var model: SpaceModel { session.model }
   var work: SpaceID { model.spaceOrder[0] }
   var other: SpaceID { model.spaceOrder[1] }
 
-  init(focusSource: Bool, viaSession: Bool = false) {
-    self.viaSession = viaSession
+  init(focusSource: Bool) {
     pass([a, n, d], bars: [a: "X"])
     routes.updateTitle("Notes", of: a)
     routes.updateTitle("Notes", of: d)
@@ -42,13 +40,9 @@ private struct Lab {
   ) -> WindowDelta {
     let change = routes.reconcile(listed: listed, alive: alive, replaced: replaced) { bars[$0] }
     let delta = change.delta
-    if viaSession {
-      let decisions = Dictionary(
-        uniqueKeysWithValues: delta.added.map { ($0, Adoption.place(space: nil, floating: false)) })
-      session.apply(delta, decisions: decisions, fixed: [], recovery: &recovery, key: { _ in nil })
-    } else {
-      session.model.apply(delta)
-    }
+    let decisions = Dictionary(
+      uniqueKeysWithValues: delta.added.map { ($0, Adoption.place(space: nil, floating: false)) })
+    session.apply(delta, decisions: decisions, fixed: [], recovery: &recovery, key: { _ in nil })
     return delta
   }
 
@@ -68,7 +62,7 @@ private struct Lab {
 
 @Suite struct NativeTabLifecycleTests {
   @Test func resizedTileAndBarItemSurviveDetachingAndRejoiningTheOriginalHost() throws {
-    var lab = Lab(focusSource: true, viaSession: true)
+    var lab = Lab(focusSource: true)
     lab.displays([one])
     let key = LayoutKey(space: lab.work, screen: one.id)
     var input = LayoutInput(
@@ -125,11 +119,11 @@ private struct Lab {
     #expect(try tiles() == original)
   }
 
-  @Test(arguments: [true, false], [true, false])
+  @Test(arguments: [true, false])
   func standaloneWindowMergesAfterSharedBarProofAndKeepsTheSameTitleWindow(
-    focusSource: Bool, viaSession: Bool
+    focusSource: Bool
   ) {
-    var lab = Lab(focusSource: focusSource, viaSession: viaSession)
+    var lab = Lab(focusSource: focusSource)
     let space = lab.model.focusedSpace
     let focus = lab.model.focusTarget
     let independent = lab.pass([b, n, d])
@@ -145,9 +139,9 @@ private struct Lab {
     #expect(lab.targets() == [b, n, d])
   }
 
-  @Test(arguments: [true, false])
-  func mergingTheFocusedWindowKeepsFocusOnItsHost(viaSession: Bool) {
-    var lab = Lab(focusSource: true, viaSession: viaSession)
+  @Test
+  func mergingTheFocusedWindowKeepsFocusOnItsHost() {
+    var lab = Lab(focusSource: true)
     lab.pass([a, b, n, d], bars: [a: "X"])
     lab.session.model.focus(n)
     lab.session.model.focus(b)
@@ -196,7 +190,7 @@ private struct Lab {
   }
 
   @Test func partialBarlessListingDoesNotChangeTheSelectedHostOnDetach() throws {
-    var lab = Lab(focusSource: true, viaSession: true)
+    var lab = Lab(focusSource: true)
     lab.join()
     let gap = lab.pass([a, n, d])
     #expect(gap.isEmpty && lab.routes.name(of: a)?.target == nil)
@@ -210,7 +204,7 @@ private struct Lab {
   }
 
   @Test func monitorChangesBetweenProofAndDetachKeepEveryTile() {
-    var lab = Lab(focusSource: false, viaSession: true)
+    var lab = Lab(focusSource: false)
     lab.displays([one])
     lab.pass([b, n, d])
     lab.displays([one, two])
@@ -229,7 +223,7 @@ private struct Lab {
 
   @Test(arguments: ["space", "float", "ignore", "saved", "fixed"])
   func detachHonorsRulesSavedPlacementAndFixedSizes(policy: String) throws {
-    var lab = Lab(focusSource: false, viaSession: true)
+    var lab = Lab(focusSource: false)
     lab.join()
     let split = lab.routes.reconcile(listed: [a, b, n, d], alive: everyone) { $0 == a ? "X" : nil }
     let id = try #require(split.delta.added.first)
@@ -325,7 +319,7 @@ private struct Lab {
   }
 
   @Test func nativeTabSwitchKeepsAStackGroupWithASameAppWindowUntilConfirmedClosure() {
-    var lab = Lab(focusSource: true, viaSession: true)
+    var lab = Lab(focusSource: true)
     lab.session.model.group(n, with: a)
     func group() -> (members: [WindowID], active: WindowID)? {
       lab.model.space(lab.work)?.stackGroups.first.map { ($0.members, $0.active) }
@@ -366,7 +360,7 @@ private struct Lab {
   }
 
   @Test func aReplacedStandaloneElementKeepsItsSlotAndAReusedClosedNumberGetsANewTile() throws {
-    var lab = Lab(focusSource: false, viaSession: true)
+    var lab = Lab(focusSource: false)
     let swapped = lab.pass([a, n, d], bars: [a: "X"], replaced: [d])
     #expect(swapped.replaced == [d] && swapped.added.isEmpty && swapped.removed.isEmpty)
     #expect(lab.windows(lab.work) == [a, n, d] && lab.routes.tile(for: d) == d)

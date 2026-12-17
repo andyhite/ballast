@@ -11,13 +11,17 @@ private let frame = CGRect(x: 100, y: 60, width: 800, height: 600)
 @Test func focusedWindowWithAMismatchedPidResolvesToTheTrackedWindow() throws {
   let discord = WindowID(pid: 123, number: 77)
   let messages = WindowID(pid: 50, number: 76)
-  var model = SpaceModel(names: ["One", "Two"])
+  var session = SpaceSession(model: SpaceModel(names: ["One", "Two"]))
   var apps: [Int32: NativeTabRouting<String>] = [:]
   for window in [messages, discord] {
     var routes = NativeTabRouting<String>(pid: window.pid)
-    model.apply(routes.reconcile(listed: [window], alive: [messages, discord]) { _ in nil }.delta)
+    var recovery = Recovery()
+    session.apply(
+      routes.reconcile(listed: [window], alive: [messages, discord]) { _ in nil }.delta,
+      decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
     apps[window.pid] = routes
   }
+  let model = session.model
   func resolve(_ reported: WindowID) -> WindowID? {
     NativeTabRouting.focusedWindow(reported, in: apps.values) { tile in
       apps[tile.pid]?.target(of: tile) { _, _ in false }

@@ -57,23 +57,30 @@ import Testing
 
   @Test func nicknameFollowsOrderMoveHidingAndDisplayChanges() throws {
     var tracker = TrackedApps()
-    var model = SpaceModel(names: ["Work", "Home"])
-    model.apply(tracker.reconcile(pid: 7, listed: [first, second], alive: nil))
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    var recovery = Recovery()
+    session.apply(
+      tracker.reconcile(pid: 7, listed: [first, second], alive: nil),
+      decisions: [:], fixed: [], recovery: &recovery
+    ) { _ in nil }
     let target = try #require(tracker.name(of: second))
     tracker.rename(target, to: "Docs")
-    model.reorder(second, to: 0)
+    session.model.reorder(second, to: 0)
     func summaries() -> [WindowSummary] {
-      model.spaces.flatMap { space in
+      session.model.spaces.flatMap { space in
         space.windows.map { id in
           WindowSummary(
             id: id, app: "Safari", title: "Tab", name: tracker.name(of: id), space: space.id,
-            listed: tracker.isPresent(id), concealed: space.id != model.focusedSpace)
+            listed: tracker.isPresent(id), concealed: space.id != session.model.focusedSpace)
         }
       }
     }
     #expect(AppBar.labels(summaries()) == ["Docs", "Tab"])
-    model.move(second, to: spaces[1])
-    model.apply(tracker.reconcile(pid: 7, listed: [first], alive: [first, second]))
+    session.model.move(second, to: spaces[1])
+    session.apply(
+      tracker.reconcile(pid: 7, listed: [first], alive: [first, second]),
+      decisions: [:], fixed: [], recovery: &recovery
+    ) { _ in nil }
     for screen: UInt32 in [2, 1, 2] {
       let entries = SpaceBar.entries(
         for: screen, spaces: [space(0, screen: 1), space(1, screen: screen, focused: false)],
@@ -88,6 +95,26 @@ import Testing
     tracker.reconcile(pid: 7, listed: [first], alive: [first])
     tracker.reconcile(pid: 7, listed: [second, first], alive: [second, first])
     #expect(AppBar.labels(summaries()) == ["Tab", "Docs"])
+  }
+
+  @Test func nicknameSaveSurvivesTabSelectionAndListingGaps() throws {
+    var routes = NativeTabRouting<String>(pid: 7)
+    let alive: Set = [first, second]
+    _ = routes.reconcile(listed: [first], alive: alive) { _ in "bar" }
+    let initial = try #require(routes.name(of: first))
+    #expect(initial.target == first)
+    _ = routes.reconcile(listed: [second], alive: alive) { _ in "bar" }
+    #expect(routes.name(of: first)?.target == second)
+    let saved = routes.rename(initial, to: "Work")
+    #expect(saved)
+    let switched = try #require(routes.name(of: first))
+    #expect(switched.nickname == "Work")
+    _ = routes.reconcile(listed: nil, alive: alive) { _ in nil }
+    #expect(routes.name(of: first)?.target == nil)
+    let updated = routes.rename(switched, to: "Docs")
+    #expect(updated)
+    _ = routes.reconcile(listed: [first], alive: alive) { _ in "bar" }
+    #expect(routes.name(of: first)?.nickname == "Docs")
   }
 
   @Test(arguments: ["close", "quit", "replacement"])

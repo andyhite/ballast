@@ -111,7 +111,12 @@ private func expectOrder(_ model: SpaceModel, _ order: [[WindowID]]) {
     var model = makeModel([a, b, c, d, e])
     for id in [b, c, d, e] { model.group(id, with: a) }
     model.focus(b)
-    model.apply(WindowDelta(removed: [b, b]))
+    var session = SpaceSession(model: model)
+    var recovery = Recovery()
+    session.apply(
+      WindowDelta(removed: [b, b]), decisions: [:], fixed: [], recovery: &recovery,
+      key: { _ in nil })
+    model = session.model
     #expect(model.spaces[0].stackGroups.first?.active == c)
     model.remove(a)
     #expect(model.spaces[0].stackGroups.first?.active == c)
@@ -179,8 +184,7 @@ private func expectOrder(_ model: SpaceModel, _ order: [[WindowID]]) {
     expectOrder(model, [[f, d, e, a, c, b], []])
   }
 
-  @Test(arguments: [true, false])
-  func aReusedNumberDoesNotInheritTheOldMembership(viaSession: Bool) {
+  @Test func aReusedNumberDoesNotInheritTheOldMembership() {
     var tracker = WindowTracker()
     var session = SpaceSession(model: makeModel([a, b, c]))
     tracker.reconcile(pid: a.pid, listed: [a, b], alive: [a, b])
@@ -188,12 +192,8 @@ private func expectOrder(_ model: SpaceModel, _ order: [[WindowID]]) {
     session.model.group(c, with: a)
     session.model.selectInGroup(b)
     let delta = tracker.reconcile(pid: a.pid, listed: [a, b], alive: [a, b], replaced: [b])
-    if viaSession {
-      var recovery = Recovery()
-      session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
-    } else {
-      session.model.apply(delta)
-    }
+    var recovery = Recovery()
+    session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: { _ in nil })
     expectOrder(session.model, [[a, c, b], []])
     #expect(session.model.spaces[0].stackGroups.map(\.members) == [[a, c]])
     #expect(session.model.spaces[0].stackGroups.first?.active == c)

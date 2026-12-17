@@ -67,6 +67,13 @@ private final class TabDesktop: SpaceDesktop {
   }
 }
 
+extension SpaceSession {
+  fileprivate mutating func apply(_ delta: WindowDelta, desk: TabDesktop) {
+    var recovery = Recovery()
+    apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+  }
+}
+
 @Suite struct NativeTabRoutingTests {
   @Test func firstTabKeepsItsVisibleSlotDespiteASpaceRule() {
     let desk = TabDesktop()
@@ -310,15 +317,15 @@ private final class TabDesktop: SpaceDesktop {
   @Test(arguments: [false, true])
   func repeatedSwitchesKeepTheTileAndOnlyMoveItsSelectedHost(floating: Bool) throws {
     let desk = TabDesktop()
-    var model = SpaceModel(names: ["Work", "Elsewhere"])
-    model.adopt(other)
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Elsewhere"]))
+    session.model.adopt(other)
     let first = desk.select(a)
     #expect(first.added == [a])
-    model.adopt(a, as: .place(space: nil, floating: floating))
-    model.focus(other)
-    model.focus(a)
-    let before = model
-    let space = try #require(model.space(model.focusedSpace))
+    session.model.adopt(a, as: .place(space: nil, floating: floating))
+    session.model.focus(other)
+    session.model.focus(a)
+    let before = session.model
+    let space = try #require(session.model.space(session.model.focusedSpace))
     var input = LayoutInput(
       bounds: bounds, windows: space.windows, floating: space.floating,
       frames: [a: home, other: home])
@@ -335,19 +342,19 @@ private final class TabDesktop: SpaceDesktop {
       let original = desk.physical.frames
       let delta = desk.select(host)
       #expect(delta.added.isEmpty && delta.removed.isEmpty && !delta.listingChanged)
-      model.apply(delta)
-      #expect(model == before)
+      session.apply(delta, desk: desk)
+      #expect(session.model == before)
       #expect(desk.routes.tile(for: host) == a)
       #expect([a, b, c].compactMap(desk.target) == [host])
       let stale = host == b ? a : b
       #expect(desk.routes.tile(for: stale) == nil)
       let changed = desk.routes.updateTitle("Late title", of: stale)
       #expect(!changed)
-      let currentSpace = try #require(model.space(space.id))
+      let currentSpace = try #require(session.model.space(space.id))
       let summaries = currentSpace.windows.map { id in
         WindowSummary(
           id: id, app: "Editor", title: desk.routes.title(of: id), name: desk.routes.name(of: id),
-          space: space.id, active: model.focusTarget == id,
+          space: space.id, active: session.model.focusTarget == id,
           floating: currentSpace.floating.contains(id))
       }
       let summary = try #require(summaries.first { $0.id == a })
@@ -368,22 +375,21 @@ private final class TabDesktop: SpaceDesktop {
 
   @Test func hiddenSwitchesRetainOneRestoreFrameAndRevealAndRaiseTheCurrentTab() throws {
     let desk = TabDesktop()
-    var model = SpaceModel(names: ["Work", "Home"])
-    let work = model.focusedSpace
-    let second = model.spaceOrder[1]
-    model.apply(desk.select(a))
-    model.focus(a)
-    var session = SpaceSession(model: model)
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    let work = session.model.focusedSpace
+    let second = session.model.spaceOrder[1]
+    session.apply(desk.select(a), desk: desk)
+    session.model.focus(a)
     session.setup.displaysChanged(
       [
         DisplayDescriptor(
           id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1200, height: 800))
       ],
-      model: model, saved: [:])
+      model: session.model, saved: [:])
     _ = try session.show(second, raise: false, desktop: desk).get()
     let hidden = session.model
     for host in [b, a, b, c] {
-      session.model.apply(desk.select(host))
+      session.apply(desk.select(host), desk: desk)
       #expect(session.model == hidden)
       #expect(session.save(to: desk))
       #expect(desk.saved.hidden.map(\.window) == [key(host)])
@@ -412,10 +418,10 @@ private final class TabDesktop: SpaceDesktop {
   func pauseAfterSelectedTabClosesRestoresTheProvenSurvivor(refused: Bool) throws {
     let desk = TabDesktop()
     var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
-    session.model.apply(desk.select(a))
+    session.apply(desk.select(a), desk: desk)
     _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
     session.model.focusSpace(session.model.spaceOrder[1])
-    session.model.apply(desk.select(b))
+    session.apply(desk.select(b), desk: desk)
     try session.concealer.repark(a, screens: desk.screens, client: desk.client).get()
     #expect(session.save(to: desk))
     #expect(desk.saved.hidden.map(\.window) == [key(b)])
@@ -553,10 +559,10 @@ private final class TabDesktop: SpaceDesktop {
 
   @Test func missedBarOnSwitchBackReservesOneTileUntilSelectionIsProven() throws {
     let desk = TabDesktop()
-    var model = SpaceModel(names: ["Work"])
-    model.apply(desk.select(a))
-    model.focus(a)
-    let original = model
+    var session = SpaceSession(model: SpaceModel(names: ["Work"]))
+    session.apply(desk.select(a), desk: desk)
+    session.model.focus(a)
+    let original = session.model
     #expect(!desk.select(b).listingChanged)
     desk.owner = nil
     let missing = desk.routes.reconcile(listed: [a], alive: [a, b]) { _ in nil }
@@ -566,9 +572,9 @@ private final class TabDesktop: SpaceDesktop {
     for host in [a, b, a] {
       let delta = desk.select(host, alive: [a, b])
       #expect(delta.isEmpty)
-      model.apply(delta)
-      #expect(model == original && desk.routes.tile(for: host) == a)
-      let space = try #require(model.space(model.focusedSpace))
+      session.apply(delta, desk: desk)
+      #expect(session.model == original && desk.routes.tile(for: host) == a)
+      let space = try #require(session.model.space(session.model.focusedSpace))
       #expect(space.windows.compactMap(desk.target) == [host])
       let rows = space.windows.map {
         WindowSummary(
@@ -875,7 +881,7 @@ private final class TabDesktop: SpaceDesktop {
   @Test func closingTheFirstHostAndLosingTheBarDoNotRetireTheTile() throws {
     let desk = TabDesktop()
     var session = SpaceSession(model: SpaceModel(names: ["Work"]))
-    session.model.apply(desk.select(a))
+    session.apply(desk.select(a), desk: desk)
     session.model.focus(a)
     let before = session.model
     let gap = desk.routes.reconcile(listed: [], alive: []) { _ in nil }
@@ -972,12 +978,11 @@ private let display = DisplayDescriptor(
 
 /// Tile `a` focused in a shown Work Space, with `host` selected before any Compare.
 private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSession {
-  var model = SpaceModel(names: ["Work", "Home"])
-  model.apply(desk.select(a))
-  model.focus(a)
-  if host != a { model.apply(desk.select(host)) }
-  var session = SpaceSession(model: model)
-  session.setup.displaysChanged([display], model: model, saved: [:])
+  var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+  session.apply(desk.select(a), desk: desk)
+  session.model.focus(a)
+  if host != a { session.apply(desk.select(host), desk: desk) }
+  session.setup.displaysChanged([display], model: session.model, saved: [:])
   return session
 }
 
@@ -988,7 +993,7 @@ private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSessio
     var session = shownSession(desk, host: when == "before" ? b : a)
     let split = try session.startComparison(focused: a, desktop: desk)
     if when == "during" {
-      session.model.apply(desk.select(b))
+      session.apply(desk.select(b), desk: desk)
       desk.physical.frames[b] = split.left  // The selected tab inherits the container's frame.
       #expect(session.save(to: desk))
     }
@@ -1011,7 +1016,7 @@ private func shownSession(_ desk: TabDesktop, host: WindowID = a) -> SpaceSessio
     var session = shownSession(desk)
     let split = try session.startComparison(focused: a, desktop: desk)
     let moved = desk.physical.moved
-    session.model.apply(desk.select(b))
+    session.apply(desk.select(b), desk: desk)
     desk.physical.frames[b] = split.left
     if refused {
       desk.physical.writes[b] = 0
