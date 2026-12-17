@@ -56,18 +56,7 @@ final class BarDrag {
 
   private func watchForInterruption() {
     let events: NSEvent.EventTypeMask = [.keyDown, .rightMouseDown, .leftMouseDown, .leftMouseUp]
-    if let local = NSEvent.addLocalMonitorForEvents(
-      matching: events,
-      handler: { [weak self] event in
-        if event.type == .leftMouseUp {
-          // Let SwiftUI finish the drop first. A lost gesture may never call onEnded.
-          DispatchQueue.main.async { [weak self] in self?.cancel() }
-        } else {
-          self?.interrupt(event)
-        }
-        return event.type == .keyDown && event.keyCode == 53 ? nil : event
-      })
-    {
+    if let local = NSEvent.addLocalMonitorForEvents(matching: events, handler: Self.monitor(self)) {
       monitors.append(local)
     }
     // The bar is nonactivating: Escape can be delivered to the frontmost app instead.
@@ -76,6 +65,20 @@ final class BarDrag {
       handler: { [weak self] event in self?.interrupt(event) })
     {
       monitors.append(global)
+    }
+  }
+
+  /// The local monitor's handler. A drag that is gone or cancelled passes every event on.
+  static func monitor(_ drag: BarDrag) -> (NSEvent) -> NSEvent? {
+    { [weak drag] event in
+      guard let drag, !drag.cancelled else { return event }
+      if event.type == .leftMouseUp {
+        // Let SwiftUI finish the drop first. A lost gesture may never call onEnded.
+        DispatchQueue.main.async { [weak drag] in drag?.cancel() }
+      } else {
+        drag.interrupt(event)
+      }
+      return event.type == .keyDown && event.keyCode == 53 ? nil : event
     }
   }
 

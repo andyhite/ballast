@@ -938,6 +938,8 @@ final class Controller {
   private func refreshBars() {
     let screens = managing ? Self.screens() : []
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0, controller: self)
+    // A closed panel's buttons may never report disappearing.
+    spaceBarItems = spaceBarItems.filter { bars.hasPanel(on: $0.key) }
     pushSpaceBar()
   }
 

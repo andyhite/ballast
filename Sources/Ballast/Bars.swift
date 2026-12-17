@@ -14,6 +14,8 @@ final class BarHost {
     panels[screen]?.presentation.phase == .shown
   }
 
+  func hasPanel(on screen: UInt32) -> Bool { panels[screen] != nil }
+
   func cancelDrags() {
     for panel in panels.values { panel.presentation.drag?.cancel() }
   }

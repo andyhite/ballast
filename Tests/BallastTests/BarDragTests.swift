@@ -210,6 +210,23 @@ private struct Fixture {
     }
   }
 
+  @Test func onlyALiveDragConsumesEscape() throws {
+    let f = Fixture()
+    let escape = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+        keyCode: 53))
+    var drag: BarDrag? = f.drag()
+    let live = BarDrag.monitor(try #require(drag))
+    #expect(live(escape) == nil && drag?.cancelled == true)
+    #expect(live(escape) === escape)
+    drag = f.drag()
+    let leaked = BarDrag.monitor(try #require(drag))
+    drag = nil
+    #expect(leaked(escape) === escape)
+  }
+
   @Test func closedWindowLostSpaceAndChangedDisplayCancel() async {
     let f = Fixture()
     var moved = f.state
