@@ -296,7 +296,10 @@ public struct SpaceSession: Sendable {
     where hidden && isShown(model.spaceID(containing: id)) && !isInactiveMember(id, desktop)
       && isRevealable(id, desktop: desktop)
     {
-      _ = concealer.reveal(id, screens: desktop.screens, client: desktop.client)
+      // Repair a pending move on a shown Space before placement can replace its original frame.
+      let pending = concealer.concealed[id]?.method == .unverified
+      _ = concealer.reveal(
+        id, at: nil, exact: pending, screens: desktop.screens, client: desktop.client)
     }
     return !taken.isEmpty
   }

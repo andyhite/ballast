@@ -66,6 +66,41 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     return (session, desktop)
   }
 
+  @Test(arguments: [true, false])
+  func placementRetriesOnlyAnExposedPark(acceptsMove: Bool) throws {
+    var (session, desktop) = try start()
+    let client = desktop.client
+    let parked = try #require(client.frames[b1])
+    let moves = client.moved
+    let echo = session.concealer.noteParkedMove(b1, frame: parked, screens: screens)
+    #expect(!echo)
+    #expect(session.plan(screens: screens)?.conceal.isEmpty == true)
+
+    let exposed = try #require(home[c1])
+    client.frames[b1] = exposed
+    let moved = session.concealer.noteParkedMove(b1, frame: exposed, screens: screens)
+    let repeated = session.concealer.noteParkedMove(b1, frame: exposed, screens: screens)
+    #expect(moved && !repeated)
+    #expect(session.plan(screens: screens)?.conceal == [b1])
+    #expect(client.moved == moves && session.concealer.uncertain == [b1])
+    if !acceptsMove { client.writes[b1] = 0 }
+    let result = session.showShown(desktop: desktop)
+    if acceptsMove {
+      #expect(try result.get().concealed == [b1])
+      #expect(Concealer.exposure(client.frames[b1]!, on: screens) == 0)
+      #expect(session.concealer.uncertain.isEmpty)
+    } else {
+      guard case .failure(.failed(let failure)) = result else {
+        throw RefusalMissing(result: "\(result)")
+      }
+      #expect(failure.window == b1 && failure.stranded == [b1])
+      #expect(client.frames[b1] == exposed && session.concealer.uncertain == [b1])
+    }
+    #expect(session.concealer.concealed[b1]?.restore == home[b1])
+    let saved = try desktop.store.load().hidden.first { $0.window.id == b1 }
+    #expect(saved?.restore == home[b1])
+  }
+
   @Test func resumeReconcilesOnceAndFollowsFocusAcrossUndocking() throws {
     var (session, desktop) = try start()
     var tracker = TrackedApps()
@@ -1554,14 +1589,10 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     fresh.focus(a1)
     session = SpaceSession(model: fresh)
     session.setup.displaysChanged(displays, model: fresh, saved: config.mappings)
-    let taken = recovery.retry(
-      live: { $0 == key }, now: 0, concealer: &session.concealer, screens: screens, client: client)
+    #expect(session.retryRecovery(&recovery, now: 0, settling: false, desktop: desktop))
     desktop.carried = recovery
-    #expect(taken == [a1: true] && recovery.leftover.hidden.isEmpty)
-    // The observer tries a shown window directly before the next placement pass.
-    #expect(throws: ConcealError.notRestored(clamped)) {
-      try session.concealer.reveal(a1, screens: screens, client: client).get()
-    }
+    #expect(recovery.leftover.hidden.isEmpty)
+    #expect(client.frames[a1] == clamped)
     #expect(session.save(to: desktop))
     expectUncertainA1(session, desktop)
 

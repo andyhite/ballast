@@ -1336,6 +1336,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         return
       }
       guard let id = currentTile(element, in: app, attached: true) else { return }
+      if case .parked = concealer.concealed[id]?.method {
+        if !settling, !session.isComparing(id), case .success(let frame) = gatedFrame(element),
+          concealer.noteParkedMove(id, frame: frame, screens: screens)
+        {
+          needsPlacement = true
+        }
+        return
+      }
       if model.isAttached(id) {
         guard notification == kAXMovedNotification else { return }
         return Self.buttonDown ? watchAttachedMove(id) : reattachMoved(id)

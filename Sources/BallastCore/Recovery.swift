@@ -999,7 +999,7 @@ extension Concealer {
     }
     // A pending move may have been clamped somewhere reachable. Let placement decide
     // whether to restore or re-hide it. A user minimize proves neither.
-    if minimized
+    if screens.isEmpty || minimized
       || (record.parked == nil && !record.minimized && !FrameApplier.same(frame, record.restore))
     {
       insert(window, Concealment(method: .unverified, restore: record.restore))

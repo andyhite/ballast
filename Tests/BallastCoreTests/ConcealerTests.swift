@@ -31,6 +31,7 @@ private final class FakeClient: ConcealClient {
   var clamping: Set<Int32> = []
   var bounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
   var keepTitleBar = false
+  var roundToCells = false
   var unresponsive: Set<Int32> = []
   var rejectedState: WindowID?
   var rejectedFrame: WindowID?
@@ -64,6 +65,10 @@ private final class FakeClient: ConcealClient {
     if fails(.write, window) { return .failure(.unresponsive) }
     var frame = target
     if target.size != current.size { resizeCount += 1 }
+    if roundToCells {
+      frame.size.width = (target.width / 8).rounded() * 8
+      frame.size.height = (target.height / 8).rounded() * 8
+    }
     if clamping.contains(window.pid) {
       frame.origin.x = min(max(frame.minX, bounds.minX), bounds.maxX - frame.width)
       frame.origin.y = min(max(frame.minY, bounds.minY), bounds.maxY - frame.height)
@@ -295,6 +300,9 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
       restoreFrames: [notes1: window], targets: [notes2: start])
     #expect(report.failure == nil)
     #expect(client.frames[notes2] == start)
+    let parking = concealer.noteParkedMove(notes1, frame: client.frames[notes1]!, screens: [laptop])
+    let reveal = concealer.noteParkedMove(notes2, frame: start, screens: [laptop])
+    #expect(!parking && !reveal)
     #expect(concealer.concealed[notes1]?.restore == window)
     #expect(concealer.concealed[notes2] == nil)
   }
@@ -337,6 +345,69 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     _ = concealer.conceal(notes1, screens: [laptop, right], client: client)
     #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
     #expect(Concealer.isReachable(client.frames[notes1]!, on: [laptop]))
+  }
+
+  @Test(arguments: PauseRevealTests.Stop.allCases)
+  func roundedRestoreAfterUndockingClearsTheTimeout(stop: PauseRevealTests.Stop) throws {
+    let original = CGRect(x: 1600, y: 100, width: 2000, height: 1200)
+    let client = FakeClient([terminal: original])
+    client.roundToCells = true
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    let docked = [laptop, right]
+    try #require(try session.concealer.conceal(terminal, screens: docked, client: client).get())
+    client.failAt[terminal] = [.write: [1]]
+    #expect(
+      failure(session.concealer.reveal(terminal, screens: docked, client: client))
+        == .frame(.unresponsive))
+    try #require(session.concealer.uncertain == [terminal])
+
+    var motion = FrameApplier()
+    let desktop = TestDesktop(client, screens: [laptop])
+    let kept = try stop.restore(&session, motion: &motion, desktop: desktop)
+    #expect(kept.isEmpty && session.concealer.concealed.isEmpty)
+    #expect(client.frames[terminal] == CGRect(x: 0, y: 0, width: 1512, height: 984))
+  }
+
+  @Test func uncertainRestoreAcceptsAnOriginChangeOnlyOnItsDisplay() throws {
+    let screens = [laptop, right]
+    let client = FakeClient([terminal: window])
+    var concealer = Concealer()
+    try #require(try concealer.conceal(terminal, screens: screens, client: client).get())
+    client.failAt[terminal] = [.write: [1]]
+    _ = concealer.reveal(terminal, screens: screens, client: client)
+    client.clamping = [terminal.pid]
+    for dx: CGFloat in [1600, -600] {
+      client.bounds = window.offsetBy(dx: dx, dy: 0)
+      #expect(
+        failure(concealer.reveal(terminal, screens: screens, client: client))
+          == .notRestored(client.bounds))
+      #expect(concealer.concealed[terminal]?.restore == window)
+    }
+    client.bounds = window.offsetBy(dx: 25, dy: 10)
+    try concealer.reveal(terminal, screens: screens, client: client).get()
+    #expect(client.frames[terminal] == client.bounds && concealer.concealed.isEmpty)
+  }
+
+  @Test func missingScreensCannotVerifyOrDiscardAHide() throws {
+    let client = FakeClient([notes1: window])
+    var concealer = Concealer()
+    #expect(concealer.conceal(notes1, screens: [], client: client) == .failure(.noSafeSpot))
+    #expect(concealer.concealed.isEmpty && client.frameWrites.isEmpty)
+    try #require(try concealer.conceal(notes1, screens: [laptop], client: client).get())
+    let record = RecoveryRecord(window: key(notes1), restore: window, parked: client.frames[notes1])
+    client.frames[notes1] = window
+    client.frameWrites = []
+    var adopted = Concealer()
+    #expect(try adopted.adopt(record, screens: [], client: client).get())
+    #expect(adopted.uncertain == [notes1] && adopted.concealed[notes1]?.restore == window)
+    #expect(concealer.conceal(notes1, screens: [], client: client) == .failure(.noSafeSpot))
+    #expect(concealer.uncertain == [notes1])
+    #expect(failure(concealer.repark(notes1, screens: [], client: client)) == .noSafeSpot)
+    #expect(concealer.conceal(notes1, screens: [], client: client) == .failure(.noSafeSpot))
+    #expect(concealer.uncertain == [notes1] && concealer.concealed[notes1]?.restore == window)
+    #expect(client.frameWrites.isEmpty)
+    try concealer.repark(notes1, screens: [laptop], client: client).get()
+    #expect(hidden(client.frames[notes1]!, [laptop]))
   }
 
   @Test func unrevealableWindowKeepsItsRecord() {

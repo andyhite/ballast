@@ -139,12 +139,24 @@ public struct Concealer: Sendable {
   /// AppKit may keep the title bar above the Dock. Allow only a one-point-wide edge
   /// at the bottom in that case, never a strip running down a neighbouring display.
   static func isParked(_ frame: CGRect, on screens: [ScreenArea]) -> Bool {
+    guard !screens.isEmpty else { return false }
     if exposure(frame, on: screens) <= maxExposure { return true }
     return screens.allSatisfy { screen in
       let overlap = screen.frame.intersection(frame)
       return overlap.isEmpty
         || (overlap.width <= sliver && overlap.minY >= screen.visible.maxY - 64)
     }
+  }
+
+  /// An app can move its own window out of hiding. Leave the write to placement.
+  package mutating func noteParkedMove(
+    _ window: WindowID, frame: CGRect, screens: [ScreenArea]
+  ) -> Bool {
+    guard let record = concealed[window], case .parked = record.method,
+      !screens.isEmpty, !Self.isParked(frame, on: screens)
+    else { return false }
+    concealed[window] = Concealment(method: .unverified, restore: record.restore)
+    return true
   }
 
   /// Hides one window. Returns false when it was left alone because it is already minimized
@@ -165,6 +177,12 @@ public struct Concealer: Sendable {
     screens: [ScreenArea], client: some ConcealClient, isCurrent: () -> Bool = { true }
   ) -> Result<Bool, ConcealError> {
     let record = concealed[window]
+    guard !screens.isEmpty else {
+      if let record, case .parked = record.method {
+        concealed[window] = Concealment(method: .unverified, restore: record.restore)
+      }
+      return .failure(.noSafeSpot)
+    }
     if let record, record.method != .unverified { return .success(true) }
     let original: CGRect
     switch client.isMinimized(window).flatMap({ minimized in
@@ -230,6 +248,7 @@ public struct Concealer: Sendable {
     client: some ConcealClient, isCurrent: () -> Bool = { true }
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
+    guard !screens.isEmpty else { return .failure(.noSafeSpot) }
     let strip = start == nil && record.strip
     var current: CGRect
     switch record.method {
@@ -278,10 +297,10 @@ public struct Concealer: Sendable {
       case .success(let readback): current = readback
       }
     }
-    // A group selection, rollback or repair needs its tile, not just a visible frame.
-    let mustMatch = exact || (start == nil && record.method == .unverified && !strip)
-    guard Self.restored(current, at: start, on: screens),
-      !mustMatch || FrameApplier.same(current, target)
+    // An uncertain restore may clamp on its destination display. Repairs still need the tile.
+    let destination = record.method == .unverified && !strip ? target : start
+    guard Self.restored(current, at: destination, on: screens),
+      !exact || FrameApplier.same(current, target)
     else {
       if strip { return .failure(.notRestored(current)) }
       let method: Concealment.Method =
