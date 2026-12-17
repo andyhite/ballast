@@ -12,10 +12,9 @@ package struct SessionRestoration {
 
   private struct Closes {
     let started: Double
-    var hints: Set<UUID> = []
+    var deadlines: [UUID: Date] = [:]
   }
-  private var recent: [Int32: Closes] = [:]
-  private var waiting: [Int32: Closes] = [:]
+  private var closing: [Int32: Closes] = [:]
 
   package init(hints: [SessionHint]) { self.hints = hints }
 
@@ -41,7 +40,7 @@ package struct SessionRestoration {
     return ids
   }
 
-  package mutating func remove(_ window: WindowID, closingProcess: Double?) {
+  package mutating func remove(_ window: WindowID, closingProcess: Double?, now: Date) {
     returned.remove(window)
     defer { live[window] = nil }
     guard let started = closingProcess else {
@@ -51,32 +50,33 @@ package struct SessionRestoration {
     var ids = takeDeferred(for: window)
     if let hint = live[window] { ids.insert(hint.id) }
     guard !ids.isEmpty else { return }
-    recent[window.pid, default: Closes(started: started)].hints.formUnion(ids)
+    if closing[window.pid]?.started != started { closing[window.pid] = Closes(started: started) }
+    // Windows can disappear several sweeps before the process exits on quit.
+    let deadline = now.addingTimeInterval(15)
+    for id in ids { closing[window.pid]?.deadlines[id] = deadline }
   }
 
   package mutating func terminated(_ pid: Int32) {
-    recent[pid] = nil
-    waiting[pid] = nil
+    closing[pid] = nil
   }
 
   private func isClosing(_ id: UUID, in key: WindowKey) -> Bool {
-    func contains(_ closes: Closes?) -> Bool {
-      guard let closes else { return false }
-      return closes.started == key.started && closes.hints.contains(id)
-    }
-    return contains(recent[key.pid]) || contains(waiting[key.pid])
+    guard let closes = closing[key.pid], closes.started == key.started else { return false }
+    return closes.deadlines[id] != nil
   }
 
-  /// Destroy notifications can arrive in a burst just before a quit. Require a full
-  /// interval between two timer sweeps, not merely another notification from that burst.
-  package mutating func tick(runningStart: (Int32) -> Double?) {
-    for (pid, closes) in waiting where runningStart(pid) == closes.started {
-      for id in closes.hints where !live.values.contains(where: { $0.id == id }) {
-        retired.insert(id)
+  package mutating func tick(now: Date, runningStart: (Int32) -> Double?) {
+    for (pid, closes) in closing {
+      guard runningStart(pid) == closes.started else {
+        closing[pid] = nil
+        continue
       }
+      for (id, deadline) in closes.deadlines where now >= deadline {
+        closing[pid]?.deadlines[id] = nil
+        if !live.values.contains(where: { $0.id == id }) { retired.insert(id) }
+      }
+      if closing[pid]?.deadlines.isEmpty == true { closing[pid] = nil }
     }
-    waiting = recent
-    recent.removeAll()
   }
 
   private static let renewal: TimeInterval = 3600
@@ -140,6 +140,9 @@ package struct SessionRestoration {
     session: inout SpaceSession, desktop: some SpaceDesktop,
     rename: ((WindowID, String) -> Void)? = nil, isCurrent: () -> Bool = { true }
   ) -> TransitionResult? {
+    let byKey = Dictionary(
+      arrivals.lazy.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+    let arrivals = byKey.count == arrivals.count ? arrivals : Array(byKey.values)
     let spaces = Set(session.model.spaceOrder)
     let bound = Set(live.values.map(\.id))
     let pending = hints.filter { !bound.contains($0.id) && !retired.contains($0.id) }
@@ -185,7 +188,7 @@ package struct SessionRestoration {
     var matches: [WindowID: SessionHint] = [:]
     guard
       next.reconcile(
-        arrivals, plan: plan, pending: pending, completeApps: completeApps, now: now,
+        arrivals, byKey: byKey, plan: plan, pending: pending, completeApps: completeApps, now: now,
         model: &session.model, matches: &matches, carried: desktop.carried)
     else {
       self = next
@@ -222,12 +225,13 @@ package struct SessionRestoration {
   }
 
   private mutating func reconcile(
-    _ arrivals: [SessionMatcher.Arrival], plan: SessionMatcher.Plan, pending: [SessionHint],
+    _ arrivals: [SessionMatcher.Arrival], byKey: [WindowKey: SessionMatcher.Arrival],
+    plan: SessionMatcher.Plan, pending: [SessionHint],
     completeApps: Set<Data>, now: Date, model: inout SpaceModel,
     matches: inout [WindowID: SessionHint], carried: Recovery
   ) -> Bool {
-    let byKey = Dictionary(uniqueKeysWithValues: arrivals.map { ($0.key, $0) })
-    var anchors = Dictionary(uniqueKeysWithValues: live.map { ($0.value.id, $0.key) })
+    var anchors = Dictionary(
+      live.lazy.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
     var previous: [SpaceID: WindowID] = [:]
     var links: [WindowID] = []
     var restored = false
@@ -288,7 +292,7 @@ package struct SessionRestoration {
               || (saved.durableWindow != nil && saved.durableWindow == identity.durableWindow))
         }
         if !conflicts.isEmpty && unresolved.contains(identity.app) { continue }
-        // A quick reopen gets a fresh entry only after the old close survives a tick.
+        // A quick reopen gets a fresh entry only after the old close is confirmed.
         if conflicts.contains(where: { isClosing($0.id, in: arrival.key) }) { continue }
         retired.formUnion(conflicts.map(\.id))
         returned.remove(id)
@@ -333,7 +337,7 @@ package struct SessionRestoration {
           if let group = space.stackGroup(containing: id) {
             if !group.members.contains(peer) {
               let first = space.stackGroup(containing: peer)?.members.first ?? peer
-              let start = space.windows.firstIndex(of: first)!
+              guard let start = space.windows.firstIndex(of: first) else { continue }
               let anchor = start == 0 ? nil : space.windows[start - 1]
               model.reorderTile(id, after: after ? peer : anchor)
               changed = true

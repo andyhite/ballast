@@ -1240,7 +1240,9 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     first.rename(a, "Editing")
     first.edit { $0.move(a, to: home) }
 
-    let store = box.launch(time: 30).store
+    let store = SessionStore(
+      enabled: true, file: box.file, loadKey: { [key = box.key] in key },
+      clock: { [self] in Date(timeIntervalSince1970: 30 + elapsed.withLock { $0 }) })
     let second = Run(store: store)
     second.desk.processStart = 20
     let peers = untitledPeer ? [c] : []
@@ -1257,7 +1259,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       second.quitApps()
     } else {
       second.list(peers, alive: Set(peers))
-      second.tick()
+      elapsed.withLock { $0 = 15 }
       second.tick()
     }
     try second.pass(documents: [:], editor: b.pid, key: box.key)
@@ -1365,7 +1367,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.order.isEmpty)
     run.list([], alive: [])
     run.list([], alive: [])
-    run.tick()
+    elapsed.withLock { $0 = 15 }
     run.tick()
     try run.pass()
     let saved = store.load(try #require(store.generation))
@@ -1383,7 +1385,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     try run.pass(evidence: { $0 == a ? identity(b) : .init(app: app) })
     run.list([d], alive: [d])
     run.list([d], alive: [d])
-    run.tick()
+    elapsed.withLock { $0 = 15 }
     run.tick()
     try run.pass(evidence: { _ in .init(app: app) })
     let saved = store.load(try #require(store.generation))
@@ -1546,13 +1548,14 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       run.list(remaining, alive: Set(remaining))
       try run.pass()
     }
-    run.tick()
-    #expect(Set(store.load(try #require(store.generation)).map(\.id)) == Set(hints.map(\.id)))
-    if terminationNotice {
-      run.quitApps()
+    for _ in 0..<3 {
+      elapsed.withLock { $0 += 2 }
       run.tick()
     }
+    #expect(Set(store.load(try #require(store.generation)).map(\.id)) == Set(hints.map(\.id)))
+    if terminationNotice { run.quitApps() }
     elapsed.withLock { $0 = 20 }
+    if terminationNotice { run.tick() }
     run.desk.processStart = 20
     if !terminationNotice { run.tick() }
     run.list([c, b, a])
@@ -1578,6 +1581,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       run.list([], alive: [])
       run.tick()
       #expect(store.load(try #require(store.generation)).map(\.record.identity) == [identity(a)])
+      elapsed.withLock { $0 = 20 }
       run.tick()
     }
     try run.pass()
@@ -1587,8 +1591,26 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.desk.moves.isEmpty)
   }
 
-  @Test(arguments: [0, 1, 2], [false, true])
-  func sameProcessReopenDoesNotClaimAClosingDocument(ticks: Int, unresolved: Bool) throws {
+  @Test func staggeredClosesWaitForTheirOwnDeadlines() throws {
+    let store = try launch([hint(a), hint(b)])
+    let run = Run(store: store)
+    run.list([a, b])
+    try run.pass()
+    run.list([b], alive: [b])
+    run.list([b], alive: [b])
+    elapsed.withLock { $0 = 14 }
+    run.list([], alive: [])
+    run.list([], alive: [])
+    elapsed.withLock { $0 = 15 }
+    run.tick()
+    #expect(store.load(try #require(store.generation)).map(\.record.identity) == [identity(b)])
+    elapsed.withLock { $0 = 29 }
+    run.tick()
+    #expect(store.load(try #require(store.generation)).isEmpty)
+  }
+
+  @Test(arguments: [0, 14, 15], [false, true])
+  func sameProcessReopenDoesNotClaimAClosingDocument(seconds: Int, unresolved: Bool) throws {
     let saved = hint(a)
     let store = try launch([saved])
     let run = Run(store: store)
@@ -1599,7 +1621,8 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     run.list(peers, alive: Set(peers))
     run.list(peers, alive: Set(peers))
     try run.pass(evidence: { _ in .init(app: app) })
-    for _ in 0..<ticks { run.tick() }
+    elapsed.withLock { $0 = TimeInterval(seconds) }
+    if seconds > 0 { run.tick() }
 
     run.list([b] + peers)
     func reopened(_ id: WindowID) -> SessionMatcher.Identity {
@@ -1607,10 +1630,12 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     }
     try run.pass(evidence: reopened)
     #expect(run.session.model.spaceID(containing: b) == ordinary)
-    if ticks < 2 {
-      #expect(store.load(try #require(store.generation)).contains { $0.id == saved.id })
+    if seconds < 15 {
+      let records = store.load(try #require(store.generation))
+      #expect(records.filter { $0.record.identity == identity(a) }.map(\.id) == [saved.id])
+      elapsed.withLock { $0 = 15 }
+      run.tick()
     }
-    for _ in ticks..<2 { run.tick() }
     try run.pass(evidence: reopened)
     #expect(run.session.model.spaceID(containing: b) == ordinary)
     let records = store.load(try #require(store.generation))
@@ -1632,6 +1657,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     try run.pass(evidence: { _ in identity(a) })
     run.tick()
     if quit { run.quitApps() }
+    elapsed.withLock { $0 = 15 }
     run.tick()
     try run.pass(evidence: { _ in identity(a) })
     let records = store.load(try #require(store.generation))

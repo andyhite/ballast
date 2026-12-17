@@ -77,8 +77,12 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
   /// A missing member follows its nearest surviving predecessor in the same Space.
   /// A returned member that moved is not an anchor in its old Space.
   package static func merging(_ live: [Self], pending: [Self], closed: Set<UUID>) -> [Self] {
-    let current = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0.space) })
-    let selected = Set(live.compactMap { $0.group?.selected == true ? $0.group?.id : nil })
+    var current: [UUID: SpaceID] = [:]
+    var selected: Set<UUID> = []
+    for hint in live where current[hint.id] == nil {
+      current[hint.id] = hint.space
+      if let group = hint.group, group.selected { selected.insert(group.id) }
+    }
     var predecessor: [SpaceID: UUID] = [:]
     var after: [UUID?: [Self]] = [:]
     for var hint in pending where !closed.contains(hint.id) {
@@ -94,6 +98,7 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
     }
     var result = after[nil] ?? []
     for hint in live where !closed.contains(hint.id) {
+      guard current.removeValue(forKey: hint.id) != nil else { continue }
       result.append(hint)
       if let waiting = after[hint.id] { result += waiting }
     }

@@ -28,7 +28,7 @@ final class SessionDiscovery {
 
   func tick(runningStart: (Int32) -> Double?) {
     guard store.generation != nil else { return }
-    restoration.tick(runningStart: runningStart)
+    restoration.tick(now: store.now, runningStart: runningStart)
   }
 
   func terminated(_ pid: Int32) {
@@ -46,7 +46,7 @@ final class SessionDiscovery {
       placements[id] = nil
       self.fixed.remove(id)
       firstSeen[id] = nil
-      restoration.remove(id, closingProcess: closingProcess)
+      restoration.remove(id, closingProcess: closingProcess, now: store.now)
     }
     for id in delta.added {
       firstSeen[id] = store.now

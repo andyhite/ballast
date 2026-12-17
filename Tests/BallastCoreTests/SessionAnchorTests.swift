@@ -47,6 +47,33 @@ import Testing
     return (session, desktop, restoration, hints)
   }
 
+  @Test func repeatedLiveHintKeepsItsFirstPlacementAndPendingNeighborOnce() throws {
+    let (_, desktop) = try fixture.start()
+    let first = hint(arrival(ids[0], desktop, in: fixture.one), in: fixture.one)
+    let missing = hint(arrival(ids[1], desktop, in: fixture.one), in: fixture.one)
+    let duplicate = SessionHint(
+      id: first.id, identity: first.record.identity, space: fixture.one, floating: true,
+      lastSeen: now)
+    let merged = SessionHint.merging([first, duplicate], pending: [first, missing], closed: [])
+    #expect(merged == [first, missing])
+  }
+
+  @Test func repeatedArrivalKeyDoesNotDisruptOtherMatches() throws {
+    var (session, desktop) = try fixture.start()
+    let first = arrival(ids[0], desktop, in: fixture.one)
+    let second = arrival(ids[1], desktop, in: fixture.one)
+    let hints = [
+      hint(first, in: fixture.one, width: 0.25), hint(second, in: fixture.one, width: 0.5),
+    ]
+    var restoration = SessionRestoration(hints: hints)
+    let result = restoration.restore(
+      [first, first, second], completeApps: [fingerprint(10)], now: now,
+      session: &session, desktop: desktop)
+    _ = try #require(result).get()
+    #expect(session.anchors[ids[0]]?.width == 0.25)
+    #expect(session.anchors[ids[1]]?.width == 0.5)
+  }
+
   @Test func restoredSharesAndGroupMaximaFeedTheAllocatorAcrossResizeAndRecovery() throws {
     let group = UUID()
     let (session, _, _, _) = try restored(count: 4) { a in
