@@ -36,6 +36,57 @@ case "$mode" in
   *) step 'Ballast · Notarized DMG' ;;
 esac
 
+repo=andyhite/ballast
+check_publish() {
+  [ "$(git branch --show-current)" = main ] || fail 'Publish from main.'
+  changes=$(git status --porcelain)
+  [ -z "$changes" ] || fail 'Commit your changes before publishing.'
+  [ "$(uname -m)" = arm64 ] || fail 'The public download requires Apple Silicon.'
+  case "$(git remote get-url --push origin)" in
+    "git@github.com:$repo.git"|"https://github.com/$repo"|"https://github.com/$repo.git") ;;
+    *) fail "Expected origin to be $repo." ;;
+  esac
+  command -v python3 >/dev/null || fail 'Publishing requires Python 3.'
+  remote=$(gh api "repos/$repo/commits/main" --jq .sha)
+  if [ "$remote" != "$revision" ]; then
+    [ "$resume" = yes ] && [ "$rebuild" = no ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
+      || fail 'Sync main with GitHub before publishing.'
+  fi
+}
+
+update_tap() {
+  tap=repos/andyhite/homebrew-tap
+  cask=Casks/ballast.rb
+  retry_tap="Homebrew tap update failed for Ballast $1. Retry with scripts/release --publish"
+  sha=$(gh api "$tap/git/trees/HEAD?recursive=1" --jq '.tree[] | select(.path == "Casks/ballast.rb") | .sha') \
+    || fail "$retry_tap"
+  if [ -n "$sha" ]; then
+    # Read the exact blob the PUT will replace, so a concurrent edit causes a conflict.
+    tapped=$(gh api "$tap/git/blobs/$sha" -H 'Accept: application/vnd.github.raw+json' |
+      awk '$1 == "version" { print $2 }') || fail "$retry_tap"
+    if [ "$tapped" = "\"$1\"" ]; then return; fi
+  fi
+
+  step "Updating andyhite/tap/ballast to $1"
+  # A retry may have no local build, or a different one. Only trust the latest stable asset.
+  asset_info=$(gh api "repos/$repo/releases/latest" --jq '
+    select(.draft == false and .prerelease == false) | .tag_name as $tag |
+    .assets[] | select(.name == "Ballast.dmg" and .state == "uploaded") | "\($tag) \(.digest)"') \
+    || fail "$retry_tap"
+  digest=${asset_info#"v$1 sha256:"}
+  case "$digest" in
+    "$asset_info"|*[!0-9a-f]*) fail "Invalid or missing v$1 Ballast.dmg digest. $retry_tap" ;;
+  esac
+  [ "${#digest}" = 64 ] || fail "Invalid v$1 Ballast.dmg digest. $retry_tap"
+  content=$(sed -e "s/^  version .*/  version \"$1\"/" \
+    -e "s/^  sha256 .*/  sha256 \"$digest\"/" "$cask" | base64 | tr -d '\n') || fail "$retry_tap"
+  version=$1
+  set -- -f "message=Update Ballast to $version" -f "content=$content"
+  if [ -n "$sha" ]; then set -- "$@" -f "sha=$sha"; fi
+  gh api "$tap/contents/$cask" --method PUT --silent "$@" || fail "$retry_tap"
+  ok "Updated andyhite/tap/ballast to $version."
+}
+
 if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   plist=Resources/Info.plist
   revision=$(git rev-parse HEAD)
@@ -89,6 +140,10 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     awk -v version="$previous" -v bump="$bump" -v resume="$resume" -v current="$current" -f scripts/release-notes.awk)
   if [ -z "$plan" ]; then
     ok "No releasable changes since v$previous."
+    if [ "$mode" = --publish ] && [ "$rc" = no ] && [ "$current" = "$previous" ]; then
+      check_publish
+      update_tap "$previous"
+    fi
     exit 0
   fi
   version=$(printf '%s\n' "$plan" | sed -n '1p')
@@ -134,21 +189,7 @@ if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
     exit 0
   fi
 
-  repo=andyhite/ballast
-  [ "$(git branch --show-current)" = main ] || fail 'Publish from main.'
-  changes=$(git status --porcelain)
-  [ -z "$changes" ] || fail 'Commit your changes before publishing.'
-  [ "$(uname -m)" = arm64 ] || fail 'The public download requires Apple Silicon.'
-  case "$(git remote get-url --push origin)" in
-    "git@github.com:$repo.git"|"https://github.com/$repo"|"https://github.com/$repo.git") ;;
-    *) fail "Expected origin to be $repo." ;;
-  esac
-  command -v python3 >/dev/null || fail 'Publishing requires Python 3.'
-  remote=$(gh api "repos/$repo/commits/main" --jq .sha)
-  if [ "$remote" != "$revision" ]; then
-    [ "$resume" = yes ] && [ "$rebuild" = no ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
-      || fail 'Sync main with GitHub before publishing.'
-  fi
+  check_publish
 fi
 
 step 'Checking signing credentials'
@@ -274,16 +315,6 @@ $notes" "$rc" "$@"
   detail Release "https://github.com/$repo/releases/tag/$tag"
   detail Download "https://github.com/$repo/releases/download/$tag/$asset"
   if [ "$rc" = no ]; then
-    step 'Updating andyhite/tap/ballast'
-    tap=repos/andyhite/homebrew-tap
-    cask=Casks/ballast.rb
-    digest=$(shasum -a 256 <"$work/$asset" | awk '{print $1}')
-    content=$(sed -e "s/^  version .*/  version \"$version\"/" \
-      -e "s/^  sha256 .*/  sha256 \"$digest\"/" "$cask" | base64 | tr -d '\n')
-    sha=$(gh api "$tap/git/trees/HEAD?recursive=1" --jq '.tree[] | select(.path == "Casks/ballast.rb") | .sha')
-    set -- -f "message=Update Ballast to $version" -f "content=$content"
-    if [ -n "$sha" ]; then set -- "$@" -f "sha=$sha"; fi
-    gh api "$tap/contents/$cask" --method PUT --silent "$@" \
-      || fail "Ballast $version is public, but the tap update failed. Check $cask in andyhite/homebrew-tap before retrying the tap update."
+    update_tap "$version"
   fi
 fi

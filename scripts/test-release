@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 [ -n "${BALLAST_NESTED-}" ] || step 'Testing release decisions and publishing offline'
 root=$PWD
 sign_update=$root/.build/artifacts/sparkle/Sparkle/bin/sign_update
-[ -x "$sign_update" ] || swift package resolve
+[ -x "$sign_update" ] || fail 'Missing Sparkle tools; run swift package resolve before testing.'
 mkdir -p .build
 sandbox=$(mktemp -d "$PWD/.build/release-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
@@ -16,6 +16,7 @@ cp -R Casks "$sandbox/"
 cp Resources/Info.plist "$sandbox/Resources/"
 cd "$sandbox"
 git init -q -b main
+export TMPDIR=$PWD/.git
 git config user.name Test
 git config user.email test@example.invalid
 git remote add origin .
@@ -140,28 +141,38 @@ touch untracked
 if scripts/release --publish >.git/plan.log 2>error.log; then fail 'Expected a dirty checkout to block publication.'; fi
 grep -q 'Commit your changes' error.log
 # A notarizing release checks its notary profile before it builds or commits anything.
+stubs=$PWD/.git/stubs
+mkdir "$stubs"
+stub() { printf '#!/bin/sh\n%s\n' "$2" >"$1"; chmod +x "$1"; }
+stub "$stubs/xcrun" 'case "$*" in *"notarytool history"*) exit 1 ;; esac'
 printf '#!/bin/sh\necho "Developer ID Application: Test (TEAMID)"\n' >scripts/developer-id
 printf '#!/bin/sh\ntouch built\n' >scripts/build
 chmod +x scripts/developer-id scripts/build
 head=$(git rev-parse HEAD)
-if BALLAST_NOTARY_PROFILE=ballast-test-missing-profile scripts/release 2>error.log; then exit 1; fi
+if PATH=$stubs:$PATH BALLAST_NOTARY_PROFILE=ballast-test-missing-profile scripts/release 2>error.log; then exit 1; fi
 grep -q 'notarytool' error.log || { cat error.log >&2; exit 1; }
 [ ! -e built ] && [ "$(git rev-parse HEAD)" = "$head" ]
 
 # Publish offline. Stubs stand in for GitHub, Apple's tools, pushes and the keychain; the feed is
 # written by the real scripts/appcast and signed by Sparkle's sign_update with a throwaway key.
-stubs=$PWD/.git/stubs
-mkdir -p "$stubs" .git/github .build/artifacts/sparkle/Sparkle/bin
+mkdir -p .git/github .build/artifacts/sparkle/Sparkle/bin
 printf '%s\n' scripts/developer-id scripts/build scripts/verify scripts/appcast .build build >>.git/info/exclude
 rm -f untracked error.log
 echo '[]' >.git/github/releases.json
-head -c 32 /dev/urandom | base64 >.git/sparkle.key
-stub() { printf '#!/bin/sh\n%s\n' "$2" >"$1"; chmod +x "$1"; }
+# Feed a reproducible test seed to Sparkle on stdin, never a key file or the real keychain.
+stub .build/artifacts/sparkle/Sparkle/bin/sign_update "set -eu
+if [ \"\$1\" = --account ]; then shift 2; fi
+touch .git/appcast.log
+head -c 32 /dev/zero | base64 | '$sign_update' --ed-key-file - \"\$@\""
+sign_update=$PWD/.build/artifacts/sparkle/Sparkle/bin/sign_update
 stub scripts/build 'mkdir -p build/Ballast.app/Contents && cp Resources/Info.plist build/Ballast.app/Contents/'
 stub scripts/verify :
-stub scripts/appcast "echo \"\$*\" >>.git/appcast.log; exec '$root/scripts/appcast' --ed-key-file .git/sparkle.key \"\$@\""
-# The keychain: a stable publish compares this key with SUPublicEDKey.
-stub .build/artifacts/sparkle/Sparkle/bin/generate_keys 'cat .git/keychain'
+cp "$root/scripts/appcast" scripts/
+stub .build/artifacts/sparkle/Sparkle/bin/generate_keys 'case "${TEST_KEYCHAIN-missing}" in
+  missing) exit 1 ;;
+  mismatch) echo mismatch ;;
+  matching) plutil -extract SUPublicEDKey raw -o - Resources/Info.plist ;;
+esac'
 stub "$stubs/git" "case \"\$*\" in
   'remote get-url --push origin') echo git@github.com:andyhite/ballast.git ;;
   push\\ *) echo \"\$*\" >>.git/push.log ;;
@@ -197,14 +208,26 @@ db=.git/github/releases.json
 save() { jq "$@" "$db" >"$db.new"; mv "$db.new" "$db"; }
 once() { [ ! -e ".git/github/once-$1-$2" ] && : >".git/github/once-$1-$2"; }
 bad() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+case "$2" in repos/andyhite/homebrew-tap/*) echo "$2" >>.git/github/tap.log ;; esac
 case "$1 $2" in
   "api repos/andyhite/homebrew-tap/git/trees/HEAD?recursive=1")
     if [ -f .git/github/ballast.rb ]; then echo existing; fi ;;
+  "api repos/andyhite/homebrew-tap/git/blobs/existing")
+    [ "$3 $4" = "-H Accept: application/vnd.github.raw+json" ]
+    cat .git/github/ballast.rb ;;
   "api repos/andyhite/homebrew-tap/contents/Casks/ballast.rb")
     [ "$3 $4" = "--method PUT" ]
     if [ -f .git/github/ballast.rb ]; then [ "${11}" = sha=existing ]; fi
+    if [ -n "${GH_TAP_ONCE-}" ] && once tap put; then bad; fi
     printf "%s" "${9#content=}" | base64 -D >.git/github/ballast.rb ;;
   "api repos/andyhite/ballast/commits/main") git rev-parse HEAD ;;
+  "api repos/andyhite/ballast/releases/latest")
+    [ "$3" = --jq ]
+    if [ -n "${GH_MISSING_DIGEST-}" ]; then
+      jq -r ".[] | select(.latest) | del(.assets[].digest) | $4" "$db"
+      exit
+    fi
+    jq -r ".[] | select(.latest) | $4" "$db" ;;
   "api repos/andyhite/ballast/releases?per_page=100")
     [ -z "${GH_LIST_FAIL-}" ] || bad
     jq "[.]" "$db" ;;
@@ -238,9 +261,10 @@ case "$1 $2" in
         git tag "$tag" "$(jq -r --argjson id "$id" ".[] | select(.id == \$id) | .target" "$db")"
         save --argjson id "$id" --argjson body "$body" \
           "map(if .id == \$id then .draft = \$body.draft | .prerelease = \$body.prerelease | .latest = (\$body.make_latest == \"true\")
-            elif \$body.make_latest == \"true\" then .latest = false else . end)" ;;
+            elif \$body.make_latest == \"true\" then .latest = false else . end)"
+        if [ -n "${GH_PUBLISH_LOST-}" ]; then bad; fi ;;
     esac ;;
-  *) echo "unexpected gh $*" >&2; exit 1 ;;
+  *) echo "unexpected gh endpoint: $2" >&2; exit 1 ;;
 esac'
 PATH=$stubs:$PATH
 export PATH
@@ -256,8 +280,7 @@ check() { eval "$1" || { cat .git/github/releases.json >&2; fail "Failed: $1"; }
 
 # A missing or untrusted Sparkle key stops a stable publish before anything is committed or built.
 fails 'Sparkle key in keychain account ballast is missing' scripts/release --publish
-echo 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' >.git/keychain
-fails 'does not match SUPublicEDKey' scripts/release --publish
+fails 'does not match SUPublicEDKey' env TEST_KEYCHAIN=mismatch scripts/release --publish
 check '[ "$(git rev-parse HEAD)" = "$head" ] && [ ! -e build ] && [ ! -e .git/push.log ]'
 check '[ "$(releases length)" = 0 ]'
 
@@ -268,6 +291,8 @@ if grep -q "$(printf '\033')" .git/run.log; then fail 'Color escapes leaked into
 check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
 passes env LEGACY_IMAGES=yes scripts/release --local
 passes scripts/release --publish --rc
+passes scripts/release --publish --rc
+check 'grep -q "No changes since v2.1.0-rc.6" .git/run.log && [ ! -e .git/github/tap.log ]'
 check '[ ! -e .git/appcast.log ]'
 check '[ ! -e .git/github/ballast.rb ]'
 check '[ "$(releases "[.[] | select(.tag_name == \"v2.1.0-rc.6\" and .prerelease and (.latest | not) and (.draft | not))] | length")" = 1 ]'
@@ -275,7 +300,7 @@ check '[ "$(releases ".[0].assets | map(.name) | join(\" \")")" = Ballast-2.1.0-
 check 'git rev-parse -q --verify refs/tags/v2.1.0-rc.6 >/dev/null'
 
 # Stable after the candidate takes the next build. Failed or partial uploads stay private drafts.
-plutil -extract SUPublicEDKey raw -o - "$plist" >.git/keychain
+export TEST_KEYCHAIN=matching
 export GH_CORRUPT=Ballast-2.1.0-47.dmg
 fails 'v2.1.0 draft does not hold the verified files' scripts/release --publish
 unset GH_CORRUPT
@@ -300,7 +325,7 @@ cmp -s "$assets/Ballast.dmg" "$assets/Ballast-2.1.0-47.dmg"
 grep -Fxq '  version "2.1.0"' .git/github/ballast.rb
 digest=$(shasum -a 256 <"$assets/Ballast.dmg" | awk '{print $1}')
 grep -Fxq "  sha256 \"$digest\"" .git/github/ballast.rb
-"$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/appcast.xml" >/dev/null
+"$sign_update" --verify "$assets/appcast.xml" >/dev/null
 feed=$(cat "$assets/appcast.xml")
 for text in '<sparkle:version>47</sparkle:version>' '<sparkle:shortVersionString>2.1.0</sparkle:shortVersionString>' \
   '<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>' '- add rules' \
@@ -312,10 +337,29 @@ for text in -rc. latest/download '<item>
   case "$feed" in *$text*) fail "Feed holds $text" ;; esac
 done
 signature=$(printf '%s\n' "$feed" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
-"$sign_update" --verify --ed-key-file .git/sparkle.key "$assets/Ballast.dmg" "$signature" >/dev/null
-# Rerunning after a publish adds no release.
+"$sign_update" --verify "$assets/Ballast.dmg" "$signature" >/dev/null
+
+# A retry can only change the tap, even with no build or signing key available.
+release_state() {
+  git show-ref
+  cksum .git/github/releases.json .git/push.log
+}
+retry_tap() {
+  before=$(release_state)
+  mv build ".git/build-$1"
+  passes env TEST_KEYCHAIN=missing scripts/release --publish
+  grep -Fq "Updated andyhite/tap/ballast to $1." .git/run.log || fail "Missing tap confirmation for $1."
+  check '[ ! -e build ] && [ "$(release_state)" = "$before" ]'
+  grep -Fxq "  version \"$1\"" .git/github/ballast.rb
+  latest=$(releases '.[] | select(.latest) | .id')
+  digest=$(shasum -a 256 <".git/github/assets/$latest/Ballast.dmg" | awk '{print $1}')
+  grep -Fxq "  sha256 \"$digest\"" .git/github/ballast.rb
+}
+before=$(release_state)
+puts=$(grep -c /contents/ .git/github/tap.log)
 passes scripts/release --publish
-check 'grep -q "No releasable changes" .git/run.log && [ "$(releases length)" = 2 ]'
+check 'grep -q "No releasable changes" .git/run.log && [ "$(release_state)" = "$before" ]'
+check '[ "$(grep -c /contents/ .git/github/tap.log)" = "$puts" ]'
 
 # A merge interrupted an unpublished release. Require opt-in and sign a new build.
 publish 2.2.0 48
@@ -339,7 +383,8 @@ expect '2.2.0 (build 49)' --rebuild
 sed -i '' 's/^UPLOAD_TIMEOUT = 300/UPLOAD_TIMEOUT = 1/' scripts/github-release.py
 git update-index --assume-unchanged scripts/github-release.py
 rm -f .git/github/once-*
-passes env GH_TRANSIENT=Ballast-2.2.0-49.dmg GH_STALL=Ballast.dmg GH_LOST=appcast.xml scripts/release --publish --rebuild
+fails 'Homebrew tap update failed for Ballast 2.2.0. Retry with scripts/release --publish' \
+  env GH_TAP_ONCE=1 GH_TRANSIENT=Ballast-2.2.0-49.dmg GH_STALL=Ballast.dmg GH_LOST=appcast.xml scripts/release --publish --rebuild
 git update-index --no-assume-unchanged scripts/github-release.py
 git checkout -q -- scripts/github-release.py
 check 'grep -q "timed out" .git/run.log'
@@ -348,26 +393,52 @@ check '[ "$(git rev-parse v2.2.0)" = "$(git rev-parse HEAD)" ]'
 check '[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" = 49 ]'
 check '[ "$(releases ".[-1].assets[].name" | grep -cF Ballast-2.2.0-49.dmg)" = 1 ]'
 refuse 'already tagged' --rebuild
+grep -Fxq '  version "2.1.0"' .git/github/ballast.rb
+retry_tap 2.2.0
 
-# Replace the release doubles with the real package and verifier. Only the bundle
-# inputs and macOS tool output are fixtures; ditto performs the ZIP round trip.
-cp "$root/scripts/verify" "$root/scripts/package" "$root/scripts/output.sh" scripts/
+# GitHub applied the publish PATCH but lost its reply before the first tap request.
+record 'fix: restore the focused tile'
+tap_before=$(cksum .git/github/tap.log)
+fails 'Publication status is unknown' env GH_PUBLISH_LOST=1 scripts/release --publish
+check '[ "$(cksum .git/github/tap.log)" = "$tap_before" ]'
+fails 'Invalid or missing v2.2.1 Ballast.dmg digest' env GH_MISSING_DIGEST=1 scripts/release --publish
+grep -Fxq '  version "2.2.0"' .git/github/ballast.rb
+retry_tap 2.2.1
+
+# Exercise the real build, package and verifier against offline compiler and signing fixtures.
+cp "$root/scripts/build" "$root/scripts/verify" "$root/scripts/package" "$root/scripts/output.sh" scripts/
 cp "$root/Resources/Info.plist" "$root/Resources/Ballast.icns" Resources/
-export TMPDIR=$PWD
-stub scripts/build 'set -eu
-app=build/Ballast.app/Contents
-sparkle=$app/Frameworks/Sparkle.framework
-mkdir -p "$app/MacOS" "$app/Resources" "$sparkle/Versions/B" "$sparkle/Resources"
-cp Resources/Info.plist "$app/"
-cp Resources/Ballast.icns "$app/Resources/"
-cp /usr/bin/true "$app/MacOS/Ballast"
+bin=$PWD/.git/bin
+sparkle=$bin/Sparkle.framework
+mkdir -p "$sparkle/Versions/B/Updater.app" "$sparkle/Resources"
+cp /usr/bin/true "$bin/Ballast"
 cp Resources/Info.plist "$sparkle/Resources/"
-touch "$sparkle/Versions/B/Sparkle"'
+touch "$sparkle/Versions/B/Sparkle" "$sparkle/Versions/B/Autoupdate"
+stub "$stubs/swift" 'case "$*" in
+  "build -c release --show-bin-path") echo "$PWD/.git/bin" ;;
+  "build -c release --product Ballast") : >.git/signed ;;
+  *) exit 1 ;;
+esac'
+stub "$stubs/install_name_tool" :
 stub "$stubs/otool" 'echo "@rpath/Sparkle.framework/Versions/B/Sparkle (compatibility version 2.0.0)"
 echo "path @executable_path/../Frameworks (offset 12)"'
 stub "$stubs/codesign" 'set -eu
 for code; do :; done
 case "$1" in
+  --force)
+    [ "$2" = --sign ] && [ "$3" = "$IDENTITY" ] || exit 1
+    shift 3
+    case "$IDENTITY" in
+      -) ;;
+      "Developer ID Application:"*) [ "$1 $2 $3" = "--options runtime --timestamp" ]; shift 3 ;;
+      *) [ "$1 $2" = "--options runtime" ]; shift 2 ;;
+    esac
+    if [ "${code##*/}" = Ballast.app ]; then
+      [ "$1 $2" = "--identifier io.github.andyhite.ballast" ]; shift 2
+    fi
+    [ "$#" = 1 ]
+    echo "${code##*/}" >>.git/signed
+    exit ;;
   --verify) [ "${code##*/}" != "${BAD_SIGNATURE-}" ]; exit ;;
   --display) ;;
   *) exit 1 ;;
@@ -387,21 +458,25 @@ case "$signer" in
   "Developer ID Application:"*)
     if [ "${code##*/}" != "${NO_RUNTIME-}" ]; then echo "CodeDirectory v=20500 size=400 flags=0x10000(runtime) hashes=1+5"; fi
     if [ -z "${NO_TIMESTAMP-}" ]; then echo "Timestamp=Jan 1, 2026 at 12:00:00 PM"; fi ;;
-  *) echo "CodeDirectory v=20400 size=400 flags=0x0(none) hashes=1+5" ;;
+  -) echo "CodeDirectory v=20400 size=400 flags=0x0(none) hashes=1+5" ;;
+  *) echo "CodeDirectory v=20500 size=400 flags=0x10000(runtime) hashes=1+5" ;;
 esac'
 
-export IDENTITY=-
-passes scripts/package
+package_as() {
+  export IDENTITY="$1"
+  passes env BALLAST_CODESIGN_IDENTITY="$IDENTITY" scripts/package
+  [ "$(paste -sd ' ' .git/signed)" = 'Autoupdate Updater.app Sparkle.framework Ballast.app' ] \
+    || fail 'Expected the app and all nested Sparkle signatures.'
+}
+package_as -
 fails 'not a Developer ID' scripts/verify --distribution
-export IDENTITY='Apple Development: Test (TEAMID)'
-passes scripts/package
+package_as 'Apple Development: Test (TEAMID)'
 fails 'not a Developer ID' scripts/verify --distribution
 fails "not signed by the app's team" env NESTED_TEAM=OTHER scripts/verify
 fails 'signature does not verify' env BAD_SIGNATURE=Updater.app scripts/verify
 fails 'not signed like the app' env NESTED_SIGNER='Local Code Signing' scripts/verify
-passes env IDENTITY='Local Code Signing' scripts/package
-export IDENTITY='Developer ID Application: Test (TEAMID)'
-passes scripts/package
+package_as 'Local Code Signing'
+package_as 'Developer ID Application: Test (TEAMID)'
 passes scripts/verify --distribution
 fails 'not signed like the app' env NESTED_SIGNER='Apple Development: Test (TEAMID)' scripts/verify --distribution
 fails 'lacks the hardened runtime' env NO_RUNTIME=Autoupdate scripts/verify

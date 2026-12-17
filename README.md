@@ -331,7 +331,7 @@ security find-identity -p codesigning
 BALLAST_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)" scripts/package
 ```
 
-Replace the example with your identity. Local ad-hoc and Apple Development packages don’t need a timestamp server or notarization. `scripts/verify` checks that Sparkle’s nested components have valid signatures from the same signer and team as the app. It requires hardened runtime on those components for Developer ID Application builds, even without `--distribution`. The ZIP is for local testing only.
+Replace the example with your identity. `scripts/build` enables the hardened runtime for the app and Sparkle whenever you sign with a certificate. Local ad-hoc and Apple Development packages don’t need a timestamp server or notarization. `scripts/verify` checks that Sparkle’s nested components have valid signatures from the same signer and team as the app. It requires hardened runtime on those components for Developer ID Application builds, even without `--distribution`. The ZIP is for local testing only.
 
 For a DMG, install a **Developer ID Application** certificate and its private key in your keychain. If you have several, set `BALLAST_CODESIGN_IDENTITY` to the full certificate name. Before your first notarized release, run `xcrun notarytool store-credentials ballast-notary` and follow the prompts. The credentials stay in your keychain; never put them in the repository, environment, logs or issues. Use `--local` to skip submission to Apple.
 
@@ -346,6 +346,8 @@ Preview with `scripts/release --dry-run`, then run `scripts/release --publish` f
 Publishing uses Python 3 and the authenticated GitHub CLI. It reports elapsed time for each GitHub draft operation. Each upload has a five-minute limit; other draft requests have 45 seconds. On transient failures, the script retries reads and uploads up to twice. It checks what GitHub received before retrying an upload and verifies every file’s size and SHA-256 hash before publishing.
 
 If publishing stops after the version commit, retry without a version override. If more commits landed, review `scripts/release --dry-run --rebuild` first. Run `scripts/release --publish --rebuild` to include those changes under the same unpublished version with a new build number. Keep `--rc` for a pending candidate. An already tagged release cannot be rebuilt.
+
+If GitHub published the stable release but the Homebrew update failed or never ran, rerun `scripts/release --publish` without an override. With no releasable changes, it updates a stale cask using the published `Ballast.dmg` SHA-256 without rebuilding or publishing again. If the tap already lists that version, nothing changes. Release candidates never touch the tap.
 
 Release candidates go through the same signing, notarization, stapling, and Gatekeeper checks as stable releases. Each one targets the next stable version, takes the next unused `-rc.N` for that version on `origin`, and commits the next build number, so builds keep increasing and the stable release that follows gets a higher build than every candidate. A candidate is published as a GitHub prerelease, never latest, with a versioned asset such as `Ballast-1.0.0-rc.1-43.dmg`. The stable download link, stable version inference and the update feed ignore candidates.
 

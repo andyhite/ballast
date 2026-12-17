@@ -33,7 +33,8 @@ rm -rf "$frameworks/Sparkle.framework/XPCServices" "$frameworks/Sparkle.framewor
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/Ballast"
 case "$identity" in
   "Developer ID Application:"*) set -- --options runtime --timestamp ;;
-  *) set -- ;;
+  -) set -- ;;
+  *) set -- --options runtime ;;
 esac
 # Inside out, so every nested Sparkle component carries the app's own signature.
 sparkle="$frameworks/Sparkle.framework"
