@@ -52,7 +52,7 @@ struct AdoptionRulesTests {
     #expect(
       config.adoption(of: "com.apple.calculator", resizable: true)
         == .place(space: s[2], floating: true))
-    #expect(config.adoption(of: "com.apple.finder", resizable: true) == .ignore)
+    #expect(config.adoption(of: "com.apple.finder", resizable: true) == .attach)
     #expect(
       config.adoption(of: "org.example.none", resizable: true)
         == .place(space: nil, floating: false))
@@ -70,8 +70,8 @@ struct AdoptionRulesTests {
         bundleID: "app", policy: .float,
         match: .init(field: .identifier, comparison: .equals, value: "")),
     ]
-    #expect(config.adoption(of: "app", resizable: true, title: "preview 1") == .ignore)
-    #expect(config.ignores("app", title: "Preview"))
+    #expect(config.adoption(of: "app", resizable: true, title: "preview 1") == .attach)
+    #expect(config.attaches("app", title: "Preview"))
     #expect(
       config.adoption(of: "app", resizable: true, title: "x", identifier: "")
         == .place(space: nil, floating: false))
@@ -131,7 +131,7 @@ struct AdoptionRulesTests {
         bundleID: "a", policy: .ignore,
         match: .init(field: .title, comparison: .contains, value: "LOG")))
     #expect(config.appRules.count == 2)
-    #expect(config.ignores("a", title: "Build Log — Project"))
+    #expect(config.attaches("a", title: "Build Log — Project"))
     #expect(try Configuration.parse(config.encoded()) == config)
     config.appRules.append(.init(bundleID: "a", policy: .tile, match: m))
     #expect(!config.validate().isEmpty)
@@ -181,7 +181,7 @@ struct AdoptionRulesTests {
         match: .init(field: .title, comparison: .endsWith, value: "Projects")))
     #expect(config.rule(for: app, title: "My projects", identifier: "Browser")?.policy == .float)
     #expect(config.rule(for: app, title: "My projects")?.policy == .tile)
-    #expect(config.ignores(app, title: "Projects Archive"))
+    #expect(config.attaches(app, title: "Projects Archive"))
   }
 
   @Test(arguments: [1, 2] as [Int32])
@@ -204,26 +204,28 @@ struct AdoptionRulesTests {
     #expect(!tiles[0].frame.intersects(tiles[1].frame))
   }
 
-  @Test func aWindowThatCannotBeResizedNeverTilesButIgnoreStillWins() {
+  @Test func aWindowThatCannotBeResizedNeverTilesButIgnoreStillAttaches() {
     let config = configured()
     let s = config.spaceOrder
     #expect(
       config.adoption(of: "com.apple.mail", resizable: false) == .place(space: s[1], floating: true)
     )
     #expect(config.adoption(of: nil, resizable: false) == .place(space: nil, floating: true))
-    #expect(config.adoption(of: "com.apple.finder", resizable: false) == .ignore)
+    #expect(config.adoption(of: "com.apple.finder", resizable: false) == .attach)
   }
 
-  @Test func ignoredWindowsNeverEnterAnySpace() {
+  @Test func ignoredWindowsAttachToTheFocusedSpaceWithoutBecomingMembers() {
     let config = configured()
     var model = SpaceModel(configuration: config)
-    let before = model
+    let focused = model.focusedSpace
     let adopted = model.adopt(w(1, 1), as: config.adoption(of: "com.apple.finder", resizable: true))
-    #expect(!adopted)
-    #expect(model == before)
+    #expect(adopted)
+    #expect(model.spaceID(containing: w(1, 1)) == focused && model.isAttached(w(1, 1)))
+    #expect(model.spaces.allSatisfy { $0.windows.isEmpty && $0.recency.isEmpty })
+    #expect(model.space(focused)?.attached == [w(1, 1)])
   }
 
-  @Test func ignoreStillAppliesToNewReusedAndClosedIdentities() {
+  @Test func ignoreAttachesNewReusedAndClosedIdentities() {
     let config = configured()
     let model = SpaceModel(configuration: config)
     let member = key(w(1, 1))
@@ -232,19 +234,18 @@ struct AdoptionRulesTests {
     saved.spaces = [.init(id: model.spaceOrder[1].rawValue, windows: [member])]
     saved.hidden = [.init(window: pending, restore: .zero)]
     var recovery = Recovery(saved)
-    func listing(_ key: WindowKey) -> Adoption? {
-      recovery.listingDecision(for: key, in: model) {
+    func listing(_ key: WindowKey) -> Adoption {
+      recovery.listingDecision(for: key) {
         config.adoption(of: "com.apple.finder", resizable: true)
       }
     }
     #expect(listing(member) == .place(space: model.spaceOrder[1], floating: false))
-    #expect(listing(pending) != nil)
-    #expect(listing(key(w(1, 3))) == nil)
-    #expect(listing(WindowKey(pid: member.pid, started: 2000, number: member.number)) == nil)
-    #expect(listing(WindowKey(pid: pending.pid, started: 2000, number: pending.number)) == nil)
+    #expect(listing(pending) == .attach)
+    #expect(listing(key(w(1, 3))) == .attach)
+    #expect(
+      listing(WindowKey(pid: member.pid, started: 2000, number: member.number)) == .attach)
     recovery.prune(started: { _ in member.started }, alive: [])
-    #expect(listing(member) == nil)
-    #expect(listing(pending) == nil)
+    #expect(listing(member) == .attach)
   }
 
   @Test func onlyNewWindowsFollowTheRuleAfterAManualMoveAndEverySetupChange() {
@@ -391,7 +392,7 @@ struct AdoptionRulesTests {
     var model = SpaceModel(configuration: config)
     model.adopt(newcomer, into: s[3], floating: true)
     for id in [plain, fixedMail, calc, mail] {
-      let listing = recovery.listingDecision(for: key(id), in: model) {
+      let listing = recovery.listingDecision(for: key(id)) {
         config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
       }
       let decision = try #require(listing)

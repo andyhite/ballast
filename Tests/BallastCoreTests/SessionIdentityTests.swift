@@ -222,7 +222,7 @@ struct SessionPrecedenceTests {
       [listed(1, docB, identifier: "excluded"), listed(2, docA), listed(3, Data([7]))])
     #expect(
       result.decisions == [
-        key(1): .adopt(.ignore), key(2): restore(1), key(3): .adopt(fallback),
+        key(1): .adopt(.attach), key(2): restore(1), key(3): .adopt(fallback),
       ])
     #expect(result.claims == [id(1): key(2)])
   }

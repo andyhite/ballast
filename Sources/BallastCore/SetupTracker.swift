@@ -163,9 +163,10 @@ public struct PlacementPlan: Equatable, Sendable {
     }
     guard !targets.isEmpty else { return nil }
     self.targets = targets
-    conceal = model.spaces.filter { !shown.contains($0.id) }.flatMap(\.windows)
+    // Attached windows follow their Space's visibility but are never laid out.
+    conceal = model.spaces.filter { !shown.contains($0.id) }.flatMap { $0.windows + $0.attached }
       .filter { !concealed.contains($0) || uncertain.contains($0) }
-    reveal = model.spaces.filter { shown.contains($0.id) }.flatMap(\.windows)
+    reveal = model.spaces.filter { shown.contains($0.id) }.flatMap { $0.windows + $0.attached }
       .filter(concealed.contains)
   }
 }

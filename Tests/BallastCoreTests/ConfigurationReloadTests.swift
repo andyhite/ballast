@@ -735,9 +735,9 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     var recovery = Recovery(saved)
     var model = SpaceModel(configuration: .defaults)
     func arrive(_ n: Int) {
-      let decision = recovery.listingDecision(for: key(n), in: model) {
+      let decision = recovery.listingDecision(for: key(n)) {
         Issue.record("Reapplied a placement rule to saved window \(n)")
-        return .ignore
+        return .attach
       }
       #expect(recovery.adopt(window(n), key: key(n), as: decision, in: &model))
     }

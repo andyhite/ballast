@@ -4,12 +4,13 @@ import Foundation
 /// window already in a Space is never ruled again, so a manual move or a display change cannot
 /// be undone by a rule.
 public enum Adoption: Equatable, Sendable {
-  /// Never tracked, so never moved, tiled, hidden or resized.
-  case ignore
+  /// Tied to the focused Space (hidden and shown with it) but otherwise invisible to Ballast:
+  /// never tiled, moved, resized, focused or shown.
+  case attach
   /// Joins `space` (nil: the focused Space), floating or tiled.
   case place(space: SpaceID?, floating: Bool)
 
-  /// Whether the decision floats the window; false for an ignored one.
+  /// Whether the decision floats the window; false for an attached one.
   public var floating: Bool { if case .place(_, let floating) = self { floating } else { false } }
 }
 
@@ -43,8 +44,8 @@ extension Configuration {
     return draft.match?.matches(title: title, identifier: identifier) ?? true
   }
 
-  /// True when the window has an ignore rule.
-  public func ignores(_ bundleID: String?, title: String? = nil, identifier: String? = nil)
+  /// True when the window has an Ignore rule, which attaches it.
+  public func attaches(_ bundleID: String?, title: String? = nil, identifier: String? = nil)
     -> Bool
   {
     rule(for: bundleID, title: title, identifier: identifier)?.policy == .ignore
@@ -52,13 +53,13 @@ extension Configuration {
 
   /// Decides a new window of `bundleID`. A window that cannot be resized never tiles, whatever
   /// the rule says, since a tile it cannot fill would only overlap its neighbours. Panels and
-  /// dialogs never get here: only standard windows are adopted at all.
+  /// dialogs attach whatever the rule says: the observer decides that from the subrole.
   public func adoption(
     of bundleID: String?, resizable: Bool, title: String? = nil, identifier: String? = nil,
     ruleDefaultSpace: SpaceID? = nil
   ) -> Adoption {
     let rule = rule(for: bundleID, title: title, identifier: identifier)
-    if rule?.policy == .ignore { return .ignore }
+    if rule?.policy == .ignore { return .attach }
     let floating = rule?.policy == .float || !resizable
     let space = rule.flatMap { $0.space.map(SpaceID.init(rawValue:)) ?? ruleDefaultSpace }
     return .place(space: space, floating: floating)
@@ -97,11 +98,10 @@ extension Configuration {
 
 extension SpaceModel {
   /// Adopts a new window as decided. A rule naming a Space the model no longer has falls back
-  /// to the focused one, so no window is lost. False for an ignored window or one already
-  /// tracked; nothing changes then.
+  /// to the focused one, so no window is lost. False for one already tracked; nothing changes.
   @discardableResult
   public mutating func adopt(_ window: WindowID, as adoption: Adoption) -> Bool {
-    guard case .place(let target, let floating) = adoption else { return false }
+    guard case .place(let target, let floating) = adoption else { return adoptAttached(window) }
     return adopt(window, into: target.flatMap { space($0) == nil ? nil : $0 }, floating: floating)
   }
 }

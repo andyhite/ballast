@@ -59,7 +59,7 @@ package struct SessionRestoration {
     func waiting(_ arrival: SessionMatcher.Arrival) -> Bool {
       let id = arrival.key.id
       guard live[id] == nil, let start = firstSeen[id],
-        arrival.placement != .edited, arrival.placement != .ordinary(.ignore)
+        arrival.placement != .edited, arrival.placement != .ordinary(.attach)
       else { return false }
       return now.timeIntervalSince(start) < 30
     }
@@ -109,14 +109,14 @@ package struct SessionRestoration {
     let candidates = arrivals.map { arrival in
       // A close or edit may precede the next complete sweep.
       let id = arrival.key.id
-      if !pending.isEmpty, arrival.placement != .ordinary(.ignore),
+      if !pending.isEmpty, arrival.placement != .ordinary(.attach),
         arrival.identity.document != nil || arrival.identity.durableWindow != nil
       {
         deferred[id] = live[id]?.record.identity == arrival.identity ? nil : arrival.identity
       }
       switch arrival.placement {
       case .ordinary(.place): return arrival
-      case .ordinary(.ignore):
+      case .ordinary(.attach):
         returned.remove(arrival.key.id)
         return arrival
       case .recovered, .edited:
@@ -231,7 +231,7 @@ package struct SessionRestoration {
     for arrival in arrivals {
       let id = arrival.key.id
       let identity = arrival.identity
-      guard arrival.placement != .ordinary(.ignore),
+      guard arrival.placement != .ordinary(.attach),
         let space = model.spaceID(containing: id).flatMap(model.space),
         completeApps.contains(identity.app),
         identity.document != nil || identity.durableWindow != nil
@@ -270,7 +270,7 @@ package struct SessionRestoration {
   ) -> Bool {
     let protected = Set(
       arrivals.compactMap {
-        $0.placement == .edited || $0.placement == .ordinary(.ignore) ? $0.key.id : nil
+        $0.placement == .edited || $0.placement == .ordinary(.attach) ? $0.key.id : nil
       })
     var missing: Set<SpaceID> = []
     var changed = false

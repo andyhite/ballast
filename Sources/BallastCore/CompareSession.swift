@@ -27,8 +27,9 @@ public struct CompareSession: Equatable, Sendable {
     fileprivate init(
       _ window: WindowID, in spaces: SpaceSession, input: LayoutInput, hidden: Bool = false
     ) throws(CompareRefusal) {
-      guard let id = spaces.model.spaceID(containing: window), let space = spaces.model.space(id),
-        let setup = spaces.setup.current, let screen = setup.display(of: id),
+      guard let id = spaces.model.memberSpaceID(containing: window),
+        let space = spaces.model.space(id), let setup = spaces.setup.current,
+        let screen = setup.display(of: id),
         let resolved = setup.resolution.spaces[id], let current = input.frames[window]
       else { throw .unavailable(window) }
       let concealed = spaces.concealer.concealed[window]

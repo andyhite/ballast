@@ -25,6 +25,31 @@ private let editorB = WindowID(pid: 20, number: 202)
     )
   }
 
+  @Test func dialogsAndFloatingPanelsAttachWhileSystemWindowsStayExcluded() {
+    for subrole in ["AXDialog", "AXFloatingWindow"] {
+      #expect(
+        WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 1) == .attached)
+      // Ballast's own panels never attach.
+      #expect(
+        WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 20) == .excluded)
+      #expect(
+        WindowClassifier.classify(candidate(editorA, nil, subrole), ownPID: 1) == .unresolved)
+    }
+    for subrole in ["AXSystemDialog", "AXSystemFloatingWindow", "AXUnknown"] {
+      #expect(
+        WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 1) == .excluded)
+    }
+    #expect(WindowClassifier.classify(candidate(editorA, "AXSheet", nil), ownPID: 1) == .excluded)
+  }
+
+  @Test func discoveryPassesAttachedWindowsThrough() {
+    var discovery = WindowDiscovery<Int>()
+    let found = discovery.windows(
+      listed: [1], direct: nil, ownPID: 1, identify: { _ in editorA },
+      candidate: { id, _ in candidate(id, "AXWindow", "AXDialog") }, confirmed: { _, _ in true })
+    #expect(found.map(\.0) == [editorA])
+  }
+
   @Test func incompleteListingCanOnlyRetainMatchingDirectEvidence() {
     var discovery = WindowDiscovery<Int>()
     func discover(
@@ -41,7 +66,7 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([]) == [1])
     #expect(discover([2], subrole: nil).isEmpty)
     #expect(discover([]).isEmpty)
-    #expect(discover([], direct: 3, role: nil, subrole: "AXFloatingWindow").isEmpty)
+    #expect(discover([], direct: 3, role: nil, subrole: "AXSystemFloatingWindow").isEmpty)
     #expect(discover([]).isEmpty)
     #expect(discover([], direct: 4, role: "AXSheet", subrole: nil).isEmpty)
     #expect(discover([]).isEmpty)
@@ -141,7 +166,7 @@ private let editorB = WindowID(pid: 20, number: 202)
       discovery.windows(
         listed: listed, direct: direct, ownPID: 1, identify: { _ in identity },
         candidate: { id, element in
-          candidate(id, "AXWindow", element == 2 ? "AXDialog" : "AXStandardWindow")
+          candidate(id, "AXWindow", element == 2 ? "AXSystemDialog" : "AXStandardWindow")
         }, confirmed: { _, _ in visible }
       ).map(\.0)
     }

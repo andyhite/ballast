@@ -44,7 +44,7 @@ private func key(_ id: WindowID) -> WindowKey {
       routes = next
       var decisions: [WindowID: Adoption] = [:]
       for id in change.delta.added {
-        decisions[id] = recovery.listingDecision(for: key(host), in: session.model) {
+        decisions[id] = recovery.listingDecision(for: key(host)) {
           .place(space: nil, floating: false)
         }
       }

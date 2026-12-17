@@ -29,7 +29,7 @@ import Testing
     desk.carried = recovery
     _ = try session.showShown(desktop: desk).get()
     let delta = desk.tracker.reconcile(pid: id.pid, listed: [sibling, id], alive: nil)
-    let decision = try #require(recovery.listingDecision(for: key, in: session.model) { .ignore })
+    let decision = try #require(recovery.listingDecision(for: key) { .attach })
     try #require(
       session.apply(
         delta, decisions: [id: decision], fixed: [], recovery: &recovery, key: desk.key))

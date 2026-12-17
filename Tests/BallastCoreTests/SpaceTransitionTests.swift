@@ -874,17 +874,19 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     let windows = [b2, newcomer, b1]
     var decisions: [WindowID: Adoption] = [:]
     let listed = windows.filter { id in
-      decisions[id] = recovery.listingDecision(for: desktop.key(id)!, in: session.model) {
+      decisions[id] = recovery.listingDecision(for: desktop.key(id)!) {
         #expect(id == newcomer, "Saved members must not trigger rule-specific AX reads")
         return rules.adoption(of: "editor", resizable: true, title: "Preview Document")
       }
-      return decisions[id] != nil
+      return true
     }
     let delta = tracker.reconcile(pid: b1.pid, listed: listed, alive: Set(windows))
-    try #require(delta.added == [b2, b1])
+    try #require(delta.added == [b2, newcomer, b1])
     for id in delta.added {
-      #expect(recovery.adopt(id, key: desktop.key(id), as: decisions[id], in: &session.model))
+      let placed = recovery.adopt(id, key: desktop.key(id), as: decisions[id], in: &session.model)
+      #expect(placed == (id != newcomer))  // the Ignore-rule newcomer only attaches
     }
+    #expect(session.model.isAttached(newcomer))
     desktop.carried = recovery
     _ = try session.showShown(desktop: desktop).get()
     #expect(session.model.space(two)?.windows == [b1, b2])
@@ -911,7 +913,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 
     var tracker = WindowTracker()
     let delta = tracker.reconcile(pid: a1.pid, listed: [a1], alive: [a1])
-    let decision = try #require(recovery.listingDecision(for: key, in: session.model) { .ignore })
+    let decision = try #require(recovery.listingDecision(for: key) { .attach })
     try #require(
       session.apply(
         delta, decisions: [a1: decision], fixed: [], recovery: &recovery, key: desktop.key))

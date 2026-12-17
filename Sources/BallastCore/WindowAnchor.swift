@@ -131,7 +131,7 @@ struct AnchorArea: Sendable {
 extension SpaceSession {
   /// Read only committed placement, not a preview or a refused visibility switch.
   public func anchorOutcome(for window: WindowID) -> WindowAnchor.Outcome? {
-    guard let anchor = anchors[window], let id = model.spaceID(containing: window) else {
+    guard let anchor = anchors[window], let id = model.memberSpaceID(containing: window) else {
       return nil
     }
     // Compare borrows windows without committing over either home layout.
@@ -172,7 +172,7 @@ extension SpaceSession {
   ) -> Bool {
     let window = name.window
     guard tracker.name(of: window)?.lifetime == name.lifetime,
-      let id = model.spaceID(containing: window)
+      let id = model.memberSpaceID(containing: window)
     else { return false }
     let old = anchors[window]
     let existing = old?.axes ?? []

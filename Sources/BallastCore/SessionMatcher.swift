@@ -123,7 +123,7 @@ public enum SessionMatcher {
         continue
       }
       let identity = arrival.identity
-      guard rule != .ignore, completeApps.contains(identity.app),
+      guard rule != .attach, completeApps.contains(identity.app),
         let record = hints[identity], saved.ids[record.id] == 1,
         saved.unique(identity), live.unique(identity)
       else {

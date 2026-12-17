@@ -54,7 +54,7 @@ private final class Run {
     var decisions: [WindowID: Adoption] = [:]
     for id in delta.added {
       desk.frames[id] = CGRect(x: 30, y: 20, width: 400, height: 500)
-      decisions[id] = recovery.listingDecision(for: desk.key(id)!, in: session.model) {
+      decisions[id] = recovery.listingDecision(for: desk.key(id)!) {
         config.adoption(of: "test.editor", resizable: !fixed.contains(id), title: "Same title")
       }
     }

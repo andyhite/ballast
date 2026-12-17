@@ -113,7 +113,7 @@ final class SessionDiscovery {
       SessionMatcher.Arrival(
         key: key, identity: identity,
         placement: batch.ignored.contains(key.id)
-          ? .ordinary(.ignore) : placements[key.id] ?? .edited,
+          ? .ordinary(.attach) : placements[key.id] ?? .edited,
         resizable: !fixed.contains(key.id))
     }
     guard store.generation == token else { return nil }

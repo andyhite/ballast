@@ -15,15 +15,21 @@ public struct WindowCandidate: Equatable, Sendable {
 
 /// Decides which windows Ballast manages. Titles and geometry play no part.
 public enum WindowClassifier {
-  /// Only standard document windows of other apps. Sheets, dialogs, floating panels and
-  /// Ballast's own windows are left alone. Launchers and agent apps are excluded earlier:
-  /// Ballast observes only regular (Dock) apps.
+  /// Only standard document windows of other apps are managed. Dialogs and floating panels
+  /// attach to their Space instead; sheets, system windows and Ballast's own are left alone.
+  /// Launchers and agent apps are excluded earlier: Ballast observes only regular (Dock) apps.
   public static func isManageable(_ window: WindowCandidate, ownPID: Int32) -> Bool {
     classify(window, ownPID: ownPID) == .standard
   }
 
   package enum Decision {
     case standard, unresolved, excluded
+    /// Tied to its Space and otherwise ignored: a dialog or floating panel.
+    case attached
+  }
+
+  package static func attachesBySubrole(_ subrole: String?) -> Bool {
+    subrole == "AXDialog" || subrole == "AXFloatingWindow"
   }
 
   package static func classify(_ window: WindowCandidate, ownPID: Int32) -> Decision {
@@ -31,7 +37,8 @@ public enum WindowClassifier {
     // AXUnknown can precede the real type. A definite exclusion still wins over an unknown.
     if let role = window.role, role != "AXWindow", role != "AXUnknown" { return .excluded }
     if let subrole = window.subrole, subrole != "AXStandardWindow", subrole != "AXUnknown" {
-      return .excluded
+      guard attachesBySubrole(subrole) else { return .excluded }
+      return window.role == "AXWindow" ? .attached : .unresolved
     }
     return window.role == "AXWindow" && window.subrole == "AXStandardWindow"
       ? .standard : .unresolved
@@ -102,7 +109,7 @@ package struct WindowDiscovery<Element: Hashable> {
       if !references.isEmpty { observations[element] = observation }
       if case .identified(let id, let decision) = observation {
         if !references.isEmpty { claimed[id] = element }
-        if decision == .standard { result.append((id, element)) }
+        if decision == .standard || decision == .attached { result.append((id, element)) }
       }
     }
 
@@ -136,7 +143,9 @@ package struct WindowDiscovery<Element: Hashable> {
         if reference.id == nil || reference.missedNumber {
           references[index] = Reference(element: element, id: id)
         }
-        if listing == nil, decision == .standard, confirmed(id, element) {
+        if listing == nil, decision == .standard || decision == .attached,
+          confirmed(id, element)
+        {
           result.append((id, element))
         }
       }

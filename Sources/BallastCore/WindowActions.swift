@@ -212,7 +212,7 @@ public enum WindowActions {
       }
       return .none
     case .focusWindow(let target):
-      guard let space = model.spaceID(containing: target), model.focus(target) else {
+      guard let space = model.memberSpaceID(containing: target), model.focus(target) else {
         return .none
       }
       return context.displays[space] == nil && space != focused ? .show(space) : .focus(target)

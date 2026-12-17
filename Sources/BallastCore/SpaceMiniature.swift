@@ -68,8 +68,9 @@ public struct SpaceMiniature: Sendable {
     model: SpaceModel, dragging window: WindowID, to id: SpaceID, state: SpaceLayoutState,
     input: LayoutInput
   ) {
-    guard let source = model.spaceID(containing: window).flatMap(model.space), source.id != id,
-      let destination = model.space(id), !input.bounds.isEmpty, !input.bounds.isInfinite
+    guard let source = model.memberSpaceID(containing: window).flatMap(model.space),
+      source.id != id, let destination = model.space(id), !input.bounds.isEmpty,
+      !input.bounds.isInfinite
     else { return nil }
     let eligible = Set(input.windows)
     guard destination.windows.lazy.filter(eligible.contains).elementsEqual(input.windows) else {

@@ -282,6 +282,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       excluded.formUnion(app.excluded)
       listed.formUnion(app.routes.listed)
     }
+    for space in model.spaces { excluded.formUnion(space.attached) }
     guard
       let hosts = SessionEvidence.collect(
         enabled: sessionStore.generation == token, listed: listed,
@@ -313,7 +314,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let element = app.routes.recoveryTarget(of: id).flatMap { app.windows[$0] }
         let identifier: String? =
           needsIdentifier ? element.flatMap { attribute($0, kAXIdentifierAttribute) } : nil
-        if config.ignores(bundle, title: app.routes.title(of: id), identifier: identifier) {
+        if config.attaches(bundle, title: app.routes.title(of: id), identifier: identifier) {
           excluded.insert(id)
         }
       }
@@ -522,7 +523,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       let id = name.window
       guard self.timer != nil, !self.settling, self.drag == nil,
-        let space = self.model.spaceID(containing: id), self.isShown(space),
+        let space = self.model.memberSpaceID(containing: id), self.isShown(space),
         self.name(of: id) == name, self.isLiveWindow(id),
         !focused || (self.model.focusTarget == id && self.focusedWindow() == id)
       else { return }
@@ -1174,12 +1175,30 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     apply(delta, reason: "app quit")
   }
 
-  private func currentTile(_ element: AXUIElement, in app: App) -> WindowID? {
+  /// The managed tile `element` hosts; with `attached`, an attached window counts too.
+  private func currentTile(
+    _ element: AXUIElement, in app: App, attached: Bool = false
+  ) -> WindowID? {
     guard let host = windowID(element, pid: app.info.pid), let current = app.windows[host],
       CFEqual(current, element), let tile = app.routes.tile(for: host),
-      model.spaceID(containing: tile) != nil, verifiedTarget(tile) == host
+      (attached ? model.spaceID(containing: tile) : model.memberSpaceID(containing: tile)) != nil,
+      verifiedTarget(tile) == host
     else { return nil }
     return tile
+  }
+
+  /// A hand-moved attached window follows the Space shown on the display it was dropped on.
+  /// Only a settled move counts: the final notification can arrive after the button is up.
+  private func reattachMoved(_ id: WindowID) {
+    guard !settling, !Self.buttonDown, concealer.concealed[id] == nil,
+      let from = model.spaceID(containing: id), isShown(from), let frame = liveFrame(id),
+      let target = plan()?.targets.first(where: {
+        $0.screen.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+      }), target.space != from, model.move(id, to: target.space)
+    else { return }
+    windowLog.info("attached \(self.label(id), privacy: .public) moved to \(target.space)")
+    save()
+    publish()
   }
 
   private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
@@ -1229,6 +1248,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       restart.changed()
       publish()
     case kAXMovedNotification, kAXResizedNotification:
+      if notification == kAXMovedNotification,
+        let id = currentTile(element, in: app, attached: true), model.isAttached(id)
+      {
+        return reattachMoved(id)
+      }
       guard let id = currentTile(element, in: app) else { return }
       if session.isComparing(id) {
         if id == outline?.window { refreshOutline() }
@@ -1458,7 +1482,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
         let fullscreen: Bool? = attribute(element, "AXFullScreen")
         return FocusOutline.Focused(
-          managed: model.spaceID(containing: id) != nil,
+          managed: model.memberSpaceID(containing: id) != nil,
           concealed: !session.isComparing(id)
             && (concealer.concealed[id] != nil || overflowed.contains(id)),
           minimized: minimized == true, fullscreen: fullscreen == true,
@@ -1576,7 +1600,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           let identity = WindowKey(pid: host.pid, started: app.started, number: host.number)
           let resizable = isResizable(element)
           if !resizable { fixed.insert(id) }
-          let decision = recovery.listingDecision(for: identity, in: model) {
+          let attachedBySubrole = WindowClassifier.attachesBySubrole(
+            attribute(element, kAXSubroleAttribute))
+          let decision = recovery.listingDecision(for: identity) {
+            if attachedBySubrole { return .attach }
             let bundleID = app.info.bundleID
             let needsIdentifier = config.appRules.contains {
               $0.bundleID == bundleID && $0.match?.field == .identifier
@@ -1587,11 +1614,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
               of: bundleID, resizable: resizable, title: title, identifier: identifier,
               ruleDefaultSpace: model.focusedSpace)
           }
-          guard let decision, decision != .ignore || change.delta.detached[id] == nil else {
-            windowLog.info("\(self.label(host), privacy: .public): excluded by Ignore rule")
-            continue
-          }
-          decisions[id] = decision
+          decisions[id] = attachedBySubrole ? .attach : decision
         } else if model.spaceID(containing: id) == nil {
           continue
         }
@@ -1706,7 +1729,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       } else if let space, !isShown(space) || inactive {
         guard showShownSpaces(failure: "Kept windows where they were") else { continue }
-      } else if let space, isTileable(id) {
+      } else if let space, !model.isAttached(id), isTileable(id) {
         guard let frame = placedFrames[space]?.first(where: { $0.window == id }) else {
           noteMinimize(id)
           app.pendingTargets.remove(id)
@@ -2461,7 +2484,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let candidate = WindowCandidate(
         id: id, role: observer.attribute(element, kAXRoleAttribute),
         subrole: observer.attribute(element, kAXSubroleAttribute))
-      return WindowClassifier.isManageable(candidate, ownPID: observer.ownPID) ? id : nil
+      return WindowClassifier.isManageable(candidate, ownPID: observer.ownPID)
+        && !observer.model.isAttached(id) ? id : nil
     }
 
     func isCurrent() -> Bool {
@@ -2804,7 +2828,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func focus(_ app: App) {
     if session.comparison.id != nil { return checkComparisonFocus() }
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = currentTile(window, in: app), focusedWindow() == id
+      let id = currentTile(window, in: app, attached: true), focusedWindow() == id
     else { return }
     focus(id)
   }
@@ -2827,6 +2851,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       focusLayout(id, rollback: rollback, focus: .observed)
     case .switched(let result):
       finishSwitch(result, to: space.flatMap(model.space), from: from)
+    case .focused where model.isAttached(id): publish()
     case .focused where before != id || overflowed.contains(id) || concealer.concealed[id] != nil:
       focusLayout(id, rollback: rollback, focus: .observed)
     case .focused: publish()
@@ -2873,13 +2898,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         if element == direct {
           switch decision {
           case .standard: break
+          case .attached:
+            windowLog.info("\(self.label(id), privacy: .public): attached to its Space")
           case .unresolved:
             windowLog.info("\(self.label(id), privacy: .public): awaiting AX role or subrole")
           case .excluded:
             let reason =
               switch candidate.subrole {
-              case "AXDialog", "AXSystemDialog": "dialog"
-              case "AXFloatingWindow": "floating panel"
+              case "AXSystemDialog": "system dialog"
+              case "AXSystemFloatingWindow": "system floating panel"
               default: "nonstandard AX role or subrole"
               }
             windowLog.info(

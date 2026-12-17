@@ -155,7 +155,7 @@ private final class TabDesktop: SpaceDesktop {
           }
         },
         candidate: { id, _ in
-          let subrole = id == c ? "AXFloatingWindow" : "AXStandardWindow"
+          let subrole = id == c ? "AXSystemFloatingWindow" : "AXStandardWindow"
           return WindowCandidate(
             id: id, role: "AXWindow", subrole: id == b && missingSubrole ? nil : subrole)
         },
@@ -171,7 +171,7 @@ private final class TabDesktop: SpaceDesktop {
       var delta = change.delta
       var decisions: [WindowID: Adoption] = [:]
       for id in delta.added {
-        decisions[id] = recovery.listingDecision(for: key(id), in: session.model) {
+        decisions[id] = recovery.listingDecision(for: key(id)) {
           config.adoption(
             of: "editor", resizable: id != b, identifier: id == other ? "utility" : nil)
         }
@@ -214,7 +214,7 @@ private final class TabDesktop: SpaceDesktop {
     #expect(session.model.space(work)?.floating == [b])
     #expect(desk.target(b) == b && desk.target(c) == nil)
     let hidden = try session.show(away, raise: false, desktop: desk).get()
-    #expect(hidden.concealed == [a, b])
+    #expect(hidden.concealed == [a, b, other])  // an Ignore-rule window follows its Space
     if arrival == .listedWhileParked { try observe([a, b, c, other], onScreen: false) }
     if arrival == .subroleGapWhileParked || arrival == .numberGapWhileParked {
       try observe(
@@ -226,13 +226,13 @@ private final class TabDesktop: SpaceDesktop {
     #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
     #expect(desk.saved.hidden.first { $0.window == key(b) }?.restore == home)
     let shown = try session.show(work, raise: false, desktop: desk).get()
-    #expect(shown.revealed == [a, b])
+    #expect(shown.revealed == [a, b, other])
     #expect(desk.physical.frames[b] == home && desk.saved.hidden.isEmpty)
     #expect(desk.routes.name(of: b) == first)
     #expect(session.model.spaces.map(\.windows) == [[a, b], []])
     #expect(session.model.space(work)?.floating == [b])
     #expect(desk.physical.moved.filter { $0 == b } == [b, b])
-    #expect(!desk.physical.moved.contains(c) && !desk.physical.moved.contains(other))
+    #expect(!desk.physical.moved.contains(c))
   }
 
   @Test func relistingAfterASwitchCompletesTheSkippedHide() throws {

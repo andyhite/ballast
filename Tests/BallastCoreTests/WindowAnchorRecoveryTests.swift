@@ -212,7 +212,7 @@ import Testing
     var next = SpaceSession(model: empty)
     var recovery = Recovery(saved)
     next.apply(
-      WindowDelta(added: [c, b, a]), decisions: [a: .ignore], fixed: [], recovery: &recovery,
+      WindowDelta(added: [c, b, a]), decisions: [:], fixed: [], recovery: &recovery,
       key: desk.key)
     #expect(next.model.spaces[0].stackGroups == session.model.spaces[0].stackGroups)
     let valid = [b: WindowAnchor(width: nil, height: 0.25), c: late]

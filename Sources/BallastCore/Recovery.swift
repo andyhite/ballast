@@ -64,12 +64,16 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     public var windows: [WindowKey]
     public var floating: [WindowKey]
     public var tiled: [WindowKey]
+    /// Windows tied to this Space that Ballast otherwise ignores; never in `windows`.
+    public var attached: [WindowKey] = []
     var stackGroups: [SavedStack] = []
     var anchors: [SavedAnchor] = []
 
     public init(
-      id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = []
+      id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = [],
+      attached: [WindowKey] = []
     ) {
+      self.attached = attached
       self.id = id
       self.windows = windows
       self.floating = floating
@@ -82,6 +86,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       windows = try c.decode([WindowKey].self, forKey: .windows)
       floating = try c.decodeIfPresent([WindowKey].self, forKey: .floating) ?? []
       tiled = try c.decodeIfPresent([WindowKey].self, forKey: .tiled) ?? []
+      attached = try c.decodeIfPresent([WindowKey].self, forKey: .attached) ?? []
       if var entries = try? c.nestedUnkeyedContainer(forKey: .anchors), !entries.isAtEnd {
         var eligible = Set(windows)
         while !entries.isAtEnd, let entry = try? entries.superDecoder() {
@@ -118,6 +123,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       windows.removeAll(where: gone)
       floating.removeAll(where: gone)
       tiled.removeAll(where: gone)
+      attached.removeAll(where: gone)
       anchors.removeAll { gone($0.window) }
     }
   }
@@ -171,9 +177,13 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     let live = current.map { space in
       space.windows.compactMap { id in key(id).map { (id, $0) } }
     }
-    let everywhere = Set(live.joined().map(\.1))
+    let liveAttached = current.map { space in
+      space.attached.compactMap { id in key(id) }
+    }
+    let everywhere = Set(live.joined().map(\.1)).union(liveAttached.joined())
     let unmatched = { (key: WindowKey) in !everywhere.contains(key) }
-    spaces = zip(current, live).map { space, live in
+    spaces = zip(current, zip(live, liveAttached)).map { space, pair in
+      let (live, attachedKeys) = pair
       let left = carried.leftover.spaces.first { $0.id == space.id.rawValue }
       var saved = SavedSpace(
         id: space.id.rawValue,
@@ -181,7 +191,8 @@ public struct RecoveryState: Codable, Equatable, Sendable {
         floating: live.filter { space.floating.contains($0.0) }.map(\.1)
           + (left?.floating.filter(unmatched) ?? []),
         tiled: live.filter { !space.floating.contains($0.0) }.map(\.1)
-          + (left?.tiled.filter(unmatched) ?? []))
+          + (left?.tiled.filter(unmatched) ?? []),
+        attached: attachedKeys + (left?.attached.filter(unmatched) ?? []))
       if !anchors.isEmpty {
         for (id, host) in live {
           guard let anchor = anchors[id] else { continue }
@@ -213,7 +224,8 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   /// Spaces still holding saved windows that `config` does not list.
   public func missingSpaces(in config: Configuration) -> [UInt64] {
     let listed = Set(config.spaces.map(\.id))
-    return spaces.filter { !$0.windows.isEmpty && !listed.contains($0.id) }.map(\.id)
+    return spaces.filter { ($0.windows.count + $0.attached.count > 0) && !listed.contains($0.id) }
+      .map(\.id)
   }
 
   /// True when a Space still holds a saved window or a hide is still recorded.
@@ -270,6 +282,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       spaces[d].windows += moved.windows
       spaces[d].floating += moved.floating
       spaces[d].tiled += moved.tiled
+      spaces[d].attached += moved.attached
       spaces[d].stackGroups += moved.stackGroups
       spaces[d].anchors += moved.anchors
     } else {
@@ -321,6 +334,8 @@ public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
   /// Saved float state per window; absent when the state did not record one.
   private var floats: [WindowKey: Bool] = [:]
+  /// Where each saved attached window goes back to.
+  private var attachedHome: [WindowKey: SpaceID] = [:]
   /// Live identities that anchor late arrivals, including new windows at a Space transfer.
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
@@ -339,6 +354,7 @@ public struct Recovery: Sendable {
       indexSlots(in: space)
       for key in space.floating { floats[key] = true }
       for key in space.tiled { floats[key] = false }
+      for key in space.attached { attachedHome[key] = SpaceID(rawValue: space.id) }
     }
   }
 
@@ -436,22 +452,34 @@ public struct Recovery: Sendable {
       .anchors.first { $0.window == key }?.anchor
   }
 
-  /// Only nil goes in the observer's ignore cache. A saved member needs no rule lookup
-  /// except for an older file's missing float flag. Even an otherwise ignored window
-  /// must reach the tracker if it has a hide to recover.
-  public func listingDecision(for key: WindowKey, in model: SpaceModel, rule: () -> Adoption)
-    -> Adoption?
-  {
+  /// A saved member needs no rule lookup except for an older file's missing float flag.
+  public func listingDecision(for key: WindowKey, rule: () -> Adoption) -> Adoption {
     if let space = unmatchedSpace(for: key) {
       return .place(space: space, floating: floats[key] ?? rule().floating)
     }
-    let decision = rule()
-    if decision == .ignore, model.spaceID(containing: key.id) == nil,
-      !leftover.hidden.contains(where: { $0.window == key })
-    {
-      return nil
+    return rule()
+  }
+
+  /// Takes a newly seen window as attached: back to the Space it was saved in (a member entry
+  /// counts, for a window whose rule or role changed since), else the focused one. True when it
+  /// went back to a saved Space.
+  private mutating func attach(_ window: WindowID, key: WindowKey?, in model: inout SpaceModel)
+    -> Bool
+  {
+    guard let key else {
+      model.adoptAttached(window)
+      return false
     }
-    return decision
+    let space =
+      unmatchedSpace(for: key)
+      ?? attachedHome[key].flatMap { home in
+        leftover.spaces.contains { $0.id == home.rawValue && $0.attached.contains(key) }
+          ? home : nil
+      }
+    let target = space.flatMap { model.space($0) == nil ? nil : $0 }
+    guard model.adoptAttached(window, into: target), target != nil else { return false }
+    for i in leftover.spaces.indices { leftover.spaces[i].consume { $0 == key } }
+    return true
   }
 
   /// Puts a newly seen window back in the same slot an intermediate save would give it,
@@ -487,8 +515,8 @@ public struct Recovery: Sendable {
   }
 
   /// Takes a newly listed window: back to its saved Space when the state knows it (`place`),
-  /// else where its adoption rule `decision` says. One without a decision (an ignored window
-  /// kept only to recover an earlier hide) joins the focused Space. True when it went back
+  /// else where its adoption rule `decision` says; an attached one never becomes a member.
+  /// One without a decision joins the focused Space. True when it went back
   /// or a rule placed it: the shown Spaces must then be shown, hidden and arranged again
   /// (`SpaceSession.showShown`, then a tile pass that raises nothing), because a window
   /// that returns late can belong to a hidden Space without any hide record.
@@ -500,6 +528,7 @@ public struct Recovery: Sendable {
     if let key, key.id != window, leftover.hidden.contains(where: { $0.window == key }) {
       owners[key] = window
     }
+    if decision == .attach { return attach(window, key: key, in: &model) }
     // Saved float state wins; the rule's float decision is the fallback for older files.
     if let key,
       place(
@@ -508,7 +537,6 @@ public struct Recovery: Sendable {
       return true
     }
     if let source {
-      if decision == .ignore { return false }
       if let decision, case .place(.some, _) = decision {
         return model.adopt(window, as: decision)
       }

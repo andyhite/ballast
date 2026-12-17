@@ -24,6 +24,9 @@ public struct Space: Equatable, Sendable, Identifiable {
   /// Every member window, floating ones included, in Space order.
   public internal(set) var windows: [WindowID] = []
   public internal(set) var floating: Set<WindowID> = []
+  /// Windows tied to this Space (concealed and revealed with it) that Ballast otherwise ignores:
+  /// never in `windows`, `recency`, `floating` or a stack.
+  public internal(set) var attached: [WindowID] = []
   /// Disjoint tiled runs. `windows` determines the order between groups.
   public internal(set) var stackGroups: [StackGroup] = []
   /// Stack matches anchor late arrivals in this Space. An individual move retires the match.
@@ -79,6 +82,16 @@ public struct SpaceModel: Equatable, Sendable {
 
   public func spaceID(containing window: WindowID) -> SpaceID? { location[window] }
 
+  /// Whether `window` is attached to a Space rather than a managed member of it.
+  public func isAttached(_ window: WindowID) -> Bool {
+    spaceIndex(containing: window).map { spaces[$0].attached.contains(window) } ?? false
+  }
+
+  /// The Space of a managed member: nil for an untracked or attached window.
+  public func memberSpaceID(containing window: WindowID) -> SpaceID? {
+    isAttached(window) ? nil : location[window]
+  }
+
   /// The window that should hold focus now, if the focused Space has any.
   public var focusTarget: WindowID? { space(focusedSpace)?.lastFocus }
 
@@ -122,9 +135,10 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[d].windows += gone.windows
     spaces[d].recency += gone.recency
     spaces[d].floating.formUnion(gone.floating)
+    spaces[d].attached += gone.attached
     spaces[d].stackGroups += gone.stackGroups
     spaces[d].restoringStack.merge(gone.restoringStack) { current, _ in current }
-    for window in gone.windows { location[window] = destination }
+    for window in gone.windows + gone.attached { location[window] = destination }
     if focusedSpace == id { focusedSpace = destination }
     if previousSpace == id { previousSpace = nil }
     spaces.remove(at: i)
@@ -159,7 +173,8 @@ public struct SpaceModel: Equatable, Sendable {
     let listed = Set(order)
     var removed: [SpaceID: SpaceID] = [:]
     for space in spaces where !listed.contains(space.id) {
-      let into = destinations[space.id] ?? (space.windows.isEmpty ? order.first : nil)
+      let empty = space.windows.isEmpty && space.attached.isEmpty
+      let into = destinations[space.id] ?? (empty ? order.first : nil)
       if let into, removeSpace(space.id, into: into) { removed[space.id] = into }
     }
     spaces = order.compactMap(space) + spaces.filter { !listed.contains($0.id) }
@@ -181,6 +196,15 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[i].windows.append(window)
     spaces[i].recency.append(window)
     if floating { spaces[i].floating.insert(window) }
+    location[window] = spaces[i].id
+    return true
+  }
+
+  /// Ties a window to a Space (default: the focused one) without making it a member.
+  @discardableResult
+  public mutating func adoptAttached(_ window: WindowID, into id: SpaceID? = nil) -> Bool {
+    guard location[window] == nil, let i = index(of: id ?? focusedSpace) else { return false }
+    spaces[i].attached.append(window)
     location[window] = spaces[i].id
     return true
   }
@@ -233,6 +257,13 @@ public struct SpaceModel: Equatable, Sendable {
     _ window: WindowID, to id: SpaceID, at position: Int?, recency: Int?
   ) -> Bool {
     guard let from = spaceIndex(containing: window), let to = index(of: id) else { return false }
+    if spaces[from].attached.contains(window) {
+      guard from != to else { return false }
+      spaces[from].attached.removeAll { $0 == window }
+      spaces[to].attached.append(window)
+      location[window] = id
+      return true
+    }
     if from == to { return reorder(window, to: position ?? spaces[to].windows.count) }
     let wasFloating = spaces[from].floating.contains(window)
     detach(window, from: from)
@@ -261,7 +292,7 @@ public struct SpaceModel: Equatable, Sendable {
   /// not in that Space.
   @discardableResult
   public mutating func reorder(_ window: WindowID, after anchor: WindowID?) -> Bool {
-    guard let i = spaceIndex(containing: window) else { return false }
+    guard let i = spaceIndex(containing: window), !isAttached(window) else { return false }
     if window == anchor { return false }
     guard let anchor else { return reorder(window, to: 0) }
     let last = spaces[i].stackGroup(containing: anchor)?.members.last ?? anchor
@@ -291,6 +322,7 @@ public struct SpaceModel: Equatable, Sendable {
   @discardableResult
   public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {
     guard a != b, let i = spaceIndex(containing: a), location[b] == spaces[i].id,
+      !isAttached(a), !isAttached(b),
       spaces[i].stackGroup(containing: a)?.members.contains(b) != true
     else { return false }
     detachFromGroup(a)
@@ -302,10 +334,15 @@ public struct SpaceModel: Equatable, Sendable {
   }
 
   /// Records that a managed window gained focus; its Space becomes the focused Space.
+  /// An attached window only moves the focused Space: it joins no focus history.
   /// Untracked windows (panels, dialogs) are ignored.
   @discardableResult
   public mutating func focus(_ window: WindowID) -> Bool {
     guard let i = spaceIndex(containing: window) else { return false }
+    if spaces[i].attached.contains(window) {
+      focusedSpace = spaces[i].id
+      return true
+    }
     if let group = spaces[i].groupIndex(containing: window) {
       spaces[i].stackGroups[group].active = window
     }
@@ -318,7 +355,7 @@ public struct SpaceModel: Equatable, Sendable {
 
   @discardableResult
   public mutating func setFloating(_ window: WindowID, _ floating: Bool) -> Bool {
-    guard let i = spaceIndex(containing: window) else { return false }
+    guard let i = spaceIndex(containing: window), !isAttached(window) else { return false }
     if floating {
       detachFromGroup(window)
       spaces[i].floating.insert(window)
@@ -331,7 +368,7 @@ public struct SpaceModel: Equatable, Sendable {
   // MARK: Stack groups
 
   mutating func restoreStack(_ saved: SavedStack, arriving window: WindowID, key: WindowKey) {
-    guard let i = spaceIndex(containing: window) else { return }
+    guard let i = spaceIndex(containing: window), !isAttached(window) else { return }
     spaces[i].restoreStack(saved, arriving: window, key: key)
   }
 
@@ -341,7 +378,9 @@ public struct SpaceModel: Equatable, Sendable {
   }
 
   mutating func linkSessionMember(_ window: WindowID) {
-    guard let i = spaceIndex(containing: window), !spaces[i].floating.contains(window) else {
+    guard let i = spaceIndex(containing: window), !spaces[i].floating.contains(window),
+      !isAttached(window)
+    else {
       return
     }
     spaces[i].sessionStackMembers.insert(window)
@@ -353,7 +392,10 @@ public struct SpaceModel: Equatable, Sendable {
     let space = spaces[i]
     let existing = members.lazy.compactMap { space.stackGroup(containing: $0) }.first
     guard existing?.members != members,
-      members.allSatisfy({ location[$0] == spaces[i].id && !spaces[i].floating.contains($0) })
+      members.allSatisfy({
+        location[$0] == spaces[i].id && !spaces[i].floating.contains($0)
+          && !spaces[i].attached.contains($0)
+      })
     else { return false }
     let claimed = Set(members)
     for group in space.stackGroups where !claimed.isDisjoint(with: group.members) {
@@ -372,7 +414,9 @@ public struct SpaceModel: Equatable, Sendable {
   /// Append one tiled window to the target's run and select it without taking focus.
   @discardableResult
   public mutating func group(_ source: WindowID, with target: WindowID) -> Bool {
-    guard let i = spaceIndex(containing: source), location[target] == spaces[i].id else {
+    guard let i = spaceIndex(containing: source), location[target] == spaces[i].id,
+      !isAttached(source), !isAttached(target)
+    else {
       return false
     }
     return spaces[i].group(source, with: target)
@@ -437,6 +481,7 @@ public struct SpaceModel: Equatable, Sendable {
     spaces[i].windows.removeAll { $0 == window }
     spaces[i].recency.removeAll { $0 == window }
     spaces[i].floating.remove(window)
+    spaces[i].attached.removeAll { $0 == window }
   }
 
   private func clamp(_ position: Int, _ count: Int) -> Int { min(max(position, 0), count) }

@@ -253,7 +253,7 @@ private struct Lab {
       recovery: &lab.recovery, key: { _ in key })
     #expect(lab.model.focusTarget == o && lab.model.focusedSpace == lab.other)
     if policy == "ignore" {
-      #expect(lab.model.spaceID(containing: id) == nil)
+      #expect(lab.model.isAttached(id) && lab.model.spaceID(containing: id) == lab.other)
     } else if policy == "fixed" {
       #expect(lab.windows(lab.work) == [a, id, n, d])
       #expect(lab.model.space(lab.work)?.floating == [id])
