@@ -117,15 +117,18 @@ public struct NativeTabRouting<Bar: Hashable> {
   public mutating func reconcile(
     listed: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
     afterPause: Bool = false, listing: WindowListing = .complete,
+    now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    orderedOut: (WindowID) -> Bool = { _ in false },
     confirmedBarless: (WindowID) -> Bool = { _ in false }, bar: (WindowID) -> Bar?
   ) -> Change {
     var change = Change()
     if listing == .failed, listed?.isEmpty != false { return change }
+    let previousGroups = groups
     let physical = tracker.reconcile(
       pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause,
-      listing: listing)
+      listing: listing, now: now,
+      orderedOut: { previousGroups.group(of: $0) == nil && orderedOut($0) })
     change.closed = physical.removed
-    let previousGroups = groups
     groups.reconcile(listed: listed, tracker: tracker, listing: listing, bar: bar)
     selected.removeAll(keepingCapacity: true)
     var missing: WindowID?

@@ -4,6 +4,15 @@ import Foundation
 private let windowRoles = [kAXRoleAttribute, kAXSubroleAttribute]
 
 extension OwnerGate {
+  /// A failed or malformed AXWindows reply is not an explicit empty listing.
+  package func windowList<Element>(
+    _ pid: Int32, copy: (inout CFTypeRef?) -> AXError
+  ) -> (AXError, [Element]?) {
+    var value: CFTypeRef?
+    let result = askAX(pid) { copy(&value) }
+    return (result, result == .success ? value as? [Element] : nil)
+  }
+
   /// A window can lose a previously valid subrole. Read both fields live, in one message.
   package func windowCandidate(
     _ id: WindowID,

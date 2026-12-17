@@ -112,6 +112,14 @@ package struct WindowDiscovery<Element: Hashable> {
     references.contains { $0.element == element && $0.id == id && !$0.missedNumber }
   }
 
+  package mutating func forget(_ closed: [WindowID]) {
+    guard !closed.isEmpty else { return }
+    references.removeAll { reference in
+      guard let id = reference.id else { return false }
+      return closed.contains(id)
+    }
+  }
+
   /// A stalled owner can send creations even while the gate skips all its reads.
   package mutating func remember(_ element: Element) {
     guard !references.contains(where: { $0.element == element }) else { return }
@@ -283,16 +291,16 @@ public protocol WindowTracking {
 
 /// Tracks live window identities across missed, duplicated and transient notifications.
 ///
-/// A window that drops out of its app's Accessibility list (a background Finder tab, a window on
-/// another macOS Space, an app mid-update) stays tracked while the window server still has it.
-/// It closes only when its app quits, or when it is gone from the window server on
-/// `closureMisses` consecutive reconciles.
+/// A missing AX entry alone never proves closure. WindowServer can retain a closed
+/// window, but ordering it out is distinct from switching to another macOS Space.
 public struct WindowTracker: WindowTracking, Equatable, Sendable {
   public static let closureMisses = 2
+  package static let unlistedTimeout: TimeInterval = 5 * 60
 
   private struct Tracked: Equatable, Sendable {
     var name: WindowName
     var misses = 0
+    var unlistedSince: TimeInterval?
   }
 
   private var tracked: [WindowID: Tracked] = [:]
@@ -330,14 +338,18 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
   ///   - replaced: a different AX element now owns a number before the old one aged out.
   ///   - afterPause: a fresh listing and WindowServer snapshot together confirm closures
   ///     immediately; there were no intervening notification passes to count.
+  ///   - now: monotonic seconds, independent of notification frequency.
+  ///   - orderedOut: true only for an unprotected window confirmed ordered out by WindowServer.
   @discardableResult
   public mutating func reconcile(
-    pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
-    afterPause: Bool = false, listing: WindowListing = .complete
+    pid: Int32, listed entries: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
+    afterPause: Bool = false, listing: WindowListing = .complete,
+    now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    orderedOut: (WindowID) -> Bool = { _ in false }
   ) -> WindowDelta {
-    guard let now else { return WindowDelta() }
+    guard let entries else { return WindowDelta() }
     var delta = WindowDelta()
-    for window in now {
+    for window in entries {
       if listed.insert(window).inserted { delta.listingChanged = true }
       if tracked[window] == nil {
         delta.added.append(window)
@@ -345,21 +357,29 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
         delta.listingChanged = true
       } else {
         tracked[window]?.misses = 0
+        tracked[window]?.unlistedSince = nil
         continue
       }
       tracked[window] = Tracked(name: WindowName(window: window))
     }
     guard listing != .failed else { return delta }
-    let present = Set(now)
+    let present = Set(entries)
     for window in tracked.keys.sorted(by: order)
     where window.pid == pid && !present.contains(window) {
       if listed.remove(window) != nil { delta.listingChanged = true }
-      let missed = alive?.contains(window) ?? true ? 0 : (tracked[window]?.misses ?? 0) + 1
-      if missed >= (afterPause ? 1 : Self.closureMisses) {
+      let live = alive?.contains(window)
+      let missed = live == false ? (tracked[window]?.misses ?? 0) + 1 : 0
+      let since =
+        listing == .complete && live == true && orderedOut(window)
+        ? tracked[window]?.unlistedSince ?? now : nil
+      if missed >= (afterPause ? 1 : Self.closureMisses)
+        || now - (since ?? now) >= Self.unlistedTimeout
+      {
         tracked[window] = nil
         delta.removed.append(window)
       } else {
         tracked[window]?.misses = missed
+        tracked[window]?.unlistedSince = since
       }
     }
     return delta

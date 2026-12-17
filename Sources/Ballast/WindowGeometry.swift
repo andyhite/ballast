@@ -1,7 +1,6 @@
 import AppKit
 
-/// SkyLight geometry and positioning for Ballast's own overlay. Resolve symbols at runtime.
-/// If unavailable, keep using AX frames and the standard document-window corners.
+/// Resolve private SkyLight queries and overlay positioning at runtime.
 enum WindowGeometry {
   private static func load<T>(_ name: String, as type: T.Type) -> T? {
     guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
@@ -9,6 +8,8 @@ enum WindowGeometry {
   }
 
   private typealias Connection = @convention(c) () -> Int32
+  private typealias OrderedIn =
+    @convention(c) (Int32, CGWindowID, UnsafeMutablePointer<UInt8>) -> Int32
   private typealias Bounds =
     @convention(c) (Int32, CGWindowID, UnsafeMutablePointer<CGRect>) -> Int32
   private typealias Move = @convention(c) (Int32, CGWindowID, UnsafePointer<CGPoint>) -> Int32
@@ -18,6 +19,7 @@ enum WindowGeometry {
   private typealias Radii = @convention(c) (CFTypeRef, CFIndex) -> Unmanaged<CFArray>?
 
   private static let connection = load("SLSMainConnectionID", as: Connection.self)?()
+  private static let orderedIn = load("SLSWindowIsOrderedIn", as: OrderedIn.self)
   private static let bounds = load("SLSGetWindowBounds", as: Bounds.self)
   private static let move = load("SLSMoveWindow", as: Move.self)
   private static let query = load("SLSWindowQueryWindows", as: Query.self)
@@ -26,6 +28,15 @@ enum WindowGeometry {
   private static let radii =
     load("SLSWindowIteratorGetResolvedCornerRadii", as: Radii.self)
     ?? load("SLSWindowIteratorGetCornerRadii", as: Radii.self)
+
+  /// A window on another desktop can still be ordered in despite not being on screen.
+  static func isOrderedOut(_ number: Int) -> Bool {
+    var ordered: UInt8 = 1
+    guard let id = CGWindowID(exactly: number), let connection, let orderedIn,
+      orderedIn(connection, id, &ordered) == 0
+    else { return false }
+    return ordered == 0
+  }
 
   /// Unlike AX notifications, a bounds lookup doesn't wait for the dragged app's event loop.
   static func frame(of number: Int) -> CGRect? {

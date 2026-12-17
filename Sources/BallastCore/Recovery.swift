@@ -454,7 +454,7 @@ public struct Recovery: Sendable {
     retarget([tile], from: { _ in old }, to: { _ in new })
   }
 
-  func hasPendingHide(_ key: WindowKey?) -> Bool {
+  package func hasPendingHide(_ key: WindowKey?) -> Bool {
     leftover.hidden.contains { $0.window == key }
   }
 

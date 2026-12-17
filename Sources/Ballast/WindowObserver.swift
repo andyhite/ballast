@@ -1831,6 +1831,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let change = routes.reconcile(
         listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused,
         listing: discovery.listing,
+        orderedOut: { self.orderedOut($0, in: app) },
         confirmedBarless: { app.complete && discovery.confirmedBarless($0) }, bar: { bars[$0] })
       for (host, element) in windows {
         guard let id = routes.tile(for: host) else { continue }
@@ -1894,6 +1895,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard let host = routes.recoveryTarget(of: id) else { return nil }
       return WindowKey(pid: host.pid, started: app.started, number: host.number)
     }
+    discovery.forget(change.closed)
     app.discovery = discovery
     if sessionStore.trackingGeneration != nil {
       for id in change.changedOwners { restart.edited(id) }
@@ -3151,11 +3153,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func standardWindows(
     _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?, isPoll: Bool
   ) -> [(WindowID, AXUIElement)]? {
-    var value: CFTypeRef?
-    let result = gate.askAX(app.info.pid) {
-      AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
+    let (result, elements): (AXError, [AXUIElement]?) = gate.windowList(app.info.pid) {
+      AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &$0)
     }
-    let elements = result == .success ? value as? [AXUIElement] : nil
     if elements == nil {
       windowLog.info("pid \(app.info.pid): AXWindows failed (AXError \(result.rawValue))")
     }
@@ -3220,12 +3220,21 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       && entry[kCGWindowIsOnscreen as String] as? Bool == true
   }
 
+  private func orderedOut(_ host: WindowID, in app: App) -> Bool {
+    let key = WindowKey(pid: host.pid, started: app.started, number: host.number)
+    guard !app.routes.isParkedStandalone(host, in: concealer), !recovery.hasPendingHide(key),
+      app.info.running?.isHidden == false, WindowGeometry.isOrderedOut(host.number),
+      let element = app.windows[host]
+    else { return false }
+    let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
+    let fullscreen: Bool? = attribute(element, "AXFullScreen")
+    return minimized != true && fullscreen != true
+  }
+
   private func hiddenByEarlierSession(_ id: WindowID) -> Bool {
     guard let started = apps[id.pid]?.started else { return false }
     let host = apps[id.pid]?.routes.recoveryTarget(of: id) ?? id
-    return recovery.leftover.hidden.contains {
-      $0.window.id == host && $0.window.started == started
-    }
+    return recovery.hasPendingHide(WindowKey(pid: host.pid, started: started, number: host.number))
   }
 
   private func windowCandidate(_ id: WindowID, _ element: AXUIElement) -> WindowCandidate {

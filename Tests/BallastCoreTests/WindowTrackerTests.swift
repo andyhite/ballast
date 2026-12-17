@@ -473,6 +473,56 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(tracker.listed == [finderTab1, finderTab2])
   }
 
+  @Test func onlyContinuousConfirmedOrderOutExpiresAWindow() {
+    var tracker = WindowTracker()
+    let live: Set = [editorA, editorB]
+    tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: live)
+    func poll(_ time: Double, orderedOut: Bool, listing: WindowListing = .complete) -> WindowDelta {
+      tracker.reconcile(
+        pid: 20, listed: [], alive: live, listing: listing, now: time,
+        orderedOut: { $0 == editorA && orderedOut })
+    }
+    let limit = WindowTracker.unlistedTimeout
+    _ = poll(0, orderedOut: true)
+    // Neither switching desktops nor a partial listing proves continuous closure.
+    #expect(poll(limit, orderedOut: false).removed.isEmpty)
+    #expect(poll(limit + 1, orderedOut: true).removed.isEmpty)
+    #expect(poll(2 * limit + 1, orderedOut: true, listing: .partial).removed.isEmpty)
+    #expect(poll(3 * limit, orderedOut: true).removed.isEmpty)
+    #expect(poll(4 * limit, orderedOut: true, listing: .failed).isEmpty)
+    #expect(poll(4 * limit, orderedOut: true).removed == [editorA])
+    #expect(tracker.windows == [editorB])
+  }
+
+  @Test(arguments: [AXError.failure, .noValue, .attributeUnsupported, .notImplemented])
+  func failedAXWindowsKeepsBothPeersAndStillDiscoversFirstFocus(error: AXError) {
+    let gate = OwnerGate(clock: { 0 })
+    var discovery = WindowDiscovery<Int>()
+    var routes = NativeTabRouting<Int>(pid: editorA.pid)
+    func poll(_ result: AXError, focus: Int?) -> WindowDelta {
+      let (_, elements): (AXError, [Int]?) = gate.windowList(editorA.pid) { value in
+        if result == .success { value = [1, 2] as NSArray }
+        return result
+      }
+      let found = discovery.windows(
+        listed: elements, direct: focus, ownPID: 1, identify: { $0 == 1 ? editorA : editorB },
+        candidate: { id, _ in
+          WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+        }, confirmed: { _, element in element == focus })
+      return routes.reconcile(
+        listed: found.map(\.0), alive: [], afterPause: true, listing: discovery.listing
+      ) { _ in nil }.delta
+    }
+
+    #expect(poll(error, focus: 1).added == [editorA])
+    #expect(poll(.success, focus: nil).added == [editorB])
+    for focus: Int? in [1, nil] {
+      #expect(poll(error, focus: focus) == WindowDelta())
+      #expect(Set(routes.listed) == [editorA, editorB])
+      #expect(discovery.listing == .failed && gate.isAvailable(editorA.pid))
+    }
+  }
+
   @Test func closesAfterConsecutiveMissesFromTheWindowServer() {
     var tracker = WindowTracker()
     tracker.reconcile(pid: 10, listed: [finderTab1, finderTab2], alive: [finderTab1, finderTab2])

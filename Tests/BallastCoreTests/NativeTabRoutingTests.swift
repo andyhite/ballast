@@ -345,6 +345,51 @@ extension SpaceSession {
     #expect(!desk.physical.moved.contains(c))
   }
 
+  @Test func anOrderedOutCloseExpiresWithoutEvictingTabsOrParkedWindows() throws {
+    let desk = TabDesktop()
+    var session = makeSession()
+    var discovery = WindowDiscovery<WindowID>()
+    let alive: Set = [a, b, c, other]
+    @discardableResult
+    func poll(_ time: Double, _ listed: [WindowID], focus: WindowID? = nil)
+      -> NativeTabRouting<String>.Change
+    {
+      let found = discovery.windows(
+        listed: listed, direct: focus, ownPID: 1, identify: { $0 },
+        candidate: { id, _ in
+          WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+        }, confirmed: { _, _ in false })
+      let before = desk.routes
+      let change = desk.routes.reconcile(
+        listed: found.map(\.0), alive: alive, now: time,
+        orderedOut: { !before.isParkedStandalone($0, in: session.concealer) },
+        bar: { $0 == a || $0 == b ? "bar" : nil })
+      discovery.forget(change.closed)
+      session.apply(change.delta, desk: desk)
+      return change
+    }
+
+    poll(0, [a, other, c], focus: other)
+    let names = [a, other, c].map(desk.routes.name)
+    let original = session.model
+    _ = try session.concealer.conceal(c, screens: desk.screens, client: desk.client).get()
+    let limit = WindowTracker.unlistedTimeout
+    poll(1, [b])
+    poll(limit, [b, other])
+    #expect(session.model == original && desk.routes.name(of: other) == names[1])
+    poll(limit + 1, [b])
+    #expect(poll(2 * limit, [b]).closed.isEmpty)
+    #expect(session.model == original && discovery.remembers(other, as: other))
+    let expired = poll(2 * limit + 1, [b])
+    #expect(expired.closed == [other] && expired.delta.removed == [other])
+    #expect(!discovery.remembers(other, as: other) && desk.routes.name(of: other) == nil)
+    #expect(session.model.spaces.map(\.windows) == [[a, c], []])
+    #expect(session.concealer.concealed[c]?.restore == home)
+    #expect(poll(3 * limit, [a, c]).closed.isEmpty)
+    #expect([a, c].map(desk.routes.name) == [names[0], names[2]])
+    #expect(session.model.spaces.map(\.windows) == [[a, c], []])
+  }
+
   @Test(arguments: [false, true])
   func failedWindowListPreservesTilesUntilAnExplicitAnswer(focused: Bool) {
     let desk = TabDesktop()
