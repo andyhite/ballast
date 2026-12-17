@@ -151,14 +151,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Armed by each display, sleep or wake event; the placement pass runs when it fires.
   private var settleTimer: CFRunLoopTimer?
   private var asleep = false
-  /// The window focused when the current burst of display events began.
-  private var focusBefore: WindowID?
+  private var placementChange = PlacementChange()
   /// Overview needs keyboard focus even when the focused Space has no active row.
   private let keyboardFocus = Mutex<WindowID?>(nil)
   var lastFocusedWindow: WindowID? { keyboardFocus.withLock { $0 } }
-  /// Bumped on the main thread by every display, sleep or wake event, before the worker sees
-  /// it; a pass that sees it move is working with stale screens and stops writing.
-  private let epoch = Atomic<UInt64>(0)
+  /// Main issues a generation immediately; only the worker installs its snapshot.
+  private let epoch = DisplayEpoch()
   /// Temporary layouts for this setup session, owned by the Controller and pushed here.
   private var working = WorkingLayouts()
   /// Where the last pass placed each shown Space's windows, for choosing neighbours.
@@ -224,31 +222,38 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func start(
     apps launched: [NSRunningApplication], refused: @escaping @Sendable (String) -> Void
   ) {
-    perform { self.begin(launched, refused: refused) }
+    let generation = epoch.issued
+    perform { self.begin(launched, generation: generation, refused: refused) }
   }
   func stop() {
-    epoch.add(1, ordering: .relaxed)
-    perform { self.end() }
+    let generation = epoch.issue()
+    perform {
+      self.end()
+      self.epoch.apply(generation)
+    }
   }
 
   /// Pause, retry, quit and update all use the same verified restore while paused.
   func pause(screens: [ScreenArea], then done: @escaping @Sendable ([String]) -> Void) {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
+      self.screens = screens
+      self.epoch.apply(generation)
       guard self.timer != nil || self.paused else { return done([]) }
       self.interruptComparison()
       self.paused = true
       self.suspend()
-      self.screens = screens
       done(self.restorePaused())
     }
   }
 
   func resume(apps: [NSRunningApplication], displays: [DisplayDescriptor], screens: [ScreenArea]) {
+    let generation = epoch.issued
     perform {
       guard self.paused else { return }
       self.displays = displays
       self.screens = screens
+      self.epoch.apply(generation)
       self.resumeSession(apps)
     }
   }
@@ -436,12 +441,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Displays or screens changed (docking, a lid, a resolution). Bursts are coalesced into
   /// one placement pass once they stop.
   func displaysChanged(_ displays: [DisplayDescriptor], screens: [ScreenArea]) {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
       self.cancelSlide()
       self.stopMotion()
       self.displays = displays
       self.screens = screens
+      self.epoch.apply(generation)
       self.interruptComparison()
       if self.timer != nil { self.settle() }
       self.refreshOutline()
@@ -449,13 +455,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
   /// The Mac or its displays are going to sleep: nothing is written until they wake.
   func willSleep() {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
+      defer { self.epoch.apply(generation) }
       guard self.timer != nil else { return }
       self.cancelSlide()
       self.interruptComparison()
       self.stopMotion()
-      self.noteFocusBefore()
+      self.placementChange.noteFocus(self.focusedWindow())
       self.asleep = true
       self.refreshOutline()
     }
@@ -463,15 +470,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Woke with these displays: one placement pass once they settle. Focus is judged against
   /// the window focused before sleep.
   func didWake(_ displays: [DisplayDescriptor], screens: [ScreenArea]) {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
       self.stopMotion()
       self.displays = displays
       self.screens = screens
+      self.asleep = false
+      self.epoch.apply(generation)
       self.interruptComparison()
       if self.timer != nil { self.settle() }
       self.refreshOutline()
-      self.asleep = false
     }
   }
   /// Takes the Controller's temporary layouts; arranges `changed` again when it is shown.
@@ -487,7 +495,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func setSpaceBar(_ targets: [(SpaceID, CGRect)]) { perform { self.spaceBar = targets } }
 
   func miniature(_ placement: BarPlacement) async -> SpaceMiniature? {
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     return await withCheckedContinuation { continuation in
       perform {
         let to = placement.space.id
@@ -511,7 +519,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func run(
     _ action: WindowAction, resize: ResizeTarget? = nil, done: (@Sendable (Bool) -> Void)? = nil
   ) {
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     perform {
       let changed =
         self.timer != nil && (resize == nil || !self.stale(since: start))
@@ -521,7 +529,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   func preserve(_ axes: WindowAnchor.Axes, for name: WindowName, focused: Bool) {
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     perform {
       let id = name.window
       guard self.timer != nil, !self.settling, self.drag == nil,
@@ -561,7 +569,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   func compare(_ request: CompareRequest) {
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     perform {
       guard !self.stale(since: start) else { return }
       do throws(CompareRefusal) {
@@ -573,7 +581,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   func select(_ selection: OverviewSelection) {
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     perform {
       guard self.timer != nil else { return }
       var desk = self.desktop()
@@ -625,8 +633,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
   /// worker thread, also when nothing was being observed.
   func restoreAndStop(then done: @escaping @Sendable () -> Void) {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
+      self.epoch.apply(generation)
       if self.timer != nil {
         self.revealAll()
         self.end()
@@ -638,8 +647,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// as quitting does. `done` gets, on the worker thread, the windows still hidden that hold
   /// the update back, or nil when nothing was being observed.
   func restoreForUpdate(then done: @escaping @Sendable ([String]?) -> Void) {
-    epoch.add(1, ordering: .relaxed)
+    let generation = epoch.issue()
     perform {
+      self.epoch.apply(generation)
       guard self.timer != nil else { return done(nil) }
       self.cancelSlide()
       self.advanceMotion(finish: true)
@@ -674,7 +684,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let apps = self.restoreApps(for: state.hidden)
       let restored = state.restoreHidden(
         screens: screens, started: { apps[$0]?.started },
-        client: AXFrameClient(apps: apps, gate: self.gate))
+        client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch))
       let kept = state.hidden.count
       if !restored.isEmpty {
         do {
@@ -954,7 +964,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// (a crash or lost permission) come back from the recovery state before any new
   /// window is adopted. A recovery state that cannot be read, or a configuration without a
   /// Space that still holds windows not verifiably closed, starts nothing.
-  private func begin(_ launched: [NSRunningApplication], refused: (String) -> Void) {
+  private func begin(
+    _ launched: [NSRunningApplication], generation: UInt64, refused: (String) -> Void
+  ) {
     guard timer == nil else { return }
     let alive = Self.aliveWindows()
     switch SessionStart.resume(
@@ -968,7 +980,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     saved = nil
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
-    focusBefore = nil
+    epoch.apply(generation)
+    placementChange = PlacementChange()
     restart.reset()
     applier = FrameApplier()
     if let space = recovery.shown { model.focusSpace(space) }
@@ -1022,7 +1035,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       owners.merge(restoreApps(for: recovery.leftover.hidden)) { _, fresh in fresh }
     }
     let liveTiles = concealer.concealed.keys
-    let client = RoutedClient(AXFrameClient(apps: owners, gate: gate)) { id in
+    let client = RoutedClient(AXFrameClient(apps: owners, gate: gate, epoch: epoch)) { id in
       if liveTiles.contains(id) { return self.verifiedTarget(id) }
       guard let tile = pending[id] else { return id }
       guard self.verifiedTarget(tile) == id, let known = self.apps[id.pid]?.windows[id],
@@ -1092,7 +1105,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     reflowTimer = nil
     clearDrag()
     setOutline(nil)
-    focusBefore = nil
+    placementChange = PlacementChange()
     asleep = false
   }
 
@@ -1342,7 +1355,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame,
       let plan = plan()
     else { return }
-    dragEpoch = epoch.load(ordering: .relaxed)
+    dragEpoch = epoch.issued
     if let name = name(of: id), let screen = setup.current?.display(of: space) {
       dragResize = ResizeTarget(
         name: name, space: space, screen: screen, layout: layout(of: space),
@@ -1913,7 +1926,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// window calls or queued frames when the owner of a window is slow to answer.
   private func startMotion() {
     guard applier.isAnimating, motionTimer == nil else { return }
-    motionEpoch = epoch.load(ordering: .relaxed)
+    motionEpoch = epoch.issued
     let interval = 1.0 / 120
     let tick = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + interval, interval, 0, 0
@@ -1970,7 +1983,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard !settling, let plan = plan() else {
       return report("Displays are changing: nothing moved")
     }
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     var report = FrameReport()
     var failures: [WindowMessage] = []
     var raised: [WindowID] = []
@@ -1983,7 +1996,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         raised.append(id)
       }
     }
-    if raising { restack(raised) }
+    if raising, !stale(since: start) { restack(raised) }
     func summary(_ label: (WindowID) -> String) -> String {
       ([report.summary] + failures.map { $0(label) }).joined(separator: "; ")
     }
@@ -2054,7 +2067,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     guard
       let (pass, desk) = prepareTile(
         space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
@@ -2165,13 +2178,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func placementPass(fullSweep: Bool = false) {
     guard timer != nil, !settling else { return }
     let changed = setup.displaysChanged(displays, model: model, saved: config.mappings)
-    let before = focusBefore
-    focusBefore = nil
-    guard let plan = plan() else { return windowLog.info("no screens yet: nothing written") }
+    guard let (plan, changed, before) = placementChange.take(changed: changed, plan: plan())
+    else { return windowLog.info("no screens yet: nothing written") }
     session.endComparison(.interrupted, desktop: desktop())
     _ = retryRecovery()
     if changed { windowLog.info("setup: \(String(describing: plan.targets.map(\.space)))") }
-    let start = epoch.load(ordering: .relaxed)
+    let start = epoch.issued
     let client = axClient
     for id in concealer.concealed.keys.sorted(by: byNumber) where isConcealable(id) {
       guard !stale(since: start) else { return }
@@ -2188,16 +2200,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard !stale(since: start), showShownSpaces(failure: "Kept windows where they were")
       else { return }
     }
-    tilePass(raising: !restored)
-    guard !restored, changed, !stale(since: start) else { return }
-    let now = focusedWindow()
+    tilePass(raising: changed && !restored)
+    guard !restored, changed, case .success(let focused) = focusedElement(),
+      !stale(since: start)
+    else { return }
+    let now = focused?.0
     let onScreen = Set(
       plan.targets.flatMap { model.space($0.space)?.windows ?? [] }
         .filter { concealer.concealed[$0] == nil })
     if let id = FocusRestore.window(
-      before: before, now: now, target: model.focusTarget, onScreen: onScreen)
+      before: before, now: now, target: model.focusTarget, onScreen: onScreen, model: model)
     {
-      raise(id)
+      raise(id) {
+        guard case .success(let focus) = self.focusedElement(), !self.stale(since: start)
+        else { return false }
+        return focus?.0 == now || focus?.0 == id
+      }
     } else if let now, onScreen.contains(now) {
       model.focus(now)
       publish()
@@ -2298,11 +2316,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     if isShown(target) || isShown(from) { tilePass() }
   }
 
-  private var settling: Bool { settleTimer != nil || asleep }
+  private var settling: Bool { settleTimer != nil || asleep || epoch.settling }
 
   /// Restarts the quiet period. The first event of a burst notes the focused window.
   private func settle() {
-    noteFocusBefore()
+    placementChange.noteFocus(focusedWindow())
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.settleDelay, 0, 0, 0
@@ -2313,10 +2331,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     settleTimer = timer
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
-  }
-
-  private func noteFocusBefore() {
-    if !settling { focusBefore = focusedWindow() }
   }
 
   private func appVisibilityChanged(_ app: App) {
@@ -2391,7 +2405,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     (a.pid, a.number) < (b.pid, b.number)
   }
 
-  private func stale(since start: UInt64) -> Bool { epoch.load(ordering: .relaxed) != start }
+  private func stale(since start: UInt64) -> Bool { epoch.stale(since: start) }
 
   private func plan() -> PlacementPlan? { session.plan(screens: screens) }
 
@@ -2477,7 +2491,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) -> Desktop {
     Desktop(
       observer: self, client: axClient, screens: screens, carried: recovery,
-      start: epoch.load(ordering: .relaxed), slide: slide, showing: showing, tiles: tiles,
+      start: epoch.issued, slide: slide, showing: showing, tiles: tiles,
       current: current)
   }
 
@@ -2734,6 +2748,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if case .success = result { return true }
       return false
     }
+    if let current, !current() { return false }
     let raised = accepted { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
     if let current, !raised || !current() { return false }
     let main = accepted {
@@ -2753,10 +2768,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Brings each Space's front window forward on its display without activating its app,
   /// skipping the focused app's windows (`Arrangement.restack`).
   private func restack(_ raised: [WindowID]) {
-    for id in Arrangement.restack(raised, focused: focusedWindow()) {
+    guard !raised.isEmpty, case .success(let focused) = focusedElement() else { return }
+    for id in Arrangement.restack(raised, focused: focused?.0, model: model) {
       guard let host = verifiedTarget(id), let element = apps[id.pid]?.windows[host] else {
         continue
       }
+      // Resolving a tab or raising the previous display's window can block on its owner.
+      guard case .success(let current) = focusedElement(), current?.0 == focused?.0, !settling
+      else { return }
       send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
     }
   }
@@ -3009,7 +3028,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Frames, hiding and recovery through the gate.
   private var axClient: RoutedClient<AXFrameClient> {
-    RoutedClient(AXFrameClient(apps: apps, gate: gate), target: verifiedTarget)
+    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch), target: verifiedTarget)
   }
 
   private func gatedFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
@@ -3131,6 +3150,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private struct AXFrameClient: ConcealClient {
     let apps: [pid_t: App]
     let gate: OwnerGate
+    let epoch: DisplayEpoch
 
     func isAvailable(_ pid: Int32) -> Bool { gate.isAvailable(pid) }
 
@@ -3196,6 +3216,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         steps.append((kAXPositionAttribute, position))
       }
       for (name, value) in steps {
+        // A blocking AX call can span a display notification, even between move and resize.
+        guard !epoch.settling else { return .failure(.rejected) }
         let result = gate.send(pid) {
           AXUIElementSetAttributeValue(element, name as CFString, value)
         }

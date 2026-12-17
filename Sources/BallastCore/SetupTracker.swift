@@ -171,20 +171,53 @@ public struct PlacementPlan: Equatable, Sendable {
   }
 }
 
+/// One burst can span sleep and several snapshots without a usable screen. Even a nil
+/// focus is a sample; never replace it with the focus macOS picked during the change.
+package struct PlacementChange {
+  private var recorded = false
+  private var before: WindowID?
+  private var changed = false
+
+  package init() {}
+
+  package mutating func noteFocus(_ window: @autoclosure () -> WindowID?) {
+    guard !recorded else { return }
+    before = window()
+    recorded = true
+  }
+
+  package mutating func take(changed: Bool, plan: PlacementPlan?) -> (
+    plan: PlacementPlan, changed: Bool, before: WindowID?
+  )? {
+    // The tracker may already recognize the new setup before NSScreen catches up.
+    self.changed = self.changed || changed
+    guard let plan else { return nil }
+    defer { self = PlacementChange() }
+    return (plan, self.changed, before)
+  }
+}
+
 /// Which window gets focus back after a display change, if any.
 public enum FocusRestore {
+  /// An unmanaged window owns its focus even though it is absent from every shown Space.
+  package static func allowsRaise(_ now: WindowID?, model: SpaceModel) -> Bool {
+    guard let now else { return true }
+    return model.spaceID(containing: now) != nil
+  }
+
   /// - Parameters:
   ///   - before: the window focused when the change began.
   ///   - now: the window focused after the change settled.
   ///   - target: the focused Space's focus target.
   ///   - onScreen: windows of shown Spaces that are not hidden.
-  /// - Returns: `target` when macOS moved focus during the change, to nothing or to a window
-  ///   not on screen. Nil when focus did not move (repeated notifications steal nothing), when
-  ///   `target` already has it, or when the user moved on to another window on screen.
+  ///   - model: distinguishes managed but hidden windows from other apps' panels and dialogs.
+  /// - Returns: `target` only if focus moved to nothing or to a hidden managed window.
   public static func window(
-    before: WindowID?, now: WindowID?, target: WindowID?, onScreen: Set<WindowID>
+    before: WindowID?, now: WindowID?, target: WindowID?, onScreen: Set<WindowID>, model: SpaceModel
   ) -> WindowID? {
-    guard let target, now != target, now != before else { return nil }
+    guard let target, now != target, now != before, allowsRaise(now, model: model) else {
+      return nil
+    }
     if let now, onScreen.contains(now) { return nil }
     return target
   }

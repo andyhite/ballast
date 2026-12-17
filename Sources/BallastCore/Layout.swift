@@ -121,8 +121,11 @@ public struct Arrangement: Equatable, Sendable {
   /// activating anything. A pass never activates an app: only an explicit focus or Space
   /// switch does. It skips the `focused` window (already in front) and every other window of
   /// its app, since raising one of those moves the app's key window away from the user.
-  public static func restack(_ raised: [WindowID], focused: WindowID?) -> [WindowID] {
-    raised.filter { $0.pid != focused?.pid }
+  public static func restack(_ raised: [WindowID], focused: WindowID?, model: SpaceModel)
+    -> [WindowID]
+  {
+    guard FocusRestore.allowsRaise(focused, model: model) else { return [] }
+    return raised.filter { $0.pid != focused?.pid }
   }
 }
 

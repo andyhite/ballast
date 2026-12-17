@@ -242,13 +242,90 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
       (w(1, 1), nil, w(1, 1), w(1, 1)),  // focus fell to nothing
       (w(2, 1), w(2, 1), w(1, 1), nil),  // focus did not move: a repeat steals nothing
       (w(1, 1), w(2, 1), nil, nil),
+      (w(1, 1), w(1, 2), w(1, 1), nil),  // an unmanaged dialog of the same app
+      (w(1, 1), w(8, 1), w(1, 1), nil),  // Spotlight or an ignored app
+      (nil, w(8, 1), w(1, 1), nil),  // Settings at observation start
     ] as [(WindowID?, WindowID?, WindowID?, WindowID?)])
   func focusComesBackOnlyIfTheUserHasNotMovedOn(
     _ before: WindowID?, _ now: WindowID?, _ target: WindowID?, _ raised: WindowID?
   ) {
+    var model = SpaceModel(names: ["Shown", "Hidden"])
+    model.adopt(w(1, 1), into: model.spaceOrder[0])
+    model.adopt(w(2, 1), into: model.spaceOrder[0])
+    model.adopt(w(9, 9), into: model.spaceOrder[1])
     #expect(
-      FocusRestore.window(before: before, now: now, target: target, onScreen: [w(1, 1), w(2, 1)])
-        == raised)
+      FocusRestore.window(
+        before: before, now: now, target: target, onScreen: [w(1, 1), w(2, 1)], model: model
+      ) == raised)
+  }
+
+  @Test(arguments: [false, true])
+  func unmanagedFocusPreventsActivationAndRestacking(hidden: Bool) {
+    var model = SpaceModel(names: ["Shown", "Hidden"])
+    let target = w(1, 1)
+    let panel = w(2, 1)
+    model.adopt(target, into: model.spaceOrder[hidden ? 1 : 0])
+    let shown: Set<WindowID> = hidden ? [] : [target]
+    #expect(
+      FocusRestore.window(
+        before: target, now: panel, target: target, onScreen: shown, model: model) == nil)
+    #expect(Arrangement.restack([target], focused: panel, model: model).isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func wakeKeepsTheFirstFocusUntilScreensCatchUp(displaysReady: Bool) throws {
+    let config = makeConfig()
+    var session = SpaceSession(model: makeModel(config))
+    session.setup.displaysChanged(docked.displays, model: session.model, saved: config.mappings)
+    let before = w(10, 1)
+    var change = PlacementChange()
+    change.noteFocus(before)
+    let early = session.setup.displaysChanged(
+      displaysReady ? clamshell.displays : [], model: session.model, saved: config.mappings)
+    let empty = change.take(changed: early, plan: session.plan(screens: []))
+    #expect(empty == nil)
+
+    change.noteFocus(nil)
+    let later = session.setup.displaysChanged(
+      clamshell.displays, model: session.model, saved: config.mappings)
+    let plan = session.plan(screens: clamshell.screens)
+    let settled = change.take(changed: later, plan: plan)
+    let ready = try #require(settled)
+    #expect(ready.changed)
+    #expect(
+      FocusRestore.window(
+        before: ready.before, now: nil, target: session.model.focusTarget, onScreen: [before],
+        model: session.model) == before)
+
+    change.noteFocus(nil)
+    change.noteFocus(before)
+    let next = change.take(changed: false, plan: plan)
+    let repeated = try #require(next)
+    #expect(!repeated.changed)
+    #expect(repeated.before == nil)
+  }
+
+  @Test func aPendingSnapshotPreventsParkingUntilApplied() throws {
+    var model = SpaceModel(names: ["One", "Two"])
+    let window = w(1, 1)
+    model.adopt(window, into: model.spaceOrder[0])
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(laptopOnly.displays, model: model, saved: [:])
+    let client = ScriptedClient([window: CGRect(x: 20, y: 20, width: 600, height: 400)])
+    let desktop = TestDesktop(client, screens: laptopOnly.screens)
+    let epoch = DisplayEpoch()
+    epoch.apply(epoch.issue())
+    let pending = epoch.issue()
+    let next = model.spaceOrder[1]
+    let early = session.show(next, raise: false, settling: epoch.settling, desktop: desktop)
+    #expect(early == .failure(.settling))
+    #expect(client.moved.isEmpty)
+    #expect(session.concealer.concealed.isEmpty)
+
+    epoch.apply(pending)
+    _ = try session.show(next, raise: false, settling: epoch.settling, desktop: desktop).get()
+    #expect(client.moved == [window])
+    #expect(session.concealer.concealed[window] != nil)
   }
 
   @Test func windowsTheOldScreenLeftShowingAreHiddenAgain() throws {
@@ -379,7 +456,7 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
         placed[id] = arrangement
         if let window = arrangement.raised { raised.append(window) }
       }
-      return (placed, Arrangement.restack(raised, focused: focused))
+      return (placed, Arrangement.restack(raised, focused: focused, model: model))
     }
 
     // B, then the float F on the laptop: B stays under F and nothing is raised over F.

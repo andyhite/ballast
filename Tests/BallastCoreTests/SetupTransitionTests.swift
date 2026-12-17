@@ -251,4 +251,34 @@ private func expectArranged(
     expectArranged(tracker, model, s, desk, windows: startWindows, floatIn: 1, focus: w(500, 1))
     #expect(!notify(desk.snapshot))
   }
+
+  @Test func displayEpochSettlesUntilTheLatestEventIsApplied() {
+    let e = DisplayEpoch()
+    #expect(e.issued == 0 && !e.settling && !e.stale(since: 0))
+
+    let a = e.issue()
+    #expect(a == 1 && e.settling)
+    // A pass sampling the new generation inside the gap is still stale.
+    #expect(e.stale(since: e.issued))
+
+    let b = e.issue()
+    e.apply(a)  // delayed apply of A must not clear B
+    #expect(e.settling && e.stale(since: b))
+    e.apply(b)
+    #expect(!e.settling && !e.stale(since: b))
+  }
+
+  @Test func displayEpochStalesInterruptedPassesAndSleepResumeTokens() {
+    let e = DisplayEpoch()
+    e.apply(e.issue())
+    let running = e.issued
+    #expect(!e.stale(since: running))
+
+    let sleep = e.issue()
+    let resume = e.issue()
+    e.apply(sleep)
+    #expect(e.stale(since: running) && e.stale(since: sleep) && e.stale(since: resume))
+    e.apply(resume)
+    #expect(e.stale(since: running) && e.stale(since: sleep) && !e.stale(since: resume))
+  }
 }
