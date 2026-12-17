@@ -25,7 +25,7 @@ struct RuleSettings: View {
           if !draft.bundleID.isEmpty { proxy.scrollTo("newRule", anchor: .top) }
         }
     }
-    .task { apps = await RuleApplication.load() }
+    .task { await RuleApplication.load { apps = $0 } }
     .task(id: refresh) { await refreshWindows() }
   }
 

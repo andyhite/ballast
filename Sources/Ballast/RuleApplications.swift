@@ -7,26 +7,45 @@ struct RuleApplication: Identifiable, Sendable {
   let running: Bool
   let path: String?
 
-  /// Installed (Spotlight plus standard folders) and running apps, deduped by bundle ID, sorted by name.
-  /// Disk and Spotlight work runs off the main actor.
+  /// The installed list kept for the session, and the one scan that may be refreshing it.
+  @MainActor private static var installed: [RuleApplication] = []
+  @MainActor private static var scan: Task<[RuleApplication], Never>?
+
+  /// Publishes running apps (with any installed list already kept) at once, then again when the
+  /// installed scan ends. Disk and Spotlight work runs off the main actor, one scan at a time.
   @MainActor
-  static func load() async -> [RuleApplication] {
-    var apps: [String: RuleApplication] = [:]
-    var nonWindowed: Set<String> = []
+  static func load(publish: (_ apps: [RuleApplication]) -> Void) async {
+    var running: [RuleApplication] = []
+    var hidden: Set<String> = []
     for app in NSWorkspace.shared.runningApplications {
       guard let id = app.bundleIdentifier else { continue }
       // Match the regular applications WindowObserver can manage.
       guard app.activationPolicy == .regular else {
-        nonWindowed.insert(id)
+        hidden.insert(id)
         continue
       }
       let name =
         app.localizedName
         ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? id
-      apps[id] = RuleApplication(id: id, name: name, running: true, path: app.bundleURL?.path)
+      running.append(
+        RuleApplication(id: id, name: name, running: true, path: app.bundleURL?.path))
     }
-    let installed = await Task.detached(priority: .userInitiated) { installedApplications() }.value
-    for app in installed where apps[app.id] == nil && !nonWindowed.contains(app.id) {
+    publish(merged(running: running, hidden: hidden, installed: installed))
+    let task = scan ?? Task.detached(priority: .userInitiated) { installedApplications() }
+    scan = task
+    installed = await task.value
+    scan = nil
+    publish(merged(running: running, hidden: hidden, installed: installed))
+  }
+
+  /// Running apps win over installed ones; `hidden` bundle IDs (running without windows) are
+  /// left out. Deduped by bundle ID, sorted by name.
+  static func merged(
+    running: [RuleApplication], hidden: Set<String>, installed: [RuleApplication]
+  ) -> [RuleApplication] {
+    var apps: [String: RuleApplication] = [:]
+    for app in running { apps[app.id] = app }
+    for app in installed where apps[app.id] == nil && !hidden.contains(app.id) {
       apps[app.id] = app
     }
     return apps.values.sorted {
@@ -50,7 +69,10 @@ struct RuleApplication: Identifiable, Sendable {
         if url.pathExtension == "app" { paths.insert(url.path) }
       }
     }
-    paths.formUnion(spotlightApplicationPaths())
+    let mdfind = output(
+      of: URL(fileURLWithPath: "/usr/bin/mdfind"),
+      arguments: ["kMDItemContentTypeTree == 'com.apple.application-bundle'"], deadline: 3)
+    paths.formUnion(spotlightApplicationPaths(in: mdfind ?? ""))
 
     var result: [RuleApplication] = []
     for path in paths {
@@ -73,18 +95,28 @@ struct RuleApplication: Identifiable, Sendable {
     return (value as? NSNumber)?.boolValue ?? (value as? NSString)?.boolValue ?? false
   }
 
-  /// Top-level app bundles Spotlight knows about; nested helper apps are dropped.
-  private static func spotlightApplicationPaths() -> [String] {
+  /// A tool's standard output, or nil when it cannot start or is still running at the deadline
+  /// (it is then terminated).
+  static func output(of tool: URL, arguments: [String], deadline: TimeInterval) -> String? {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-    process.arguments = ["kMDItemContentTypeTree == 'com.apple.application-bundle'"]
+    process.executableURL = tool
+    process.arguments = arguments
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
-    guard (try? process.run()) != nil else { return [] }
+    guard (try? process.run()) != nil else { return nil }
+    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + deadline, execute: timeout)
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init).filter {
+    timeout.cancel()
+    guard process.terminationReason == .exit else { return nil }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  /// Top-level app bundles in `mdfind` output; nested helper apps and developer tools are dropped.
+  static func spotlightApplicationPaths(in output: String) -> [String] {
+    output.split(separator: "\n").map(String.init).filter {
       $0.hasSuffix(".app") && !$0.dropLast(4).contains(".app/")
         && !$0.contains("/Library/Developer/")
     }
