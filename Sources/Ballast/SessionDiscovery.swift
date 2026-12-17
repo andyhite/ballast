@@ -41,7 +41,6 @@ final class SessionDiscovery {
     recovery: Recovery, key: (WindowID) -> WindowKey?, closingProcess: Double?
   ) {
     for id in delta.removed { titles.cancel(id) }
-    for id in delta.detached.keys { titles.cancel(id) }
     for id in delta.added where titles.contains(id) {
       if let key = key(id),
         recovery.leftover.spaces.contains(where: { $0.windows.contains(key) })
@@ -85,6 +84,12 @@ final class SessionDiscovery {
     guard let decision = titles.changed(id, title: title, model: &model) else { return false }
     if placements[id] != nil { placements[id] = .ordinary(decision) }
     return true
+  }
+
+  /// Even a drag within the same Space overrides the opening rule.
+  func moveAttached(_ id: WindowID, to target: SpaceID, model: inout SpaceModel) -> Bool {
+    titles.cancel(id)
+    return model.move(id, to: target)
   }
 
   /// Compare's exit pass can restore pending documents, so record the committed edit first.

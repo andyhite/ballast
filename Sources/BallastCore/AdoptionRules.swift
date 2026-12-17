@@ -143,6 +143,16 @@ package struct FirstTitleRules {
     return Configuration.placement(rule, resizable: resizable, ruleDefaultSpace: home)
   }
 
+  /// A tab bar at opening is not an edit. A different host must not inherit the check.
+  package mutating func reconcile<Bar>(
+    _ change: NativeTabRouting<Bar>.Change, decisions: [WindowID: Adoption]
+  ) {
+    guard !pending.isEmpty else { return }
+    for id in change.retargeted { cancel(id) }
+    for id in change.delta.detached.keys { cancel(id) }
+    for id in change.delta.added where decisions[id] == nil { cancel(id) }
+  }
+
   /// Called only for a distinct title. A miss consumes the opportunity too.
   package mutating func changed(_ id: WindowID, title: String, model: inout SpaceModel)
     -> Adoption?

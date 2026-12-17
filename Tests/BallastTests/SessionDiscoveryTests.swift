@@ -562,6 +562,30 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.session.model.space(ordinary)?.windows == [c])
   }
 
+  @Test(arguments: [ordinary, spaces[1]])
+  func draggingAnIgnoredWindowCancelsItsFirstTitleRule(target: SpaceID) {
+    let off = SessionStore(enabled: false, file: SessionFile(url: directory.appending(path: "off")))
+    let discovery = SessionDiscovery(store: off)
+    var config = Configuration.defaults
+    config.appRules = [
+      .init(bundleID: "editor", policy: .ignore),
+      .init(
+        bundleID: "editor", space: home.rawValue, policy: .float,
+        match: .init(field: .title, comparison: .contains, value: "Jira")),
+    ]
+    var model = SpaceModel(configuration: config)
+    let decision = discovery.titles.opening(
+      a, config: config, bundleID: "editor", resizable: true,
+      title: "New Tab", identifier: nil, home: ordinary)
+    model.adopt(a, as: decision)
+    #expect(discovery.titles.contains(a))
+    let moved = discovery.moveAttached(a, to: target, model: &model)
+    #expect(moved == (target != ordinary))
+    #expect(!discovery.titleChanged(a, title: "Jira board", model: &model))
+    #expect(model.isAttached(a))
+    #expect(model.spaceID(containing: a) == target)
+  }
+
   @Test func editsCancelTitleRulesEvenWithoutSessionRestoration() {
     let off = SessionStore(enabled: false, file: SessionFile(url: directory.appending(path: "off")))
     let discovery = SessionDiscovery(store: off)

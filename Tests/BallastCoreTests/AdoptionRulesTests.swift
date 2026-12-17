@@ -70,6 +70,51 @@ struct AdoptionRulesTests {
     #expect(rules.isEmpty)
   }
 
+  @Test(arguments: [false, true])
+  func onlyTheOpeningNativeHostCanApplyTheFirstTitle(switchTab: Bool) throws {
+    var config = Configuration.defaults
+    let home = config.spaceOrder[0]
+    let destination = config.spaceOrder[2]
+    config.appRules = [
+      .init(
+        bundleID: "editor", space: destination.rawValue, policy: .float,
+        match: .init(field: .title, comparison: .contains, value: "Jira"))
+    ]
+    let a = w(1, 1)
+    let b = w(1, 2)
+    var routes = NativeTabRouting<Int>(pid: a.pid)
+    var rules = FirstTitleRules()
+    var model = SpaceModel(configuration: config)
+    let opening = routes.reconcile(listed: [a], alive: [a]) { _ in 1 }
+    let decision = rules.opening(
+      a, config: config, bundleID: "editor", resizable: true,
+      title: "New Tab", identifier: nil, home: home)
+    routes.updateTitle("New Tab", of: a)
+    rules.reconcile(opening, decisions: [a: decision])
+    model.adopt(a, as: decision)
+
+    let host = switchTab ? b : a
+    let change = routes.reconcile(listed: [host], alive: [a, b]) { _ in 1 }
+    rules.reconcile(change, decisions: [:])
+    try #require(routes.tile(for: host) == a)
+    let changed = routes.updateTitle("Jira board", of: host)
+    try #require(changed)
+    _ = rules.changed(a, title: routes.title(of: a), model: &model)
+    #expect(model.spaceID(containing: a) == (switchTab ? home : destination))
+    #expect(model.space(destination)?.floating.contains(a) == !switchTab)
+
+    guard switchTab else { return }
+    let split = routes.reconcile(listed: [a, b], alive: [a, b]) { $0 == a ? 1 : nil }
+    let detached = try #require(split.delta.added.first)
+    let next = rules.opening(
+      detached, config: config, bundleID: "editor", resizable: true,
+      title: nil, identifier: nil, home: home)
+    rules.reconcile(split, decisions: [detached: next])
+    model.adopt(detached, as: next)
+    #expect(rules.changed(detached, title: "Jira board", model: &model) == nil)
+    #expect(model.spaceID(containing: detached) == home)
+  }
+
   @Test func aRuleNamesTheSpaceAndPolicyAndNothingElseChangesTheDefault() {
     let config = configured()
     let s = config.spaceOrder

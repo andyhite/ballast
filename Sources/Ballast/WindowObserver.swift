@@ -1237,9 +1237,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     attachedWatch = nil
     guard !settling, !Self.buttonDown, concealer.concealed[id] == nil,
       let from = model.spaceID(containing: id), isShown(from), let frame = liveFrame(id),
-      let target = shownSpace(at: frame), target != from, model.move(id, to: target)
+      let target = shownSpace(at: frame), restart.moveAttached(id, to: target, model: &model)
     else { return }
-    restart.titles.cancel(id)
     windowLog.info("attached \(self.label(id), privacy: .public) moved to \(target)")
     save()
     publish()
@@ -1254,6 +1253,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// A move seen with the button held waits for the release, like a member drag does.
   private func watchAttachedMove(_ id: WindowID) {
     guard attachedWatch == nil else { return }
+    if !settling, concealer.concealed[id] == nil { restart.titles.cancel(id) }
     attachedWatch = id
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.attachedPoll, Self.attachedPoll, 0, 0
@@ -1764,10 +1764,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     app.routes = routes
-    for id in change.retargeted { titles.cancel(id) }
-    for id in change.delta.added where routes.isGrouped(id) || decisions[id] == nil {
-      titles.cancel(id)
-    }
+    titles.reconcile(change, decisions: decisions)
     restart.titles = titles
     for (id, title) in changedTitles {
       if restart.titleChanged(id, title: title, model: &model) { needsPlacement = true }
