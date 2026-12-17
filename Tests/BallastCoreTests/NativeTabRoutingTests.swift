@@ -68,6 +68,41 @@ private final class TabDesktop: SpaceDesktop {
 }
 
 @Suite struct NativeTabRoutingTests {
+  @Test func firstTabKeepsItsVisibleSlotDespiteASpaceRule() {
+    let desk = TabDesktop()
+    var session = makeSession()
+    var recovery = Recovery()
+    let initial = desk.routes.reconcile(listed: [a], alive: [a]) { _ in nil }
+    session.apply(initial.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    session.model.adopt(c)
+    session.model.adopt(other)
+    let rule = Adoption.place(space: session.model.spaces[1].id, floating: false)
+    let opened = desk.routes.reconcile(listed: [b], alive: [a, b]) { _ in "bar" }
+    session.apply(opened.delta, decisions: [b: rule], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(session.model.spaces.map(\.windows) == [[a, b, c, other], []])
+    #expect(desk.routes.tile(for: a) == nil)
+    #expect(!desk.routes.isGrouped(a))
+
+    let returned = desk.select(a, alive: [a, b])
+    session.apply(returned, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(session.model.spaces.map(\.windows) == [[b, c, other], []])
+    #expect(desk.routes.tile(for: a) == b)
+  }
+
+  @Test(arguments: [[], [a, c]])
+  func newBarNeedsExactlyOneMissingStandalone(_ missing: [WindowID]) {
+    let desk = TabDesktop()
+    var session = makeSession()
+    var recovery = Recovery()
+    let initial = desk.routes.reconcile(listed: missing, alive: Set(missing)) { _ in nil }
+    session.apply(initial.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    let opened = desk.routes.reconcile(listed: [b], alive: Set(missing + [b])) { _ in "bar" }
+    let rule = Adoption.place(space: session.model.spaces[1].id, floating: false)
+    session.apply(opened.delta, decisions: [b: rule], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(session.model.spaces.map(\.windows) == [missing, [b]])
+    #expect(opened.delta.detached.isEmpty)
+  }
+
   @Test func focusFollowsTheSelectedHostOnlyWhileItStillOwnsTheBar() {
     let desk = TabDesktop()
     desk.select(a)

@@ -224,6 +224,8 @@ public struct WindowDelta: Equatable, Sendable {
   var newTabHosts: [WindowID] = []
   /// The destination tile of a detached host (new or existing) and its source tile.
   package var detached: [WindowID: WindowID] = [:]
+  /// A first tab inherits placement before app rules, unlike a proven detach.
+  var firstTab: WindowID?
   /// A new AX element took a tracked number without closing its slot in the Space.
   public internal(set) var replaced: Set<WindowID> = []
   /// The listed elements changed, even if their window numbers stayed the same.

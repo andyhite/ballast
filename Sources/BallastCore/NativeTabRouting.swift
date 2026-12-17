@@ -123,6 +123,8 @@ public struct NativeTabRouting<Bar: Hashable> {
     let previousGroups = groups
     groups.reconcile(listed: listed, tracker: tracker, bar: bar)
     selected.removeAll(keepingCapacity: true)
+    var missing: WindowID?
+    var ambiguous = false
 
     for id in tiles.keys {
       guard var tile = tiles[id] else { continue }
@@ -171,6 +173,10 @@ public struct NativeTabRouting<Bar: Hashable> {
           tile.name.target = tile.last
         }
       } else if tracker.name(of: tile.last) != nil {
+        if !wasGrouped, previous != nil, listed != nil {
+          if missing != nil { ambiguous = true }
+          missing = id
+        }
         if wasGrouped || listed != nil { tile.name.target = nil }
       } else {
         tiles[id] = nil
@@ -193,6 +199,7 @@ public struct NativeTabRouting<Bar: Hashable> {
       tiles[id] = tile
     }
 
+    var firstTab: WindowID?
     for host in listed ?? [] where selected[host] == nil {
       let group = groups.group(of: host)
       if let group, group.active != host { continue }
@@ -206,6 +213,10 @@ public struct NativeTabRouting<Bar: Hashable> {
       name.target = host
       tiles[id] = Tile(name: name, group: group?.id, last: host)
       selected[host] = id
+      if missing != nil, group != nil, physical.added.contains(host) {
+        if firstTab != nil { ambiguous = true }
+        firstTab = id
+      }
       change.delta.added.append(id)
       change.delta.listingChanged = true
     }
@@ -219,6 +230,11 @@ public struct NativeTabRouting<Bar: Hashable> {
       {
         change.delta.detached[id] = source
       }
+    }
+    // The listing suggests placement, not shared identity. Only the bar can prove a join.
+    if !ambiguous, let missing, let firstTab, change.delta.detached[firstTab] == nil {
+      change.delta.firstTab = firstTab
+      change.delta.detached[firstTab] = missing
     }
     return change
   }

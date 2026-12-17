@@ -258,6 +258,7 @@ Quitting also brings back Scrolling columns that are less than half visible. If 
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.
 
+- **First tab:** If one window gains a tab bar as exactly one ungrouped window of the same app disappears from the list but stays open, Ballast keeps its Space and position instead of applying the app’s Space rule again. If the match is ambiguous, normal rules apply. Ballast waits to see both tabs host the same bar before treating them as one tile.
 - **Merge:** Once Ballast sees the same bar on both windows, it removes the extra tile. A missing window alone doesn’t prove a merge.
 - **Detach:** When previously grouped windows appear separately, the original bar keeps the tile. If both lose the bar, the last selected window keeps it. Ballast places the detached window immediately after that tile without changing focus, unless an app rule or saved placement applies.
 - **Close:** Closing a tab leaves the tile in place until Ballast confirms the last window is gone.

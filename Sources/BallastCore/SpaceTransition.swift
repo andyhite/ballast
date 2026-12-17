@@ -160,8 +160,14 @@ public struct SpaceSession: Sendable {
     for id in delta.added {
       let host = key(id)
       let anchor = host.flatMap(recovery.pendingAnchor)
+      var decision = decisions[id]
+      if id == delta.firstTab, case .place(_, let floating) = decision,
+        let source = delta.detached[id], model.spaceID(containing: source) != nil
+      {
+        decision = .place(space: nil, floating: floating)
+      }
       if recovery.adopt(
-        id, key: host, as: decisions[id], resizable: !fixed.contains(id),
+        id, key: host, as: decision, resizable: !fixed.contains(id),
         after: delta.detached[id], attachedSpace: attachedSpaces[id], in: &model)
       {
         if let anchor { anchors[id] = anchor }
