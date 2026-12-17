@@ -44,7 +44,7 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     let bound = Set(config.shortcuts.map(\.action))
     let required =
       LayoutName.all.map { "layout-\($0.rawValue)" } + [
-        "cycle-layout", "toggle-monocle", "maximize", "group-track-previous", "group-track-next",
+        "cycle-layout", "toggle-monocle", "maximize",
         "split-track", "rotate-tracks", "grow-width", "shrink-width", "grow-height",
         "shrink-height", "toggle-float", "focus-left", "swap-right", "focus-display-left",
         "send-to-display-right", "previous-space", "focus-last", "swap-main",
@@ -53,6 +53,11 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
         ["focus-space-\($0.id)", "send-to-space-\($0.id)", "follow-to-space-\($0.id)"]
       }
     for name in required { #expect(bound.contains(name), "\(name) has no default key") }
+    let keys = Set(config.shortcuts.map { combo($0.keys) })
+    #expect(keys.count == config.shortcuts.count)
+    for key in ["opt+cmd+left", "opt+cmd+right", "ctrl+opt+space"] {
+      #expect(!keys.contains(combo(key)))
+    }
     // Every binding runs an action from the one catalog, and names resolve back to it.
     let catalog = ShortcutAction.all(spaces: config.spaces)
     #expect(Set(catalog.map(\.name)).count == catalog.count)
@@ -71,7 +76,7 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     let id = source.rawValue
     for name in [
       "group-with", "previous-member", "next-member", "detach-window", "ungroup",
-      "move-group-to-space-\(id)",
+      "group-track-previous", "group-track-next", "move-group-to-space-\(id)",
     ] {
       #expect(ShortcutAction.named(name) != nil)
       #expect(!bound.contains(name), "\(name) must start unbound")
@@ -170,6 +175,23 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(ShortcutAction.named(binding.action)?.action == .preserve(nil, [.width, .height]))
   }
 
+  @Test func numberKeysStayWithTheirSpacesUntilDefaultsAreRestored() throws {
+    var config = Configuration.defaults
+    let original = config.shortcuts
+    let third = config.spaceOrder[2]
+    let fifth = try config.addSpace()
+    config.moveSpace(third, to: 0)
+    #expect(config.shortcuts == original)
+    #expect(!config.shortcuts.contains { $0.keys == "ctrl+opt+5" })
+
+    let restored = ShortcutAction.defaults(spaces: config.spaces)
+    let keys = Dictionary(uniqueKeysWithValues: restored.map { ($0.action, $0.keys) })
+    #expect(keys["focus-space-\(third.rawValue)"] == "ctrl+opt+1")
+    #expect(keys["focus-space-\(fifth.rawValue)"] == "ctrl+opt+5")
+    #expect(keys["group-track-previous"] == nil && keys["group-track-next"] == nil)
+    #expect(keys["cycle-layout"] == "ctrl+opt+l")
+  }
+
   @Test func spaceArrowsFollowTheFocusedDisplayInCurrentOrder() throws {
     let config = Configuration.defaults
     var model = SpaceModel(configuration: config)
@@ -266,6 +288,28 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(kept[0].effective == registry.bindings["a"])
     #expect(kept[0].detail == "⌃⌥X is used by macOS or another app; ⌃⌥B still works.")
 
+    // Pause, lose and regain access while paused, then resume with the same conflict.
+    let toggle = [ShortcutAction.tilingToggle.name: combo("ctrl+opt+j")]
+    registry.removeAll(unregister: os.unregister)
+    #expect(update(toggle).isEmpty)
+    #expect(live() == Set(toggle.values))
+    registry.removeAll(unregister: os.unregister)
+    #expect(update(toggle).isEmpty)
+    var full = ["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+a")]
+    let afterPause = update(full)
+    #expect(registry.conflicts(afterPause) == kept)
+    #expect(registry.bindings["a"] == combo("ctrl+opt+b"))
+    #expect(live() == [combo("ctrl+opt+a"), combo("ctrl+opt+b")])
+
+    // Recording another shortcut releases all keys before applying the edit.
+    registry.removeAll(unregister: os.unregister)
+    let afterRecording = update(full)
+    #expect(registry.conflicts(afterRecording) == kept)
+    full["b"] = combo("ctrl+opt+k")
+    let afterEdit = update(full)
+    #expect(registry.conflicts(afterEdit) == kept)
+    #expect(live() == [combo("ctrl+opt+k"), combo("ctrl+opt+b")])
+
     // Unless another action took that key: then the refused action is unbound.
     let lost = update(["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+b")])
     #expect(lost.count == 1)
@@ -302,6 +346,36 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
         .init(action: "c", requested: combo("ctrl+opt+y"), effective: combo("ctrl+opt+c"))
       ])
     #expect(live() == [combo("ctrl+opt+c")])
+  }
+
+  @Test func systemShortcutsOverrideEvenRegistrationsCarbonWouldAccept() {
+    let os = FakeRegistrar()
+    var registry = HotKeyRegistry<Int>()
+    let old = combo("ctrl+opt+l")
+    let requested = combo("ctrl+opt+space")
+    func update(_ key: KeyCombo, reserved: Set<KeyCombo>) -> [ShortcutConflict] {
+      let refused = registry.update(
+        ["cycle-layout": key], systemShortcuts: reserved, register: os.register,
+        unregister: os.unregister)
+      return registry.conflicts(refused)
+    }
+
+    #expect(update(old, reserved: []).isEmpty)
+    let fallback = ShortcutConflict(action: "cycle-layout", requested: requested, effective: old)
+    #expect(update(requested, reserved: [requested]) == [fallback])
+    #expect(os.registrations == 1)
+    registry.removeAll(unregister: os.unregister)
+    #expect(update(requested, reserved: [requested]) == [fallback])
+    #expect(Set(os.live.values) == [old])
+
+    // A newly enabled system key cannot be reused as a fallback or as a live binding.
+    let unbound = ShortcutConflict(action: "cycle-layout", requested: requested, effective: nil)
+    #expect(update(requested, reserved: [requested, old]) == [unbound])
+    #expect(os.live.isEmpty)
+    #expect(update(requested, reserved: []).isEmpty)
+    #expect(registry.bindings["cycle-layout"] == requested)
+    #expect(update(requested, reserved: [requested]) == [unbound])
+    #expect(os.live.isEmpty)
   }
 
   @Test func heldResizeStopsAtTheConstraint() {

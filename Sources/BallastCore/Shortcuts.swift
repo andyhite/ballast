@@ -218,7 +218,7 @@ public struct ShortcutAction: Equatable, Sendable {
     var keys: [(String, String)] = [
       ("layout-stack", "s"), ("layout-floating", "shift+f"), ("layout-monocle", "m"),
       ("layout-bsp", "b"), ("layout-grid", "g"), ("layout-track", "t"),
-      ("layout-scrolling", "c"), ("cycle-layout", "space"), ("toggle-monocle", "z"),
+      ("layout-scrolling", "c"), ("cycle-layout", "l"), ("toggle-monocle", "z"),
       ("maximize", "return"), ("toggle-float", "f"), ("focus-last", "tab"),
       ("overview", "o"), ("compare", "d"),
       ("swap-main", "shift+return"),
@@ -242,10 +242,6 @@ public struct ShortcutAction: Equatable, Sendable {
       keys.append(("follow-to-space-\(space.id)", "cmd+\(i + 1)"))
     }
     return keys.map { Configuration.Shortcut(action: $0.0, keys: "ctrl+opt+\($0.1)") }
-      + [
-        .init(action: "group-track-previous", keys: "opt+cmd+left"),
-        .init(action: "group-track-next", keys: "opt+cmd+right"),
-      ]
   }
 }
 
@@ -275,14 +271,15 @@ public struct HotKeyRegistry<Handle> {
   }
 
   /// Makes the registrations match `wanted` (action to combo). A combo registered already
-  /// stays registered and only takes its new action. Every new combo is registered before
-  /// any old one is dropped; one `register` refuses (macOS or another app holds it) is
+  /// stays registered and only takes its new action, unless macOS now reserves it. Every
+  /// new combo is registered before any old one is dropped. A refused combo is
   /// returned, and its action keeps its working combo (also the one it had before
   /// `removeAll`) when no other action took that. Then every combo no longer used is
   /// unregistered.
   @discardableResult
   public mutating func update(
-    _ wanted: [String: KeyCombo], register: (KeyCombo, UInt32) -> Handle?,
+    _ wanted: [String: KeyCombo], systemShortcuts: Set<KeyCombo> = [],
+    register: (KeyCombo, UInt32) -> Handle?,
     unregister: (Handle) -> Void
   ) -> [String: KeyCombo] {
     let old = entries
@@ -290,7 +287,9 @@ public struct HotKeyRegistry<Handle> {
     var next: [UInt32: Entry] = [:]
     var refused: [String: KeyCombo] = [:]
     for (action, combo) in wanted.sorted(by: { $0.key < $1.key }) {
-      if let id = held[combo], next[id] == nil {
+      if systemShortcuts.contains(combo) {
+        refused[action] = combo
+      } else if let id = held[combo], next[id] == nil {
         next[id] = Entry(combo: combo, action: action, handle: old[id]!.handle)
       } else if let handle = register(combo, nextID) {
         next[nextID] = Entry(combo: combo, action: action, handle: handle)
@@ -299,7 +298,7 @@ public struct HotKeyRegistry<Handle> {
         refused[action] = combo
       }
     }
-    var taken = Set(next.values.map(\.combo))
+    var taken = systemShortcuts.union(next.values.lazy.map(\.combo))
     for (id, entry) in old where refused[entry.action] != nil && !taken.contains(entry.combo) {
       next[id] = entry
       taken.insert(entry.combo)
@@ -313,7 +312,8 @@ public struct HotKeyRegistry<Handle> {
       nextID += 1
       taken.insert(combo)
     }
-    released = [:]
+    // Pause requests only the tiling toggle. Keep the other actions' keys for Resume.
+    released = released.filter { wanted[$0.key] == nil }
     for (id, entry) in old where next[id] == nil { unregister(entry.handle) }
     entries = next
     return refused
@@ -330,8 +330,10 @@ public struct HotKeyRegistry<Handle> {
   /// Unregisters everything while Ballast's keys are off (recording, the tutorial, loss of
   /// permission) or on quit. A second call while off keeps what the first remembered.
   public mutating func removeAll(unregister: (Handle) -> Void) {
-    if !entries.isEmpty { released = bindings }
-    for entry in entries.values { unregister(entry.handle) }
+    for entry in entries.values {
+      released[entry.action] = entry.combo
+      unregister(entry.handle)
+    }
     entries = [:]
   }
 }

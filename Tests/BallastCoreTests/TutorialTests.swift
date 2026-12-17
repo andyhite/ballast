@@ -120,14 +120,18 @@ import Testing
 
   @Test func showsTheUsersOwnShortcutsAndNoneForUnbound() throws {
     var config = Configuration.defaults
+    let cycle = try #require(KeyCombo("ctrl+opt+l"))
+    #expect(Tutorial.action(for: cycle, in: config) == .cycleLayout)
+    #expect(
+      Tutorial.keyPrompt(for: .changeLayout, title: "Cycle Layout", in: config.shortcuts)
+        == "Press ⌃⌥L (Cycle Layout).")
     config.shortcuts = [
       .init(action: "focus-space-next", keys: "ctrl+cmd+l"),
-      .init(action: "cycle-layout", keys: "ctrl+opt+space"),
+      .init(action: "cycle-layout", keys: cycle.description),
     ]
     #expect(Tutorial.shortcut(for: .switchSpace, in: config.shortcuts) == KeyCombo("ctrl+cmd+l"))
     #expect(Tutorial.shortcut(for: .focusWindow, in: config.shortcuts) == nil)
-    #expect(
-      Tutorial.shortcut(for: .changeLayout, in: config.shortcuts) == KeyCombo("ctrl+opt+space"))
+    #expect(Tutorial.shortcut(for: .changeLayout, in: config.shortcuts) == cycle)
 
     // The customized key drives the sample; the default it replaced does nothing.
     let custom = try #require(KeyCombo("ctrl+cmd+l"))
@@ -171,6 +175,13 @@ import Testing
         == "Press ⌃⌘L (Next Space). ⌃⌥X is used by macOS or another app; ⌃⌘L still works.")
     #expect(Tutorial.action(for: old, in: config, conflicts: conflicts) == .showSpaceAfter)
     #expect(Tutorial.action(for: wanted, in: config, conflicts: conflicts) == nil)
+
+    // With no toggle configured, Pause registers nothing before Resume restores the keys.
+    registry.removeAll(unregister: os.unregister)
+    registry.update([:], register: os.register, unregister: os.unregister)
+    let resumed = register()
+    #expect(prompt(resumed) == prompt(conflicts))
+    #expect(Tutorial.action(for: old, in: config, conflicts: resumed) == .showSpaceAfter)
 
     // The tutorial turning Ballast's keys off is no conflict; the old key comes back after.
     registry.removeAll(unregister: os.unregister)

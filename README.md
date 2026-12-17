@@ -92,15 +92,15 @@ Choose a layout from the menu or press **Control + Option** with the key below. 
 | Switch to a numbered Space | ⌃⌥ 1–9 |
 | Send a window to a Space | ⌃⌥⇧ 1–9 |
 | Send a window and follow it | ⌃⌥⌘ 1–9 |
-| Cycle through favorite layouts | ⌃⌥ Space |
+| Cycle through favorite layouts | ⌃⌥ L |
 
 Choose **Overview** from the Ballast menu or press **Control + Option + O**. Type an app, window title, nickname or Space name. Use **↑** and **↓** to highlight a window, then press **Return** or click a result to go to it on its own display. Browsing leaves your Spaces and window order alone. Press **Escape** or the Overview shortcut again to cancel.
 
 If you switch to another app, cancelling won’t take focus back from it. Overview closes when displays change or Ballast loses Accessibility access. If a window closes or refuses the switch, check the Ballast menu for the reason.
 
-Ballast starts with four Spaces. Number keys map to the first nine configured Spaces. Previous and next stop at either end of the focused display’s list.
+Ballast starts with four Spaces. Number keys stay with the Spaces you bound them to, even when you reorder them. New Spaces start without shortcuts. Bind them in **Settings → Shortcuts → Spaces**, or choose **Restore Default Shortcuts** to number the first nine Spaces in their current order and reset all other shortcuts. Previous and next stop at either end of the focused display’s list.
 
-Existing shortcut lists stay as you set them. To bind new commands, open **Settings → Shortcuts → Windows**.
+Updates leave existing shortcuts alone. New defaults apply only on first run or when you choose **Restore Default Shortcuts**.
 
 <details>
 <summary>More shortcuts: resizing, displays, and tracks</summary>
@@ -115,7 +115,7 @@ Existing shortcut lists stay as you set them. To bind new commands, open **Setti
 | Focus the display to the left / right | ⌃⌥ , / . |
 | Send to the display to the left / right | ⌃⌥⇧ , / . |
 | Move the current Space to the display to the left / right | Unbound. Set **Move Space to Display** in **Settings → Shortcuts**. |
-| Group with the previous / next track | ⌥⌘ ← / → |
+| Group with the previous / next track | Unbound. Set **Group with Previous Track** and **Group with Next Track** in **Settings → Shortcuts → Tracks**. |
 | Split out of a track | ⌃⌥ <kbd>\</kbd> |
 | Rotate tracks | ⌃⌥⇧ T |
 | Restore window layouts | ⌃⌥ R |
@@ -176,7 +176,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 | **Windows** | Adjust gaps, the active window’s border, and transition previews. |
 | **Layouts** | Choose and reorder the layouts in **Cycle Layout**. Direct shortcuts still reach every layout. Tune or reset each layout’s defaults across display setups. |
 | **App Rules** | Choose where new windows open. Set a default for an app and add exceptions by window title or Accessibility identifier. |
-| **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. If macOS or another app holds a key you choose, Ballast keeps your choice, keeps the previous key working and says which key works in the menu, Settings and the Interactive Tutorial. An action has no working key only when there is no previous key to keep. **Reload Config** tries the key again. |
+| **Shortcuts** | Change or clear a binding. **Restore Default Shortcuts** resets every category. Settings refuses a key held by macOS or another app without saving the change. If you set a taken key in `config.json` and choose **Reload Config**, Ballast keeps your choice in the file and uses the previous key if it’s still available. The menu, Settings and the Interactive Tutorial show which key works or say when none does. **Reload Config** tries again. |
 
 <details>
 <summary>Using the bars and dragging windows</summary>

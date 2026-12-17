@@ -59,30 +59,34 @@ final class HotKeys {
     let wanted = Dictionary(
       shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
     ) { first, _ in first }
-    let refused = registry.update(wanted, register: Self.register, unregister: Self.unregister)
+    let refused = registry.update(
+      wanted, systemShortcuts: Self.systemShortcuts, register: Self.register,
+      unregister: Self.unregister)
     return registry.conflicts(refused)
   }
 
   func removeAll() { registry.removeAll(unregister: Self.unregister) }
 
-  /// Whether macOS or another app already holds `combo`: a system shortcut that is turned on
-  /// (Mission Control, Spotlight, input sources), or another app's registered hot key.
-  /// Ballast's own keys must be removed first, or they count.
-  static func isTaken(_ combo: KeyCombo) -> Bool {
+  /// Carbon can accept a combo even when an enabled system shortcut intercepts it.
+  private static var systemShortcuts: Set<KeyCombo> {
     var list: Unmanaged<CFArray>?
     let relevant = UInt32(cmdKey | shiftKey | optionKey | controlKey)
-    if CopySymbolicHotKeys(&list) == noErr,
+    guard CopySymbolicHotKeys(&list) == noErr,
       let all = list?.takeRetainedValue() as? [[String: Any]]
-    {
-      let held = all.contains { entry in
-        guard entry["kHISymbolicHotKeyEnabled"] as? Bool == true,
-          let code = entry["kHISymbolicHotKeyCode"] as? Int,
-          let mods = entry["kHISymbolicHotKeyModifiers"] as? Int
-        else { return false }
-        return UInt32(code) == combo.keyCode && UInt32(mods) & relevant == combo.modifiers.rawValue
-      }
-      if held { return true }
+    else { return [] }
+    return all.reduce(into: Set<KeyCombo>()) { keys, entry in
+      guard entry["kHISymbolicHotKeyEnabled"] as? Bool == true,
+        let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
+        let mods = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
+        let combo = KeyCombo(keyCode: code, modifiers: .init(rawValue: mods & relevant))
+      else { return }
+      keys.insert(combo)
     }
+  }
+
+  /// Ballast's own keys must be removed before probing another app's registrations.
+  static func isTaken(_ combo: KeyCombo) -> Bool {
+    if systemShortcuts.contains(combo) { return true }
     guard let probe = register(combo, 0) else { return true }
     unregister(probe)
     return false
