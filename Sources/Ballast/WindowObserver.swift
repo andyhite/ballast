@@ -103,7 +103,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var updates = ObserverUpdates<ObserverState, AXUIElement>()
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
-  private let onDragRefusal: @Sendable (String) -> Void
+  private let onCommandRefusal: @Sendable (String) -> Void
   private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
   private let onRaise: @Sendable (WindowID) -> Void
   private var dock: (app: NSRunningApplication, observer: AXObserver)?
@@ -209,7 +209,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     slides: SlideOverlay, sessionStore: SessionStore,
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
-    onDragRefusal: @escaping @Sendable (String) -> Void,
+    onCommandRefusal: @escaping @Sendable (String) -> Void,
     onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void,
     onRaise: @escaping @Sendable (WindowID) -> Void
   ) {
@@ -217,7 +217,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     self.sessionStore = sessionStore
     self.onChange = onChange
     self.onReport = onReport
-    self.onDragRefusal = onDragRefusal
+    self.onCommandRefusal = onCommandRefusal
     self.onOutline = onOutline
     self.onRaise = onRaise
     let ready = DispatchSemaphore(value: 0)
@@ -603,15 +603,20 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Recheck on the worker in case a drag began after the controller accepted the command.
   private func allowsAction(dragging: WindowID? = nil, heldSince: UInt64? = nil) -> Bool {
-    actionGate.allows(dragging: dragging, heldSince: heldSince, report: onDragRefusal)
+    actionGate.allows(dragging: dragging, heldSince: heldSince, report: onCommandRefusal)
   }
 
   /// Stamp user commands, not background synchronization or in-progress drag callbacks.
   private func command(dropped: @escaping () -> Void = {}, _ body: @escaping () -> Void) {
     let queuedAt = ContinuousClock.now
     perform {
-      self.actionAge.run(queuedAt: queuedAt, report: self.report, dropped: dropped, body)
+      self.actionAge.run(queuedAt: queuedAt, report: self.reportDelay, dropped: dropped, body)
     }
+  }
+
+  private func reportDelay(_ message: String) {
+    windowLog.info("\(message, privacy: .public)")
+    onCommandRefusal(message)
   }
 
   func requestTilingToggle(_ toggle: @escaping @MainActor @Sendable () -> Void) {

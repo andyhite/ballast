@@ -45,7 +45,7 @@ struct BallastApp: App {
     } label: {
       if controller.tiling != .active {
         Image(systemName: "pause.circle").accessibilityLabel("Ballast, tiling paused")
-      } else if let notice = controller.dragNotice {
+      } else if let notice = controller.commandNotice {
         Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast: \(notice)")
       } else if controller.heldEdit == nil {
         Image(nsImage: MenuBarIcon.stack).accessibilityLabel("Ballast")
@@ -153,8 +153,8 @@ final class Controller {
   private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
   private(set) var report: String?
-  /// Keep the refusal through the drop's tile pass, until the next permitted command.
-  private(set) var dragNotice: String?
+  /// Keep a drag or delay refusal through tile passes until the next permitted command.
+  private(set) var commandNotice: String?
   /// App trouble to show in the menu; empty unless Accessibility is on.
   var troubles: [String] {
     managing ? AppTrouble.notices(access: gate.state, trouble: state.trouble) : []
@@ -643,8 +643,8 @@ final class Controller {
   }
 
   private func allowsCommand() -> Bool {
-    guard observer?.actionGate.allows(report: { dragNotice = $0 }) != false else { return false }
-    if dragNotice != nil { dragNotice = nil }
+    guard observer?.actionGate.allows(report: { commandNotice = $0 }) != false else { return false }
+    if commandNotice != nil { commandNotice = nil }
     return true
   }
 
@@ -937,8 +937,8 @@ final class Controller {
         }
       },
       onReport: { report in DispatchQueue.main.async { self.report = report } },
-      onDragRefusal: { reason in
-        DispatchQueue.main.async { if self.managing { self.dragNotice = reason } }
+      onCommandRefusal: { reason in
+        DispatchQueue.main.async { if self.canToggle { self.commandNotice = reason } }
       },
       onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) },
       onRaise: { [ring] window in ring.raised(window) })
@@ -1173,7 +1173,7 @@ final class Controller {
 
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
-    dragNotice = nil
+    commandNotice = nil
     bars.cancelDrags()
     slides.setCaptureEnabled(false)
     overview.panel?.dismiss(restore: false)

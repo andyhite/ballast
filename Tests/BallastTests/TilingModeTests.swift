@@ -28,6 +28,26 @@ private final class PauseClient: ConcealClient {
 }
 
 @Suite struct TilingModeTests {
+  @MainActor
+  @Test func runningMenuShowsOneWarningForDelayedCommands() throws {
+    var gate = ActionAgeGate()
+    let now = ContinuousClock.now
+    var warnings: [Note] = []
+    func refused(_ message: String) {
+      if let note = Note.status(access: .running, tiling: .active, commandNotice: message) {
+        warnings.append(note)
+      }
+    }
+    for _ in 0..<5 {
+      gate.run(queuedAt: now - .milliseconds(1001), now: now, report: refused) {
+        Issue.record("Ran an expired command")
+      }
+    }
+    try #require(warnings.count == 1)
+    #expect(warnings[0].text.contains("Dropped"))
+    #expect(Note.status(access: .running, tiling: .active, commandNotice: nil) == nil)
+  }
+
   @Test(arguments: [false, true])
   func diagnosticsFollowPauseRetriesAndResume(resumeAfterFailure: Bool) throws {
     let client = PauseClient()

@@ -89,13 +89,28 @@ private struct Choice: View {
   }
 }
 
-private struct Note: View {
+struct Note: View {
   let text: String
   let symbol: String
 
   init(_ text: String, _ symbol: String = "exclamationmark.triangle") {
     self.text = text
     self.symbol = symbol
+  }
+
+  static func status(access: ManagerState, tiling: TilingMode, commandNotice: String?) -> Note? {
+    switch access {
+    case .running:
+      commandNotice.map { Note($0) }
+    case .needsPermission:
+      Note("Ballast needs Accessibility permission to arrange windows")
+    case .suspended:
+      if tiling == .active {
+        Note("Accessibility is off: turn it back on and windows return to their Spaces")
+      } else {
+        Note("Accessibility is off. Turn it on to restore windows or resume tiling.")
+      }
+    }
   }
 
   var body: some View { Label(text, systemImage: symbol) }
@@ -106,7 +121,7 @@ private struct Problems: View {
   let controller: Controller
 
   private var hasProblems: Bool {
-    controller.dragNotice != nil || controller.heldEdit != nil
+    controller.commandNotice != nil || controller.heldEdit != nil
       || controller.settingsStatus.holdReason != nil
       || controller.gate.state != .running || controller.settingsStatus.configError != nil
       || controller.configWarning != nil
@@ -116,22 +131,14 @@ private struct Problems: View {
   }
 
   var body: some View {
-    if let notice = controller.dragNotice { Note(notice) }
     if controller.heldEdit != nil {
       Note("config.json changed before your change was saved")
       Command("Keep My Change", "checkmark") { controller.resolveHeldEdit(keep: true) }
       Command("Reload File", "arrow.clockwise") { controller.resolveHeldEdit(keep: false) }
     }
-    switch controller.gate.state {
-    case .running: EmptyView()
-    case .needsPermission: Note("Ballast needs Accessibility permission to arrange windows")
-    case .suspended:
-      if controller.tiling == .active {
-        Note("Accessibility is off: turn it back on and windows return to their Spaces")
-      } else {
-        Note("Accessibility is off. Turn it on to restore windows or resume tiling.")
-      }
-    }
+    Note.status(
+      access: controller.gate.state, tiling: controller.tiling,
+      commandNotice: controller.commandNotice)
     if controller.gate.state != .running, let action = controller.gate.guidance.action {
       Command(action, "lock.shield") { controller.grant() }
     }
