@@ -1,0 +1,48 @@
+import AppKit
+import BallastCore
+import Combine
+import Testing
+
+@testable import Ballast
+
+struct ShortcutRecordingTests {
+  @Test func interruptionsAreScopedToSettingsAndAppDeactivation() {
+    let center = NotificationCenter()
+    let settings = NSObject()
+    var events: [Notification.Name] = []
+    let subscription = ShortcutRecording.interruptions(window: settings, center: center)
+      .sink { events.append($0.name) }
+    defer { subscription.cancel() }
+    for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+      center.post(name: name, object: NSObject())
+      center.post(name: name, object: settings)
+    }
+    center.post(name: NSApplication.didResignActiveNotification, object: NSObject())
+    #expect(
+      events == [
+        NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+        NSApplication.didResignActiveNotification,
+      ])
+  }
+
+  private func refusal(_ keys: String, taken: Bool = false) -> String? {
+    ShortcutRecording.refusal(
+      of: KeyCombo(keys)!, for: "first",
+      shortcuts: [.init(action: "first", keys: "ctrl+g"), .init(action: "second", keys: "opt+h")],
+      title: { $0.capitalized }, isTaken: { _ in taken })
+  }
+
+  @Test(arguments: ["q", "w", "c", "v", "x", "z", "a", ","])
+  func reservedCommands(_ key: String) {
+    #expect(refusal("cmd+\(key)") == "⌘\(key.uppercased()) is reserved for standard app commands.")
+    #expect(refusal("shift+cmd+\(key)") == nil)
+  }
+
+  @Test func conflictsAndTyping() {
+    #expect(refusal("opt+h") == "⌥H is already used by Second.")
+    #expect(refusal("shift+w") == "⇧W needs ⌃, ⌥ or ⌘.")
+    #expect(refusal("cmd+g", taken: true) == "⌘G is used by macOS or another app.")
+    #expect(refusal("ctrl+g") == nil)
+    #expect(refusal("cmd+g") == nil)
+  }
+}

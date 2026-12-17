@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import BallastCore
 import BallastUpdates
+import Combine
 import SwiftUI
 
 @MainActor
@@ -218,6 +219,7 @@ final class Controller {
   private(set) var recordingError: String?
   @ObservationIgnored private let hotKeys = HotKeys()
   @ObservationIgnored private var recorder: Any?
+  @ObservationIgnored private var recordingCancellation: AnyCancellable?
   /// The held resize key's repeat chain; every press has its own lifetime.
   @ObservationIgnored private let held = HeldResize()
   /// Each Space button's frame in its bar, per screen, for window drops.
@@ -535,9 +537,12 @@ final class Controller {
   func record(_ action: String?) {
     if let recorder { NSEvent.removeMonitor(recorder) }
     recorder = nil
+    recordingCancellation = nil
     recording = action
     recordingError = nil
     if action != nil {
+      recordingCancellation = ShortcutRecording.interruptions(window: NSApp.keyWindow)
+        .sink { [weak self] _ in self?.record(nil) }
       recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
         MainActor.assumeIsolated { self?.recorded(event) }
         return nil
@@ -550,24 +555,12 @@ final class Controller {
     guard let action = recording else { return }
     guard event.keyCode != 0x35 else { return record(nil) }  // Escape cancels.
     guard let combo = KeyCombo(event: event) else { return }
-    let refusal = refusal(of: combo, for: action)
+    let refusal = ShortcutRecording.refusal(
+      of: combo, for: action, shortcuts: config.shortcuts, title: title(of:),
+      isTaken: HotKeys.isTaken)
     record(nil)
     recordingError = refusal
     if refusal == nil { bind(action, to: combo) }
-  }
-
-  /// Why `combo` cannot replace `action`'s key, checked before the working key is replaced:
-  /// another action has it, it would swallow typing, or macOS or another app holds it.
-  /// Call while Ballast's own keys are off.
-  private func refusal(of combo: KeyCombo, for action: String) -> String? {
-    if let other = config.shortcuts.first(where: {
-      $0.action != action && KeyCombo($0.keys) == combo
-    }) {
-      return "\(combo.symbols) is already used by \(title(of: other.action))."
-    }
-    if !combo.isGlobal { return "\(combo.symbols) needs ⌃, ⌥ or ⌘." }
-    if HotKeys.isTaken(combo) { return "\(combo.symbols) is used by macOS or another app." }
-    return nil
   }
 
   /// Sets or clears (`nil`) `action`'s key in the configuration.

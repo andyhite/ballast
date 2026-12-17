@@ -585,13 +585,6 @@ private struct ShortcutSettings: View {
       .padding(16)
     }
     .onChange(of: group) { controller.record(nil) }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-      if controller.recording != nil { controller.record(nil) }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
-    { _ in
-      if controller.recording != nil { controller.record(nil) }
-    }
     .onDisappear { controller.record(nil) }
   }
 }
