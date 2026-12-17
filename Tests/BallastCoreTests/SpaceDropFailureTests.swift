@@ -25,6 +25,44 @@ private let c1 = WindowID(pid: 30, number: 1)
       saved.spaces.map { $0.windows.map(\.id) } == before.model.spaces.map(\.windows))
   }
 
+  @Test(arguments: [false, true])
+  func sendingPastACarriedParkDoesNotCountItAsANewHide(follow: Bool) throws {
+    var (session, desk) = try fixture.start()
+    let sibling = WindowID(pid: 40, number: 1)
+    desk.client.frames[sibling] = desk.client.frames[a2]
+    session.model.adopt(sibling, into: fixture.one)
+    session.model.group(a1, with: a2)
+    session.model.group(sibling, with: a2)
+    session.model.focus(a1)
+    _ = try session.showShown(desktop: desk).get()
+    let saved = try desk.store.load()
+    let original = try #require(saved.hidden.first { $0.window.id == a2 })
+    var recovery = Recovery(saved)
+    var model = SpaceModel(configuration: fixture.config)
+    for id in session.model.spaces.flatMap(\.windows) {
+      try #require(recovery.place(id, key: desk.key(id)!, in: &model))
+    }
+    model.focus(a1)
+    let setup = session.setup
+    session = SpaceSession(model: model)
+    session.setup = setup
+    desk.client.unreadable = [a2]
+    #expect(session.retryRecovery(&recovery, now: 0, settling: false, desktop: desk))
+    desk.carried = recovery
+    try #require(recovery.leftover.hidden == [original])
+    let writes = desk.written.count
+    let (_, rollback) = fixture.begin(.send(to: fixture.two, follow: follow), &session)
+    let result = session.send(
+      a1, from: fixture.one, to: fixture.two, follow: follow, rollback: rollback, desktop: desk)
+    _ = try result.sent.get()
+    #expect(session.isShown(fixture.two) == follow)
+    #expect(session.model.spaceID(containing: a1) == fixture.two)
+    #expect(desk.client.frames[a2] == original.parked && session.concealer.concealed[a2] == nil)
+    for state in desk.written.dropFirst(writes) {
+      #expect(state.hidden.filter { $0.window == original.window } == [original])
+    }
+  }
+
   @Test(arguments: [true, false])
   func aFailedRevealAfterTheDraggedWindowHidesRollsBack(restores: Bool) throws {
     var rig = try DropRig()

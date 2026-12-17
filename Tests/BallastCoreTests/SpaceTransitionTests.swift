@@ -1567,6 +1567,119 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     try expectRevealAfterReload(a1, desktop)
   }
 
+  @Test func aCarriedStackParkOnTheMonitorDoesNotBlockTheLaptop() throws {
+    var (session, desktop) = try start()
+    let member = w(40, 1)
+    desktop.client.frames[member] = home[c1]
+    session.model.adopt(member, into: three)
+    session.model.group(c1, with: member)
+    _ = try session.showShown(desktop: desktop).get()
+    let saved = try desktop.store.load()
+    let original = try #require(saved.hidden.first { $0.window.id == member })
+    session.concealer.forget(member)
+    var pending = RecoveryState()
+    pending.hidden = [original]
+    desktop.carried = Recovery(pending)
+    desktop.client.unreadable = [member]
+    let report = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(report.concealed == [a1, a2] && session.isShown(three))
+    #expect(desktop.client.frames[member] == original.parked && desktop.activated == [b1])
+    #expect(try desktop.store.load().hidden.filter { $0.window.id == member } == [original])
+  }
+
+  @Test func unhidingAnAppReflowsSkippedWindowsWithoutActivation() throws {
+    var (session, desktop) = try start()
+    let shown = w(a1.pid, 3)
+    session.model.adopt(shown, into: three)
+    desktop.client.frames[shown] = home[c1]
+    session.reflows.arranged(one, [a1, a2])
+    session.reflows.arranged(three, [c1])
+    desktop.hiddenApps = [a1.pid]
+    _ = try session.show(two, raise: false, desktop: desktop).get()
+    #expect(desktop.isAppHidden(a1.pid) && session.concealer.concealed.isEmpty)
+    #expect(desktop.client.frames[a1] == home[a1] && desktop.client.frames[a2] == home[a2])
+
+    desktop.hiddenApps = []
+    var scheduled = 0
+    for window in [a1, a2, shown] {
+      try #require(session.needsAppVisibilityCheck(window))
+      let space = try #require(session.model.spaceID(containing: window))
+      let eligible = desktop.canRecordHide(window) && session.isRevealable(window, desktop: desktop)
+      let visible = session.isShown(space)
+      if session.reflows.note(
+        window, in: space, eligible: eligible, shown: visible, settling: false)
+      {
+        scheduled += 1
+      }
+    }
+    #expect(scheduled == 1 && session.reflows.take(settling: false) == [one, three])
+    #expect(try session.showShown(desktop: desktop).get().concealed == [a1, a2])
+    let records = try desktop.store.load().hidden
+    #expect(records.count == 2)
+    for id in [a1, a2] {
+      let record = try #require(records.first { $0.window == desktop.key(id) })
+      #expect(record.restore == home[id] && record.parked == desktop.client.frames[id])
+      #expect(Concealer.exposure(try #require(record.parked), on: screens) == 0)
+    }
+    let space = try #require(session.model.space(three))
+    let pass = LayoutPass(
+      space: space, screen: screens[1].id, layout: .stack, state: SpaceLayoutState(),
+      input: LayoutInput(bounds: screens[1].visible, windows: space.windows))
+    _ = try session.place(pass, desktop: desktop) { _ in }.get()
+    #expect(session.placedFrames[three]?.map(\.window) == [c1, shown])
+    #expect(!session.needsAppVisibilityCheck(shown) && desktop.activated.isEmpty)
+  }
+
+  @Test func placementSkipsAnUnverifiedHiddenWindowUntilTakeover() throws {
+    var (session, desktop) = try start()
+    let client = desktop.client
+    client.unreadable = [b1]
+    var recovery = Recovery()
+    let kept = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+      screens: screens, client: client)
+    try #require(kept == [b1] && session.save(to: desktop))
+    recovery = Recovery(try desktop.store.load())
+    let original = RecoveryRecord(window: desktop.key(b1)!, restore: home[b1]!)
+    try #require(recovery.leftover.hidden == [original])
+    var model = SpaceModel(configuration: config)
+    for id in all { try #require(recovery.place(id, key: desktop.key(id)!, in: &model)) }
+    model.focus(a1)
+    session = SpaceSession(model: model)
+    session.setup.displaysChanged(displays, model: model, saved: config.mappings)
+    #expect(!session.retryRecovery(&recovery, now: 0, settling: false, desktop: desktop))
+    desktop.carried = recovery
+    let writes = desktop.written.count
+    let moves = client.moved.count
+    #expect(try session.showShown(desktop: desktop).get().concealed == [b2])
+    let newcomer = w(40, 1)
+    client.frames[newcomer] = home[a1]
+    session.model.adopt(newcomer, into: one)
+    _ = try session.showShown(desktop: desktop).get()
+    let space = try #require(session.model.space(one))
+    let pass = LayoutPass(
+      space: space, screen: screens[0].id, layout: .stack, state: SpaceLayoutState(),
+      input: LayoutInput(bounds: screens[0].visible, windows: space.windows))
+    _ = try session.place(pass, desktop: desktop) { _ in
+      var applier = FrameApplier()
+      var report = FrameReport()
+      applier.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
+    }.get()
+    #expect(client.moved.contains(newcomer) && !client.moved.dropFirst(moves).contains(b1))
+    for state in desktop.written.dropFirst(writes) {
+      #expect(state.hidden.filter { $0.window == original.window } == [original])
+    }
+
+    client.unreadable = []
+    #expect(session.retryRecovery(&recovery, now: 4, settling: false, desktop: desktop))
+    desktop.carried = recovery
+    #expect(recovery.leftover.hidden.isEmpty)
+    _ = try session.showShown(desktop: desktop).get()
+    let records = try desktop.store.load().hidden.filter { $0.window == original.window }
+    #expect(records.count == 1 && records.first?.restore == original.restore)
+    #expect(records.first?.parked == client.frames[b1] && desktop.activated.isEmpty)
+  }
+
   @Test(arguments: [false, true])
   func aRetryWaitsForThePendingHideToTransferAfterRestart(send: Bool) throws {
     var (session, desktop) = try start()

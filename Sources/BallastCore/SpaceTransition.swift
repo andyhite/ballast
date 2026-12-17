@@ -44,6 +44,12 @@ extension SpaceDesktop {
     canRecordHide(window) && desktopPlacement(window) == .success(true)
   }
 
+  /// A verified park still belongs to recovery until its scheduled takeover.
+  package func hasCarriedPark(_ window: WindowID) -> Bool {
+    guard !carried.leftover.hidden.isEmpty, let key = key(window) else { return false }
+    return carried.leftover.hidden.contains { $0.window == key && $0.parked != nil }
+  }
+
   /// Recovery owns the original until takeover. Don't probe the window again during
   /// backoff or count a window excluded for that reason as already parked.
   func deferredHide(where required: (WindowID) -> Bool) -> TransitionRefusal? {
@@ -57,11 +63,10 @@ extension SpaceDesktop {
     return nil
   }
 
-  func deferredHide(in plan: PlacementPlan, rollback: ActionRollback?) -> TransitionRefusal? {
+  func deferredHide(in plan: PlacementPlan, rollback: ActionRollback) -> TransitionRefusal? {
     deferredHide { id in
       guard plan.conceal.contains(id) else { return false }
       // Switching one display need not wait for a different, already inactive Space.
-      guard let rollback else { return true }
       guard let old = rollback.model.spaceID(containing: id) else { return false }
       return rollback.visible.values.contains(old)
     }
@@ -371,6 +376,7 @@ public struct SpaceSession: Sendable {
     for id in candidates {
       // A failed read of the outgoing member is not proof that its owner hid it.
       if isInactiveMember(id, desktop), isShown(model.spaceID(containing: id)) {
+        if desktop.hasCarriedPark(id) { continue }
         switch desktop.desktopPlacement(id) {
         case .success(false): continue
         case .success(true):
@@ -470,7 +476,7 @@ public struct SpaceSession: Sendable {
     guard let plan = plan(screens: desktop.screens) else {
       return refuse(.noScreens, rollback, desktop)
     }
-    if let failure = desktop.deferredHide(in: plan, rollback: rollback) {
+    if let rollback, let failure = desktop.deferredHide(in: plan, rollback: rollback) {
       return refuse(failure, rollback, desktop)
     }
     var outgoing = plan.conceal.filter { !isComparing($0) }

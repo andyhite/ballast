@@ -372,3 +372,14 @@ extension SpaceModel {
     for window in delta.replaced { detachFromGroup(window) }
   }
 }
+
+extension SpaceSession {
+  /// A switch can skip an entire hidden app without changing its window list. Recheck
+  /// those windows even if their last arrangement included them before the switch.
+  package func needsAppVisibilityCheck(_ window: WindowID) -> Bool {
+    guard let space = model.spaceID(containing: window), !isComparing(window) else { return false }
+    return !isShown(space) || !reflows.included(window, in: space)
+      || concealer.concealed[window] != nil
+      || model.space(space)?.stackGroup(containing: window) != nil
+  }
+}

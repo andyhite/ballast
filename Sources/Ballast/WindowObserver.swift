@@ -1998,14 +1998,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let client = axClient
     let layout = layout(of: space.id)
     let switching = !isShown(space.id)
+    let desk = desktop()
     let candidates = space.windows.filter {
       !session.isComparing($0) && isPresent($0) && concealer.concealed[$0] == nil
+        && !desk.hasCarriedPark($0)
     }
     var current = applier.read(candidates, client: client, report: &report)
     if focusing, current.count != candidates.count { return nil }
     current = current.filter { id, _ in isTileable(id) }
     // A user restore can make a parked window eligible without changing the AX listing.
-    let desk = desktop()
     for id in space.windows
     where !session.isComparing(id) && concealer.concealed[id] != nil && isConcealable(id)
       && session.isRevealable(id, desktop: desk)
@@ -2221,14 +2222,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func appVisibilityChanged(_ app: App) {
     for host in app.windows.keys {
-      guard let id = app.routes.tile(for: host) else { continue }
-      if concealer.concealed[id] != nil
-        || model.spaceID(containing: id).flatMap(model.space)?.stackGroup(containing: id) != nil
-      {
-        noteMinimize(id)
-      } else {
-        noteFloatReturn(id)
+      guard let id = app.routes.tile(for: host), session.needsAppVisibilityCheck(id) else {
+        continue
       }
+      noteMinimize(id)
     }
   }
 

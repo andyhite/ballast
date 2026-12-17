@@ -113,7 +113,8 @@ extension SpaceSession {
     var move = PreparedMove(hide: [])
     for id in rollback.visible.values where !isShown(id) {
       guard let displaced = model.space(id) else { continue }
-      for window in displaced.windows where concealer.needsHide(window) {
+      for window in displaced.windows
+      where concealer.needsHide(window) && !desktop.hasCarriedPark(window) {
         guard case .success(let eligible) = desktop.desktopPlacement(window) else {
           return refuse(.notPrepared, rollback, desktop)
         }

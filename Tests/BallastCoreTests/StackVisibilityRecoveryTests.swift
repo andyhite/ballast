@@ -79,6 +79,62 @@ private func start() throws -> (SpaceSession, ScriptedDesktop) {
     #expect(desk.activated.isEmpty)
   }
 
+  @Test func carriedParkDoesNotBlockPlacementOrSwitchesBeforeRetry() throws {
+    let (_, desk) = try start()
+    var recovery = Recovery(try desk.store.load())
+    var model = SpaceModel(names: ["Work", "Away"])
+    for id in order { try #require(recovery.place(id, key: desk.key(id)!, in: &model)) }
+    model.focus(active)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(displays, model: model, saved: [:])
+    let work = model.spaces[0]
+    let away = model.spaces[1].id
+    desk.client.unreadable = [last]
+    #expect(session.retryRecovery(&recovery, now: 0, settling: false, desktop: desk))
+    desk.carried = recovery
+    let original = try #require(recovery.leftover.hidden.first)
+    try #require(original.window == desk.key(last) && original.parked != nil)
+    let writes = desk.written.count
+    let moves = desk.client.moved.count
+    desk.placement = { $0 == last ? .failure(.unresponsive) : .success(true) }
+    _ = try session.showShown(desktop: desk).get()
+    let members = work.windows.filter { !desk.hasCarriedPark($0) }
+    #expect(members == [left, first, active])
+    let pass = LayoutPass(
+      space: work, screen: 1, layout: .stack, state: SpaceLayoutState(),
+      input: LayoutInput(bounds: screen, windows: members))
+    _ = try session.place(pass, desktop: desk) { _ in }.get()
+    #expect(session.placedFrames[work.id]?.map(\.window) == [left, active])
+    _ = try session.show(away, raise: false, desktop: desk).get()
+    _ = try session.show(work.id, raise: false, desktop: desk).get()
+    #expect(session.isShown(work.id) && session.model.spaces[0].windows == order)
+    #expect(!desk.client.moved.dropFirst(moves).contains(last))
+    #expect(desk.client.frames[last] == original.parked && session.concealer.concealed[last] == nil)
+    for state in desk.written.dropFirst(writes) {
+      #expect(state.hidden.filter { $0.window == original.window } == [original])
+    }
+
+    desk.placement = nil
+    desk.client.unreadable = []
+    #expect(!session.retryRecovery(&recovery, now: 3, settling: false, desktop: desk))
+    #expect(session.retryRecovery(&recovery, now: 4, settling: false, desktop: desk))
+    desk.carried = recovery
+    #expect(recovery.leftover.hidden.isEmpty && session.concealer.concealed[last]?.restore == home)
+    _ = try session.showShown(desktop: desk).get()
+    #expect(try desk.store.load().hidden.filter { $0.window == original.window } == [original])
+  }
+
+  @Test func anUnnamedInactiveMemberCannotUseACarriedPark() throws {
+    let (before, desk) = try start()
+    var session = SpaceSession(model: before.model)
+    session.setup = before.setup
+    desk.carried = Recovery(try desk.store.load())
+    desk.unnameable = [last]
+    let moves = desk.client.moved
+    #expect(session.showShown(desktop: desk) == .failure(.notPrepared))
+    #expect(desk.client.moved == moves)
+  }
+
   @Test func crashRecoveryTakesOverWithoutFlashingInactiveMembers() throws {
     let (_, desk) = try start()
     var recovery = Recovery(try desk.store.load())
