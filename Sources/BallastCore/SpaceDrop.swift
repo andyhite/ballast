@@ -198,7 +198,12 @@ extension SpaceSession {
         input: input)
       move.add(pass, frames: frames, concealer: concealer)
     }
-    let focus = model.focusTarget
+    var focus = model.focusTarget
+    if !follow, !transfers.isEmpty, focus != rollback.model.focusTarget,
+      let candidate = focus, move.targets[candidate] == nil
+    {
+      focus = model.space(model.focusedSpace)?.recency.first { move.targets[$0] != nil }
+    }
     let activate = follow || (focus != nil && focus != rollback.model.focusTarget)
     if activate, let focus {
       guard move.targets[focus] != nil else { return refuse(.notPrepared, rollback, desktop) }

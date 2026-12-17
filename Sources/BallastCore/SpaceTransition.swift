@@ -611,11 +611,18 @@ public struct SpaceSession: Sendable {
       let shown = show(target, raise: true, rollback: committed, desktop: following ?? desktop)
       return (.success(result), shown)
     }
-    if model.focusedSpace == source, isShown(source), let back = model.space(source)?.lastFocus,
-      concealer.concealed[back] == nil
-    {
-      model.focus(back)
-      desktop.activate(back, after: rollback)
+    if model.focusedSpace == source, isShown(source), let space = model.space(source) {
+      // Standalone sends have no layout pass. Check live eligibility in focus order.
+      var frames: [WindowID: CGRect] = [:]
+      for member in space.recency {
+        let back = space.stackGroup(containing: member)?.active ?? member
+        guard concealer.concealed[back] == nil,
+          moveFrames([back], desktop: desktop, into: &frames) == nil, frames[back] != nil
+        else { continue }
+        model.focus(back)
+        desktop.activate(back, after: rollback)
+        break
+      }
     }
     return (.success(result), nil)
   }

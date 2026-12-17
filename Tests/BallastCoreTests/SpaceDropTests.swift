@@ -106,6 +106,49 @@ struct DropRig {
     #expect(rig.session.model.focusTarget == a2 && rig.desktop.activated == [a2])
   }
 
+  enum Exclusion: CaseIterable { case minimized, fullscreen, hidden }
+
+  @Test(arguments: Exclusion.allCases, [false, true])
+  func leavingWithoutASourceTileSkipsActivation(exclusion: Exclusion, send: Bool) throws {
+    var rig = try DropRig()
+    switch exclusion {
+    case .minimized: rig.desktop.client.minimized = [a2]
+    case .fullscreen: rig.desktop.fullscreen = [a2]
+    case .hidden:
+      rig.session.model.remove(a2)
+      rig.session.model.move(c1, to: rig.one)
+      rig.session.model.focus(a1)
+      rig.desktop.hiddenApps = [c1.pid]
+    }
+    try moveFocused(&rig, send: send)
+    #expect(rig.desktop.activated.isEmpty)
+    #expect(rig.session.model.spaceID(containing: a1) == rig.two)
+    #expect(rig.isParked(a1))
+  }
+
+  @Test(arguments: [false, true])
+  func leavingSkipsAMinimizedSiblingForAnOlderTile(send: Bool) throws {
+    var rig = try DropRig()
+    rig.session.model.move(c1, to: rig.one)
+    rig.session.model.focus(a2)
+    rig.session.model.focus(a1)
+    rig.desktop.client.minimized = [a2]
+    try moveFocused(&rig, send: send)
+    #expect(rig.desktop.activated == [c1])
+    #expect(rig.session.model.focusTarget == c1)
+  }
+
+  private func moveFocused(_ rig: inout DropRig, send: Bool) throws {
+    if send {
+      let (_, rollback) = rig.fixture.begin(.send(to: rig.two, follow: false), &rig.session)
+      _ = try rig.session.send(
+        a1, from: rig.one, to: rig.two, follow: false, rollback: rollback, desktop: rig.desktop
+      ).sent.get()
+    } else {
+      _ = try rig.commit(a1, to: rig.two, .append)
+    }
+  }
+
   @Test func exchangingWithAHiddenWindowRevealsItInTheDraggedSlot() throws {
     var rig = try DropRig()
     let moves = rig.desktop.client.moved.count
