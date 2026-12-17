@@ -121,7 +121,7 @@ public enum FrameOutcome: Equatable, Sendable {
 public struct FrameReport: Equatable, Sendable {
   public var outcomes: [WindowID: FrameOutcome] = [:]
   var raisedMinimums: Set<WindowID> = []
-  var interrupted: Set<WindowID> = []
+  package internal(set) var interrupted: Set<WindowID> = []
   package var retrying: Set<WindowID> = []
   var completedResizes: [PendingAnchor] = []
   package var hasCompletedResizes: Bool { !completedResizes.isEmpty }
@@ -258,7 +258,8 @@ public struct FrameApplier: Sendable {
       // A cancelled motion cannot be resurrected by an already prepared pass.
       move.resize = previous.resize == resize ? resize : nil
     }
-    move.retrying = move.retrying || report.retrying.contains(window)
+    // A sibling's correction can reuse a live resize. It is still the first attempt.
+    if move.resize == nil, report.retrying.contains(window) { move.retrying = true }
     // Leave the last point of an active resize to its normal completion tick.
     if animated, !Self.same(frame, goal) || move.resize != nil,
       client.isAvailable(window.pid), !isSettled(window, goal: goal, frame: frame)
@@ -298,6 +299,15 @@ public struct FrameApplier: Sendable {
 
   public mutating func cancelMotion(_ window: WindowID) { motion[window] = nil }
 
+  /// Unlike a drag or a replacement layout, losing a resize target leaves its neighbours
+  /// arranged around an unconfirmed anchor.
+  package mutating func cancelMotion(_ window: WindowID, report: inout FrameReport) {
+    guard let move = motion.removeValue(forKey: window), move.resize != nil, !move.retrying else {
+      return
+    }
+    report.interrupted.insert(window)
+  }
+
   public mutating func cancelAllMotion() { motion.removeAll() }
 
   /// At most one verified intermediate write per window. Only a final target may teach
@@ -319,8 +329,7 @@ public struct FrameApplier: Sendable {
         continue
       }
       guard eligible else {
-        motion[window] = nil
-        if move.resize != nil && !move.retrying { report.interrupted.insert(window) }
+        cancelMotion(window, report: &report)
         continue
       }
       let next = finish ? move.goal : move.frame(at: now)

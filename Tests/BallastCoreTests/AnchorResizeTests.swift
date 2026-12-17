@@ -198,7 +198,9 @@ import Testing
     #expect(try rig.savedAnchor()?.width == 0.425)
   }
 
-  enum Interruption: CaseIterable { case refused, ignored, ignoredAfterTick, cancelled, dragged }
+  enum Interruption: CaseIterable {
+    case refused, ignored, ignoredAfterTick, cancelled, retargeted, neighbourRefused, dragged
+  }
 
   @Test(arguments: Interruption.allCases)
   func interruptedGrowRestoresTheNeighbourUnlessDragged(_ failure: Interruption) throws {
@@ -210,6 +212,7 @@ import Testing
     rig.animated = true
     try rig.run(.resize(window, .columns, by: 50))
     var cancelling: WindowID?
+    var report = FrameReport()
     switch failure {
     case .refused: rig.desktop.client.writes[window] = 0
     case .ignored: rig.desktop.client.ignoresMoves.insert(window)
@@ -219,6 +222,26 @@ import Testing
       try #require(width > 400 && width < 450)
       rig.desktop.client.ignoresMoves.insert(window)
     case .cancelled: cancelling = window
+    case .retargeted:
+      try rig.advance(at: 1.04)
+      let width = try #require(rig.desktop.client.frames[window]?.width)
+      try #require(width > 400 && width < 450)
+      rig.applier.cancelMotion(window, report: &report)
+      #expect(rig.session.save(to: rig.desktop))
+    case .neighbourRefused:
+      rig.desktop.client.writes[neighbour] = 0
+      var tick = try rig.advance(at: 1.04)
+      let width = try #require(rig.desktop.client.frames[window]?.width)
+      try #require(width > 400 && width < 450)
+      rig.desktop.client.writes[neighbour] = nil
+      let scheduled = rig.session.scheduleReflow(after: &tick)
+      try #require(scheduled)
+      let retrying = rig.session.reflows.retrying
+      #expect(rig.session.reflows.take(settling: false) == [rig.fixture.one])
+      let pass = try rig.prepare()
+      try rig.place(pass, retrying: retrying)
+      try #require(rig.applier.pendingResize(window) != nil)
+      rig.desktop.client.writes[window] = 0
     case .dragged:
       var hand = try #require(before[window])
       hand.origin.x += 100
@@ -226,7 +249,11 @@ import Testing
       #expect(rig.applier.note(window, frame: hand) == .user)
     }
     #expect(rig.session.reflows.pending.isEmpty)
-    var report = try rig.advance(cancelling: cancelling)
+    if failure == .retargeted {
+      try rig.advance()
+    } else {
+      report = try rig.advance(cancelling: cancelling)
+    }
     #expect(rig.desktop.client.frames[neighbour] != before[neighbour])
     #expect(rig.session.anchors[window]?.width == 0.4)
     #expect(try rig.savedAnchor()?.width == 0.4)

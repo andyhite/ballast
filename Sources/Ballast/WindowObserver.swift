@@ -1874,16 +1874,21 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  /// Switching tabs is not a layout change. Keep the last tile (including float size)
-  /// and the original restore frame. Save the new physical key before any parking write.
+  /// Keep the last tile unless it depended on a cancelled resize. Save the new physical
+  /// key before any parking write.
   private func targetsChanged(_ changed: [WindowID], in app: App) {
+    var cancelled = FrameReport()
     for id in changed where model.spaceID(containing: id) != nil || concealer.concealed[id] != nil {
       if drag?.window == id { clearDrag() }
       if outline?.window == id { setOutline(nil) }
-      applier.cancelMotion(id)
+      applier.cancelMotion(id, report: &cancelled)
       app.pendingTargets.insert(id)
     }
-    guard !paused, !settling, !screens.isEmpty, save() else { return publish() }
+    guard !paused, !settling, !screens.isEmpty else { return publish() }
+    defer {
+      if session.scheduleReflow(after: &cancelled) { scheduleReflow() }
+    }
+    guard save() else { return publish() }
     let client = axClient
     for id in app.pendingTargets {
       // Compare owns the frame until the pane has returned, even on a hidden Space.
@@ -1904,7 +1909,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       } else if let space, !isShown(space) || inactive {
         guard showShownSpaces(failure: "Kept windows where they were") else { continue }
-      } else if let space, !model.isAttached(id), isTileable(id) {
+      } else if let space, !model.isAttached(id), !cancelled.interrupted.contains(id),
+        isTileable(id)
+      {
         guard let frame = placedFrames[space]?.first(where: { $0.window == id }) else {
           noteMinimize(id)
           app.pendingTargets.remove(id)
