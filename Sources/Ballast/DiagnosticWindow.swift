@@ -44,7 +44,7 @@ extension Controller {
 /// Shows the diagnostic report and offers to save it. Nothing is written until the user picks
 /// a destination, and what is written is the text shown.
 @MainActor
-final class DiagnosticWindow: NSObject, NSWindowDelegate {
+final class DiagnosticWindow {
   private unowned let controller: Controller
   private var window: NSWindow?
 

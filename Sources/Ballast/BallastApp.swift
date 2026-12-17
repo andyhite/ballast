@@ -57,7 +57,9 @@ struct BallastApp: App {
       } else {
         Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast")
       }
-      if showLayoutInMenuBar, let title = controller.state.spaces.menuBarLayoutTitle {
+      if showLayoutInMenuBar, controller.managing,
+        let title = controller.state.spaces.menuBarLayoutTitle
+      {
         Text(verbatim: title)
       }
     }
