@@ -804,11 +804,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if dragging != nil { model = before }
       publish()
     case .focus(let id):
-      focusLayout(id, rollback: rollback, activate: true)
+      focusLayout(id, rollback: rollback, focus: .activate)
     case .show(let space):
       if let id = session.layoutFocus(for: space, action: action, desktop: desktop()) {
         model.focusSpace(space)
-        focusLayout(id, rollback: rollback, activate: true)
+        focusLayout(id, rollback: rollback, focus: .activate)
         break
       }
       switchSpace(to: space, raise: true, rollback: rollback)
@@ -1942,14 +1942,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// The model has already selected `id`. Arrange just its display and publish once, after
   /// either the visibility change or the rollback. Observed focus never activates an app.
-  private func focusLayout(_ id: WindowID, rollback: ActionRollback, activate: Bool) {
+  private func focusLayout(_ id: WindowID, rollback: ActionRollback, focus: LayoutFocus) {
     let space = model.focusedSpace
     guard
       session.followsFocus.contains(space) || concealer.concealed[id] != nil
         || model.space(space)?.stackGroup(containing: id) != nil
         || hiddenByEarlierSession(id)
     else {
-      if activate, !desktop().activate(id, after: rollback) {
+      if focus == .activate, !desktop().activate(id, after: rollback) {
         session.model = rollback.model
         return report("Kept focus: the window did not accept focus")
       }
@@ -1958,7 +1958,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let display = setup.current?.display(of: space),
       let screen = screens.first(where: { $0.id == display })
     else {
-      if let before = session.focusRollback(rollback, activate: activate) {
+      if let before = session.focusRollback(rollback, focus: focus) {
         session.model = before.model
         return report("Kept focus: no screen to place the window on")
       }
@@ -1968,12 +1968,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var failures: [WindowMessage] = []
     let raised = tile(
       space, on: screen, report: &frames, failures: &failures, rollback: rollback,
-      activate: activate)
+      focus: focus)
     if !failures.isEmpty {
-      let prefix = activate || !isShown(space) ? "Kept focus: " : "Could not arrange windows: "
+      let prefix =
+        focus == .activate || !isShown(space) ? "Kept focus: " : "Could not arrange windows: "
       return report { label in prefix + failures.map { $0(label) }.joined(separator: "; ") }
     }
-    if !activate, let raised { restack([raised]) }
+    if focus == .observed, let raised { restack([raised]) }
     publish()
   }
 
@@ -1982,7 +1983,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// window that must be in front on that display, for `restack`.
   private func tile(
     _ id: SpaceID, on screen: ScreenArea, report: inout FrameReport,
-    failures: inout [WindowMessage], rollback: ActionRollback? = nil, activate: Bool = false,
+    failures: inout [WindowMessage], rollback: ActionRollback? = nil, focus: LayoutFocus = .none,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
@@ -1992,7 +1993,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
     else {
       if let rollback {
-        if let before = session.focusRollback(rollback, activate: activate) {
+        if let before = session.focusRollback(rollback, focus: focus) {
           session.model = before.model
         }
         failures.append { Self.describe(.notPrepared, label: $0) }
@@ -2004,7 +2005,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     var outcome: FrameOutcome?
     let result = session.place(
-      pass, rollback: rollback, activate: activate, desktop: desk, resizeOutcome: { outcome },
+      pass, rollback: rollback, focus: focus, desktop: desk, resizeOutcome: { outcome },
       apply: {
         outcome = applyTiles(pass, desk, revealed: $0, report: &report)
         if stale(since: start) { outcome = nil }
@@ -2823,11 +2824,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     switch outcome {
     case .ignored: return
     case .layout:
-      focusLayout(id, rollback: rollback, activate: false)
+      focusLayout(id, rollback: rollback, focus: .observed)
     case .switched(let result):
       finishSwitch(result, to: space.flatMap(model.space), from: from)
     case .focused where before != id || overflowed.contains(id) || concealer.concealed[id] != nil:
-      focusLayout(id, rollback: rollback, activate: false)
+      focusLayout(id, rollback: rollback, focus: .observed)
     case .focused: publish()
     }
   }

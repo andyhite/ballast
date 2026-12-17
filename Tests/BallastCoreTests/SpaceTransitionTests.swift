@@ -1197,7 +1197,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
           space: space, screen: screens[0].id, layout: .monocle, state: SpaceLayoutState(),
           input: LayoutInput(
             bounds: screens[0].visible, windows: omit ? [b1] : space.windows, frames: home))
-        return session.place(pass, rollback: rollback, activate: true, desktop: desktop) { _ in }
+        return session.place(pass, rollback: rollback, focus: .activate, desktop: desktop) { _ in }
       }
     }
 
@@ -1764,7 +1764,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
         space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
         state: SpaceLayoutState(),
         input: LayoutInput(bounds: screens[0].visible, windows: members, frames: home))
-      let result = session.place(pass, rollback: rollback, activate: true, desktop: desktop) { _ in
+      let result = session.place(pass, rollback: rollback, focus: .activate, desktop: desktop) {
+        _ in
         Issue.record("applied an unverified overflow")
       }
       guard case .failure(.failed(let pending)) = result else {

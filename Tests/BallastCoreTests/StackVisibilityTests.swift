@@ -37,7 +37,7 @@ private struct Scene {
   }
 
   mutating func place(
-    _ rollback: ActionRollback? = nil, activate: Bool = false, layout: LayoutName = .stack
+    _ rollback: ActionRollback? = nil, focus: LayoutFocus = .none, layout: LayoutName = .stack
   ) -> TransitionResult {
     let space = session.model.space(work)!
     let desk = desktop
@@ -48,7 +48,7 @@ private struct Scene {
       space: space, screen: 1, layout: layout,
       state: session.layoutStates[LayoutKey(space: work, screen: 1)] ?? .init(),
       input: LayoutInput(bounds: bounds, windows: members, frames: frames))
-    return session.place(pass, rollback: rollback, activate: activate, desktop: desk) { _ in
+    return session.place(pass, rollback: rollback, focus: focus, desktop: desk) { _ in
       var applier = FrameApplier()
       var report = FrameReport()
       applier.apply(
@@ -68,7 +68,7 @@ private struct Scene {
     } else {
       #expect(step == .focus(target))
     }
-    return place(rollback, activate: true, layout: layout)
+    return place(rollback, focus: .activate, layout: layout)
   }
 }
 
@@ -156,7 +156,7 @@ private struct Scene {
     for refuse in [true, false] {
       desk.client.writes[target] = refuse ? 0 : nil
       #expect(scene.session.focus(target, desktop: desk) == .layout)
-      let result = scene.place(rollback)
+      let result = scene.place(rollback, focus: .observed)
       if refuse {
         #expect(throws: TransitionRefusal.self) { try result.get() }
         #expect(scene.session.setup.visible == rollback.visible)

@@ -43,7 +43,7 @@ import Testing
     }
 
     mutating func place(
-      _ rollback: ActionRollback? = nil, activate: Bool = false, absent: WindowID? = nil,
+      _ rollback: ActionRollback? = nil, focus: LayoutFocus = .none, absent: WindowID? = nil,
       adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
     ) -> TransitionResult {
       let space = session.model.space(key.space)!
@@ -59,7 +59,7 @@ import Testing
         space: space, screen: key.screen, layout: layout,
         state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, adjust: adjust)
       let client = desktop.client
-      return session.place(pass, rollback: rollback, activate: activate, desktop: desktop) { _ in
+      return session.place(pass, rollback: rollback, focus: focus, desktop: desktop) { _ in
         var report = FrameReport()
         var applier = FrameApplier()
         applier.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
@@ -71,7 +71,7 @@ import Testing
         displays: session.isShown(key.space) ? [key.space: screen.frame] : [:])
       let (step, rollback) = session.beginAction(action, context: context, desktop: desktop)
       #expect(step == .focus(target) || step == .show(key.space))
-      return place(rollback, activate: true, absent: absent)
+      return place(rollback, focus: .activate, absent: absent)
     }
   }
 
@@ -86,7 +86,8 @@ import Testing
     let (step, rollback) = scene.session.beginAction(
       .focusWindow(absent), context: .init(), desktop: scene.desktop)
     #expect(step == .focus(absent))
-    guard case .failure(.notPrepared) = scene.place(rollback, activate: true, absent: absent) else {
+    guard case .failure(.notPrepared) = scene.place(rollback, focus: .activate, absent: absent)
+    else {
       Issue.record("Explicit focus should refuse a window without a tile")
       return
     }
@@ -271,7 +272,7 @@ import Testing
     try #require(scene.session.concealer.uncertain == [target])
     SpaceTransitionTests().heal(desktop)
     desktop.refusesFocus = true
-    guard case .failure(.failed(let failure)) = scene.place(activate: true) else {
+    guard case .failure(.failed(let failure)) = scene.place(focus: .activate) else {
       Issue.record("committed a refused activation")
       return
     }
@@ -294,7 +295,7 @@ import Testing
     desktop.client.beforeWrite = { [weak desktop] id in
       if id == target { desktop?.comparisonFocus = remote }
     }
-    let result = scene.place(rollback, activate: true)
+    let result = scene.place(rollback, focus: .activate)
     guard case .failure(.failed(let failure)) = result else {
       Issue.record("Expected the superseded focus request to roll back")
       return
@@ -335,7 +336,7 @@ import Testing
       let rollback = ActionRollback(model: scene.session.model, setup: scene.session.setup)
       #expect(scene.session.focus(target, desktop: desk) == .focused)
       desk.client.writes[target] = fail ? 0 : nil
-      let result = scene.place(rollback)
+      let result = scene.place(rollback, focus: .observed)
       if fail {
         #expect(throws: TransitionRefusal.self) { try result.get() }
         // The observed focus stays; visibility, frames, overflow and the saved file do not move.

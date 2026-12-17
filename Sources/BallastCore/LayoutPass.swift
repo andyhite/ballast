@@ -223,6 +223,10 @@ public struct LayoutPass {
   }
 }
 
+public enum LayoutFocus: Sendable {
+  case none, observed, activate
+}
+
 extension SpaceSession {
   /// Consume each new constraint once, even when several Spaces share a pass report.
   package mutating func scheduleReflow(after report: inout FrameReport) -> Bool {
@@ -264,24 +268,24 @@ extension SpaceSession {
   }
 
   /// A click on a shown Space already happened. Only the layout can still be refused.
-  package func focusRollback(_ before: ActionRollback?, activate: Bool) -> ActionRollback? {
-    guard let before, activate || !before.visible.values.contains(model.focusedSpace) else {
-      return nil
+  package func focusRollback(_ before: ActionRollback?, focus: LayoutFocus) -> ActionRollback? {
+    guard focus == .observed, let before, before.visible.values.contains(model.focusedSpace) else {
+      return before
     }
-    return before
+    return nil
   }
 
-  /// A focus request supplies its pre-action snapshot. A normal reflow has no focus to
-  /// roll back and may legitimately leave out a minimized or temporarily absent member.
+  /// A snapshot also protects non-focus actions, such as toggling a float.
   public mutating func place(
-    _ pass: LayoutPass, rollback committed: ActionRollback? = nil, activate: Bool = false,
-    desktop: some SpaceDesktop, resizeOutcome: () -> FrameOutcome? = { nil },
+    _ pass: LayoutPass, rollback committed: ActionRollback? = nil,
+    focus intent: LayoutFocus = .none, desktop: some SpaceDesktop,
+    resizeOutcome: () -> FrameOutcome? = { nil },
     apply: ([WindowID]) -> Void
   ) -> TransitionResult {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
-    let rollback = focusRollback(committed, activate: activate)
+    let rollback = focusRollback(committed, focus: intent)
     if committed != nil,
       pass.rejectedRead || pass.unreadableHides.contains(where: concealer.needsHide)
     {
@@ -391,7 +395,7 @@ extension SpaceSession {
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
-    if activate, let focus = model.focusTarget,
+    if intent == .activate, let focus = model.focusTarget,
       concealer.concealed[focus] != nil || !desktop.activate(focus, after: rollback)
     {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
@@ -426,7 +430,9 @@ extension SpaceSession {
         switched, desktop.screens, desktop.client, relocating: relocating[...])
       desktop.moveFailed()
       let result = refuse(.notSaved(stranded: stranded), rollback, desktop)
-      if activate, let back = rollback?.model.focusTarget, concealer.concealed[back] == nil {
+      if intent == .activate, let back = rollback?.model.focusTarget,
+        concealer.concealed[back] == nil
+      {
         desktop.activate(back)
       }
       return result

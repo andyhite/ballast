@@ -190,9 +190,11 @@ import Testing
       }
     }
 
+    let before = session.model
     desktop.displaysChange = true
     let refused = try toggle()
     #expect(refused == .failure(.notPrepared))
+    #expect(session.model == before)
     #expect(session.layoutStates[home] == state)
     desktop.displaysChange = false
     _ = try toggle().get()

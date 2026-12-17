@@ -28,16 +28,13 @@ extension LayoutFocusTests {
       desk.client.base.frames[id] = CGRect(x: 60, y: 70, width: 500, height: 420)
     }
 
-    mutating func place(_ layout: LayoutName, activate: Bool? = nil) -> TransitionResult {
-      let rollback = activate.map { _ in
-        ActionRollback(model: session.model, setup: session.setup)
-      }
-      if let activate {
-        if activate {
-          session.model.focus(b)
-        } else {
-          #expect(session.focus(b, desktop: desk) == .focused)
-        }
+    mutating func place(_ layout: LayoutName, focus: LayoutFocus = .none) -> TransitionResult {
+      let rollback =
+        focus == .none ? nil : ActionRollback(model: session.model, setup: session.setup)
+      switch focus {
+      case .none: break
+      case .activate: session.model.focus(b)
+      case .observed: #expect(session.focus(b, desktop: desk) == .focused)
       }
       let space = session.model.space(key.space)!
       let client = desk.client
@@ -58,8 +55,7 @@ extension LayoutFocusTests {
       let pass = LayoutPass(
         space: space, screen: key.screen, layout: layout,
         state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, reads: report)
-      return session.place(pass, rollback: rollback, activate: activate == true, desktop: desk) {
-        _ in
+      return session.place(pass, rollback: rollback, focus: focus, desktop: desk) { _ in
         applier.apply(
           pass.placed, current: client.base.frames, now: 0, client: client, report: &report)
       }
@@ -76,7 +72,7 @@ extension LayoutFocusTests {
     let client = scene.desk.client.base
     let parked = try #require(scene.session.concealer.concealed[editor])
     client.unreadable = [editor]
-    let result = try scene.place(.monocle, activate: true).get()
+    let result = try scene.place(.monocle, focus: .activate).get()
     #expect(result.concealed == [scene.a] && result.revealed == [scene.b])
     #expect(scene.desk.activated == [scene.b])
     client.unreadable = []
@@ -89,8 +85,8 @@ extension LayoutFocusTests {
     #expect(scene.session.concealer.concealed[editor] == parked)
   }
 
-  @Test(arguments: [true, false])
-  func scrollingSkipsOnlyTheHungBystander(activate: Bool) throws {
+  @Test(arguments: [LayoutFocus.activate, .observed])
+  func scrollingSkipsOnlyTheHungBystander(focus: LayoutFocus) throws {
     var scene = try Desktop()
     scene.add(scene.editor)
     scene.session.model.focus(scene.a)
@@ -99,17 +95,17 @@ extension LayoutFocusTests {
     try #require(scene.session.concealer.concealed[scene.editor] == nil)
     let before = client.moved.count
     client.frameTimeouts = [scene.editor]
-    _ = try scene.place(.scrolling, activate: activate).get()
+    _ = try scene.place(.scrolling, focus: focus).get()
     #expect(scene.session.model.focusTarget == scene.b)
     #expect(scene.session.layoutStates[scene.key]?.scrollSizing.anchor == scene.b)
     #expect(scene.session.placedFrames[scene.key.space]?.map(\.window) == [scene.a, scene.b])
     #expect(!client.moved.dropFirst(before).contains(scene.editor))
-    #expect(scene.desk.activated == (activate ? [scene.b] : []))
+    #expect(scene.desk.activated == (focus == .activate ? [scene.b] : []))
   }
 
-  @Test(arguments: [true, false], [true, false])
+  @Test(arguments: [true, false], [LayoutFocus.activate, .observed])
   func unreadableTargetOrRequiredHideRefusesOnlyTheProposedLayout(
-    target: Bool, activate: Bool
+    target: Bool, focus: LayoutFocus
   ) throws {
     var scene = try Desktop()
     let layout: LayoutName = target ? .scrolling : .monocle
@@ -118,9 +114,9 @@ extension LayoutFocusTests {
     let client = scene.desk.client.base
     let frames = client.frames
     client.frameTimeouts = [target ? scene.b : scene.a]
-    let result = scene.place(layout, activate: activate)
+    let result = scene.place(layout, focus: focus)
     #expect(result == .failure(.notPrepared))
-    if activate {
+    if focus == .activate {
       #expect(scene.session.model == old.model)
     } else {
       #expect(scene.session.model.focusTarget == scene.b)

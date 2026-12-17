@@ -54,7 +54,7 @@ struct OverviewSelection: Sendable {
       session.model = rollback.model
       return .failure(.notPrepared)
     }
-    return session.place(pass, rollback: rollback, activate: true, desktop: desk) {
+    return session.place(pass, rollback: rollback, focus: .activate, desktop: desk) {
       apply(pass, desk, $0)
     }
   }
