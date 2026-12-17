@@ -299,9 +299,9 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
   }
 }
 
-/// Spaces to arrange again because a window was minimized or restored. Some apps keep a
-/// minimized window in their Accessibility list, so the tracker sees no change and only the
-/// window's own state tells. Repeated notifications and several windows share one reflow.
+/// Spaces to arrange again after a minimize, restore or newly learned minimum. Some apps
+/// keep a minimized window in their Accessibility list, so the tracker sees no change and
+/// only the window's own state tells. Repeated notifications share one reflow.
 public struct MinimizeReflow: Equatable, Sendable {
   /// The windows each shown Space's last arrangement included.
   private(set) var arranged: [SpaceID: Set<WindowID>] = [:]
@@ -330,6 +330,10 @@ public struct MinimizeReflow: Equatable, Sendable {
     guard !settling else { return false }
     let changed = shown ? included(window, in: space) != eligible : eligible
     guard changed else { return false }
+    return enqueue(space)
+  }
+
+  mutating func enqueue(_ space: SpaceID) -> Bool {
     defer { pending.insert(space) }
     return pending.isEmpty
   }

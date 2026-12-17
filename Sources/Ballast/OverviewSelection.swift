@@ -25,7 +25,7 @@ struct OverviewSelection: Sendable {
   /// Space switch would first reveal its old front window and retile the other displays.
   func commit<D: SpaceDesktop>(
     to session: inout SpaceSession, desktop: D, settling: Bool, current: () -> Bool,
-    prepare: (Space, ScreenArea) -> (LayoutPass, D)?, apply: (D, [WindowID]) -> Void
+    prepare: (Space, ScreenArea) -> (LayoutPass, D)?, apply: (LayoutPass, D, [WindowID]) -> Void
   ) -> TransitionResult {
     guard !settling else { return .failure(.settling) }
     guard current(), let spaceID = session.model.spaceID(containing: id) else {
@@ -55,7 +55,7 @@ struct OverviewSelection: Sendable {
       return .failure(.notPrepared)
     }
     return session.place(pass, rollback: rollback, activate: true, desktop: desk) {
-      apply(desk, $0)
+      apply(pass, desk, $0)
     }
   }
 }

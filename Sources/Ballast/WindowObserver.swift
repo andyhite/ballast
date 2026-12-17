@@ -598,8 +598,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           guarded.selection = selection
           guarded.start = start
           return (pass, guarded)
-        }, apply: { self.applyTiles($0, revealed: $1, report: &frames) })
+        }, apply: { _ = self.applyTiles($0, $1, revealed: $2, report: &frames) })
       self.session = next
+      if self.session.scheduleReflow(after: &frames) { self.scheduleReflow() }
+      if frames.hasCompletedResizes, !self.stale(since: start),
+        !self.session.finishResizes(frames, desktop: desk)
+      {
+        self.onReport("Could not save the resized window’s anchor")
+      }
       switch result {
       case .success: self.publish()
       case .failure(.notPrepared):
@@ -1686,6 +1692,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         applier.apply(
           [frame], current: current, now: ProcessInfo.processInfo.systemUptime,
           client: client, report: &report)
+        if session.scheduleReflow(after: &report) { scheduleReflow() }
         if case .failed = report.outcomes[id] { continue }
       }
       app.pendingTargets.remove(id)
@@ -1842,6 +1849,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
         && self.isTileable(id)
     }
+    if session.scheduleReflow(after: &report) { scheduleReflow() }
     if report.hasCompletedResizes, !stale(since: motionEpoch) {
       if !session.finishResizes(report, desktop: desktop()) {
         onReport("Could not save the resized window’s anchor")
@@ -1967,11 +1975,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let result = session.place(
       pass, rollback: rollback, activate: activate, desktop: desk, resizeOutcome: { outcome },
       apply: {
-        applyTiles(desk, revealed: $0, report: &report)
-        if !stale(since: start) {
-          outcome = applier.resizeOutcome(for: pass, current: desk.current, report: report)
-        }
+        outcome = applyTiles(pass, desk, revealed: $0, report: &report)
+        if stale(since: start) { outcome = nil }
       })
+    if session.scheduleReflow(after: &report) { scheduleReflow() }
     if case .failure(let refusal) = result {
       failures.append { Self.describe(refusal, label: $0) }
       return nil
@@ -2039,13 +2046,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return (pass, placement)
   }
 
-  private func applyTiles(_ desk: Desktop, revealed: [WindowID], report: inout FrameReport) {
+  private func applyTiles(
+    _ pass: LayoutPass, _ desk: Desktop, revealed: [WindowID], report: inout FrameReport
+  ) -> FrameOutcome? {
     var current = desk.current
     for id in revealed { current[id] = try? desk.client.frame(of: id).get() }
-    applier.apply(
-      desk.tiles, current: current, now: ProcessInfo.processInfo.systemUptime, client: desk.client,
+    let outcome = applier.apply(
+      pass, current: current, now: ProcessInfo.processInfo.systemUptime, client: desk.client,
       report: &report, animated: animate && desk.slide == nil)
     startMotion()
+    return outcome
   }
 
   /// One pass for a settled display change, sleep or wake: re-resolves Spaces for the setup,
@@ -2255,6 +2265,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard
       session.reflows.note(id, in: space, eligible: eligible, shown: shown, settling: settling)
     else { return }
+    scheduleReflow()
+  }
+
+  private func scheduleReflow() {
     let pass = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.reflowDelay, 0, 0, 0
     ) { [unowned self] _ in
@@ -2265,9 +2279,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     CFRunLoopAddTimer(runLoop, pass, .defaultMode)
   }
 
-  /// Hides a window restored on a hidden Space again, then arranges the shown Spaces whose
-  /// windows were minimized or restored. Raises nothing, activates nothing and leaves other
-  /// displays alone. While displays settle the placement pass that follows does this.
+  /// Re-hide restored windows on hidden Spaces and reflow affected shown Spaces without
+  /// raising or activating anything. During display changes the placement pass does this.
   private func reflow() {
     let spaces = session.reflows.take(settling: settling)
     guard timer != nil, !spaces.isEmpty else { return }

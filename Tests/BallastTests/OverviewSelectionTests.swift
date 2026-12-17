@@ -185,7 +185,7 @@ final class Desktop: CompareDesktop, ConcealClient {
       return selection.commit(
         to: &session, desktop: desk, settling: settling, current: { self.desk.current },
         prepare: { space, screen in (self.layoutPass(space, screen), self.desk) },
-        apply: { desk, revealed in
+        apply: { _, desk, revealed in
           for id in revealed { #expect(desk.frames[id]?.minX ?? 0 >= 1000) }
         })
     }

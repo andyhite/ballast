@@ -120,6 +120,7 @@ public enum FrameOutcome: Equatable, Sendable {
 /// What one pass did.
 public struct FrameReport: Equatable, Sendable {
   public var outcomes: [WindowID: FrameOutcome] = [:]
+  var raisedMinimums: Set<WindowID> = []
   var completedResizes: [PendingAnchor] = []
   package var hasCompletedResizes: Bool { !completedResizes.isEmpty }
   /// `setFrame` calls made.
@@ -200,26 +201,61 @@ public struct FrameApplier: Sendable {
   ) {
     for target in targets {
       guard let frame = current[target.window] else { continue }
-      let window = target.window
-      let goal = target.frame.integral
-      let continuing = motion[window]?.goal == goal && applied[window] == frame
-      // Leave the last point of an active resize to its normal completion tick.
-      if animated, !Self.same(frame, goal) || (continuing && motion[window]?.resize != nil),
-        client.isAvailable(window.pid),
-        !isSettled(window, goal: goal, frame: frame)
-      {
-        if !continuing {
-          motion[window] = WindowMotion(start: frame, goal: goal, began: now)
-          applied[window] = frame
-          settled[window] = nil
-        }
-        report.outcomes[window] = .animating
-      } else if continuing, let move = motion[window] {
-        finish(window, move, from: frame, client: client, report: &report)
-      } else {
-        motion[window] = nil
-        apply(window, goal: goal, from: frame, client: client, report: &report)
+      apply(target, from: frame, now: now, client: client, report: &report, animated: animated)
+    }
+  }
+
+  /// Check the initiating window before moving any neighbour into the proposed space.
+  package mutating func apply(
+    _ pass: LayoutPass, current: [WindowID: CGRect], now: Double,
+    client: some FrameClient, report: inout FrameReport, animated: Bool
+  ) -> FrameOutcome? {
+    var outcome: FrameOutcome?
+    if let resize = pass.resizedAnchor {
+      let window = resize.window
+      guard let target = pass.placed.first(where: { $0.window == window }),
+        let frame = current[window]
+      else { return nil }
+      apply(target, from: frame, now: now, client: client, report: &report, animated: animated)
+      outcome = report.outcomes[window]
+      switch outcome {
+      case .animating: motion[window]?.resize = resize
+      case .failed, nil: return outcome
+      case .moved, .unchanged, .clamped:
+        if ignored(resize, from: frame) { return nil }
       }
+    }
+    for target in pass.placed where target.window != pass.resizedAnchor?.window {
+      guard let frame = current[target.window] else { continue }
+      apply(
+        target, from: frame, now: now, client: client, report: &report, animated: animated,
+        reusing: pass.reusedResizes[target.window])
+    }
+    return outcome
+  }
+
+  private mutating func apply(
+    _ target: WindowFrame, from frame: CGRect, now: Double, client: some FrameClient,
+    report: inout FrameReport, animated: Bool, reusing resize: PendingAnchor? = nil
+  ) {
+    let window = target.window
+    let goal = target.frame.integral
+    var move = WindowMotion(start: frame, goal: goal, began: now)
+    if let previous = motion[window], applied[window] == frame {
+      if previous.goal == goal { move = previous }
+      // A cancelled motion cannot be resurrected by an already prepared pass.
+      move.resize = previous.resize == resize ? resize : nil
+    }
+    // Leave the last point of an active resize to its normal completion tick.
+    if animated, !Self.same(frame, goal) || move.resize != nil,
+      client.isAvailable(window.pid), !isSettled(window, goal: goal, frame: frame)
+    {
+      motion[window] = move
+      applied[window] = frame
+      settled[window] = nil
+      report.outcomes[window] = .animating
+    } else {
+      finish(window, move, from: frame, client: client, report: &report)
     }
   }
 
@@ -229,20 +265,6 @@ public struct FrameApplier: Sendable {
   public func destination(_ window: WindowID) -> CGRect? { motion[window]?.goal }
 
   func pendingResize(_ window: WindowID) -> PendingAnchor? { motion[window]?.resize }
-
-  /// Tie the request to this move. Cancelling or replacing the move drops it too.
-  package mutating func resizeOutcome(
-    for pass: LayoutPass, current: [WindowID: CGRect], report: FrameReport
-  ) -> FrameOutcome? {
-    guard let resize = pass.resizedAnchor else { return nil }
-    let outcome = report.outcomes[resize.window]
-    if outcome == .animating {
-      motion[resize.window]?.resize = resize
-    } else if let start = current[resize.window], ignored(resize, from: start) {
-      return nil
-    }
-    return outcome
-  }
 
   /// A tolerated readback can still be an ignored resize. A drag already at its goal is not.
   private func ignored(_ resize: PendingAnchor, from start: CGRect) -> Bool {
@@ -386,6 +408,7 @@ public struct FrameApplier: Sendable {
     if width > known.width || height > known.height {
       learnedMinimums[window] = CGSize(
         width: max(known.width, width), height: max(known.height, height))
+      report.raisedMinimums.insert(window)
     }
     settle(window, at: actual, &report, .clamped(actual))
   }

@@ -106,6 +106,7 @@ public struct LayoutPass {
   let inactive: [WindowID]
   let anchorArea: AnchorArea
   let resizedAnchor: PendingAnchor?
+  private(set) var reusedResizes: [WindowID: PendingAnchor] = [:]
   let followsFocus: Bool
   public let placed: [WindowFrame]
   public let raised: WindowID?
@@ -134,6 +135,7 @@ public struct LayoutPass {
             ).area.size
         else { continue }
         proposed.anchors[window] = pending.anchor
+        reusedResizes[window] = pending
       }
     }
     var resize: (WindowID, WindowAnchor, GridLayout.Axis, CGFloat)?
@@ -187,6 +189,18 @@ public struct LayoutPass {
 }
 
 extension SpaceSession {
+  /// Consume each new constraint once, even when several Spaces share a pass report.
+  package mutating func scheduleReflow(after report: inout FrameReport) -> Bool {
+    guard !report.raisedMinimums.isEmpty else { return false }
+    var schedule = false
+    for window in report.raisedMinimums {
+      guard let space = model.spaceID(containing: window), isShown(space) else { continue }
+      if reflows.enqueue(space) { schedule = true }
+    }
+    report.raisedMinimums.removeAll()
+    return schedule
+  }
+
   mutating func forgetLayout(_ window: WindowID, in space: SpaceID) {
     for key in layoutStates.keys where key.space == space { layoutStates[key]?.forget(window) }
     placedFrames[space]?.removeAll { $0.window == window }

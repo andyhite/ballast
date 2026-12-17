@@ -272,6 +272,60 @@ private func pass(
     #expect(report.writes == 1)
   }
 
+  @Test(arguments: [false, true])
+  func newMinimumSchedulesOnlyTheAffectedStackOnce(animated: Bool) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let space = try #require(session.model.space(fixture.one))
+    let screen = ScreenAreaTests.laptop
+    let primary = space.windows[0]
+    let column = space.windows[1]
+    let client = FakeClient(desktop.client.frames)
+    client.minimums[column] = CGSize(width: 900, height: 0)
+    var applier = FrameApplier()
+
+    func arrange(animated: Bool) throws -> FrameReport {
+      let input = LayoutInput(
+        bounds: screen.visible, gap: 8, outerGap: 8, windows: space.windows,
+        minimums: applier.learnedMinimums, frames: client.frames)
+      let key = LayoutKey(space: space.id, screen: screen.id)
+      let pass = LayoutPass(
+        space: space, screen: screen.id, layout: .stack,
+        state: session.layoutStates[key] ?? .init(), input: input, motion: applier)
+      var report = FrameReport()
+      _ = try session.place(pass, desktop: desktop) { _ in
+        _ = applier.apply(
+          pass, current: client.frames, now: 0, client: client, report: &report, animated: animated)
+      }.get()
+      return report
+    }
+
+    var report = try arrange(animated: animated)
+    if animated {
+      let premature = session.scheduleReflow(after: &report)
+      #expect(!premature)
+      report = FrameReport()
+      applier.advance(now: 1, client: client, report: &report)
+    }
+    #expect(applier.learnedMinimums[column]?.width == 900)
+    let scheduled = session.scheduleReflow(after: &report)
+    #expect(scheduled)
+    #expect(session.reflows.take(settling: false) == [fixture.one])
+    let duplicate = session.scheduleReflow(after: &report)
+    #expect(!duplicate)
+    var correction = try arrange(animated: false)
+    let repeated = session.scheduleReflow(after: &correction)
+    #expect(!repeated)
+    let left = try #require(client.frames[primary])
+    let right = try #require(client.frames[column])
+    #expect(left.maxX + 8 == right.minX && right.width == 900)
+    #expect(right.maxX == screen.visible.maxX - 8)
+    #expect(
+      session.placedFrames[space.id] == [WindowFrame(primary, left), WindowFrame(column, right)])
+    #expect(try arrange(animated: false).writes == 0)
+    #expect(desktop.activated.isEmpty && session.model.focusTarget == primary)
+  }
+
   @Test func minimumSizeAppConvergesWithoutALoop() {
     let client = FakeClient([
       editor: CGRect(x: 100, y: 100, width: 500, height: 400),

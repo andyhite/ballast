@@ -65,12 +65,13 @@ import Testing
       let current = desktop.client.frames
       var applier = applier
       defer { self.applier = applier }
+      var outcome: FrameOutcome?
       let result = session.place(
         pass, desktop: desktop,
-        resizeOutcome: { applier.resizeOutcome(for: pass, current: current, report: report) },
+        resizeOutcome: { outcome },
         apply: { _ in
-          applier.apply(
-            pass.placed, current: current, now: 1, client: desktop.client,
+          outcome = applier.apply(
+            pass, current: current, now: 1, client: desktop.client,
             report: &report, animated: animated)
         })
       _ = try result.get()
@@ -233,6 +234,56 @@ import Testing
     try rig.run()
     #expect(rig.session.anchors[window]?.width == 0.45)
     #expect(try rig.frame(window).width == 450)
+  }
+
+  @Test(arguments: [false, true])
+  func focusRetargetsThePendingScrollingResize(animatedReflow: Bool) throws {
+    var rig = try Rig(.scrolling)
+    let window = rig.first
+    rig.input.preferences.scrollingWidth = 70
+    try rig.run()
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    let goal = try #require(rig.applier.destination(window))
+    try rig.advance(at: 1.04)
+    rig.session.model.focus(rig.second)
+    rig.animated = animatedReflow
+    try rig.run()
+    let replacement = try rig.frame(window)
+    #expect(replacement.minX != goal.minX && replacement.width == 450)
+    if animatedReflow {
+      #expect(rig.session.anchors[window]?.width == 0.4)
+      try rig.advance()
+    }
+    #expect(rig.desktop.client.frames[window] == replacement)
+    #expect(try rig.savedAnchor()?.width == 0.45)
+    let status = try #require(rig.session.anchorOutcome(for: window)?.width)
+    #expect(status.requested == 450 && status.constraint == nil)
+    rig.session.model.focus(window)
+    try rig.run()
+    #expect(try rig.frame(window).width == 450)
+  }
+
+  @Test(arguments: [false, true])
+  func refusedResizeLeavesTheNeighbourInPlace(animated: Bool) throws {
+    var rig = try Rig(.stack)
+    let window = rig.second
+    rig.session.anchors = [window: .init(width: 0.59, height: nil)]
+    // A one-point step writes immediately even when animation is enabled.
+    rig.input.minimums[rig.first] = CGSize(width: 399, height: 0)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    let before = rig.desktop.client.frames
+    rig.desktop.client.ignoresMoves.insert(window)
+    rig.animated = animated
+    let delta: CGFloat = animated ? 1 : -50
+    #expect(throws: TransitionRefusal.notPrepared) {
+      try rig.run(.resize(window, .columns, by: delta))
+    }
+    try rig.advance()
+    #expect(rig.desktop.client.frames == before)
+    #expect(try rig.frame(rig.first) == before[rig.first])
+    #expect(try rig.savedAnchor()?.width == 0.59)
   }
 
   @Test(arguments: [false, true])
