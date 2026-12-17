@@ -197,7 +197,9 @@ extension DropRig {
     try rig.checkJournal()
   }
 
-  @Test(arguments: [WindowAction.toggleFloat, .reorder(active, to: 3), .swapMain])
+  @Test(arguments: [
+    WindowAction.toggleFloat, .reorder(active, to: 3), .swapMain, .exchange(neighbor),
+  ])
   func sameSpaceCommitOrFailedReveal(action: WindowAction) throws {
     var rig = try DropRig()
     try rig.stack()

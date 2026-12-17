@@ -180,7 +180,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var batchingDiscovery = false
   private var needsPlacement = false
   /// One pointer, one source. The live preview never mutates the layout or Space order.
-  private var drag: WindowDrag?
+  private let dragActions = Mutex(DragActionGate())
+  private var drag: WindowDrag? {
+    didSet {
+      if drag?.window != oldValue?.window { dragActions.withLock { $0.window = drag?.window } }
+    }
+  }
   private var dragResize: ResizeTarget?
   private var dragDisplays: [(SpaceID, CGRect)] = []
   private var dragTarget: DropTarget?
@@ -539,17 +544,26 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
+  var dragGeneration: UInt64 { dragActions.withLock { $0.generation } }
+
+  /// Check before controller-side effects and again when queued work reaches the worker.
+  func allowsAction(dragging: WindowID? = nil, heldSince: UInt64? = nil) -> Bool {
+    let gate = dragActions.withLock { $0 }
+    return gate.allows(dragging: dragging, heldSince: heldSince, report: onReport)
+  }
+
   /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
   /// gets, on the worker thread, whether a resize changed anything (false for other actions
   /// and when nothing ran), so a held key stops at the constraint.
   func run(
-    _ action: WindowAction, resize: ResizeTarget? = nil, done: (@Sendable (Bool) -> Void)? = nil
+    _ action: WindowAction, resize: ResizeTarget? = nil, heldSince: UInt64? = nil,
+    done: (@Sendable (Bool) -> Void)? = nil
   ) {
     let start = epoch.issued
     perform {
       let changed =
         self.timer != nil && (resize == nil || !self.stale(since: start))
-        && self.act(action, resize: resize)
+        && self.act(action, resize: resize, heldSince: heldSince)
       done?(changed)
     }
   }
@@ -558,7 +572,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let start = epoch.issued
     perform {
       let id = name.window
-      guard self.timer != nil, !self.settling, self.drag == nil,
+      guard self.timer != nil, !self.settling, self.allowsAction(),
         let space = self.model.memberSpaceID(containing: id), self.isShown(space),
         self.name(of: id) == name, self.isLiveWindow(id),
         !focused || (self.model.focusTarget == id && self.focusedWindow() == id)
@@ -597,9 +611,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func compare(_ request: CompareRequest) {
     let start = epoch.issued
     perform {
-      guard !self.stale(since: start), request.isCurrent(in: self.session.comparison) else {
-        return
-      }
+      guard !self.stale(since: start), request.isCurrent(in: self.session.comparison),
+        self.allowsAction()
+      else { return }
       do throws(CompareRefusal) {
         try self.applyComparison(request)
         // A publication can be unrelated, merged or unchanged. Acknowledge this write directly.
@@ -617,7 +631,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func select(_ selection: OverviewSelection) {
     let start = epoch.issued
     perform {
-      guard self.timer != nil else { return }
+      guard self.timer != nil, self.allowsAction() else { return }
       var desk = self.desktop()
       let previous = self.session.comparison
       desk.start = start
@@ -786,7 +800,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func applyComparison(_ request: CompareRequest) throws(CompareRefusal) {
-    guard timer != nil, !settling, drag == nil, plan() != nil else { throw .wrongPhase }
+    guard timer != nil, !settling, plan() != nil else { throw .wrongPhase }
     let desk = desktop()
     let previous = session.comparison
     defer {
@@ -817,8 +831,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// resize changed the layout.
   @discardableResult
   private func act(
-    _ action: WindowAction, dragging: WindowID? = nil, resize: ResizeTarget? = nil
+    _ action: WindowAction, dragging: WindowID? = nil, resize: ResizeTarget? = nil,
+    heldSince: UInt64? = nil
   ) -> Bool {
+    guard allowsAction(dragging: dragging, heldSince: heldSince) else { return false }
     if case .resize = action {
       guard let resize,
         resize.matches(session, dragging: dragging, layout: layout(of: resize.space), tracker: self)
@@ -1576,15 +1592,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     case .restore:
       break
-    case .exchange(let target):
-      var rollback = ActionRollback(model: model, setup: setup)
-      if model.swap(id, target) {
-        rollback.noteDetachment(id)
-        rollback.noteDetachment(target)
-        model.focus(id)
-        arrangeMove(rollback)
-        restart.edited(from: rollback.model, to: model)
-      }
     case .run(let actions):
       for action in actions { act(action, dragging: id, resize: resize) }
     }

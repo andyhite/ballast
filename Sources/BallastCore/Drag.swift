@@ -1,15 +1,34 @@
 import CoreGraphics
 
-/// What a finished hand drag of a managed window means. Every outcome that changes order,
-/// sizing or membership runs the shortcut catalog's action for it, so a drag and its key
-/// behave the same.
+/// The worker owns the drag, but some menu and layout actions run on the main thread.
+package struct DragActionGate: Sendable {
+  package init() {}
+
+  /// A short drag can start and finish between two steps of a held resize.
+  package private(set) var generation: UInt64 = 0
+  package var window: WindowID? {
+    didSet {
+      if window != nil { generation &+= 1 }
+    }
+  }
+
+  package func allows(
+    dragging: WindowID? = nil, heldSince: UInt64? = nil, report: (String) -> Void
+  ) -> Bool {
+    if let window, window != dragging {
+      report("Release the window before using this command.")
+      return false
+    }
+    return heldSince == nil || heldSince == generation
+  }
+}
+
+/// Every hand drag that changes order, sizing or membership runs shared window actions.
 public enum DragOutcome: Equatable, Sendable {
   /// Nothing changed: the drag ended where it started, or the move was Ballast's own.
   case none
-  /// Run these catalog actions with the dragged window focused.
+  /// Run these actions with the dragged window focused.
   case run([WindowAction])
-  /// Exchange places with a tile no Swap key reaches from the dragged window.
-  case exchange(WindowID)
   /// Put the window back where its layout places it.
   case restore
   /// A float stays where it was dropped.
@@ -106,7 +125,7 @@ public struct WindowDrag: Equatable, Sendable {
       }) {
         return .run([.swap(heading)])
       }
-      return .exchange(target)
+      return .run([.exchange(target)])
     case nil:
       return back
     }

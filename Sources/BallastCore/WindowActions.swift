@@ -44,6 +44,8 @@ public enum WindowAction: Equatable, Sendable {
   case reorder(WindowID, to: Int)
   /// Exchanges the focused window's place in Space order with its neighbour toward a heading.
   case swap(Heading)
+  /// A hand drop can reach a tile that isn't a neighbour in any direction.
+  case exchange(WindowID)
   /// Stack layout: exchanges the focused tile with the main one (the first tile in order).
   /// Floats, other layouts and the main window itself plan nothing.
   case swapMain
@@ -266,7 +268,13 @@ public enum WindowActions {
       guard let window, context.layout != .floating, let space = model.space(focused),
         !space.floating.contains(window),
         let target = neighbor(
-          of: window, toward: heading, model, context, skipping: space.floating),
+          of: window, toward: heading, model, context, skipping: space.floating)
+      else { return .none }
+      return plan(.exchange(target), model: &model, context: context, detaching: detaching)
+    case .exchange(let target):
+      guard let window, context.layout != .floating, let space = model.space(focused),
+        !space.floating.contains(window), !space.floating.contains(target),
+        (space.stackGroup(containing: target)?.active ?? target) == target,
         model.swap(window, target)
       else { return .none }
       detaching(window)

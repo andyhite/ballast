@@ -195,7 +195,7 @@ Choose **Settings…** from the menu bar. You can configure Ballast without edit
 
 - **Space Bar:** Click a name or miniature to switch Spaces. A dashed outline marks an empty Space. Right-click to see its windows and layout.
 - **App Bar:** Hover for a window’s title, click to focus, or drag to reorder. An arrow badge marks a window that didn’t fit. Click it to bring the window into view. Drop an icon on a Space to move the window there.
-- **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it.
+- **Title bar:** Drag a window over another tile, a Space, or another display. The dashed highlight shows where it will land when you release it. Release the window before using a shortcut, menu command, or bar action. Ballast won’t queue commands during a drag.
 
 For precise placement, drag an App Bar icon onto another Space and pause until its preview opens. Move into the large map. Use a tile’s top or left edge to insert before it, its bottom or right edge to insert after it, or its center to swap windows. **Add to end** appends the window. The small map shows the result. Release to apply the labelled action without switching Spaces. Press Escape or drag away from the bars and preview to cancel.
 

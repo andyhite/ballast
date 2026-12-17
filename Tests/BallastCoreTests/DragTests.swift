@@ -74,6 +74,19 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     return (model, steps)
   }
 
+  @Test func onlyTheDragCanActUntilRelease() {
+    var gate = DragActionGate()
+    var reports: [String] = []
+    gate.window = primary
+    #expect(!gate.allows { reports.append($0) })
+    #expect(reports.count == 1 && reports.first?.contains("Release") == true)
+    #expect(gate.allows(dragging: primary) { reports.append($0) })
+    gate.window = nil
+    #expect(gate.allows(dragging: primary) { reports.append($0) })
+    #expect(gate.allows { reports.append($0) })
+    #expect(reports.count == 1)
+  }
+
   @Test func dropOnANeighbourRunsItsSwapKey() {
     let outcome = drop(primary, by: CGPoint(x: 600, y: 0), at: CGPoint(x: 700, y: 50))
     #expect(outcome == .run([catalog("swap-right")]))
@@ -118,8 +131,12 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
 
   @Test func dropOnATileNoSwapKeyReachesExchangesWithIt() {
     // From the primary, Swap Right reaches `top`; `bottom` is reachable by no heading.
-    #expect(
-      drop(primary, by: CGPoint(x: 600, y: 500), at: CGPoint(x: 700, y: 700)) == .exchange(bottom))
+    let outcome = drop(primary, by: CGPoint(x: 600, y: 500), at: CGPoint(x: 700, y: 700))
+    #expect(outcome == .run([.exchange(bottom)]))
+    let (after, steps) = apply(outcome, dragging: primary)
+    #expect(steps == [.arrange])
+    #expect(after.space(one)?.windows == [bottom, top, primary, float])
+    #expect(after.focusTarget == primary)
   }
 
   @Test func dropOnATileRunsTheSwapKeyThatReachesItPastANearerFloat() {

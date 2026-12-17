@@ -1319,6 +1319,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
   @Test(arguments: [
     (WindowAction.reorder(c, to: 0), [c, d], [a, b]),
     (.swapMain, [c, a, d], [b]),
+    (.exchange(a), [c, a, d], [b]),
     (.groupWindow(c, with: a), [d], [a, b, c]),
   ])
   func compareExitRestoresOnlyUneditedDocuments(

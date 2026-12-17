@@ -91,6 +91,30 @@ import Testing
     #expect(try desktop.store.load().shown == fixture.two.rawValue)
   }
 
+  @Test(arguments: [false, true])
+  func swapAndExchangeInterruptComparisonOnAnotherDisplay(byID: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let target = WindowID(pid: 30, number: 2)
+    spaces.model.adopt(target, into: fixture.three)
+    let left = CGRect(x: 1000, y: 0, width: 500, height: 800)
+    let right = left.offsetBy(dx: 500, dy: 0)
+    desktop.client.frames[remote] = left
+    desktop.client.frames[target] = right
+    let frames = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(sibling, desktop: desktop)
+    let pair = spaces.comparison
+    spaces.model.focus(remote)
+    let before = spaces.model
+    let context = ActionContext(frames: [WindowFrame(remote, left), WindowFrame(target, right)])
+    let (step, rollback) = spaces.beginAction(
+      byID ? .exchange(target) : .swap(.right), context: context, desktop: desktop)
+    #expect(step == .arrange && rollback.model == before)
+    #expect(spaces.model.space(fixture.three)?.windows == [target, remote])
+    #expect(spaces.comparison.needsPlacement(after: pair, desktop: desktop))
+    #expect(desktop.client.frames == frames)
+  }
+
   @Test func pairFocusAndTransientFocusNeverNavigateHome() throws {
     var (spaces, desktop) = try fixture.start()
     let model = spaces.model

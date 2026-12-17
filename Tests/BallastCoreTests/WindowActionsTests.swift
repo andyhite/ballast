@@ -181,6 +181,19 @@ private let stackFrames = [
     #expect(WindowActions.plan(.swap(.left), model: &model, context: context) == .none)
   }
 
+  @Test func exchangeRequiresTwoDifferentTilesInTheSameSpace() {
+    var (model, _, two) = twoSpaces()
+    model.adopt(notes, into: two)
+    model.setFloating(safari, true)
+    let before = model
+    for target in [finder1, safari, notes] {
+      #expect(WindowActions.plan(.exchange(target), model: &model, context: .init()) == .none)
+    }
+    let floating = ActionContext(layout: .floating)
+    #expect(WindowActions.plan(.exchange(finder2), model: &model, context: floating) == .none)
+    #expect(model == before)
+  }
+
   @Test func swapSkipsFloatsButFocusStillReachesThem() {
     var (model, one, _) = twoSpaces()
     model.adopt(notes, into: one)

@@ -524,10 +524,15 @@ final class Controller {
       return
     }
     guard case .resize = action else { return perform(action) }
-    guard managing, let target = state.resizeTarget else { return }
+    guard managing, let observer, observer.allowsAction(), let target = state.resizeTarget else {
+      return
+    }
+    let generation = observer.dragGeneration
     held.step = { [weak self] _, done in
       guard let observer = self?.observer else { return done(false) }
-      observer.run(action, resize: target) { changed in DispatchQueue.main.async { done(changed) } }
+      observer.run(action, resize: target, heldSince: generation) { changed in
+        DispatchQueue.main.async { done(changed) }
+      }
     }
     held.press(name)
   }
@@ -637,6 +642,7 @@ final class Controller {
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
+    guard observer?.allowsAction() != false else { return }
     if action == .toggleTiling { return toggleTiling() }
     guard managing else { return }
     switch action {

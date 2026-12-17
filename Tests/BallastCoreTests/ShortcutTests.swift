@@ -618,6 +618,24 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(rig.steps.count == 8)
   }
 
+  @MainActor @Test(arguments: [false, true])
+  func handDragStopsAHeldResizeEvenBetweenTicks(released: Bool) {
+    let rig = RepeatRig()
+    var gate = DragActionGate()
+    let start = gate.generation
+    rig.held.press("grow-width")
+    rig.complete(0)
+    gate.window = WindowID(pid: 10, number: 1)
+    if released { gate.window = nil }
+    rig.fire(0)
+    var reports: [String] = []
+    rig.complete(1, changed: gate.allows(heldSince: start) { reports.append($0) })
+    #expect(rig.timers.count == 1)
+    #expect(reports.count == (released ? 0 : 1))
+    gate.window = nil
+    #expect(gate.allows(heldSince: gate.generation) { reports.append($0) })
+  }
+
   @MainActor @Test func theChainStopsOnReleaseAConstraintSwitchingKeysAndStop() {
     // Release.
     var rig = RepeatRig()

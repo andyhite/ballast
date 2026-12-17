@@ -144,8 +144,7 @@ final class SessionDiscovery {
         }
         switch action {
         case .drop: continue
-        case .swap, .swapMain, nil:
-          // A hand drag exchanges tiles directly, without a WindowAction.
+        case .swap, .exchange, .swapMain, nil:
           if current?.windows.count == space.windows.count, current?.windows[index] != id,
             (space.stackGroup(containing: id)?.active ?? id) == id
           {
