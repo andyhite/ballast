@@ -402,8 +402,19 @@ public struct MinimizeReflow: Equatable, Sendable {
       omitted[space, default: []].insert(window)
       return false
     }
-    retrying.insert(window)
+    markRetry(window, in: space)
     return enqueue(space)
+  }
+
+  // Cooldown covers the owner: a sibling already at its tile can fail the next read too.
+  private mutating func markRetry(_ window: WindowID, in space: SpaceID) {
+    guard retrying.insert(window).inserted else { return }
+    for sibling in arranged[space] ?? [] where sibling.pid == window.pid {
+      retrying.insert(sibling)
+    }
+    for sibling in omitted[space] ?? [] where sibling.pid == window.pid {
+      retrying.insert(sibling)
+    }
   }
 
   /// A failed list can still have remembered direct windows. Only a fresh answer counts.
@@ -417,12 +428,9 @@ public struct MinimizeReflow: Equatable, Sendable {
       guard let windows = omitted[space] else { continue }
       let recovered = windows.intersection(listed)
       guard !recovered.isEmpty else { continue }
-      retrying.formUnion(recovered)
-      if recovered == windows {
-        omitted[space] = nil
-      } else {
-        omitted[space]?.subtract(recovered)
-      }
+      for window in recovered { markRetry(window, in: space) }
+      omitted[space]?.subtract(retrying)
+      if omitted[space]?.isEmpty == true { omitted[space] = nil }
       pending.insert(space)
     }
     return idle && !pending.isEmpty

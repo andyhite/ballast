@@ -277,4 +277,60 @@ extension LayoutFocusTests {
     #expect(!repeated && !reconcile(.complete) && session.reflows.pending.isEmpty)
     #expect(session.model == original && desktop.activated.isEmpty)
   }
+
+  @Test(arguments: [false, true])
+  func cooldownCannotAlternateRetriesBetweenSiblings(partial: Bool) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let other = WindowID(pid: 40, number: 1)
+    session.model.adopt(other, into: fixture.one)
+    let space = try #require(session.model.space(fixture.one))
+    let (moving, tiled) = (space.windows[0], space.windows[1])
+    let screen = desktop.screens[0]
+    var now = 0.0
+    let client = GatedClient(desktop.client, gate: OwnerGate(clock: { now }))
+    var applier = FrameApplier()
+    var report = FrameReport()
+    session.reflows.arranged(space.id, space.windows)
+    applier.apply(
+      [WindowFrame(moving, screen.visible), WindowFrame(tiled, desktop.client.frames[tiled]!)],
+      current: desktop.client.frames, now: now, client: client, report: &report, animated: true)
+    try #require(report.outcomes[tiled] == .unchanged)
+    desktop.client.onWrite = { _ in now += OwnerGate.slowAnswer + 0.1 }
+    applier.advance(now: 0.04, client: client, report: &report)
+    try #require(report.outcomes[moving] == .failed(.unresponsive))
+    let early = session.scheduleReflow(after: &report)
+    #expect(!early)
+
+    func recover(_ listed: [WindowID]) -> Bool {
+      session.reflows.recover(
+        from: .complete, listed: listed, shown: session.setup.visible.values, settling: false)
+    }
+    now += OwnerGate.cooldown
+    try #require(recover([moving, tiled]))
+    var retry = FrameReport()
+    retry.retrying = session.reflows.retrying
+    let requested = session.reflows.take(settling: false)
+    try #require(requested == [space.id])
+    desktop.client.frameTimeouts = [partial ? tiled : moving, other]
+    let frames = applier.read(space.windows, client: client, report: &retry)
+    retry.noteSkipped(in: space, current: frames, client: client)
+    try #require(frames.count == (partial ? 1 : 0))
+    if frames.isEmpty {
+      session.reflows.arranged(space.id, [], unresponsive: retry.unresponsive(in: space))
+    } else {
+      let input = LayoutInput(bounds: screen.visible, windows: [moving], frames: frames)
+      let pass = LayoutPass(
+        space: space, screen: screen.id, layout: .stack, state: .init(), input: input, reads: retry)
+      _ = try session.place(pass, desktop: desktop) { _ in
+        _ = applier.apply(
+          pass, current: frames, now: now, client: client, report: &retry, animated: true)
+      }.get()
+      let repeated = session.scheduleReflow(after: &retry)
+      #expect(!repeated)
+    }
+    now += OwnerGate.cooldown
+    #expect(!recover([moving, tiled]) && session.reflows.pending.isEmpty)
+    #expect(recover([other]))
+  }
 }

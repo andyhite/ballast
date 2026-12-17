@@ -58,8 +58,9 @@ import Testing
       }
     }
 
-    mutating func place(_ pass: LayoutPass) throws {
+    mutating func place(_ pass: LayoutPass, retrying: Set<WindowID> = []) throws {
       var report = FrameReport()
+      report.retrying = retrying
       let desktop = desktop
       let animated = animated
       let current = desktop.client.frames
@@ -197,7 +198,7 @@ import Testing
     #expect(try rig.savedAnchor()?.width == 0.425)
   }
 
-  enum Interruption: CaseIterable { case refused, ignored, cancelled, dragged }
+  enum Interruption: CaseIterable { case refused, ignored, ignoredAfterTick, cancelled, dragged }
 
   @Test(arguments: Interruption.allCases)
   func interruptedGrowRestoresTheNeighbourUnlessDragged(_ failure: Interruption) throws {
@@ -212,6 +213,11 @@ import Testing
     switch failure {
     case .refused: rig.desktop.client.writes[window] = 0
     case .ignored: rig.desktop.client.ignoresMoves.insert(window)
+    case .ignoredAfterTick:
+      try rig.advance(at: 1.04)
+      let width = try #require(rig.desktop.client.frames[window]?.width)
+      try #require(width > 400 && width < 450)
+      rig.desktop.client.ignoresMoves.insert(window)
     case .cancelled: cancelling = window
     case .dragged:
       var hand = try #require(before[window])
@@ -230,11 +236,13 @@ import Testing
       #expect(rig.session.reflows.pending.isEmpty && rig.desktop.activated.isEmpty)
       return
     }
+    let retrying = rig.session.reflows.retrying
     let spaces = rig.session.reflows.take(settling: false)
     #expect(spaces == [rig.fixture.one])
     let duplicate = rig.session.scheduleReflow(after: &report)
     #expect(!duplicate)
-    try rig.run()
+    let correction = try rig.prepare()
+    try rig.place(correction, retrying: retrying)
     var follow = try rig.advance()
     #expect(rig.desktop.client.frames[neighbour] == before[neighbour])
     #expect(try rig.frame(neighbour) == before[neighbour])

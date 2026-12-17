@@ -360,12 +360,14 @@ public struct FrameApplier: Sendable {
   ) {
     let animated = motion.removeValue(forKey: window) != nil
     apply(window, goal: move.goal, from: frame, client: client, report: &report)
+    // Keep a learned minimum, but a refused correction cannot schedule another pass.
+    if move.retrying { report.raisedMinimums.remove(window) }
     if case .failed(let error) = report.outcomes[window] {
       if !move.retrying && (animated || error == .unresponsive) {
         report.interrupted.insert(window)
       }
     } else if let resize = move.resize {
-      if ignored(resize, from: move.start) {
+      if ignored(resize, from: frame) {
         if !move.retrying { report.interrupted.insert(window) }
       } else {
         report.completedResizes.append(resize)
