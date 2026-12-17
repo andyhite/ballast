@@ -276,7 +276,13 @@ public struct SpaceLayoutState: Equatable, Sendable {
     var input = input
     let suspended = layout == .floating && !space.stackGroups.isEmpty
     let selected = suspended ? [:] : input.project(space.stackGroups)
-    if !suspended {
+    if suspended {
+      // Floating suspends the stack slots, but an individual float still leaves its tile.
+      for window in space.floating {
+        trackSizing.forget(window)
+        scrollSizing.forget(window)
+      }
+    } else {
       if members.windows.count != space.windows.count {
         input.sizingOrder =
           selected.isEmpty ? space.windows : space.windows.filter { input.tileID(for: $0) == $0 }

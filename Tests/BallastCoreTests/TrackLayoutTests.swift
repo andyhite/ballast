@@ -372,6 +372,43 @@ private struct Fixture {
     #expect(Set(state.scrollSizing.widths.keys) == [f.w[0], f.w[2]])
   }
 
+  @Test(arguments: [LayoutName.grid, .floating], [false, true])
+  func retilingDropsOnlyTheFloatedWindowsSizing(_ layout: LayoutName, stacked: Bool) {
+    var f = Fixture(4)
+    let (a, b, c, d) = (f.w[0], f.w[1], f.w[2], f.w[3])
+    f.group(1, .previous)
+    if stacked { f.model.group(d, with: c) }
+    f.model.focus(b)
+    var state = SpaceLayoutState(layout: .scrolling)
+    state.setTrackSizing(f.sizing)
+    let before = state.arrange(
+      f.input, in: f.model.space(f.id)!, focus: b,
+      adjust: { state, input in
+        state.resize(b, axis: .columns, by: 288, in: &input)
+        state.resize(c, axis: .columns, by: 144, in: &input)
+      })
+    #expect(before.frame(revealing: b)?.width == 1008)
+    #expect(state.trackSizing.tracks.first?.shares.count == 2)
+
+    state.select(layout)
+    _ = state.arrange(f.input, in: f.model.space(f.id)!, focus: b)
+    for floating in [true, false] {
+      let step = WindowActions.plan(.toggleFloat, model: &f.model, context: .init(layout: layout))
+      #expect(step == .arrange)
+      #expect(f.input.floating.contains(b) == floating)
+      _ = state.arrange(f.input, in: f.model.space(f.id)!, focus: b)
+    }
+
+    state.select(.scrolling)
+    let back = state.arrange(f.input, in: f.model.space(f.id)!, focus: b)
+    #expect(back.frame(revealing: b)?.width == 720)
+    #expect(back.frame(revealing: stacked ? d : c)?.width == 864)
+    state.select(.track)
+    let tracks = state.arrange(f.input, in: f.model.space(f.id)!, focus: b)
+    #expect(tracks.tiles.map(\.window) == (stacked ? [a, b, d] : f.w))
+    #expect(tracks.tiles.allSatisfy { $0.frame.height == laptop.height })
+  }
+
   @Test func closedWindowCannotPassSizingToAReusedNumber() {
     var f = Fixture(3)
     f.group(1, .previous)
