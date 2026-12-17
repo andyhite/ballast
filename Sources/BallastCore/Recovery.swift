@@ -233,6 +233,18 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     !hidden.isEmpty || spaces.contains { !$0.windows.isEmpty }
   }
 
+  /// A WindowServer gap cannot prove a hide is stale while Accessibility lists its host.
+  package func includingHiddenHosts(in alive: Set<WindowID>?, listed: (WindowID) -> Bool)
+    -> Set<WindowID>?
+  {
+    guard var alive else { return nil }
+    for record in hidden {
+      let host = record.window.id
+      if !alive.contains(host), listed(host) { alive.insert(host) }
+    }
+    return alive
+  }
+
   /// Use one observation per owner across membership, float flags and restore records,
   /// even if a transient failure makes the process start unavailable.
   mutating func prune(started: (Int32) -> Double?, alive: Set<WindowID>?) {
@@ -248,19 +260,19 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     for i in spaces.indices { spaces[i].forget(where: gone) }
   }
 
-  /// Emergency restore while Ballast manages nothing: shows every hidden window `client` can
-  /// reach at its restore frame and drops its record. No window joins a Space and Space
-  /// membership and order stay as they are. A record whose process is not the one that hid
-  /// it (`started`), or whose window did not verifiably come back, is kept. Returns the
-  /// windows restored.
+  /// Emergency restore while Ballast manages nothing. Drop proven closures without counting
+  /// them as restores. Keep unverified hides and leave all Space membership and order intact.
   public mutating func restoreHidden(
-    screens: [ScreenArea], started: (Int32) -> Double?, client: some ConcealClient,
+    screens: [ScreenArea], started: (Int32) -> Double?, alive: Set<WindowID>? = nil,
+    client: some ConcealClient,
     unminimizable: (WindowID) -> Bool = { _ in true }
   ) -> [WindowKey] {
     var concealer = Concealer()
     var restored: [WindowKey] = []
     hidden.removeAll { record in
-      guard started(record.window.pid) == record.window.started,
+      let start = started(record.window.pid)
+      if record.window.isClosed(started: { _ in start }, alive: alive) { return true }
+      guard start == record.window.started,
         client.isAvailable(record.window.pid), !record.minimized || unminimizable(record.window.id)
       else { return false }
       let back =
@@ -913,6 +925,26 @@ public struct RecoveryStore: Sendable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     try encoder.encode(state).write(to: url, options: .atomic)
+  }
+
+  /// A closed window changes the file but doesn't count as a window we brought back.
+  package func restoreRecorded(
+    _ restore: (inout RecoveryState) -> [WindowKey], onSaveError: (Error) -> Void
+  ) throws -> String {
+    var state = try load()
+    let previous = state.hidden.count
+    let restored = previous == 0 ? 0 : restore(&state).count
+    let kept = state.hidden.count
+    if kept != previous {
+      do {
+        try save(state)
+      } catch {
+        onSaveError(error)
+      }
+    }
+    if restored == 0 && kept == 0 { return "No hidden windows to restore" }
+    return "Restored \(restored) hidden window\(restored == 1 ? "" : "s")"
+      + (kept == 0 ? "" : "; \(kept) could not be restored yet")
   }
 
   /// Hands each removed Space's saved windows to its destination, for the next session.

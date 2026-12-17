@@ -102,12 +102,17 @@ public struct UpdateRelaunch: Equatable, Sendable {
     }
   }
 
-  /// The restoration for a session that manages nothing: Ballast can show no window then, so
-  /// the update waits whenever hides are recorded, or the record cannot be read (`nil`).
-  public static func unmanaged(access: Bool, held: String?, recorded: RecoveryState?)
-    -> Restoration
-  {
-    if recorded?.hidden.isEmpty == true { return .shown }
+  /// An unmanaged session cannot show windows. Wait for unreadable records or any hide
+  /// that might still be live, without changing the saved session.
+  public static func unmanaged(
+    access: Bool, held: String?, recorded: RecoveryState?,
+    started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
+  ) -> Restoration {
+    if let recorded,
+      recorded.hidden.allSatisfy({ $0.window.isClosed(started: started, alive: alive) })
+    {
+      return .shown
+    }
     if !access { return .noAccess }
     return .held(held ?? "the recovery state cannot be read")
   }

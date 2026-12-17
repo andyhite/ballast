@@ -680,10 +680,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       done(labels)
     }
   }
-  /// Emergency restore while nothing is observed: shows every window the recovery state says
-  /// Ballast hid and drops only those records. No window is adopted and no Space membership
-  /// or order changes, so the session that resumes after a repair still has them. `done`
-  /// gets a report on the worker thread.
+  /// Emergency restore while nothing is observed. Forget closed and restored hides without
+  /// adopting windows or changing Space order. `done` gets a report on the worker thread.
   func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
     perform {
       guard self.timer == nil, !self.paused else {
@@ -692,31 +690,24 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard systemIdentity.isAvailable else {
         return done("Not restored: windows cannot be identified; their records are kept")
       }
-      var state: RecoveryState
       do {
-        state = try self.store.load()
-      } catch {
-        return done("Not restored: \(error)")
-      }
-      let apps = self.restoreApps(for: state.hidden)
-      let restored = state.restoreHidden(
-        screens: screens, started: { apps[$0]?.started },
-        client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch),
-        unminimizable: { !self.hiddenForRestore(apps[$0.pid]) })
-      let kept = state.hidden.count
-      if !restored.isEmpty {
-        do {
-          try self.store.save(state)
-        } catch {
+        let report = try self.store.restoreRecorded { state in
+          let apps = self.restoreApps(for: state.hidden)
+          let alive = state.includingHiddenHosts(in: Self.aliveWindows()) {
+            apps[$0.pid]?.windows[$0] != nil
+          }
+          return state.restoreHidden(
+            screens: screens, started: { apps[$0]?.started ?? Self.processStart($0) }, alive: alive,
+            client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch),
+            unminimizable: { !self.hiddenForRestore(apps[$0.pid]) })
+        } onSaveError: { error in
           windowLog.error(
             "recovery state not saved: \(error.localizedDescription, privacy: .public)")
         }
+        done(report)
+      } catch {
+        return done("Not restored: \(error)")
       }
-      done(
-        restored.isEmpty && kept == 0
-          ? "No hidden windows to restore"
-          : "Restored \(restored.count) hidden window\(restored.count == 1 ? "" : "s")"
-            + (kept == 0 ? "" : "; \(kept) could not be restored yet"))
     }
   }
 
@@ -1085,7 +1076,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     awaitingOwner.removeAll()
     for app in apps.values { reconcile(app, alive: alive) }
     for app in launched where app.activationPolicy == .regular { observe(app, alive: alive) }
-    recovery.prune(started: Self.processStart, alive: alive)
+    pruneRecovery(alive)
     let failed = session.resume(
       focused: focusedWindow(), displays: displays, saved: config.mappings, desktop: desktop())
     paused = false
@@ -1612,12 +1603,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Keep a pending takeover through the same WindowServer gaps the tracker tolerates.
   private func pruneRecovery(_ alive: Set<WindowID>?) {
-    guard var alive else { return }
-    for record in recovery.leftover.hidden {
-      let host = record.window.id
-      if apps[host.pid]?.windows[host] != nil { alive.insert(host) }
+    let retained = recovery.leftover.includingHiddenHosts(in: alive) {
+      apps[$0.pid]?.windows[$0] != nil
     }
-    recovery.prune(started: Self.processStart, alive: alive)
+    if let retained { recovery.prune(started: Self.processStart, alive: retained) }
   }
 
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts

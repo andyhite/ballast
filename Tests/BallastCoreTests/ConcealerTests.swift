@@ -632,6 +632,18 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(!unread.leftover.holdsWindows)
   }
 
+  @Test func resumeKeepsAHiddenHostStillListedByAccessibility() {
+    let client = FakeClient([notes1: window, notes2: window])
+    let state = crashedSession([notes1, notes2], screens: [laptop], client: client)
+    var recovery = Recovery(state)
+    let alive = recovery.leftover.includingHiddenHosts(in: []) { $0 == notes2 }
+    recovery.prune(started: { _ in 1000 }, alive: alive)
+    #expect(recovery.leftover.hidden == state.hidden.filter { $0.window.id == notes2 })
+    #expect(recovery.leftover.spaces[1].windows == [key(notes2)])
+    recovery.prune(started: { _ in 2000 }, alive: alive)
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func unavailableStartKeepsMembershipFloatAndRestoreTogether() {
     var model = SpaceModel(names: ["One"])
     var state = RecoveryState()
@@ -824,11 +836,13 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let before = try Data(contentsOf: store.url)
     #expect(!Concealer.isReachable(client.frames[notes1]!, on: [laptop]))
 
-    // A process that replaced notes' pid is never touched.
+    // A process that replaced notes' pid is never touched, even without a window list.
+    client.stateReads = []
     var impostor = state
     #expect(
       impostor.restoreHidden(screens: [laptop], started: { _ in 2000 }, client: client).isEmpty)
-    #expect(impostor == state)
+    #expect(impostor.hidden.isEmpty && impostor.spaces == state.spaces)
+    #expect(client.stateReads.isEmpty)
     #expect(try Data(contentsOf: store.url) == before)
 
     var restored = try store.load()
@@ -838,6 +852,46 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(restored.spaces == state.spaces)
     #expect(restored.shown == state.shown)
     #expect(restored.hidden.map(\.window) == [key(terminal)])
+  }
+
+  @Test func heldRestoreForgetsExitedAppsAndCountsOnlyLiveRestores() {
+    let client = FakeClient([notes1: window, terminal: window, notes2: window])
+    var state = crashedSession([notes1, terminal, notes2], screens: [laptop], client: client)
+    let spaces = state.spaces
+    client.stateReads = []
+    let back = state.restoreHidden(
+      screens: [laptop], started: { $0 == terminal.pid ? nil : 1000 }, alive: [notes1, notes2],
+      client: client)
+    #expect(back == [key(notes1), key(notes2)])
+    #expect(state.hidden.isEmpty && state.spaces == spaces)
+    #expect(client.frames[notes1] == window && client.frames[notes2] == window)
+    #expect(!client.stateReads.contains(terminal))
+  }
+
+  @Test func heldRestoreSavesOnlyProvenClosuresWhenNoOwnerAnswers() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    let client = FakeClient([notes1: window, terminal: window])
+    let state = crashedSession([notes1, terminal], screens: [laptop], client: client)
+    try store.save(state)
+    client.stateReads = []
+    func restore(_ alive: Set<WindowID>?) throws -> String {
+      try store.restoreRecorded { saved in
+        saved.restoreHidden(screens: [laptop], started: { _ in nil }, alive: alive, client: client)
+      } onSaveError: {
+        Issue.record($0)
+      }
+    }
+    #expect(try restore(nil) == "Restored 0 hidden windows; 2 could not be restored yet")
+    #expect(try store.load() == state)
+    #expect(try restore([notes1]) == "Restored 0 hidden windows; 1 could not be restored yet")
+    let kept = try store.load()
+    #expect(kept.hidden == state.hidden.filter { $0.window.id == notes1 })
+    #expect(kept.spaces == state.spaces)
+    #expect(try restore([]) == "No hidden windows to restore")
+    #expect(try store.load().hidden.isEmpty)
+    #expect(client.stateReads.isEmpty)
   }
 
   /// A relaunch after a crash: notes1 and notes2 (one app) and terminal were parked on the
@@ -1551,6 +1605,31 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(step == .resume && lifecycle.deferral != nil)
     #expect(saved.hidden.map(\.window) == [key(notes1), key(notes2)])
     #expect(saved.spaces[1].windows == [key(notes1), key(notes2)])
+  }
+
+  @Test(arguments: [true, false])
+  func unmanagedUpdateIgnoresOnlyProvenClosures(access: Bool) throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    let client = FakeClient([notes1: window, terminal: window])
+    try store.save(crashedSession([notes1, terminal], screens: [laptop], client: client))
+    let before = try Data(contentsOf: store.url)
+    let recorded = try store.load()
+    func decision(_ alive: Set<WindowID>?, start: Double? = nil) -> UpdateRelaunch.Restoration {
+      UpdateRelaunch.unmanaged(
+        access: access, held: "invalid config", recorded: recorded, started: { _ in start },
+        alive: alive)
+    }
+    let deferred: UpdateRelaunch.Restoration = access ? .held("invalid config") : .noAccess
+    #expect(decision(nil) == deferred)
+    #expect(decision([terminal]) == deferred)
+    #expect(decision([terminal], start: 1000) == deferred)
+    #expect(decision(nil, start: 2000) == .shown)
+    var lifecycle = UpdateRelaunch()
+    #expect(lifecycle.requested() == .restore)
+    #expect(lifecycle.restored(decision([])) == .install)
+    #expect(try Data(contentsOf: store.url) == before)
   }
 
   @Test func accessibilityAlreadyLostDefersOnlyWhileHidesAreRecorded() {

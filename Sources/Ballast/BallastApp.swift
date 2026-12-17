@@ -1014,9 +1014,11 @@ final class Controller {
   func updateCancelled() { handle(update.cancelled()) }
 
   private func unmanagedRestoration() -> UpdateRelaunch.Restoration {
-    UpdateRelaunch.unmanaged(
-      access: gate.isObserving, held: settingsStatus.holdReason,
-      recorded: try? RecoveryStore().load())
+    let recorded = try? RecoveryStore().load()
+    return UpdateRelaunch.unmanaged(
+      access: gate.isObserving, held: settingsStatus.holdReason, recorded: recorded,
+      started: WindowObserver.processStart,
+      alive: recorded?.hidden.isEmpty == false ? WindowObserver.aliveWindows() : nil)
   }
 
   private func handle(_ step: UpdateRelaunch.Step) {
