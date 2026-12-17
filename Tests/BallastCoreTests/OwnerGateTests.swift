@@ -1,7 +1,131 @@
+import ApplicationServices
 import BallastCore
 import Testing
 
 @Suite struct OwnerGateTests {
+  @Test func slowAnswerVoidsTheListingUntilOneHealthyProbe() throws {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var requests = 0
+    func answer(_ duration: Double) -> Result<Int, FrameError> {
+      gate.ask(1) {
+        requests += 1
+        now += duration
+        return .success(42)
+      }
+    }
+    let listing = gate.complete(1) { () -> Int? in
+      #expect(answer(OwnerGate.slowAnswer - 0.001) == .success(42))
+      #expect(answer(OwnerGate.slowAnswer + 0.001) == .failure(.unresponsive))
+      return 42
+    }
+    #expect(listing == nil)
+    let trouble = TroubleState(cooling: gate.cooling, concealer: Concealer(), pending: []) { _ in
+      "Editor"
+    }
+    #expect(
+      AppTrouble.notices(access: .running, trouble: trouble).first?.contains("Editor") == true)
+    #expect(try gate.ask(2) { .success(7) }.get() == 7)
+    let deadline = now + OwnerGate.cooldown
+    now = deadline - 0.001
+    #expect(answer(0) == .failure(.unresponsive))
+    #expect(requests == 2)
+    now = deadline
+    #expect(answer(OwnerGate.slowAnswer) == .success(42))
+    #expect(gate.cooling.isEmpty)
+    #expect(answer(0) == .success(42))
+  }
+
+  @Test(arguments: [0, 1, 2, 3])
+  func frameMessagesAreTimedSeparatelyAndEnhancedUIIsRestored(slowStep: Int) {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var messages: [String] = []
+    func message(_ name: String) -> AXError {
+      messages.append(name)
+      now += messages.count == slowStep ? 0.3 : 0.2
+      return .success
+    }
+    let result = gate.withoutEnhancedUI(
+      1, set: { message($0 ? "restore" : "disable") },
+      write: { gate.send(1) { message("move") } })
+    let expected = slowStep == 1 ? ["disable", "restore"] : ["disable", "move", "restore"]
+    #expect(messages == expected)
+    if slowStep == 0 {
+      #expect(gate.cooling.isEmpty)
+      if case .failure = result { Issue.record("Fast messages must not add up to a timeout") }
+    } else {
+      #expect(gate.cooling == [1])
+      if case .success = result { Issue.record("A slow message must fail the operation") }
+    }
+  }
+
+  @Test func registrationRetriesAfterTimeoutAndThenStops() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var notifications = AppNotifications()
+    var requests: [String] = []
+    func reconcile(_ answer: AXError) {
+      notifications.register(1, gate: gate) { name in
+        requests.append(name)
+        return answer
+      }
+    }
+    reconcile(.cannotComplete)
+    #expect(requests.count == 1)
+    now = OwnerGate.cooldown - 0.001
+    reconcile(.success)
+    #expect(requests.count == 1)
+    now = OwnerGate.cooldown
+    reconcile(.success)
+    reconcile(.success)
+    #expect(requests.count == 5)
+    #expect(
+      Set(requests.dropFirst()) == [
+        kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification,
+        kAXApplicationHiddenNotification, kAXApplicationShownNotification,
+      ])
+  }
+
+  @Test func alreadyRegisteredAndSuccessfulNotificationsAreNotRetried() {
+    let gate = OwnerGate(clock: { 0 })
+    var notifications = AppNotifications()
+    notifications.register(1, gate: gate) { name in
+      switch name {
+      case kAXWindowCreatedNotification: .notificationAlreadyRegistered
+      case kAXFocusedWindowChangedNotification: .failure
+      default: .success
+      }
+    }
+    var retried: [String] = []
+    for _ in 0..<2 {
+      notifications.register(1, gate: gate) { name in
+        retried.append(name)
+        return .success
+      }
+    }
+    #expect(retried == [kAXFocusedWindowChangedNotification])
+  }
+
+  @Test func registrationAndDiscoveryShareOneHungProbePerCooldown() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var notifications = AppNotifications()
+    var requests = 0
+    for tick in 0...10 {
+      now = Double(tick)
+      notifications.register(1, gate: gate) { _ in
+        requests += 1
+        return .cannotComplete
+      }
+      gate.send(1) {
+        requests += 1
+        return .cannotComplete
+      }
+      #expect(requests == 1 + Int(now / OwnerGate.cooldown))
+    }
+  }
+
   @Test func coolingListsOnlyTimedOutOwnersAndEmptiesWhenTheCooldownEnds() {
     var now = 0.0
     let gate = OwnerGate(clock: { now })

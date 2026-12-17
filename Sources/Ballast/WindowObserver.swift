@@ -56,10 +56,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private static let settleDelay: CFTimeInterval = 1
   /// Gathers a minimize or restore and its repeats into one reflow.
   private static let reflowDelay: CFTimeInterval = 0.05
-  private static let appNotifications = [
-    kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification,
-    kAXApplicationHiddenNotification, kAXApplicationShownNotification,
-  ]
   private static let windowNotifications = [
     kAXUIElementDestroyedNotification, kAXMovedNotification, kAXResizedNotification,
     kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
@@ -72,6 +68,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let observer: AXObserver
     /// When the process started; names its windows across Ballast sessions.
     let started: Double
+    var notifications = AppNotifications()
     var windows: [WindowID: AXUIElement] = [:]
     var discovery = WindowDiscovery<AXUIElement>()
     var routes: NativeTabRouting<AXUIElement>
@@ -650,7 +647,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let apps = self.restoreApps(for: state.hidden)
       let restored = state.restoreHidden(
         screens: screens, started: { apps[$0]?.started },
-        client: GatedClient(AXFrameClient(apps: apps), gate: self.gate))
+        client: AXFrameClient(apps: apps, gate: self.gate))
       let kept = state.hidden.count
       if !restored.isEmpty {
         do {
@@ -995,7 +992,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       owners.merge(restoreApps(for: recovery.leftover.hidden)) { _, fresh in fresh }
     }
     let liveTiles = concealer.concealed.keys
-    let client = RoutedClient(GatedClient(AXFrameClient(apps: owners), gate: gate)) { id in
+    let client = RoutedClient(AXFrameClient(apps: owners, gate: gate)) { id in
       if liveTiles.contains(id) { return self.verifiedTarget(id) }
       guard let tile = pending[id] else { return id }
       guard self.verifiedTarget(tile) == id, let known = self.apps[id.pid]?.windows[id],
@@ -1132,9 +1129,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     let app = App(info: info, started: started, element: element, observer: observer)
     apps[info.pid] = app
-    for name in Self.appNotifications {
-      send(element) { AXObserverAddNotification(observer, element, name as CFString, refcon) }
-    }
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
     reconcile(app, alive: alive)
   }
@@ -1512,6 +1506,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var titleChanged = false
     var direct = created
     let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
+      app.notifications.register(app.info.pid, gate: gate) { name in
+        AXObserverAddNotification(app.observer, app.element, name as CFString, refcon)
+      }
       app.complete = true
       if direct == nil, app.info.running?.isActive == true {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
@@ -2362,7 +2359,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// calling it holds that.
   private struct Desktop: CompareDesktop {
     unowned let observer: WindowObserver
-    let client: RoutedClient<GatedClient<AXFrameClient>>
+    let client: RoutedClient<AXFrameClient>
     let screens: [ScreenArea]
     let carried: Recovery
     /// The display epoch when the transition began; a change stops it before any move.
@@ -2696,14 +2693,23 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return hidden == true
   }
 
-  static func readFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
+  private static func readFrame(_ element: AXUIElement, gate: OwnerGate) -> Result<
+    CGRect, FrameError
+  > {
+    let pid = owner(element)
+    func read(_ name: String, _ type: AXValueType, _ out: UnsafeMutableRawPointer) -> Result<
+      Void, FrameError
+    > {
+      gate.ask(pid) {
+        let result = axValue(element, name, type, out)
+        return result == .success ? .success(()) : .failure(FrameError(result))
+      }
+    }
     var origin = CGPoint.zero
     var size = CGSize.zero
-    let position = axValue(element, kAXPositionAttribute, .cgPoint, &origin)
-    guard position == .success else { return .failure(FrameError(position)) }
-    let extent = axValue(element, kAXSizeAttribute, .cgSize, &size)
-    guard extent == .success else { return .failure(FrameError(extent)) }
-    return .success(CGRect(origin: origin, size: size))
+    return read(kAXPositionAttribute, .cgPoint, &origin).flatMap {
+      read(kAXSizeAttribute, .cgSize, &size).map { CGRect(origin: origin, size: size) }
+    }
   }
 
   /// A creation or AX notification can arrive late, or a background app can change its
@@ -2856,19 +2862,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   /// Frames, hiding and recovery through the gate.
-  private var axClient: RoutedClient<GatedClient<AXFrameClient>> {
-    RoutedClient(GatedClient(AXFrameClient(apps: apps), gate: gate), target: verifiedTarget)
+  private var axClient: RoutedClient<AXFrameClient> {
+    RoutedClient(AXFrameClient(apps: apps, gate: gate), target: verifiedTarget)
   }
 
   private func gatedFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
-    gate.ask(Self.owner(element)) { Self.readFrame(element) }
+    Self.readFrame(element, gate: gate)
   }
 
   /// One request whose only failure that matters is a timeout, through the gate.
   private func send(_ element: AXUIElement, _ request: () -> AXError) {
-    _ = gate.ask(Self.owner(element)) { () -> Result<Void, FrameError> in
-      request() == .cannotComplete ? .failure(.unresponsive) : .success(())
-    }
+    gate.send(Self.owner(element), request)
   }
 
   private func read<T>(_ element: AXUIElement, _ name: String) -> Result<T?, FrameError> {
@@ -2980,27 +2984,30 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// timeout is an error: anything else the app refuses shows up in the readback.
   private struct AXFrameClient: ConcealClient {
     let apps: [pid_t: App]
+    let gate: OwnerGate
+
+    func isAvailable(_ pid: Int32) -> Bool { gate.isAvailable(pid) }
 
     func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
       guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      var value: CFTypeRef?
-      let result = AXUIElementCopyAttributeValue(
-        element, kAXMinimizedAttribute as CFString, &value)
-      guard result == .success else { return .failure(FrameError(result)) }
-      guard let minimized = value as? Bool else { return .failure(.rejected) }
-      return .success(minimized)
+      return gate.readAttribute(window.pid) {
+        AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &$0)
+      }.flatMap { value in
+        guard let minimized = value as? Bool else { return .failure(.rejected) }
+        return .success(minimized)
+      }
     }
 
     func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
       guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      let result = AXUIElementSetAttributeValue(
-        element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-      return result == .cannotComplete ? .failure(.unresponsive) : .success(())
+      return gate.send(window.pid) {
+        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+      }
     }
 
     func frame(of window: WindowID) -> Result<CGRect, FrameError> {
       guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      return WindowObserver.readFrame(element)
+      return WindowObserver.readFrame(element, gate: gate)
     }
 
     func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<
@@ -3012,19 +3019,26 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       // Enhanced UI (set for assistive tech by Chrome and Electron apps) animates and
       // reverts programmatic frames; switch it off for the write only.
       let enhancedUI = "AXEnhancedUserInterface" as CFString
-      var enhanced: CFTypeRef?
-      let read = AXUIElementCopyAttributeValue(app.element, enhancedUI, &enhanced)
-      if read == .cannotComplete { return .failure(.unresponsive) }
-      let wasEnhanced = read == .success && (enhanced as? Bool) == true
-      // Restored even after a timeout: assistive tech depends on it. At most two timeouts.
-      defer {
-        if wasEnhanced { AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanTrue) }
+      let read = gate.readAttribute(window.pid) {
+        AXUIElementCopyAttributeValue(app.element, enhancedUI, &$0)
       }
-      if wasEnhanced,
-        AXUIElementSetAttributeValue(app.element, enhancedUI, kCFBooleanFalse) == .cannotComplete
-      {
-        return .failure(.unresponsive)
+      if case .failure(.unresponsive) = read { return .failure(.unresponsive) }
+      func write() -> Result<Void, FrameError> {
+        move(element, pid: window.pid, target: target, current: current)
       }
+      guard case .success(let enhanced) = read, enhanced as? Bool == true else { return write() }
+      return gate.withoutEnhancedUI(
+        window.pid,
+        set: {
+          AXUIElementSetAttributeValue(
+            app.element, enhancedUI, $0 ? kCFBooleanTrue : kCFBooleanFalse)
+        },
+        write: write)
+    }
+
+    private func move(
+      _ element: AXUIElement, pid: pid_t, target: CGRect, current: CGRect
+    ) -> Result<Void, FrameError> {
       var origin = target.origin
       var size = target.size
       let position = AXValueCreate(.cgPoint, &origin)!
@@ -3036,9 +3050,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         steps.append((kAXPositionAttribute, position))
       }
       for (name, value) in steps {
-        if AXUIElementSetAttributeValue(element, name as CFString, value) == .cannotComplete {
-          return .failure(.unresponsive)
+        let result = gate.send(pid) {
+          AXUIElementSetAttributeValue(element, name as CFString, value)
         }
+        guard case .success = result else { return result }
       }
       return .success(())
     }

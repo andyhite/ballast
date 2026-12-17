@@ -87,7 +87,7 @@ public struct ScreenArea: Equatable, Sendable {
 }
 
 public enum FrameError: Error, Equatable, Sendable {
-  /// The app did not answer within the messaging timeout.
+  /// The app timed out, answered too slowly or is still cooling down.
   case unresponsive
   /// The window refused or no longer exists.
   case rejected
