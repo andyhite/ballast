@@ -84,7 +84,7 @@ public final class Updates: NSObject {
   @ObservationIgnored public var onRelaunch: ((@escaping () -> Void) -> Void)?
   /// Every update cycle that ends without replacing Ballast: up to date, failed or cancelled.
   @ObservationIgnored public var onCycleEnded: () -> Void = {}
-  @ObservationIgnored private var updater: SPUUpdater!
+  @ObservationIgnored private(set) var updater: SPUUpdater!
   @ObservationIgnored private let feed: URL?
   /// The version the current cycle offered.
   @ObservationIgnored private var found: String?
@@ -121,10 +121,7 @@ public final class Updates: NSObject {
   /// brings it forward instead of checking again.
   public func check() {
     guard canCheck else { return }
-    if !updater.sessionInProgress {
-      found = nil
-      status = .checking
-    }
+    if !updater.sessionInProgress { status = .checking }
     updater.checkForUpdates()
   }
 }
@@ -149,7 +146,12 @@ extension Updates: SPUUpdaterDelegate {
   public func updater(
     _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?
   ) {
-    status = .ended(error: error as NSError?, found: found)
+    let result = UpdateStatus.ended(error: error as NSError?, found: found)
+    // Sparkle reports a successful check with no newer version as a no-update error.
+    if updateCheck != .updatesInBackground || found != nil || result == .upToDate {
+      status = result
+    }
+    found = nil
     onCycleEnded()
   }
 }

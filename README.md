@@ -290,9 +290,9 @@ Run these checks by hand on a Mac with Accessibility enabled. Use a test session
 
 With Homebrew, you can also quit Ballast and run `brew upgrade --cask andyhite/tap/ballast`. A general `brew upgrade` skips self-updating apps by default.
 
-To check once a day without asking, turn on **Settings → General → Check for Updates Automatically**. It’s off until you turn it on, and checking by hand works either way. An update found in the background doesn’t open a window over your work: the menu shows **Ballast X is available**, and **Check for Updates…** brings it up.
+To check once a day without asking, turn on **Settings → General → Check for Updates Automatically**. It’s off until you turn it on, and checking by hand works either way. An update found in the background doesn’t open a window over your work: the menu shows **Ballast X is available**, and **Check for Updates…** brings it up. If a background check fails before finding an update, the previous status stays in the menu and Settings.
 
-Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, the update waits. Ballast stays paused if you paused it; otherwise tiling continues. The menu explains why and offers **Install Update** to try again.
+Before an update relaunches Ballast, it brings back every window it hid, as quitting does. If a window can’t be restored, the update waits and Ballast keeps its recovery record. Ballast stays paused if you paused it; otherwise tiling continues. Choose **Retry Restore** when available, then **Install Update**. Quitting now installs the update without reopening Ballast.
 
 You can still update by hand: choose **Quit Ballast**, download the [latest release](https://github.com/andyhite/ballast/releases/latest), replace the app in Applications, and reopen it. If you’re switching from a locally signed build, you may need to remove Ballast from the Accessibility list and grant access again. Updating never turns on Launch at Login.
 

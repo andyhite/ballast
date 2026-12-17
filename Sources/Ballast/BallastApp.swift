@@ -29,7 +29,10 @@ struct BallastApp: App {
     let running = NSRunningApplication.runningApplications(
       withBundleIdentifier: AppIdentity.bundleIdentifier
     )
-    .sorted { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
+    .sorted {
+      ($0.launchDate ?? .distantPast, $0.processIdentifier)
+        < ($1.launchDate ?? .distantPast, $1.processIdentifier)
+    }
     let decision = LaunchPolicy.decide(
       ownPID: ProcessInfo.processInfo.processIdentifier,
       runningPIDs: running.map(\.processIdentifier)

@@ -1,7 +1,8 @@
-import BallastUpdates
 import Foundation
 import Sparkle
 import Testing
+
+@testable import BallastUpdates
 
 /// Ballast's updater against the bundled Sparkle, disposable signed feeds on loopback and a
 /// scripted user in place of Sparkle's windows. Nothing installs, relaunches or is shown.
@@ -34,10 +35,38 @@ struct UpdatesTests {
     #expect(harness.updates.status == .upToDate)
   }
 
-  @Test func checkReportsOffline() async throws {
+  @Test func offlineBackgroundCheckStaysIdleButManualCheckReportsOffline() async throws {
     let harness = try await Harness { _ in URL(string: "http://127.0.0.1:9/appcast.xml")! }
+    try await harness.backgroundCheck()
+    #expect(harness.updates.status == .idle)
     await harness.check()
     #expect(harness.updates.status == .offline)
+  }
+
+  @Test(arguments: [false, true])
+  func failedBackgroundCheckKeepsTheLastSuccessfulResult(newer: Bool) async throws {
+    let harness = try await Harness { fixture in
+      try fixture.signedFeed(items: [fixture.item(build: fixture.current + (newer ? 1 : 0))])
+    }
+    try await harness.backgroundCheck()
+    let expected: UpdateStatus =
+      newer ? .available(version: "0.\(harness.fixture.current + 1).0") : .upToDate
+    #expect(harness.updates.status == expected)
+    if newer {
+      let item = try #require(harness.driver.lastUpdate)
+      #expect(
+        !harness.updates.standardUserDriverShouldHandleShowingScheduledUpdate(
+          item, andInImmediateFocus: true))
+    }
+
+    try FileManager.default.removeItem(at: harness.file)
+    try await harness.backgroundCheck()
+    #expect(harness.updates.status == expected)
+    await harness.check()
+    guard case .failed = harness.updates.status else {
+      Issue.record("expected a manual check failure, got \(harness.updates.status)")
+      return
+    }
   }
 
   @Test func unsignedFeedReportsFailedVerification() async throws {
@@ -124,6 +153,7 @@ func until(_ condition: () -> Bool) async throws {
 @MainActor
 final class Harness {
   let fixture: Fixture
+  let file: URL
   let driver = ScriptedDriver()
   let updates: Updates
   private let server: LoopbackServer
@@ -134,7 +164,7 @@ final class Harness {
   /// used as is.
   init(_ make: (Fixture) throws -> URL) async throws {
     fixture = try Fixture()
-    let file = try make(fixture)
+    file = try make(fixture)
     server = try await LoopbackServer(serving: fixture.root)
     let feed =
       file.isFileURL
@@ -147,6 +177,12 @@ final class Harness {
   }
 
   deinit { server.stop() }
+
+  func backgroundCheck() async throws {
+    let before = cyclesEnded
+    updates.updater.checkForUpdatesInBackground()
+    try await until { cyclesEnded > before }
+  }
 
   /// One manual check, to the end of its cycle.
   func check() async {
@@ -166,6 +202,7 @@ final class ScriptedDriver: NSObject, SPUUserDriver {
   private(set) var pending: ((SPUUserUpdateChoice) -> Void)?
   private(set) var checksShown = 0
   private(set) var updatesShown = 0
+  private(set) var lastUpdate: SUAppcastItem?
   private(set) var focusRequests = 0
   private(set) var downloadsStarted = 0
 
@@ -180,6 +217,7 @@ final class ScriptedDriver: NSObject, SPUUserDriver {
     reply: @escaping (SPUUserUpdateChoice) -> Void
   ) {
     updatesShown += 1
+    lastUpdate = appcastItem
     if holdsChoice { pending = reply } else { reply(choice) }
   }
   func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}

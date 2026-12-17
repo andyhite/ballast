@@ -1485,8 +1485,11 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: gated)
     #expect(step == .resume)
     #expect(client.frameWrites.isEmpty)
-    #expect(lifecycle.deferral?.contains("pid 20 #201, pid 20 #202") == true)
-    #expect(lifecycle.deferral?.contains("Quit and reopen Ballast") == true)
+    #expect(
+      lifecycle.deferral
+        == "Update not installed yet: Ballast couldn't show pid 20 #201, pid 20 #202; "
+        + "their recovery records are kept. Choose Retry Restore when available, then Install Update. "
+        + "Quitting now installs the update without reopening Ballast.")
     #expect(saved.hidden.map(\.window) == [key(notes1), key(notes2)])
     #expect(saved.hidden.allSatisfy { $0.restore == window && $0.parked != nil })
     #expect(saved.spaces[1].windows == [key(notes1), key(notes2)])

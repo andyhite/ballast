@@ -15,10 +15,11 @@ public enum LaunchDecision: Equatable, Sendable {
 public enum LaunchPolicy {
   /// - Parameters:
   ///   - ownPID: the process making the decision.
-  ///   - runningPIDs: every process with Ballast's bundle identifier, in launch order,
-  ///     possibly including `ownPID`.
+  ///   - runningPIDs: every process with Ballast's bundle identifier, earliest started first,
+  ///     possibly including `ownPID`. Only the earliest decides, so two copies started
+  ///     together agree on one survivor.
   public static func decide(ownPID: Int32, runningPIDs: [Int32]) -> LaunchDecision {
-    guard let existing = runningPIDs.first(where: { $0 != ownPID }) else { return .run }
-    return .yield(to: existing)
+    guard let earliest = runningPIDs.first, earliest != ownPID else { return .run }
+    return .yield(to: earliest)
   }
 }
