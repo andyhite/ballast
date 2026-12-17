@@ -79,6 +79,21 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     #expect(WindowSlide(from: ids[0], to: ids[0], order: ids, screen: display) == nil)
   }
 
+  @Test func repeatedWindowsUseOnlyTheirFirstFrames() throws {
+    let ids = windows(2)
+    let slide = try #require(
+      WindowSlide(from: ids[0], to: ids[1], order: ids, screen: screen(1, laptop)))
+    let shared = WindowFrame(ids[0], laptop)
+    let shifted = laptop.offsetBy(dx: -100, dy: 0)
+    let arrival = WindowFrame(ids[1], laptop)
+    let proxies = slide.proxies(
+      from: [shared, WindowFrame(ids[0], shifted)],
+      to: [shared, WindowFrame(ids[0], shifted), arrival, arrival])
+    #expect(proxies.map(\.start.window) == ids)
+    #expect(proxies.map(\.start.frame) == [laptop, laptop.offsetBy(dx: laptop.width, dy: 0)])
+    #expect(proxies.map(\.end) == [laptop, laptop])
+  }
+
   @Test func sharedColumnsMoveOnceAndKeepTheirSpacing() throws {
     let ids = windows(3)
     let display = screen(1, laptop)

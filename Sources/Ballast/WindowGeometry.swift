@@ -30,8 +30,8 @@ enum WindowGeometry {
   /// Unlike AX notifications, a bounds lookup doesn't wait for the dragged app's event loop.
   static func frame(of number: Int) -> CGRect? {
     var frame = CGRect.zero
-    guard let connection, let bounds, bounds(connection, CGWindowID(number), &frame) == 0,
-      !frame.isEmpty
+    guard let id = CGWindowID(exactly: number), let connection, let bounds,
+      bounds(connection, id, &frame) == 0, !frame.isEmpty
     else { return nil }
     return frame
   }

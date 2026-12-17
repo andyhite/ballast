@@ -50,12 +50,15 @@ public struct WindowSlide: Sendable {
   /// Shared columns move just once. Their displacement sets the stride for the rest
   /// of the strip; two distinct Spaces travel the full width of the display.
   public func proxies(from before: [WindowFrame], to after: [WindowFrame]) -> [Proxy] {
-    let old = Dictionary(uniqueKeysWithValues: before.map { ($0.window, $0.frame) })
-    let new = Dictionary(uniqueKeysWithValues: after.map { ($0.window, $0.frame) })
+    func firstIndices(_ tiles: [WindowFrame]) -> [WindowID: Int] {
+      Dictionary(tiles.indices.lazy.map { (tiles[$0].window, $0) }, uniquingKeysWith: min)
+    }
+    let old = firstIndices(before)
+    let new = firstIndices(after)
     var dx = -direction * screen.frame.width
-    for tile in after {
+    for (index, tile) in after.enumerated() where new[tile.window] == index {
       if let start = old[tile.window] {
-        let delta = tile.frame.minX - start.minX
+        let delta = tile.frame.minX - before[start].frame.minX
         if delta * direction < 0 {
           dx = delta
           break
@@ -63,11 +66,13 @@ public struct WindowSlide: Sendable {
       }
     }
     var result: [Proxy] = []
-    for tile in before where tile.frame.intersects(screen.frame) {
-      let end = new[tile.window] ?? tile.frame.offsetBy(dx: dx, dy: 0)
+    for (index, tile) in before.enumerated()
+    where old[tile.window] == index && tile.frame.intersects(screen.frame) {
+      let end = new[tile.window].map { after[$0].frame } ?? tile.frame.offsetBy(dx: dx, dy: 0)
       result.append(Proxy(start: tile, end: end))
     }
-    for tile in after where old[tile.window] == nil && tile.frame.intersects(screen.frame) {
+    for (index, tile) in after.enumerated()
+    where new[tile.window] == index && old[tile.window] == nil && tile.frame.intersects(screen.frame) {
       let start = WindowFrame(tile.window, tile.frame.offsetBy(dx: -dx, dy: 0))
       result.append(Proxy(start: start, end: tile.frame))
     }
