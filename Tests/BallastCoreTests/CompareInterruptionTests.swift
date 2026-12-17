@@ -197,7 +197,8 @@ import Testing
         screen: screen, screens: desktop.screens, config: settings, windows: space.windows,
         floating: [], minimums: [:], frames: home)
       return LayoutPass(
-        space: space, screen: screen.id, layout: .grid, state: SpaceLayoutState(), input: input)
+        space: space, screen: screen.id, role: .builtIn, layout: .grid, state: SpaceLayoutState(),
+        input: input)
     }
     let updated = pass(config)
     _ = try spaces.place(updated, desktop: desktop) { _ in }.get()
