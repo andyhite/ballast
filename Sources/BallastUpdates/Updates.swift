@@ -20,7 +20,9 @@ public enum UpdateStatus: Equatable, Sendable {
     case .upToDate: "Ballast is up to date"
     case .available(let version): "Ballast \(version) is available"
     case .offline: "Couldn’t check for updates: you’re offline"
-    case .unverified: "Update refused: its signature couldn’t be verified. Nothing was installed."
+    case .unverified:
+      "Signature check failed. Nothing was installed. "
+        + "Download Ballast at github.com/andyhite/ballast/releases/latest"
     case .failed(let why): "Update failed: \(why)"
     }
   }
@@ -40,7 +42,9 @@ public enum UpdateStatus: Equatable, Sendable {
   static func ended(error: NSError?, found: String?) -> UpdateStatus {
     let offered = found.map { UpdateStatus.available(version: $0) }
     guard let error else { return offered ?? .upToDate }
-    if error.domain == SUSparkleErrorDomain, let code = SUError(rawValue: OSStatus(error.code)) {
+    if error.domain == SUSparkleErrorDomain, let raw = OSStatus(exactly: error.code),
+      let code = SUError(rawValue: raw)
+    {
       switch code {
       case .noUpdateError: return .upToDate
       case .installationCanceledError, .installationAuthorizeLaterError: return offered ?? .idle
@@ -121,7 +125,11 @@ public final class Updates: NSObject {
   /// brings it forward instead of checking again.
   public func check() {
     guard canCheck else { return }
-    if !updater.sessionInProgress { status = .checking }
+    if found == nil {
+      status = .checking
+      // Join the running check; Sparkle won't start another until it finishes.
+      if updater.sessionInProgress { return }
+    }
     updater.checkForUpdates()
   }
 }
@@ -148,7 +156,9 @@ extension Updates: SPUUpdaterDelegate {
   ) {
     let result = UpdateStatus.ended(error: error as NSError?, found: found)
     // Sparkle reports a successful check with no newer version as a no-update error.
-    if updateCheck != .updatesInBackground || found != nil || result == .upToDate {
+    if updateCheck != .updatesInBackground || status == .checking || found != nil
+      || result == .upToDate || result == .unverified
+    {
       status = result
     }
     found = nil

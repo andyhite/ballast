@@ -69,8 +69,29 @@ struct UpdatesTests {
     }
   }
 
+  @Test func manualRequestJoinsFailingBackgroundCheck() async throws {
+    let harness = try await Harness { _ in URL(string: "http://127.0.0.1:9/appcast.xml")! }
+    harness.updates.updater.checkForUpdatesInBackground()
+    try #require(harness.updates.updater.sessionInProgress)
+    harness.updates.check()
+    #expect(harness.updates.status == .checking)
+    try await until { harness.cyclesEnded == 1 }
+    #expect(harness.updates.status == .offline)
+    #expect(harness.updates.canCheck)
+  }
+
+  @Test(arguments: [Int.min, Int.max])
+  func oversizedSparkleErrorReportsFailure(code: Int) {
+    let error = NSError(domain: SUSparkleErrorDomain, code: code)
+    #expect(UpdateStatus.ended(error: error, found: nil) == .failed(error.localizedDescription))
+  }
+
   @Test func unsignedFeedReportsFailedVerification() async throws {
     let harness = try await Harness { try $0.feed(items: [$0.item(build: $0.current + 1)]) }
+    try await harness.backgroundCheck()
+    #expect(harness.updates.status == .unverified)
+    let message = try #require(harness.updates.status.message)
+    #expect(message.contains("github.com/andyhite/ballast/releases/latest"))
     await harness.check()
     #expect(harness.updates.status == .unverified)
     #expect(harness.driver.updatesShown == 0)
@@ -95,6 +116,7 @@ struct UpdatesTests {
     // The update is on screen: asking again brings it forward instead of checking again.
     harness.updates.check()
     #expect(harness.driver.focusRequests == 1)
+    #expect(harness.updates.status == .available(version: "0.\(harness.fixture.current + 1).0"))
     harness.driver.pending?(.dismiss)
     try await until { harness.cyclesEnded == 1 }
     #expect(harness.driver.checksShown == 1)
