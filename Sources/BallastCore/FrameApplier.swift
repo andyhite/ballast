@@ -402,17 +402,22 @@ public struct FrameApplier: Sendable {
     if let mine = applied[window], Self.same(mine, frame) { return .own }
     motion[window] = nil
     applied[window] = nil
-    settled[window] = nil
+    resetMinimum(for: window)
     return .user
+  }
+
+  /// Allow a new layout to retry even the exact target that previously clamped.
+  public mutating func resetMinimum(for window: WindowID) {
+    settled[window] = nil
+    learnedMinimums[window] = nil
   }
 
   /// Drops everything known about a closed window.
   public mutating func forget(_ window: WindowID) {
     motion[window] = nil
-    settled[window] = nil
+    resetMinimum(for: window)
     applied[window] = nil
     uncertain[window] = nil
-    learnedMinimums[window] = nil
   }
 
   private func fail(_ window: WindowID, _ error: FrameError, _ report: inout FrameReport) {

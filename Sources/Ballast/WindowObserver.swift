@@ -489,8 +489,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Takes the Controller's temporary layouts; arranges `changed` again when it is shown.
   func setWorking(_ working: WorkingLayouts, changed space: SpaceID? = nil) {
     perform {
+      let previous = space.map { self.layout(of: $0) }
       self.working = working
-      if let space, space == self.dragResize?.space { self.dragResize = nil }
+      if let space {
+        if previous != self.layout(of: space) {
+          for window in self.model.space(space)?.windows ?? [] {
+            self.applier.resetMinimum(for: window)
+          }
+        }
+        if space == self.dragResize?.space { self.dragResize = nil }
+      }
       self.publish()
       if let space, self.isShown(space) { self.tilePass() }
     }

@@ -354,6 +354,38 @@ private func pass(
     #expect(reports[3].writes == 0)
   }
 
+  @Test func handResizeRetriesTheUnconstrainedTile() {
+    let start = CGRect(x: 100, y: 100, width: 500, height: 400)
+    let client = FakeClient([editor: start, terminal: start])
+    client.minimums[terminal] = CGSize(width: 900, height: 0)
+    var applier = FrameApplier()
+    let windows = [editor, terminal]
+    _ = pass(&applier, client, screens: screens, windows: windows)
+    #expect(applier.learnedMinimums[terminal]?.width == 900)
+    client.minimums[terminal] = nil
+    client.frames[terminal] = start
+    #expect(applier.note(terminal, frame: start) == .user)
+    let report = pass(&applier, client, screens: screens, windows: windows)
+    #expect(report.writes == 1)
+    #expect(client.frames[terminal] == CGRect(x: 756, y: 33, width: 756, height: 879))
+    #expect(applier.learnedMinimums[terminal] == nil)
+  }
+
+  @Test func layoutResetRetriesSettledTileOnlyOnce() {
+    let start = CGRect(x: 100, y: 100, width: 500, height: 400)
+    let client = FakeClient([editor: start])
+    client.minimums[editor] = CGSize(width: 2000, height: 0)
+    var applier = FrameApplier()
+    let screen = [ScreenAreaTests.laptop]
+    _ = pass(&applier, client, screens: screen, windows: [editor])
+    applier.resetMinimum(for: editor)
+    #expect(applier.learnedMinimums[editor] == nil)
+    let retry = pass(&applier, client, screens: screen, windows: [editor])
+    #expect(retry.writes == 3)
+    #expect(applier.learnedMinimums[editor]?.width == 2000)
+    #expect(pass(&applier, client, screens: screen, windows: [editor]).writes == 0)
+  }
+
   @Test func clampedTargetIsNotFoughtOnLaterPasses() {
     // The app can never reach the layout's frame (it is wider than the display).
     let client = FakeClient([editor: CGRect(x: 100, y: 100, width: 500, height: 400)])
