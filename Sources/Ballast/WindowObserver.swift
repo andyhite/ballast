@@ -174,6 +174,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
   private var saved: RecoveryState?
+  private var savedKeys: [WindowID: WindowKey] = [:]
   private let sessionStore: SessionStore
   private lazy var restart = SessionDiscovery(store: sessionStore)
   private var batchingDiscovery = false
@@ -1001,6 +1002,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .manage(let state): recovery = Recovery(state)
     }
     saved = nil
+    savedKeys.removeAll()
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
     epoch.apply(generation)
@@ -2550,6 +2552,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let current: [WindowID: CGRect]
 
     func key(_ window: WindowID) -> WindowKey? { observer.key(window) }
+    var savedKeys: [WindowID: WindowKey] {
+      get { observer.savedKeys }
+      nonmutating set { observer.savedKeys = newValue }
+    }
+    func missingRecoveryKey(_ window: WindowID) {
+      windowLog.error("Missing recovery key for \(self.observer.label(window), privacy: .public)")
+    }
     func canRecordHide(_ window: WindowID) -> Bool { observer.canRecordHide(window) }
     func desktopPlacement(_ window: WindowID) -> Result<Bool, FrameError> {
       observer.desktopPlacement(window)

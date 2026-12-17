@@ -45,7 +45,7 @@ extension SpaceSession {
     let window = drop.dragged.window
     var frames: [WindowID: CGRect] = [:]
     func liveName(_ id: WindowID) -> WindowName? {
-      guard tracker.isPresent(id), desktop.key(id) != nil else { return nil }
+      guard tracker.isPresent(id), desktop.recoveryKey(id) != nil else { return nil }
       return tracker.name(of: id)
     }
     guard drop.matches(model),
@@ -145,7 +145,7 @@ extension SpaceSession {
     if snapshot == nil, let failure = moveFrames(transfers, desktop: desktop, into: &frames) {
       return refuse(failure, rollback, desktop)
     }
-    guard transfers.allSatisfy({ frames[$0] != nil && desktop.key($0) != nil })
+    guard transfers.allSatisfy({ desktop.recoveryKey($0) != nil && frames[$0] != nil })
     else { return refuse(.notPrepared, rollback, desktop) }
 
     for id in spaces where isShown(id) {
@@ -226,14 +226,10 @@ extension SpaceSession {
     let hidden =
       report.concealed.count + report.skippedMinimized == move.hide.count
       && (report.skippedMinimized == 0 || requiredHides.allSatisfy { !concealer.needsHide($0) })
-    guard hidden, save(to: desktop)
-    else {
-      let stranded = concealer.undo(
-        report, desktop.screens, desktop.client, relocating: move.relocating[...])
-      desktop.moveFailed()
-      let refusal: TransitionRefusal =
-        hidden ? .notSaved(stranded: stranded) : .incompleteHide(stranded: stranded)
-      return refuse(refusal, rollback, desktop)
+    guard hidden, save(to: desktop) else {
+      return undoMove(
+        report, rollback, desktop, relocating: move.relocating,
+        refusal: hidden ? TransitionRefusal.notSaved : TransitionRefusal.incompleteHide)
     }
     if activate, let focus, !desktop.activate(focus, after: rollback) {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))

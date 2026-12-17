@@ -344,16 +344,52 @@ private let c1 = WindowID(pid: 30, number: 1)
     #expect(restarted.concealed[b1]?.restore == before.concealer.concealed[b1]?.restore)
   }
 
-  @Test func aMissingOwnerCannotEraseAnotherParkedWindow() throws {
+  @Test(arguments: [false, true])
+  func aParkedBystanderKeepsItsSlotAcrossAKeyGap(beforeHover: Bool) throws {
     var rig = try DropRig()
     let before = try rig.desktop.store.load()
-    let moves = rig.desktop.client.moved
+    let original = try #require(before.hidden.first { $0.window.id == b2 })
+    if beforeHover { rig.desktop.unnameable = [b2] }
     let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
     rig.desktop.unnameable = [b2]
     let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    _ = try result.get()
+    let saved = try rig.desktop.store.load()
+    #expect(saved.hidden.filter { $0.window.id == b2 } == [original])
+    #expect(saved.spaces.map { $0.windows.map(\.id) } == rig.session.model.spaces.map(\.windows))
+    #expect(rig.isParked(b2) && rig.isParked(a1))
+    #expect(rig.windows(rig.one) == [b1, a2] && rig.windows(rig.two) == [a1, b2])
+    #expect(rig.desktop.missingKeys.contains(b2))
+  }
+
+  @Test(arguments: [a1, b1])
+  func losingAParticipantsKeyAfterHoverNamesItAndRefusesTheExchange(window: WindowID) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let moved = rig.desktop.client.moved
+    let saved = try rig.desktop.store.load()
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.unnameable = [window]
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
     #expect(result == .failure(.notPrepared))
-    #expect(rig.desktop.client.moved == moves)
-    #expect(try rig.desktop.store.load() == before)
+    #expect(rig.desktop.missingKeys.first == window)
+    #expect(rig.desktop.client.moved == moved)
+    #expect(try rig.desktop.store.load().hidden == saved.hidden)
+    try expectUnchanged(rig, before)
+  }
+
+  @Test func aSavedKeyCannotKeepAnAbsentBystanderInThePreview() throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let moved = rig.desktop.client.moved
+    let drop = try rig.drop(a1, to: fixture.two, .exchange(b1))
+    rig.desktop.unnameable = [b2]
+    rig.desktop.placement = { $0 == b2 ? .failure(.rejected) : .success(true) }
+    let result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    #expect(result == .failure(.notPrepared))
+    #expect(rig.desktop.missingKeys.first == b2)
+    #expect(rig.desktop.client.moved == moved)
+    try expectUnchanged(rig, before)
   }
 
   enum Fault: CaseIterable {

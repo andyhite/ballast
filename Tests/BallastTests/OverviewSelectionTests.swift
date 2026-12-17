@@ -64,6 +64,9 @@ final class Desktop: CompareDesktop, ConcealClient {
   var frames: [WindowID: CGRect] = [:]
   var moves: [WindowID] = []
   var saved: RecoveryState?
+  var savedKeys: [WindowID: WindowKey] = [:]
+  var missingKeys: [WindowID] = []
+  func missingRecoveryKey(_ window: WindowID) { missingKeys.append(window) }
   var activated: [WindowID] = []
   var tracker = TrackedApps()
   let gate = OwnerGate(clock: { 1 })

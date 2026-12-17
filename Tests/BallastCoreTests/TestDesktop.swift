@@ -84,6 +84,9 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   var failSaves = false
   var failSaveAt: Int?
   var unnameable: Set<WindowID> = []
+  var savedKeys: [WindowID: WindowKey] = [:]
+  private(set) var missingKeys: [WindowID] = []
+  func missingRecoveryKey(_ window: WindowID) { missingKeys.append(window) }
   var recoveryHost: (WindowID) -> WindowID? = { $0 }
   var displaysChange = false
   var comparisonFocus: WindowID?
@@ -112,8 +115,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   /// Windows excluded from moves, including those still owned by recovery.
   var unconcealable: Set<WindowID> = []
   func canRecordHide(_ window: WindowID) -> Bool {
-    !unconcealable.contains(window)
-      && !carried.leftover.hidden.contains { $0.window == key(window) }
+    guard let key = key(window), !unconcealable.contains(window) else { return false }
+    return !carried.leftover.hidden.contains { $0.window == key }
   }
   var fullscreen: Set<WindowID> = []
   var placement: ((WindowID) -> Result<Bool, FrameError>)?

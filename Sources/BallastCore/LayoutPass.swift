@@ -325,9 +325,9 @@ extension SpaceSession {
     where record.method == .unverified && omittedTile(id) {
       let error: ConcealError
       switch hideEligibility(id, desktop: desktop) {
-      case .success(false): continue
-      case .failure(let cause): error = .frame(cause)
-      case .success(true):
+      case .excluded: continue
+      case .failed(let cause): error = .frame(cause)
+      case .eligible, .missingKey:
         switch desktop.client.isMinimized(id) {
         case .success(true): continue
         case .success(false): error = .unprepared

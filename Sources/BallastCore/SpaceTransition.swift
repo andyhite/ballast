@@ -13,6 +13,9 @@ public protocol SpaceDesktop {
   var carried: Recovery { get }
   /// Names a window across sessions; nil when it cannot be named.
   func key(_ window: WindowID) -> WindowKey?
+  /// Tile to physical host in the last successful snapshot, never authority to move a window.
+  var savedKeys: [WindowID: WindowKey] { get nonmutating set }
+  func missingRecoveryKey(_ window: WindowID)
   /// Nameable and not still owned by an earlier session's recovery.
   func canRecordHide(_ window: WindowID) -> Bool
   /// False for a known exclusion; a failed read proves neither presence nor absence.
@@ -39,6 +42,12 @@ public protocol SpaceDesktop {
 
 extension SpaceDesktop {
   public var workingLayouts: WorkingLayouts? { nil }
+
+  func recoveryKey(_ window: WindowID) -> WindowKey? {
+    let host = key(window)
+    if host == nil { missingRecoveryKey(window) }
+    return host
+  }
 
   func isConcealable(_ window: WindowID) -> Bool {
     canRecordHide(window) && desktopPlacement(window) == .success(true)
@@ -330,44 +339,72 @@ public struct SpaceSession: Sendable {
 
   /// Writes the session's recovery state. `pending` windows are about to move, with their
   /// restore frames; while they move the file keeps `committed`'s model, so a crash
-  /// mid-transition comes back to the state before it. False when it was not written or
-  /// a pending, hidden or anchored window cannot be named.
+  /// mid-transition comes back to the state before it. A missing live key can carry an
+  /// existing hide forward, but cannot authorize a pending move or a new anchor.
   @discardableResult
   public func save(
     pending: [WindowID: CGRect] = [:], committed: ActionRollback? = nil,
     to desktop: some SpaceDesktop
   ) -> Bool {
     let model = committed?.model ?? self.model
-    // Never replace the last durable restore frame with an incomplete snapshot.
+    let anchors = committed?.anchors ?? self.anchors
+    var keys: [WindowID: WindowKey] = [:]
+    var missing: Set<WindowID> = []
     var complete = true
     var state = RecoveryState(
       model: model, shown: model.focusedSpace, concealer: concealer, pending: pending,
-      anchors: committed?.anchors ?? anchors, carried: desktop.carried
+      anchors: anchors, carried: desktop.carried
     ) { id in
-      let key = desktop.key(id)
-      if key == nil, pending[id] != nil || concealer.concealed[id] != nil || anchors[id] != nil {
-        complete = false
+      if let key = keys[id] { return key }
+      if missing.contains(id) { return nil }
+      if let key = desktop.recoveryKey(id) {
+        keys[id] = key
+        return key
       }
-      return key
+      missing.insert(id)
+      let hidden = concealer.concealed[id] != nil
+      guard pending[id] == nil, hidden || anchors[id] == nil else {
+        complete = false
+        return nil
+      }
+      // A tab's host number can differ from its tile. Keep the original restore frame
+      // under that host, and retain membership even when this pass reveals the window.
+      let saved = desktop.savedKeys[id]
+      if hidden && saved == nil { complete = false }
+      keys[id] = saved
+      return saved
     }
+    // A live tab may have claimed a missing tile's old host. Never write two owners.
+    guard complete, missing.isEmpty || Set(keys.values).count == keys.count else { return false }
     for (tile, original) in borrowed {
-      guard let record = original.retargeted(to: desktop.key(tile)) else { return false }
+      guard let record = original.retargeted(to: desktop.recoveryKey(tile)) else { return false }
       state.hidden.removeAll { $0.window == record.window }
       state.hidden.append(record)
     }
-    return complete && desktop.persist(state)
+    guard desktop.persist(state) else { return false }
+    desktop.savedKeys = keys
+    return true
   }
 
-  /// A missing route or failed read may defer a new placement, but cannot clear a pending hide.
-  func hideEligibility(_ id: WindowID, desktop: some SpaceDesktop) -> Result<Bool, FrameError> {
-    guard desktop.canRecordHide(id) else { return .success(false) }
-    let placement = desktop.desktopPlacement(id)
-    if case .failure = placement {
+  enum HideEligibility {
+    case eligible, excluded, missingKey
+    case failed(FrameError)
+  }
+
+  /// A missing key is not a desktop exclusion: the window may still be visible.
+  func hideEligibility(_ id: WindowID, desktop: some SpaceDesktop) -> HideEligibility {
+    let recordable = desktop.canRecordHide(id)
+    guard recordable || desktop.recoveryKey(id) == nil else { return .excluded }
+    switch desktop.desktopPlacement(id) {
+    case .success(false): return .excluded
+    case .success(true): return recordable ? .eligible : .missingKey
+    case .failure(let error):
+      // A failed read may defer a new placement, but cannot clear a pending hide.
       guard concealer.concealed[id]?.method == .unverified,
         minimizedByUser(id, desktop: desktop) != true
-      else { return .success(false) }
+      else { return .excluded }
+      return .failed(error)
     }
-    return placement
   }
 
   /// Hides eligible candidates and shows `incoming`, all or nothing. The restore frames are saved
@@ -389,16 +426,24 @@ public struct SpaceSession: Sendable {
         switch desktop.desktopPlacement(id) {
         case .success(false): continue
         case .success(true):
-          guard desktop.canRecordHide(id) else { return nil }
+          guard desktop.canRecordHide(id) else {
+            if desktop.key(id) == nil { desktop.missingRecoveryKey(id) }
+            return nil
+          }
           outgoing.append(id)
           continue
         case .failure: return nil
         }
       }
       switch hideEligibility(id, desktop: desktop) {
-      case .success(true): outgoing.append(id)
-      case .success(false): continue
-      case .failure(let error):
+      case .eligible: outgoing.append(id)
+      case .excluded: continue
+      case .missingKey where concealer.concealed[id] == nil:
+        // The pending save refuses a new hide; a user minimize still needs rechecking.
+        outgoing.append(id)
+      case .missingKey:
+        guard minimizedByUser(id, desktop: desktop) == true else { return nil }
+      case .failed(let error):
         var report = SwitchReport()
         report.failure = SwitchFailure(
           window: id, step: .conceal, error: .frame(error), stranded: [id])
@@ -522,9 +567,7 @@ public struct SpaceSession: Sendable {
     if isCurrent() { syncAttached(desktop: desktop) }
     // Eligibility and persistence can both outlive consent, even with no visibility writes.
     if isCurrent(), !save(to: desktop) {
-      let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])
-      desktop.moveFailed()
-      return refuse(.notSaved(stranded: stranded), rollback, desktop)
+      return undoMove(result, rollback, desktop)
     }
     guard isCurrent() else {
       let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])
@@ -579,6 +622,17 @@ public struct SpaceSession: Sendable {
       show(
         model.focusedSpace, raise: false, rollback: rollback, settling: settling,
         desktop: desktop))
+  }
+
+  mutating func undoMove(
+    _ report: SwitchReport, _ rollback: ActionRollback?, _ desktop: some SpaceDesktop,
+    relocating: [WindowFrame] = [],
+    refusal: ([WindowID]) -> TransitionRefusal = TransitionRefusal.notSaved
+  ) -> TransitionResult {
+    let stranded = concealer.undo(
+      report, desktop.screens, desktop.client, relocating: relocating[...])
+    desktop.moveFailed()
+    return refuse(refusal(stranded), rollback, desktop)
   }
 
   mutating func refuse(

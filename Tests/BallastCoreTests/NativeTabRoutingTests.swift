@@ -23,6 +23,9 @@ private final class TabDesktop: SpaceDesktop {
   let screens = [screen]
   let carried = Recovery()
   var saved = RecoveryState()
+  var savedKeys: [WindowID: WindowKey] = [:]
+  var missingKeys: [WindowID] = []
+  func missingRecoveryKey(_ window: WindowID) { missingKeys.append(window) }
   var raised: [WindowID] = []
   var client: RoutedClient<ScriptedClient> { RoutedClient(physical, target: target) }
 

@@ -33,9 +33,12 @@ extension SpaceSession {
   ) -> TransitionRefusal? {
     for window in windows where frames[window] == nil {
       switch hideEligibility(window, desktop: desktop) {
-      case .success(true): break
-      case .success(false): continue
-      case .failure(let error):
+      case .eligible: break
+      case .excluded: continue
+      case .missingKey:
+        // A verified park still has a layout slot. Transfers require a live key separately.
+        guard !concealer.needsHide(window), desktop.savedKeys[window] != nil else { continue }
+      case .failed(let error):
         return .failed(
           SwitchFailure(window: window, step: .conceal, error: .frame(error), stranded: [window]))
       }
@@ -133,10 +136,12 @@ extension SpaceSession {
         desktop: desktop)
     else { return refuse(.notPrepared, nil, desktop) }
     if let failure = result.failure { return refuse(.failed(failure), nil, desktop) }
+    guard save(to: desktop) else {
+      return undoMove(result, nil, desktop, relocating: move.relocating)
+    }
     setup = next
     for pass in move.passes { commit(pass) }
     syncAttached(desktop: desktop)
-    save(to: desktop)
     if let focus = model.focusTarget, move.targets[focus] != nil { desktop.activate(focus) }
     return .success(result)
   }
