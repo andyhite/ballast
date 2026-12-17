@@ -55,17 +55,21 @@ final class HotKeys {
   /// shortcuts macOS refused because something else holds the combo, with the old key each
   /// still has.
   @discardableResult
-  func update(_ shortcuts: [Configuration.Shortcut]) -> [ShortcutConflict] {
+  func update(_ shortcuts: [Configuration.Shortcut], isEnabled: (String) -> Bool)
+    -> [ShortcutConflict]
+  {
     let wanted = Dictionary(
       shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
     ) { first, _ in first }
     let refused = registry.update(
-      wanted, systemShortcuts: Self.systemShortcuts, register: Self.register,
+      wanted, isEnabled: isEnabled, systemShortcuts: Self.systemShortcuts, register: Self.register,
       unregister: Self.unregister)
     return registry.conflicts(refused)
   }
 
-  func removeAll() { registry.removeAll(unregister: Self.unregister) }
+  func removeAll(keeping shortcuts: [Configuration.Shortcut]) {
+    registry.removeAll(keeping: Set(shortcuts.lazy.map(\.action)), unregister: Self.unregister)
+  }
 
   /// Carbon can accept a combo even when an enabled system shortcut intercepts it.
   private static var systemShortcuts: Set<KeyCombo> {

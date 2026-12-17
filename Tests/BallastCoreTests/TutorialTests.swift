@@ -178,7 +178,9 @@ import Testing
 
     // With no toggle configured, Pause registers nothing before Resume restores the keys.
     registry.removeAll(unregister: os.unregister)
-    registry.update([:], register: os.register, unregister: os.unregister)
+    registry.update(
+      ["focus-space-next": wanted], isEnabled: { _ in false },
+      register: os.register, unregister: os.unregister)
     let resumed = register()
     #expect(prompt(resumed) == prompt(conflicts))
     #expect(Tutorial.action(for: old, in: config, conflicts: resumed) == .showSpaceAfter)

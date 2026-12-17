@@ -270,15 +270,16 @@ public struct HotKeyRegistry<Handle> {
     Dictionary(entries.values.map { ($0.action, $0.combo) }) { first, _ in first }
   }
 
-  /// Makes the registrations match `wanted` (action to combo). A combo registered already
-  /// stays registered and only takes its new action, unless macOS now reserves it. Every
-  /// new combo is registered before any old one is dropped. A refused combo is
+  /// `wanted` includes suspended actions so clearing a shortcut also forgets its fallback.
+  /// An enabled combo stays registered and only takes its new action, unless macOS reserves it.
+  /// Every new combo is registered before any old one is dropped. A refused combo is
   /// returned, and its action keeps its working combo (also the one it had before
   /// `removeAll`) when no other action took that. Then every combo no longer used is
   /// unregistered.
   @discardableResult
   public mutating func update(
-    _ wanted: [String: KeyCombo], systemShortcuts: Set<KeyCombo> = [],
+    _ wanted: [String: KeyCombo], isEnabled: (String) -> Bool = { _ in true },
+    systemShortcuts: Set<KeyCombo> = [],
     register: (KeyCombo, UInt32) -> Handle?,
     unregister: (Handle) -> Void
   ) -> [String: KeyCombo] {
@@ -286,7 +287,7 @@ public struct HotKeyRegistry<Handle> {
     let held = Dictionary(old.map { ($1.combo, $0) }) { first, _ in first }
     var next: [UInt32: Entry] = [:]
     var refused: [String: KeyCombo] = [:]
-    for (action, combo) in wanted.sorted(by: { $0.key < $1.key }) {
+    for (action, combo) in wanted.sorted(by: { $0.key < $1.key }) where isEnabled(action) {
       if systemShortcuts.contains(combo) {
         refused[action] = combo
       } else if let id = held[combo], next[id] == nil {
@@ -312,8 +313,7 @@ public struct HotKeyRegistry<Handle> {
       nextID += 1
       taken.insert(combo)
     }
-    // Pause requests only the tiling toggle. Keep the other actions' keys for Resume.
-    released = released.filter { wanted[$0.key] == nil }
+    released = released.filter { wanted[$0.key] != nil && !isEnabled($0.key) }
     for (id, entry) in old where next[id] == nil { unregister(entry.handle) }
     entries = next
     return refused
@@ -328,13 +328,16 @@ public struct HotKeyRegistry<Handle> {
   }
 
   /// Unregisters everything while Ballast's keys are off (recording, the tutorial, loss of
-  /// permission) or on quit. A second call while off keeps what the first remembered.
-  public mutating func removeAll(unregister: (Handle) -> Void) {
+  /// permission) or on quit. Edits while off can still remove a remembered binding.
+  public mutating func removeAll(
+    keeping configured: Set<String>? = nil, unregister: (Handle) -> Void
+  ) {
     for entry in entries.values {
       released[entry.action] = entry.combo
       unregister(entry.handle)
     }
     entries = [:]
+    if let configured { released = released.filter { configured.contains($0.key) } }
   }
 }
 

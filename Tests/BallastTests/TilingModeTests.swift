@@ -167,19 +167,19 @@ private final class PauseClient: ConcealClient {
     for _ in 0..<3 {
       mode = try #require(mode.toggled(access: access, update: update))
       #expect(mode == .restoring)
-      #expect(mode.shortcuts(saved.shortcuts).isEmpty)
+      #expect(saved.shortcuts.filter { mode.enablesShortcut($0.action) }.isEmpty)
       #expect(mode.toggled(access: access, update: update) == nil)
       mode = .paused([])
       #expect(mode.status == "Tiling Paused")
-      #expect(mode.shortcuts(saved.shortcuts) == [toggle])
+      #expect(saved.shortcuts.filter { mode.enablesShortcut($0.action) } == [toggle])
       #expect(access.update(trusted: false) == true)
       #expect(access.state == .suspended)
       #expect(mode.toggled(access: access, update: update) == nil)
       #expect(access.update(trusted: true) == true)
-      #expect(mode.shortcuts(saved.shortcuts) == [toggle])
+      #expect(saved.shortcuts.filter { mode.enablesShortcut($0.action) } == [toggle])
       mode = try #require(mode.toggled(access: access, update: update))
       #expect(mode.status == nil)
-      #expect(mode.shortcuts(saved.shortcuts) == config.shortcuts)
+      #expect(saved.shortcuts.filter { mode.enablesShortcut($0.action) } == config.shortcuts)
     }
   }
 

@@ -289,13 +289,20 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
     #expect(kept[0].detail == "⌃⌥X is used by macOS or another app; ⌃⌥B still works.")
 
     // Pause, lose and regain access while paused, then resume with the same conflict.
-    let toggle = [ShortcutAction.tilingToggle.name: combo("ctrl+opt+j")]
+    let toggle = ShortcutAction.tilingToggle.name
+    let resumeKey = combo("ctrl+opt+j")
+    var full = ["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+a"), toggle: resumeKey]
+    func pause() -> [String: KeyCombo] {
+      registry.update(
+        full, isEnabled: { $0 == toggle },
+        register: os.register, unregister: os.unregister)
+    }
     registry.removeAll(unregister: os.unregister)
-    #expect(update(toggle).isEmpty)
-    #expect(live() == Set(toggle.values))
+    #expect(pause().isEmpty)
+    #expect(live() == [resumeKey])
     registry.removeAll(unregister: os.unregister)
-    #expect(update(toggle).isEmpty)
-    var full = ["a": combo("ctrl+opt+x"), "b": combo("ctrl+opt+a")]
+    #expect(pause().isEmpty)
+    full[toggle] = nil
     let afterPause = update(full)
     #expect(registry.conflicts(afterPause) == kept)
     #expect(registry.bindings["a"] == combo("ctrl+opt+b"))
@@ -346,6 +353,65 @@ private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
         .init(action: "c", requested: combo("ctrl+opt+y"), effective: combo("ctrl+opt+c"))
       ])
     #expect(live() == [combo("ctrl+opt+c")])
+  }
+
+  @Test(arguments: [false, true])
+  func pausedResetForgetsTrackKeyBeforeARefusedReload(reloadWhilePaused: Bool) {
+    let os = FakeRegistrar()
+    var registry = HotKeyRegistry<Int>()
+    let track = "group-track-next"
+    let old = combo("opt+cmd+right")
+    let reserved = combo("ctrl+opt+space")
+    let defaults = Dictionary(
+      uniqueKeysWithValues: ShortcutAction.defaults(spaces: Configuration.defaults.spaces)
+        .map { ($0.action, combo($0.keys)) })
+    var keys = defaults
+    func update(paused: Bool) -> [ShortcutConflict] {
+      let refused = registry.update(
+        keys, isEnabled: { !paused || $0 == ShortcutAction.tilingToggle.name },
+        systemShortcuts: [reserved], register: os.register, unregister: os.unregister)
+      return registry.conflicts(refused)
+    }
+
+    keys[track] = old
+    #expect(update(paused: false).isEmpty)
+    #expect(os.live.values.contains(old))
+    registry.removeAll(unregister: os.unregister)
+    #expect(update(paused: true).isEmpty)
+    keys = defaults
+    #expect(update(paused: true).isEmpty)
+    #expect(os.live.isEmpty)
+    if !reloadWhilePaused { #expect(update(paused: false).isEmpty) }
+
+    keys[track] = reserved
+    if reloadWhilePaused { #expect(update(paused: true).isEmpty) }
+    let conflicts = update(paused: false)
+    #expect(conflicts == [.init(action: track, requested: reserved, effective: nil)])
+    #expect(conflicts.first?.detail == "⌃⌥Space is used by macOS or another app; no key runs it.")
+    #expect(registry.bindings[track] == nil)
+    #expect(Set(os.live.values) == Set(defaults.values))
+  }
+
+  @Test func clearingWhileAccessIsLostForgetsOnlyTheRemovedKey() {
+    let os = FakeRegistrar()
+    var registry = HotKeyRegistry<Int>()
+    let grid = combo("ctrl+opt+g")
+    let track = combo("opt+cmd+right")
+    registry.update(
+      ["layout-grid": grid, "group-track-next": track],
+      register: os.register, unregister: os.unregister)
+    registry.removeAll(unregister: os.unregister)
+    registry.removeAll(keeping: ["layout-grid"], unregister: os.unregister)
+
+    let requested = [
+      "layout-grid": combo("ctrl+opt+k"), "group-track-next": combo("ctrl+opt+space"),
+    ]
+    let refused = registry.update(
+      requested, systemShortcuts: Set(requested.values),
+      register: os.register, unregister: os.unregister)
+    #expect(refused == requested)
+    #expect(registry.bindings == ["layout-grid": grid])
+    #expect(Set(os.live.values) == [grid])
   }
 
   @Test func systemShortcutsOverrideEvenRegistrationsCarbonWouldAccept() {

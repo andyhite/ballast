@@ -111,11 +111,11 @@ enum TilingMode: Equatable {
     }
   }
 
-  func shortcuts(_ configured: [Configuration.Shortcut]) -> [Configuration.Shortcut] {
+  func enablesShortcut(_ action: String) -> Bool {
     switch self {
-    case .active: configured
-    case .restoring: []
-    case .paused: configured.filter { $0.action == ShortcutAction.tilingToggle.name }
+    case .active: true
+    case .restoring: false
+    case .paused: action == ShortcutAction.tilingToggle.name
     }
   }
 
@@ -481,7 +481,7 @@ final class Controller {
       return releaseShortcuts(keepConflicts: tutorialKeys)
     }
     let before = hotKeys.bindings
-    shortcutConflicts = hotKeys.update(tiling.shortcuts(config.shortcuts))
+    shortcutConflicts = hotKeys.update(config.shortcuts, isEnabled: tiling.enablesShortcut)
     // A key that was unbound or moved never sends its release.
     for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
   }
@@ -489,7 +489,7 @@ final class Controller {
   /// Turns Ballast's keys off. Nothing is registered, so nothing new is reported as refused.
   private func releaseShortcuts(keepConflicts: Bool = false) {
     held.stop()
-    hotKeys.removeAll()
+    hotKeys.removeAll(keeping: config.shortcuts)
     if !keepConflicts { shortcutConflicts = [] }
   }
 
