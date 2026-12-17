@@ -119,11 +119,13 @@ import Testing
       WindowFrame(left, CGRect(x: 0, y: 0, width: 500, height: 800)),
       WindowFrame(right, CGRect(x: 500, y: 0, width: 500, height: 800)),
     ])
+    func report(_ message: String) { reports.append(message) }
     func run(_ action: WindowAction, age: Duration) -> ActionStep? {
-      guard gate.allows(queuedAt: now - age, now: now, report: { reports.append($0) }) else {
-        return nil
+      var step: ActionStep?
+      gate.run(queuedAt: now - age, now: now, report: report) {
+        step = session.beginAction(action, context: context, desktop: desktop).0
       }
-      return session.beginAction(action, context: context, desktop: desktop).0
+      return step
     }
     let key = try #require(ShortcutAction.named("focus-right")?.action)
     for _ in 0..<5 { #expect(run(key, age: .milliseconds(1001)) == nil) }

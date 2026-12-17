@@ -7,13 +7,17 @@ package struct ActionAgeGate {
 
   package init() {}
 
-  package mutating func allows(
-    queuedAt: ContinuousClock.Instant, now: ContinuousClock.Instant = .now, report: (String) -> Void
-  ) -> Bool {
-    let expired = queuedAt.duration(to: now) > Self.limit
-    if expired && !dropping { report("Dropped delayed key presses or commands.") }
-    dropping = expired
-    return !expired
+  package mutating func run(
+    queuedAt: ContinuousClock.Instant, now: ContinuousClock.Instant = .now,
+    report: (String) -> Void, dropped: () -> Void = {}, _ command: () -> Void
+  ) {
+    guard queuedAt.duration(to: now) <= Self.limit else {
+      if !dropping { report("Dropped delayed key presses or commands.") }
+      dropping = true
+      return dropped()
+    }
+    dropping = false
+    command()
   }
 }
 

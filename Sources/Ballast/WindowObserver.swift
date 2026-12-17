@@ -53,6 +53,7 @@ struct ObserverState: Sendable, Equatable {
   var spaces: [SpaceSummary] = []
   var placement: DisplayPlacement?
   var moves: [DisplayMove] = []
+  var working = WorkingLayouts()
   /// Only a live picker or pair has UI. Recovery may continue after it disappears.
   var comparison: CompareSession?
   var comparisonRefusals: [WindowID: CompareRefusal] = [:]
@@ -162,7 +163,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Main issues a generation immediately; only the worker installs its snapshot.
   private let epoch = DisplayEpoch()
   private var actionAge = ActionAgeGate()
-  /// Temporary layouts for this setup session, owned by the Controller and pushed here.
+  /// Only admitted commands change temporary layouts. Main reads them in the snapshot.
   private var working = WorkingLayouts()
   /// Where the last pass placed each shown Space's windows, for choosing neighbours.
   private var placedFrames: [SpaceID: [WindowFrame]] {
@@ -443,7 +444,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   typealias ConfigurationUpdate = (
-    config: Configuration, working: WorkingLayouts, destinations: [SpaceID: SpaceID]
+    config: Configuration, saving: WorkingLayouts.LayoutSave?, destinations: [SpaceID: SpaceID]
   )
 
   func setConfiguration(_ update: ConfigurationUpdate) {
@@ -469,7 +470,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// desktop changes only where the arrangement does, raising nothing. Stopped, it takes
   /// effect when permission returns; the save already moved removed Spaces' saved windows.
   private func install(_ update: ConfigurationUpdate) {
-    let (config, working, destinations) = update
+    let (config, layout, destinations) = update
     let layoutsChanged = config.layouts != self.config.layouts
     let geometryChanged = layoutsChanged || config.changesWorkArea(from: self.config)
     if geometryChanged {
@@ -481,8 +482,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
       }
     }
+    working.reconcile(from: self.config, to: config, saving: layout)
     self.config = config
-    self.working = working
     restart.changed()
     guard timer != nil || paused else { return }
     session.reconcile(with: config, destinations: destinations, recovery: &recovery, key: key)
@@ -542,21 +543,38 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       self.refreshOutline()
     }
   }
-  /// Takes the Controller's temporary layouts; arranges `changed` again when it is shown.
-  func setWorking(_ working: WorkingLayouts, changed space: SpaceID? = nil) {
+  func syncWorking(setup: DisplaySetup) {
     perform {
-      let previous = space.map { self.layout(of: $0) }
-      self.working = working
-      if let space {
-        if previous != self.layout(of: space) {
-          for window in self.model.space(space)?.windows ?? [] {
-            self.applier.resetMinimum(for: window)
-          }
+      self.working.sync(setup: setup)
+      if self.timer != nil { self.publish() }
+    }
+  }
+
+  func changeLayout(
+    of space: SpaceID, _ change: @escaping @Sendable (inout WorkingLayouts) -> Void
+  ) {
+    command {
+      guard self.timer != nil, self.allowsAction() else { return }
+      let previous = self.layout(of: space)
+      change(&self.working)
+      if previous != self.layout(of: space) {
+        for window in self.model.space(space)?.windows ?? [] {
+          self.applier.resetMinimum(for: window)
         }
-        if space == self.dragResize?.space { self.dragResize = nil }
       }
+      if space == self.dragResize?.space { self.dragResize = nil }
       self.publish()
-      if let space, self.isShown(space) { self.tilePass() }
+      if self.isShown(space) { self.tilePass() }
+    }
+  }
+
+  /// Save the choices at this point in the queue, even before the next publication.
+  func readLayouts(_ save: @escaping @MainActor @Sendable (WorkingLayouts, [DisplayMove]) -> Void) {
+    command {
+      guard self.timer != nil, self.allowsAction() else { return }
+      DispatchQueue.main.async { [working = self.working, moves = self.setup.moves] in
+        save(working, moves)
+      }
     }
   }
   /// Takes where each Space Bar destination is, for drops.
@@ -588,6 +606,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     actionGate.allows(dragging: dragging, heldSince: heldSince, report: onDragRefusal)
   }
 
+  /// Stamp user commands, not background synchronization or in-progress drag callbacks.
+  private func command(dropped: @escaping () -> Void = {}, _ body: @escaping () -> Void) {
+    let queuedAt = ContinuousClock.now
+    perform {
+      self.actionAge.run(queuedAt: queuedAt, report: self.report, dropped: dropped, body)
+    }
+  }
+
+  func requestTilingToggle(_ toggle: @escaping @MainActor @Sendable () -> Void) {
+    command { DispatchQueue.main.async(execute: toggle) }
+  }
+
   /// Menus, bars and keys share this queue. A changed resize returns its target for the
   /// next repeat; nil ends the chain, including when the command was dropped.
   func run(
@@ -595,22 +625,20 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     done: (@MainActor @Sendable (ResizeTarget?) -> Void)? = nil
   ) {
     let start = epoch.issued
-    let queuedAt = ContinuousClock.now
-    perform {
-      var resized: ResizeTarget?
-      defer {
-        if let done { DispatchQueue.main.async { [resized] in done(resized) } }
-      }
-      guard self.timer != nil, self.actionAge.allows(queuedAt: queuedAt, report: self.report)
-      else { return }
-      if case .resize = action, self.stale(since: start) { return }
-      resized = self.act(action, resize: resize, heldSince: heldSince)
+    func finish(_ resized: ResizeTarget?) {
+      if let done { DispatchQueue.main.async { done(resized) } }
+    }
+    func dropped() { finish(nil) }
+    command(dropped: dropped) {
+      guard self.timer != nil else { return dropped() }
+      if case .resize = action, self.stale(since: start) { return dropped() }
+      finish(self.act(action, resize: resize, heldSince: heldSince))
     }
   }
 
   func preserve(_ axes: WindowAnchor.Axes, for name: WindowName, focused: Bool) {
     let start = epoch.issued
-    perform {
+    command {
       let id = name.window
       guard self.timer != nil, !self.settling, self.allowsAction(),
         let space = self.model.memberSpaceID(containing: id), self.isShown(space),
@@ -648,12 +676,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return true
   }
 
-  func compare(_ request: CompareRequest) {
+  func compare(
+    _ request: CompareRequest, beforeToggle: (@MainActor @Sendable () -> Void)? = nil
+  ) {
     let start = epoch.issued
-    perform {
+    let apply = {
       guard !self.stale(since: start), request.isCurrent(in: self.session.comparison),
         self.allowsAction()
       else { return }
+      if let beforeToggle { DispatchQueue.main.sync { beforeToggle() } }
       do throws(CompareRefusal) {
         try self.applyComparison(request)
         // A publication can be unrelated, merged or unchanged. Acknowledge this write directly.
@@ -665,6 +696,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       } catch {
         self.onReport("Compare: \(error.message(label: self.displayLabel))")
       }
+    }
+    if case .toggle = request {
+      command(apply)
+    } else {
+      perform(apply)
     }
   }
 
@@ -886,8 +922,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .restoreWindowLayouts:
       cancelSlide()
       stopMotion()
-      working = WorkingLayouts()
+      working.restore()
       session.resetLayoutOverrides(preferences: config.layouts)
+      self.updates.request()
       placementPass()
       return nil
     case .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks:
@@ -3309,7 +3346,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     return ObserverState(
       windows: windows, spaces: spaces, placement: setup.current?.placement,
-      moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
+      moves: setup.moves, working: working,
+      comparison: session.comparison.id == nil ? nil : session.comparison,
       comparisonRefusals: pickerRefusals(windows),
       trouble: TroubleState(
         cooling: gate.cooling, concealer: concealer,

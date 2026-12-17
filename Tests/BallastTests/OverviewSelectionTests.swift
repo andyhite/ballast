@@ -473,6 +473,26 @@ final class Desktop: CompareDesktop, ConcealClient {
     #expect(scene.session.comparison.id == nil)
   }
 
+  @Test func delayedCompareToggleNeverStartsOrEndsAComparison() throws {
+    let scene = try Scene(overflow: false)
+    var gate = ActionAgeGate()
+    var reports = 0
+    func report(_: String) { reports += 1 }
+    let now = ContinuousClock.now
+    func toggle(delayed: Bool) {
+      let queuedAt = delayed ? now - .milliseconds(1001) : now
+      gate.run(queuedAt: queuedAt, now: now, report: report) {
+        #expect(throws: Never.self) { try scene.compare(.toggle) }
+      }
+    }
+    toggle(delayed: true)
+    #expect(scene.session.comparison.id == nil && reports == 1)
+    toggle(delayed: false)
+    #expect(scene.session.comparison.id != nil && reports == 1)
+    toggle(delayed: true)
+    #expect(scene.session.comparison.id != nil && reports == 2)
+  }
+
   @Test func pickerUsesTheOriginalsObservedMinimumForEachChoice() throws {
     let scene = try Scene(overflow: false)
     let desk = scene.desk

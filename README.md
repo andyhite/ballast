@@ -107,6 +107,8 @@ Ballast starts with four Spaces. Number keys stay with the Spaces you bound them
 
 Updates leave existing shortcuts alone. New defaults apply only on first run or when you choose **Restore Default Shortcuts**.
 
+If an app stops responding, Ballast drops window commands that wait more than a second and reports the dropped commands in the menu. A held resize stops if its window or layout changes.
+
 <details>
 <summary>More shortcuts: resizing, displays, and tracks</summary>
 

@@ -214,7 +214,6 @@ final class Controller {
   /// each one's destination; nothing else accepts that file.
   private(set) var stranded: StrandedSpaces?
   private(set) var liveSetup: DisplaySetup?
-  private(set) var working = WorkingLayouts()
   /// Shortcuts macOS or another app refused at the last registration, each with the old key it
   /// still has. Empty while Ballast's keys are off (recording, no permission, held, quitting);
   /// kept while the tutorial is key, since it teaches the keys that work once it resigns.
@@ -509,12 +508,11 @@ final class Controller {
     slides.setCaptureEnabled(next.windowSnapshots && managing)
     windowPreviews.refresh()
     let updateBars = config.barAutoHide != next.barAutoHide
-    working.reconcile(from: config, to: next, saving: layout)
     config = next
     ring.configure(next)
     if updateBars { refreshBars() }
     registerShortcuts()
-    return (next, working, destinations)
+    return (next, layout, destinations)
   }
 
   // MARK: Shortcuts
@@ -550,6 +548,13 @@ final class Controller {
   private func pressed(_ name: String) {
     guard let action = ShortcutAction.named(name)?.action else { return }
     guard overview.panel == nil || action == .toggleOverview || action == .toggleCompare else {
+      return
+    }
+    if action == .toggleTiling {
+      observer?.requestTilingToggle { [weak self, tiling] in
+        guard self?.tiling == tiling else { return }
+        self?.perform(action)
+      }
       return
     }
     guard case .resize = action else { return perform(action) }
@@ -618,10 +623,11 @@ final class Controller {
 
   /// The temporary layout `space` shows on the live setup, when it differs from the saved one.
   func unsavedLayout(of space: SpaceID) -> LayoutName? {
-    guard let liveSetup, let resolved = config.resolution(for: liveSetup).spaces[space],
-      working.hasUnsavedChanges(of: space, resolved: resolved)
+    guard let liveSetup, state.placement?.setup == liveSetup,
+      let resolved = config.resolution(for: liveSetup).spaces[space],
+      state.working.hasUnsavedChanges(of: space, resolved: resolved)
     else { return nil }
-    return working.layout(of: space, resolved: resolved)
+    return state.working.layout(of: space, resolved: resolved)
   }
 
   private func displayMove(of space: SpaceID) -> DisplayMove? {
@@ -679,7 +685,6 @@ final class Controller {
   }
 
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
-  /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
     guard allowsCommand() else { return }
     if action == .toggleTiling { return toggleTiling() }
@@ -696,9 +701,10 @@ final class Controller {
       menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     case .toggleCompare:
       guard gate.state == .running, NSApp.modalWindow == nil else { return }
-      held.stop()
-      overview.panel?.dismiss(restore: false)
-      observer?.compare(.toggle)
+      observer?.compare(.toggle) { [weak self] in
+        self?.held.stop()
+        self?.overview.panel?.dismiss(restore: false)
+      }
     case .toggleOverview:
       guard comparison.picker == nil, gate.state == .running, settingsStatus.holdReason == nil,
         NSApp.modalWindow == nil
@@ -708,10 +714,6 @@ final class Controller {
         state: state, screens: Self.screens(), previews: windowPreviews,
         focusedWindow: observer?.lastFocusedWindow
       ) { [weak self] selection in self?.observer?.select(selection) }
-    case .restoreWindowLayouts:
-      working = WorkingLayouts()
-      if let liveSetup { working.sync(setup: liveSetup) }
-      observer?.run(action)
     case .groupWith:
       guard let focused = WindowMenu(spaces: state.spaces, windows: state.windows),
         let menu = Self.groupMenu(for: focused.window, state: state, perform: perform)
@@ -796,20 +798,28 @@ final class Controller {
   /// Changes `space`'s temporary layout until changed, a setup change or relaunch; saves
   /// nothing.
   private func changeLayout(
-    of space: SpaceID, _ change: (inout WorkingLayouts, ResolvedSpace) -> Void
+    of space: SpaceID, _ change: @escaping @Sendable (inout WorkingLayouts, ResolvedSpace) -> Void
   ) {
     guard let liveSetup, let resolved = config.resolution(for: liveSetup).spaces[space] else {
       return
     }
-    change(&working, resolved)
-    observer?.setWorking(working, changed: space)
+    observer?.changeLayout(of: space) { change(&$0, resolved) }
+  }
+
+  private func saveToThisSetup(_ space: SpaceID) {
+    guard let liveSetup else { return }
+    observer?.readLayouts { [weak self] working, moves in
+      guard let self, self.managing, self.liveSetup == liveSetup else { return }
+      let move = moves.first { $0.setup == liveSetup && $0.roles[space] != nil }
+      self.save(space, in: liveSetup, working: working, move: move)
+    }
   }
 
   /// One replayable edit, even when two Spaces exchanged displays.
-  private func saveToThisSetup(_ space: SpaceID) {
-    guard let liveSetup else { return }
+  private func save(
+    _ space: SpaceID, in liveSetup: DisplaySetup, working: WorkingLayouts, move: DisplayMove?
+  ) {
     let resolution = config.resolution(for: liveSetup)
-    let move = displayMove(of: space)
     let layout = working.layoutSave(space, resolution: resolution, setup: liveSetup)
     if working.saveCheck(space, resolution: resolution, setup: liveSetup) == .needsAssignment
       || move?.roles.keys.contains(where: { resolution.spaces[$0]?.isFallback == true }) == true
@@ -830,8 +840,7 @@ final class Controller {
     guard case .recognized(let placement) = SetupRecognizer.recognize(ActiveDisplays.snapshot())
     else { return }
     liveSetup = placement.setup
-    working.sync(setup: placement.setup)
-    observer?.setWorking(working)
+    observer?.syncWorking(setup: placement.setup)
   }
 
   /// The system prompt at most once per launch; otherwise the Accessibility settings pane.
@@ -942,7 +951,8 @@ final class Controller {
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer = makeObserver()
     watchWorkspace(observer)
-    observer.setConfiguration((config, working, [:]))
+    observer.setConfiguration((config, nil, [:]))
+    if let liveSetup { observer.syncWorking(setup: liveSetup) }
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications) { why in
       DispatchQueue.main.async { self.hold(why) }

@@ -15,11 +15,14 @@ public struct WorkingLayouts: Equatable, Sendable {
   /// Call with the current setup whenever displays are re-read. A different setup than the
   /// one this session started with discards every temporary layout; the same one keeps them.
   public mutating func sync(setup: DisplaySetup) {
-    if let session, session != setup {
-      overrides = [:]
-      monocleFrom = [:]
-    }
+    if let session, session != setup { restore() }
     session = setup
+  }
+
+  /// Restore the saved layouts without ending this setup's session.
+  package mutating func restore() {
+    overrides = [:]
+    monocleFrom = [:]
   }
 
   /// Settings replaces temporary choices only where the live saved layout changed.

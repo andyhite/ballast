@@ -354,3 +354,36 @@ private struct Fixture {
     #expect(f.codeLayout == .stack)
   }
 }
+
+@Suite struct ExpiredLayoutActionTests {
+  @Test func expiredRestoreLeavesPendingBSPSavable() throws {
+    var f = Fixture()
+    f.displays([panel, monitor])
+    f.working.set(.bsp, for: f.code, resolved: f.resolvedCode)
+    let now = ContinuousClock.now
+    var gate = ActionAgeGate()
+    var reports = 0
+    func report(_: String) { reports += 1 }
+    func delayed(_ action: () -> Void) {
+      gate.run(queuedAt: now - .milliseconds(1001), now: now, report: report, action)
+      #expect(f.codeLayout == .bsp)
+    }
+    delayed { f.working.restore() }
+    delayed { f.working.set(.grid, for: f.code, resolved: f.resolvedCode) }
+    delayed { f.working.cycle(f.code, resolved: f.resolvedCode) }
+    delayed { f.working.toggleMonocle(f.code, resolved: f.resolvedCode) }
+    #expect(reports == 1)
+
+    let resolution = try #require(f.tracker.current?.resolution)
+    let save = try #require(f.working.layoutSave(f.code, resolution: resolution, setup: docked))
+    var saved = f.config
+    try save.apply(to: &saved)
+    #expect(saved.resolution(for: docked).spaces[f.code]?.layout == .bsp)
+
+    gate.run(queuedAt: now, now: now, report: report) { f.working.restore() }
+    #expect(f.codeLayout == .stack)
+    f.working.set(.grid, for: f.code, resolved: f.resolvedCode)
+    #expect(f.working.saveCheck(f.code, resolution: resolution, setup: docked) == .ready)
+    #expect(reports == 1)
+  }
+}
