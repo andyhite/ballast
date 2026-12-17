@@ -675,14 +675,18 @@ public struct Recovery: Sendable {
     for record in leftover.hidden {
       let key = record.window
       let tile = owner(of: key)
-      guard force || (schedule[key]?.due ?? now) <= now, client.isAvailable(key.pid),
-        liveTile(key, tile)
-      else {
+      let ready = (force || (schedule[key]?.due ?? now) <= now) && client.isAvailable(key.pid)
+      if ready && !liveTile(key, tile) {
         kept.append(record)
         continue
       }
+      // A timeout extends sibling deadlines even when backoff or OwnerGate skipped the probe.
       if let due = stalled[key.pid] {
         schedule[key] = (schedule[key]?.failures ?? 0, max(due, schedule[key]?.due ?? due))
+        kept.append(record)
+        continue
+      }
+      guard ready else {
         kept.append(record)
         continue
       }

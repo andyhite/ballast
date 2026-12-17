@@ -1029,6 +1029,67 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(probes == [terminal] && recovery.leftover.hidden.isEmpty)
   }
 
+  @Test func timeoutExtendsASiblingsExistingBackoff() {
+    let client = FakeClient([notes1: window, notes2: window])
+    var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
+    var concealer = Concealer()
+    var probes: [WindowID] = []
+    func retry(_ now: Double) -> [WindowID: Bool] {
+      probes.removeAll()
+      client.stateReads.removeAll()
+      return recovery.retry(
+        live: { key in
+          probes.append(key.id)
+          return key.id == notes1 || now >= 2
+        }, now: now, concealer: &concealer, screens: [laptop], client: client)
+    }
+
+    client.rejectedState = notes1
+    #expect(retry(0).isEmpty && client.stateReads == [notes1])
+    client.rejectedState = notes2
+    #expect(retry(2).isEmpty && client.stateReads == [notes2])
+    client.rejectedState = nil
+    client.unresponsive = [notes1.pid]
+    #expect(retry(4).isEmpty && probes == [notes1])
+    client.unresponsive = []
+    // Notes 2 was due at 6, but Notes 1's second failure moved both tries to 12.
+    #expect(retry(6).isEmpty && probes.isEmpty && client.stateReads.isEmpty)
+    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
+    #expect(retry(12) == [notes1: true, notes2: true])
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
+  @Test func ownerCooldownDoesNotMaskASiblingDeadlineExtension() {
+    let client = FakeClient([notes1: window, notes2: window])
+    var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
+    var concealer = Concealer()
+    var now = 0.0
+    let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
+    var probes: [WindowID] = []
+    func retry(_ time: Double) -> [WindowID: Bool] {
+      now = time
+      probes.removeAll()
+      client.stateReads.removeAll()
+      return recovery.retry(
+        live: { key in
+          probes.append(key.id)
+          return true
+        }, now: now, concealer: &concealer, screens: [laptop], client: gated)
+    }
+
+    client.unresponsive = [notes1.pid]
+    for time in [0.0, 6] {
+      #expect(retry(time).isEmpty)
+      #expect(probes == [notes1] && client.stateReads == [notes1])
+    }
+    client.unresponsive = []
+    #expect(retry(12).isEmpty && probes.isEmpty && client.stateReads.isEmpty)
+    #expect(gated.isAvailable(notes1.pid))
+    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
+    #expect(retry(14) == [notes1: true, notes2: true])
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func failedFirstReadIsRetriedWithoutANewListing() {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, model) = relaunch(client)
