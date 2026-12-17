@@ -1745,8 +1745,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let bars = discovery.tabBars(for: windows) { self.attribute($0, $1) }
       let change = routes.reconcile(
         listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused,
-        listing: discovery.listing
-      ) { bars[$0] }
+        listing: discovery.listing,
+        confirmedBarless: { app.complete && discovery.confirmedBarless($0) }, bar: { bars[$0] })
       for (host, element) in windows {
         guard let id = routes.tile(for: host) else { continue }
         let added = change.delta.added.contains(id)

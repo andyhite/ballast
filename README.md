@@ -274,9 +274,9 @@ Quitting also brings back Scrolling columns that are less than half visible. If 
 - **First tab:** If one window gains a tab bar as exactly one ungrouped window of the same app disappears from the list but stays open, Ballast keeps its Space and position instead of applying the app’s Space rule again. If the match is ambiguous, normal rules apply. Ballast waits to see both tabs host the same bar before treating them as one tile.
 - **Merge:** Once Ballast sees the same bar on both windows, it removes the extra tile. A missing window alone doesn’t prove a merge.
 - **Detach:** When previously grouped windows appear separately, the original bar keeps the tile. If both lose the bar, the last selected window keeps it. Ballast places the detached window immediately after that tile without changing focus, unless an app rule or saved placement applies.
-- **Close:** Closing a tab leaves the tile in place until Ballast confirms the last window is gone.
+- **Close:** When one window remains and a complete listing shows no tab bar, Ballast keeps the tile and treats it as an ordinary window again.
 
-The bar must belong to the listed window and expose at least two distinct native tab buttons. If macOS temporarily stops reporting the bar or the selected window, Ballast keeps the tile and its recovery record. Before acting, it checks that the bar still belongs to the window or that macOS still lists the window without a tab bar. Matching titles, frames, or process IDs never establish membership.
+The bar must belong to the listed window and include at least two distinct native tab buttons in its Accessibility contents. A tab view that reports the selected page as its contents doesn’t qualify. If macOS temporarily stops reporting the bar or the selected window, Ballast keeps the tile and its recovery record. While the window is grouped, Ballast checks that the bar still belongs to it or that macOS still lists it without a tab bar before acting. Matching titles, frames, or process IDs never establish membership.
 
 Not supported: tabs inside an app’s content (such as browser tabs), tabs that haven’t shown their bar, and bars macOS hides or rebuilds (including some full-screen transitions). Ambiguous windows stay independent. This uses the existing Accessibility permission. If macOS can’t provide window numbers, Ballast leaves windows alone.
 

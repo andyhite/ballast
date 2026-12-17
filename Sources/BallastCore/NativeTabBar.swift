@@ -7,8 +7,8 @@ extension WindowDiscovery where Element == AXUIElement {
   ) -> [WindowID: AXUIElement] {
     tabBars(
       for: windows,
-      children: { element in
-        guard let children = attribute(element, kAXChildrenAttribute) as? [CFTypeRef],
+      elements: { element, key in
+        guard let children = attribute(element, key) as? [CFTypeRef],
           children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
         else { return nil }
         return children as? [AXUIElement]
@@ -25,10 +25,10 @@ enum NativeTabBar {
   /// Only a single direct, window-owned tab bar is evidence. Never walk into app content.
   static func find<Element: Hashable>(
     in window: Element, skipping nonTabs: [Element]? = nil,
-    updateNonTabs: ([Element]?) -> Void = { _ in }, children: (Element) -> [Element]?,
+    updateNonTabs: ([Element]?) -> Void = { _ in }, elements: (Element, String) -> [Element]?,
     string: (Element, String) -> String?, belongs: (Element) -> Bool
   ) -> Element? {
-    let controls = children(window)
+    let controls = elements(window, kAXChildrenAttribute)
     guard controls != nonTabs else { return nil }
     if nonTabs != nil { updateNonTabs(nil) }
     guard let controls else { return nil }
@@ -44,11 +44,17 @@ enum NativeTabBar {
       updateNonTabs(controls)
       return nil
     }
-    guard let buttons = children(bar) else { return nil }
+    guard let buttons = elements(bar, kAXChildrenAttribute) else { return nil }
     var first: Element?
     for button in buttons where string(button, kAXSubroleAttribute) == "AXTabButton" {
       guard string(button, kAXRoleAttribute) == kAXRadioButtonRole else { return nil }
-      if let first, first != button { return belongs(bar) ? bar : nil }
+      if let first, first != button {
+        // NSTabView exposes the same tab buttons, but its contents are the selected page.
+        guard let contents = elements(bar, kAXContentsAttribute),
+          contents.contains(first), contents.contains(button), belongs(bar)
+        else { return nil }
+        return bar
+      }
       first = button
     }
     return nil

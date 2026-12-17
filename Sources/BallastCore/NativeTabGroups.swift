@@ -35,6 +35,16 @@ public struct NativeTabGroups<Bar: Hashable> {
     return (group.active == host || group.standalone == host) && owns(host, bar)
   }
 
+  mutating func releaseSurvivors(
+    confirmedBarless: (WindowID) -> Bool, release: (WindowID) -> Void
+  ) {
+    for (bar, group) in groups {
+      guard let survivor = group.standalone, confirmedBarless(survivor) else { continue }
+      groups[bar] = nil
+      release(survivor)
+    }
+  }
+
   /// Only a sole, listed survivor can attempt a restore, still subject to `canAct`.
   mutating func survivorsForPause(
     _ id: UUID, alive: Set<WindowID>, listed: [WindowID], sameLifetime: (WindowID) -> Bool

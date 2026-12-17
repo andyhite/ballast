@@ -113,6 +113,58 @@ extension SpaceSession {
     #expect(opened.delta.detached.isEmpty)
   }
 
+  @Test func releasedTileSurvivesThenTakesTheFirstTabPathInPlace() throws {
+    let desk = TabDesktop()
+    var session = SpaceSession(model: SpaceModel(names: ["Work", "Home"]))
+    var recovery = Recovery()
+    let work = session.model.focusedSpace
+    let first = WindowID(pid: a.pid, number: 40)
+    desk.select(a)
+    desk.select(b, alive: [a, b])
+    for _ in 0..<WindowTracker.closureMisses { desk.select(b, alive: [b]) }
+    #expect(desk.routes.tile(for: b) == a && desk.routes.recoveryTarget(of: a) == b)
+    session.model.adopt(first)
+    session.model.adopt(a, floating: true)
+    session.model.adopt(other)
+    session.model.focus(a)
+    let original = try #require(desk.routes.name(of: a))
+    let renamed = desk.routes.rename(original, to: "Research")
+    #expect(renamed)
+    _ = try session.concealer.conceal(a, screens: desk.screens, client: desk.client).get()
+    session.model.focusSpace(session.model.spaceOrder[1])
+    #expect(session.save(to: desk))
+    let record = desk.saved.hidden
+    #expect(record.map(\.window) == [key(b)] && record.first?.restore == home)
+
+    // The group is released: the survivor b has no bar, and the tile keeps its identity.
+    desk.owner = nil
+    desk.listedWithoutBar = b
+    let released = desk.routes.reconcile(
+      listed: [b], alive: [b], confirmedBarless: { $0 == b }, bar: { _ in nil })
+    session.apply(released.delta, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(released.delta.isEmpty)
+    #expect(!desk.routes.isGrouped(a) && desk.routes.tile(for: b) == a)
+    #expect(desk.routes.name(of: a)?.nickname == "Research")
+    #expect(session.model.spaces[0].id == work)
+    #expect(session.model.spaces.map(\.windows) == [[first, a, other], []])
+    #expect(session.save(to: desk) && desk.saved.hidden == record)
+
+    // A new tab joins b: the first-tab path keeps the slot and ignores the app's Space rule.
+    desk.listedWithoutBar = nil
+    desk.owner = c
+    let rule = Adoption.place(space: session.model.spaces[1].id, floating: false)
+    let opened = desk.routes.reconcile(listed: [c], alive: [b, c]) { _ in "bar" }
+    #expect(opened.delta.detached[c] == a)
+    session.apply(opened.delta, decisions: [c: rule], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(session.model.spaces.map(\.windows) == [[first, a, c, other], []])
+
+    // Selecting the original tab merges into the new tile, leaving one tile in that position.
+    let returned = desk.select(b, alive: [b, c])
+    session.apply(returned, decisions: [:], fixed: [], recovery: &recovery, key: desk.key)
+    #expect(session.model.spaces.map(\.windows) == [[first, c, other], []])
+    #expect(desk.routes.tile(for: b) == c && desk.routes.name(of: a) == nil)
+  }
+
   @Test func focusFollowsTheSelectedHostOnlyWhileItStillOwnsTheBar() {
     let desk = TabDesktop()
     desk.select(a)

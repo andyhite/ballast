@@ -79,7 +79,7 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   package mutating func tabBars(
-    for windows: [WindowID: Element], children: (Element) -> [Element]?,
+    for windows: [WindowID: Element], elements: (Element, String) -> [Element]?,
     string: (Element, String) -> String?, belongs: (Element, Element) -> Bool
   ) -> [WindowID: Element] {
     if barHosts != windows {
@@ -90,12 +90,18 @@ package struct WindowDiscovery<Element: Hashable> {
     for (id, window) in windows where bars[id] == nil {
       if let bar = NativeTabBar.find(
         in: window, skipping: nonTabControls[id], updateNonTabs: { nonTabControls[id] = $0 },
-        children: children, string: string, belongs: { belongs($0, window) })
+        elements: elements, string: string, belongs: { belongs($0, window) })
       {
         bars[id] = bar
       }
     }
     return bars
+  }
+
+  /// Only a fully classified child list on an actual AXWindows entry proves absence.
+  package func confirmedBarless(_ id: WindowID) -> Bool {
+    guard listing == .complete, let window = barHosts?[id] else { return false }
+    return listedElements.contains(window) && nonTabControls[id] != nil
   }
 
   package private(set) var listing: WindowListing = .failed

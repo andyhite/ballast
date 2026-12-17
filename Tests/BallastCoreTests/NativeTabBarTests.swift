@@ -6,10 +6,14 @@ import Testing
 @Suite struct NativeTabBarTests {
   private func find(
     controls: [String]? = ["toolbar", "bar"], buttons: [String]? = ["a", "b"],
-    owner: String? = "window", subrole: String? = "AXTabButton"
+    contents: [String]? = ["a", "b"], owner: String? = "window", subrole: String? = "AXTabButton"
   ) -> String? {
     NativeTabBar.find(
-      in: "window", children: { $0 == "window" ? controls : buttons },
+      in: "window",
+      elements: { element, key in
+        if element == "window" { return controls }
+        return key == kAXContentsAttribute ? contents : buttons
+      },
       string: { element, key in
         switch key {
         case kAXRoleAttribute:
@@ -37,7 +41,7 @@ import Testing
   @Test func browserContentDoesNotProveNativeMembership() {
     let tree = ["window": ["web"], "web": ["tabs"], "tabs": ["one", "two"]]
     let bar = NativeTabBar.find(
-      in: "window", children: { tree[$0] },
+      in: "window", elements: { element, _ in tree[element] },
       string: { element, attribute in
         if attribute == kAXSubroleAttribute { return "AXTabButton" }
         switch element {
@@ -49,10 +53,17 @@ import Testing
     #expect(bar == nil)
   }
 
+  @Test func directContentTabsExposePageControlsInsteadOfTabButtonsInContents() {
+    #expect(find(controls: ["bar"], buttons: ["a", "b", "other"], contents: ["other"]) == nil)
+    #expect(find(controls: ["bar"], contents: []) == nil)
+    #expect(find(controls: ["bar"], contents: ["b", "a"]) == "bar")
+  }
+
   @Test func unreadableOrPartialTreesCannotProveIdentity() {
     #expect(find(controls: nil) == nil)
     #expect(find(controls: ["bar", "unreadable"]) == nil)
     #expect(find(buttons: nil) == nil)
+    #expect(find(contents: nil) == nil)
     #expect(find(subrole: nil) == nil)
   }
 

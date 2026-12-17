@@ -116,7 +116,8 @@ public struct NativeTabRouting<Bar: Hashable> {
 
   public mutating func reconcile(
     listed: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
-    afterPause: Bool = false, listing: WindowListing = .complete, bar: (WindowID) -> Bar?
+    afterPause: Bool = false, listing: WindowListing = .complete,
+    confirmedBarless: (WindowID) -> Bool = { _ in false }, bar: (WindowID) -> Bar?
   ) -> Change {
     var change = Change()
     if listing == .failed, listed?.isEmpty != false { return change }
@@ -241,6 +242,10 @@ public struct NativeTabRouting<Bar: Hashable> {
     if !ambiguous, let missing, let firstTab, change.delta.detached[firstTab] == nil {
       change.delta.firstTab = firstTab
       change.delta.detached[firstTab] = missing
+    }
+    // A simultaneous detach still needs the source group's identity for placement above.
+    groups.releaseSurvivors(confirmedBarless: confirmedBarless) { host in
+      if let id = selected[host] { tiles[id]?.group = nil }
     }
     return change
   }
