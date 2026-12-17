@@ -79,7 +79,8 @@ package enum WindowEvent: Equatable {
   }
 
   package func action(
-    for tile: Tile?, buttonDown: Bool, concealment: Concealment.Method? = nil, settling: Bool = false
+    for tile: Tile?, buttonDown: Bool, concealment: Concealment.Method? = nil,
+    settling: Bool = false
   ) -> Action {
     if self == .minimize { return .minimize(tile?.id) }
     guard let tile else { return .ignore }
