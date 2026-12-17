@@ -65,10 +65,11 @@ final class WindowSnapshots {
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
           [weak batch] image, error in
           defer { group.leave() }
-          guard let image, shareable(physical) else {
-            if image == nil { log.error("Window capture failed: \((error as NSError?)?.code ?? 0)") }
+          guard let image else {
+            log.error("Window capture failed: \((error as NSError?)?.code ?? 0)")
             return
           }
+          guard shareable(physical) else { return }
           DispatchQueue.main.async { [weak batch] in batch?.receive(image, for: id) }
         }
       }
