@@ -336,6 +336,101 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     let move = CGPoint(x: 600, y: -500)
     #expect(target(float, by: move, at: CGPoint(x: 700, y: 50), floating: true) == nil)
   }
+
+  /// Match the observer: start with the first change and sample through mouse-up.
+  func sampled(_ window: WindowID, _ samples: [(CGRect, CGPoint)]) -> WindowDrag {
+    var drag = WindowDrag(
+      window: window, start: frames.first { $0.window == window }!.frame, end: samples[0].0,
+      pointer: samples[0].1)
+    for (end, pointer) in samples.dropFirst() { (drag.end, drag.pointer) = (end, pointer) }
+    return drag
+  }
+
+  func land(_ drag: WindowDrag, floating: Bool = false) -> (DragOutcome, DropTarget?) {
+    (
+      drag.resolve(
+        space: one, frames: frames, floats: [float], floating: floating, displays: displays,
+        spaceBar: bar),
+      drag.dropTarget(
+        space: one, frames: frames, floats: [float], floating: floating, displays: displays,
+        spaceBar: bar)
+    )
+  }
+
+  @Test func anchoredEdgeExpandingIntoANeighbourResizesWithThePointerEitherSide() {
+    // Top's right edge stays at x 1000 while its left edge grows into the primary.
+    for pointerX in [CGFloat(380), 420] {
+      let drag = sampled(
+        top,
+        [
+          (CGRect(x: 460, y: 0, width: 540, height: 400), CGPoint(x: 460, y: 50)),
+          (CGRect(x: 400, y: 0, width: 600, height: 400), CGPoint(x: pointerX, y: 50)),
+        ])
+      let (outcome, target) = land(drag)
+      #expect(target == nil)
+      #expect(outcome == .run([.resize(.columns, by: 100, edge: .leading)]))
+    }
+  }
+
+  @Test func shrinkStoppedAtTheMinimumKeepsTheActualDeltaWithThePointerInside() {
+    // The left edge stops at x 550 (width 450) while the pointer carries on into the window.
+    let drag = sampled(
+      top,
+      [
+        (CGRect(x: 550, y: 0, width: 450, height: 400), CGPoint(x: 550, y: 100)),
+        (CGRect(x: 550, y: 0, width: 450, height: 400), CGPoint(x: 750, y: 100)),
+      ])
+    let (outcome, target) = land(drag)
+    #expect(target == nil)
+    #expect(outcome == .run([.resize(.columns, by: -50, edge: .leading)]))
+  }
+
+  @Test func steppedVerticalResizeOverAnotherTileStaysAResize() {
+    // Top's bottom edge walks down into `bottom`, the pointer trailing 20 points past it.
+    let drag = sampled(
+      top,
+      [
+        (CGRect(x: 500, y: 0, width: 500, height: 420), CGPoint(x: 700, y: 420)),
+        (CGRect(x: 500, y: 0, width: 500, height: 460), CGPoint(x: 700, y: 480)),
+        (CGRect(x: 500, y: 0, width: 500, height: 500), CGPoint(x: 700, y: 520)),
+      ])
+    let (outcome, target) = land(drag)
+    #expect(target == nil)
+    #expect(outcome == .run([.resize(.rows, by: 100, edge: .trailing)]))
+  }
+
+  @Test func floatResizedPastADisplayBoundaryIsKeptWithoutAPreview() {
+    let drag = sampled(
+      float,
+      [
+        (CGRect(x: 100, y: 600, width: 400, height: 150), CGPoint(x: 500, y: 675)),
+        (CGRect(x: 100, y: 600, width: 900, height: 150), CGPoint(x: 1020, y: 675)),
+      ])
+    let (outcome, target) = land(drag, floating: true)
+    #expect(outcome == .keep)
+    #expect(target == nil)
+  }
+
+  @Test func titleBarMoveStaysAMoveWhenOneEdgeReturnsAtRelease() {
+    // Both edges moved in the first sample; at release the right edge is back where it began.
+    // The pointer sits on the moved left edge, over the primary.
+    let drag = sampled(
+      top,
+      [
+        (CGRect(x: 300, y: 0, width: 500, height: 400), CGPoint(x: 305, y: 20)),
+        (CGRect(x: 300, y: 0, width: 700, height: 400), CGPoint(x: 305, y: 20)),
+        (CGRect(x: 280, y: 0, width: 720, height: 400), CGPoint(x: 285, y: 20)),
+      ])
+    let (outcome, target) = land(drag)
+    #expect(target == .tile(primary))
+    #expect(outcome == .run([catalog("swap-left")]))
+
+    // Without earlier samples, a pointer inside the title bar still indicates a move.
+    let snapshot = drop(
+      top, by: CGPoint(x: -220, y: 0), grow: CGSize(width: 220, height: 0),
+      at: CGPoint(x: 380, y: 20))
+    #expect(snapshot == .run([catalog("swap-left")]))
+  }
 }
 
 /// One Space in Track or BSP on a 1440×900 display without gaps. `drag` moves one edge of a

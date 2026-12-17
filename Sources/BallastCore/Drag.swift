@@ -45,15 +45,23 @@ public enum DropTarget: Equatable, Sendable {
   case display(SpaceID)
 }
 
-/// One drag of a managed window, read when the mouse button came up. All rectangles and the
-/// pointer are Accessibility coordinates.
+/// One hand drag of a managed window, in Accessibility coordinates.
 public struct WindowDrag: Equatable, Sendable {
   public var window: WindowID
   /// Where Ballast last left the window.
   public var start: CGRect
-  /// Where the drag left it.
-  public var end: CGRect
-  /// The pointer when the button came up.
+  /// Each frame observed during the drag, ending with the frame at mouse-up.
+  public var end: CGRect {
+    willSet {
+      // A title-bar move can return one edge to its starting point as macOS changes the size.
+      if history != .move, !FrameApplier.same(start, end) {
+        history = movedBothEdges ? .move : .resize
+      }
+    }
+  }
+  private enum Motion { case unknown, resize, move }
+  private var history = Motion.unknown
+  /// The pointer at the current sample.
   public var pointer: CGPoint
 
   public init(window: WindowID, start: CGRect, end: CGRect, pointer: CGPoint) {
@@ -78,11 +86,9 @@ public struct WindowDrag: Equatable, Sendable {
     return true
   }
 
-  /// A size change with one edge held in place and the pointer on the opposite, moved edge
-  /// resizes (floats keep theirs). A title-bar move shifts both edges or leaves the pointer
-  /// inside the window, so a size macOS changed on the way is not a resize. Otherwise the
-  /// pointer decides: a Space Bar destination sends there, another display moves into the
-  /// Space it shows, another tile swaps, anywhere else puts the window back.
+  /// An anchored edge resize adjusts the share even if the pointer overshoots a size limit.
+  /// For a move, the pointer decides: a Space Bar destination sends there, another display
+  /// moves into the Space it shows, another tile swaps, anywhere else puts the window back.
   /// - Parameters:
   ///   - space: the dragged window's Space.
   ///   - frames: where the last pass placed that Space's windows, the frames Swap keys choose
@@ -152,12 +158,19 @@ public struct WindowDrag: Equatable, Sendable {
     frames.map { $0.window == window ? WindowFrame(window, end) : $0 }
   }
 
+  private var movedBothEdges: Bool {
+    let tolerance = FrameApplier.tolerance
+    return (abs(end.minX - start.minX) > tolerance && abs(end.maxX - start.maxX) > tolerance)
+      || (abs(end.minY - start.minY) > tolerance && abs(end.maxY - start.maxY) > tolerance)
+  }
+
   private func resizedEdges() -> (width: ResizeEdge?, height: ResizeEdge?) {
-    (
-      Self.draggedEdge(
+    guard history != .move, !movedBothEdges else { return (nil, nil) }
+    return (
+      draggedEdge(
         startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
         pointer: pointer.x),
-      Self.draggedEdge(
+      draggedEdge(
         startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
         pointer: pointer.y)
     )
@@ -204,15 +217,17 @@ public struct WindowDrag: Equatable, Sendable {
   /// How far outside a window's frame the pointer may be while resizing it by an edge.
   public static let edgeSlop: CGFloat = 12
 
-  /// The single edge that moved along one axis, with the pointer on it.
-  private static func draggedEdge(
+  /// With only a final frame, use pointer proximity to disambiguate an apparent resize.
+  private func draggedEdge(
     startMin: CGFloat, startMax: CGFloat, endMin: CGFloat, endMax: CGFloat, pointer: CGFloat
   ) -> ResizeEdge? {
     let tolerance = FrameApplier.tolerance
     let minMoved = abs(endMin - startMin) > tolerance
     let maxMoved = abs(endMax - startMax) > tolerance
     if minMoved == maxMoved { return nil }
-    guard abs(pointer - (minMoved ? endMin : endMax)) <= edgeSlop else { return nil }
+    if history == .unknown, abs(pointer - (minMoved ? endMin : endMax)) > Self.edgeSlop {
+      return nil
+    }
     return minMoved ? .leading : .trailing
   }
 }
