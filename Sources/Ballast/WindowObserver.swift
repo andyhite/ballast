@@ -1640,10 +1640,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     delta.added.removeAll { decisions[$0] == nil }
     app.pendingTargets.subtract(delta.removed)
     app.pendingTargets.formUnion(change.retargeted.filter { model.spaceID(containing: $0) != nil })
-    let answered = app.complete
+    let completeListing = app.complete
     if sessionStore.generation != nil {
       app.complete =
-        answered && app.excluded.allSatisfy { routes.name(of: $0)?.target != nil }
+        completeListing && app.excluded.allSatisfy { routes.name(of: $0)?.target != nil }
         && model.spaces.allSatisfy { space in
           space.windows.allSatisfy {
             $0.pid != app.info.pid || routes.name(of: $0)?.target != nil
@@ -1655,15 +1655,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     let closed =
-      !delta.removed.isEmpty && sessionStore.generation != nil && answered
+      !delta.removed.isEmpty && sessionStore.generation != nil && completeListing
       && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
     apply(delta, reason: "pid \(app.info.pid)", decisions: decisions, fixed: fixed, closed: closed)
     for id in delta.detached.keys where concealer.concealed[id] != nil {
       app.pendingTargets.insert(id)
     }
     guard !paused else { return }
-    if answered, timer != nil,
-      session.reflows.ownerAnswered(app.info.pid, shown: setup.visible.values, settling: settling)
+    if timer != nil,
+      session.reflows.recover(
+        from: discovery.listing, listed: routes.listed, shown: setup.visible.values,
+        settling: settling)
     {
       scheduleReflow()
     }
@@ -2845,19 +2847,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let result = AXUIElementCopyAttributeValue(
         app.element, kAXWindowsAttribute as CFString, &value)
       if result == .cannotComplete { return .failure(.unresponsive) }
-      if result == .notImplemented { return .success(nil) }
+      if result == .notImplemented { return .failure(.rejected) }
       guard result == .success, let elements = value as? [AXUIElement] else {
-        app.complete = false
-        return .success([])
+        return .success(nil)
       }
       return .success(elements)
     }
-    guard case .success(let elements?) = list else { return nil }
-    return discovery.windows(
+    guard case .success(let elements) = list else { return nil }
+    let windows = discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
       identify: { element in
         let id = self.windowID(element, pid: app.info.pid)
-        if id == nil { app.complete = false }
         if id == nil, element == direct {
           windowLog.info("Window discovery deferred: no window number")
         }
@@ -2868,9 +2868,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           id: id, role: self.attribute(element, kAXRoleAttribute),
           subrole: self.attribute(element, kAXSubroleAttribute))
         let decision = WindowClassifier.classify(candidate, ownPID: self.ownPID)
-        if decision == .unresolved || candidate.role == nil || candidate.subrole == nil {
-          app.complete = false
-        }
+        if decision == .unresolved { app.complete = false }
         if element == direct {
           switch decision {
           case .standard: break
@@ -2903,6 +2901,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
         return true
       })
+    if discovery.listing != .complete { app.complete = false }
+    return windows
   }
 
   /// The app's last focused window can be a background tab or on another macOS Space.

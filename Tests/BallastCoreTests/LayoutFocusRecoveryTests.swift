@@ -83,8 +83,8 @@ extension LayoutFocusTests {
     now += OwnerGate.cooldown
     let other = scene.session.model.spaceOrder[1]
     _ = try scene.session.show(other, raise: false, desktop: scene.desk).get()
-    let scheduled = scene.session.reflows.ownerAnswered(
-      editor.pid, shown: scene.session.setup.visible.values, settling: false)
+    let scheduled = scene.session.reflows.recover(
+      from: .complete, listed: [editor], shown: scene.session.setup.visible.values, settling: false)
     #expect(!scheduled && scene.session.reflows.pending.isEmpty)
     #expect(scene.session.concealer.concealed[editor] == parked)
   }
@@ -132,13 +132,14 @@ extension LayoutFocusTests {
     #expect(client.frames == frames && scene.desk.activated.isEmpty)
   }
 
-  @Test func oneAnswerRetilesOnlyTheShownSpaceWithoutActivation() throws {
+  @Test(arguments: [false, true])
+  func oneAnswerRetilesOnlyTheShownSpaceWithoutActivation(withSheet: Bool) throws {
     var now = 0.0
     var scene = try Desktop(clock: { now })
     let editor = scene.editor
     let sibling = WindowID(pid: editor.pid, number: 4)
-    scene.add(editor)
-    scene.add(sibling)
+    let editors = withSheet ? [editor] : [editor, sibling]
+    for id in editors { scene.add(id) }
     scene.session.model.focus(scene.a)
     let client = scene.desk.client
     let hidden = scene.session.concealer.concealed
@@ -148,17 +149,39 @@ extension LayoutFocusTests {
     let space = scene.key.space
     #expect(scene.session.placedFrames[space]?.map(\.window) == [scene.a, scene.b])
     let shown = scene.session.setup.visible.values
-    func reconcile() -> Bool {
-      guard client.gate.complete(editor.pid, { try? client.frame(of: editor).get() }) != nil else {
-        return false
+    let sheet = WindowID(pid: editor.pid, number: 5)
+    let elements = withSheet ? [editor, sheet] : editors
+    var discovery = WindowDiscovery<WindowID>()
+    var routes = NativeTabRouting<Int>(pid: editor.pid)
+    _ = routes.reconcile(listed: editors, alive: nil) { _ in nil }
+    func reconcile(failed: Bool = false) -> Bool {
+      let windows = client.gate.complete(editor.pid) {
+        discovery.windows(
+          listed: failed ? nil : elements, direct: editor, ownPID: 1, identify: { $0 },
+          candidate: { id, _ in
+            if id == sheet { return WindowCandidate(id: id, role: "AXSheet", subrole: nil) }
+            return WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+          }, confirmed: { _, _ in true })
       }
-      return scene.session.reflows.ownerAnswered(editor.pid, shown: shown, settling: false)
+      guard let windows else { return false }
+      let change = routes.reconcile(listed: windows.map(\.0), alive: nil) { _ in nil }
+      #expect(change.delta.isEmpty && change.retargeted.isEmpty)
+      if failed {
+        #expect(discovery.listing == .failed)
+        #expect(routes.listed.contains(editor))
+      } else {
+        #expect(discovery.listing == (withSheet ? .partial : .complete))
+      }
+      return scene.session.reflows.recover(
+        from: discovery.listing, listed: routes.listed, shown: shown, settling: false)
     }
     #expect(!reconcile())
     now += OwnerGate.cooldown
+    #expect(client.frame(of: editor) == .failure(.unresponsive))
     #expect(!reconcile())
     client.base.frameTimeouts = []
     now += OwnerGate.cooldown
+    if withSheet { #expect(!reconcile(failed: true)) }
     #expect(scene.session.reflows.pending.isEmpty)
     #expect(reconcile())
     #expect(!reconcile())
@@ -167,7 +190,7 @@ extension LayoutFocusTests {
     let before = client.base.moved.count
     _ = try scene.place(.stack).get()
     let placed = try #require(scene.session.placedFrames[space])
-    #expect(placed.map(\.window) == [scene.a, scene.b, editor, sibling])
+    #expect(placed.map(\.window) == [scene.a, scene.b] + editors)
     for tile in placed { #expect(client.base.frames[tile.window] == tile.frame) }
     #expect(!reconcile() && scene.session.reflows.pending.isEmpty)
     #expect(scene.session.model == original && scene.desk.activated.isEmpty)

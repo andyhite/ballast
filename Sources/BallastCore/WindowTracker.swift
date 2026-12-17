@@ -38,6 +38,11 @@ public enum WindowClassifier {
   }
 }
 
+/// Missing metadata prevents a complete restoration snapshot, not use of other known tiles.
+package enum WindowListing {
+  case failed, partial, complete
+}
+
 /// A creation or focus event can precede AXWindows, and a later listing can omit it again.
 package struct WindowDiscovery<Element: Hashable> {
   private struct Reference {
@@ -52,6 +57,7 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   private var references: [Reference] = []
+  package private(set) var listing: WindowListing = .failed
 
   package init() {}
 
@@ -72,20 +78,25 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   package mutating func windows(
-    listed: [Element], direct: Element?, ownPID: Int32, isPoll: Bool = true,
+    listed: [Element]?, direct: Element?, ownPID: Int32, isPoll: Bool = true,
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
+    listing = listed == nil ? .failed : .complete
     if let direct { remember(direct) }
     func observe(_ element: Element) -> Observation {
-      guard let id = identify(element) else { return .missingNumber }
-      return .identified(id, WindowClassifier.classify(candidate(id, element), ownPID: ownPID))
+      let window = identify(element).map { candidate($0, element) }
+      if listing == .complete && (window?.role == nil || window?.subrole == nil) {
+        listing = .partial
+      }
+      guard let window else { return .missingNumber }
+      return .identified(window.id, WindowClassifier.classify(window, ownPID: ownPID))
     }
 
     var result: [(WindowID, Element)] = []
     var observations: [Element: Observation] = [:]
     var claimed: [WindowID: Element] = [:]
-    for element in listed {
+    for element in listed ?? [] {
       guard observations[element] == nil else { continue }
       let observation = observe(element)
       if !references.isEmpty { observations[element] = observation }
@@ -328,17 +339,17 @@ public struct MinimizeReflow: Equatable, Sendable {
     if omitted[space]?.isEmpty == true { omitted[space] = nil }
   }
 
-  /// A completed listing, not just cooldown expiry, proves the owner answered again.
-  package mutating func ownerAnswered(
-    _ pid: Int32, shown: some Sequence<SpaceID>, settling: Bool
+  /// A failed list can still have remembered direct windows. Only a fresh answer counts.
+  package mutating func recover(
+    from listing: WindowListing, listed: some Collection<WindowID>,
+    shown: some Sequence<SpaceID>, settling: Bool
   ) -> Bool {
-    guard !settling, !omitted.isEmpty else { return false }
+    guard !settling, !omitted.isEmpty, listing != .failed else { return false }
     let idle = pending.isEmpty
     for space in shown {
-      guard let windows = omitted[space], windows.contains(where: { $0.pid == pid }) else {
-        continue
-      }
-      let remaining = windows.filter { $0.pid != pid }
+      guard let windows = omitted[space] else { continue }
+      let remaining = windows.subtracting(listed)
+      guard remaining.count < windows.count else { continue }
       omitted[space] = remaining.isEmpty ? nil : remaining
       pending.insert(space)
     }
