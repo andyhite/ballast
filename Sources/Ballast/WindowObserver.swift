@@ -1754,7 +1754,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return WindowKey(pid: host.pid, started: app.started, number: host.number)
     }
     app.discovery = discovery
-    if sessionStore.generation != nil {
+    if sessionStore.trackingGeneration != nil {
       for id in change.changedOwners { restart.edited(id) }
     }
     app.routes = routes

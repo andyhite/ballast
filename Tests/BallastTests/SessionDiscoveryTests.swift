@@ -649,6 +649,28 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     get throws { try Data(contentsOf: directory.appending(path: "Session/latest")) }
   }
 
+  @Test @MainActor func delayedLaunchKeyRestoresOnlyUneditedArrivals() throws {
+    let box = SessionSandbox()
+    let store = try launch([hint(a), hint(b)])
+    let original = try stored
+    box.defaults.set("on", forKey: "sessionRestoration")
+    let preferences = SessionPreferences(
+      defaults: box.defaults, store: store, provision: { false }, resetKey: { false })
+    let run = Run(store: store)
+    run.list([a, b])
+    run.discovery.edited(b)
+    try run.pass()
+    #expect(run.collections == 0)
+    #expect(run.session.model.space(ordinary)?.windows == [a, b])
+    #expect(try stored == original)
+    elapsed.withLock { $0 = 3600 }
+    try run.pass()
+    #expect(preferences.error == nil)
+    #expect(run.order == [a])
+    #expect(run.session.model.space(ordinary)?.windows == [b])
+    #expect(try stored != original)
+  }
+
   @Test func unchangedEvidencePassesWriteOnceThenOncePerHour() throws {
     let run = Run(store: try launch())
     run.list([a])

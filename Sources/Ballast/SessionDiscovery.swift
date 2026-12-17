@@ -27,7 +27,7 @@ final class SessionDiscovery {
   func changed() { refresh = .distantPast }
 
   func tick(runningStart: (Int32) -> Double?) {
-    guard store.generation != nil else { return }
+    guard store.trackingGeneration != nil else { return }
     restoration.tick(now: store.now, runningStart: runningStart)
   }
 
@@ -49,7 +49,7 @@ final class SessionDiscovery {
         titles.cancel(id)
       }
     }
-    guard store.generation != nil else { return }
+    guard store.trackingGeneration != nil else { return }
     if !delta.isEmpty { changed() }
     for id in delta.removed {
       placements[id] = nil
@@ -164,7 +164,7 @@ final class SessionDiscovery {
     rename: @escaping (WindowID, String) -> Void, collect: () -> Batch?
   ) -> TransitionResult? {
     guard let token = store.generation else {
-      if generation != nil { reset() }
+      if let generation, generation != store.trackingGeneration { reset() }
       return nil
     }
     if token != generation {
@@ -207,7 +207,10 @@ final class SessionDiscovery {
 
   func checkpoint(_ session: SpaceSession, tracker: some WindowTracking) {
     guard let generation else { return }
-    guard store.generation == generation else { return reset() }
+    guard store.generation == generation else {
+      if store.trackingGeneration != generation { reset() }
+      return
+    }
     let verified = restoration.checkpoint(session) { tracker.name(of: $0)?.nickname }
     guard verified != saved || !restoration.retired.isEmpty,
       let token = store.checkpoint(verified, closed: restoration.retired, generation: generation)

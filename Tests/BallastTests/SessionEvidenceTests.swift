@@ -207,13 +207,13 @@ import Testing
         }) != nil
     }
     #expect(!collect(false, secret, 1))
-    #expect(!collect(true, secret, SessionEvidence.windowLimit + 1))
+    #expect(!collect(true, secret, SessionHint.windowLimit + 1))
     #expect(loads == 0)
     #expect(!collect(true, nil, 1))
     #expect(!collect(true, SymmetricKey(data: Data([1])), 1))
     #expect(reads == 0)
-    #expect(collect(true, secret, SessionEvidence.windowLimit))
-    #expect(reads == SessionEvidence.windowLimit)
+    #expect(collect(true, secret, SessionHint.windowLimit))
+    #expect(reads == SessionHint.windowLimit)
     #expect(loads == 3)
   }
 

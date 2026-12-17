@@ -151,6 +151,8 @@ import Testing
     defer { chmod(parent.path, 0o700) }
     #expect(store.checkpoint([a], closed: [], generation: retry) == nil)
     try #require(chmod(parent.path, 0o700) == 0)
+    #expect(store.generation == nil)
+    elapsed.withLock { $0 += 3600 }
     #expect(store.generation == retry)
     #expect(store.load(retry) == peers)
 
@@ -220,11 +222,13 @@ import Testing
       #expect(store.load(retry) == peers)
     }
     #expect(try Data(contentsOf: file.url) == bytes)
-    elapsed.withLock { $0 = week - 1 }
+    #expect(store.problem == .writeFailed)
+    elapsed.withLock { $0 = week - 3601 }
     #expect(store.checkpoint(original, closed: [], generation: retry) == nil)
     let current = try #require(store.generation)
     #expect(store.load(current) == peers)
-    #expect(store.generation == current)
+    #expect(store.generation == nil)
+    elapsed.withLock { $0 = week - 1 }
 
     try #require(chmod(parent, 0o700) == 0)
     if saveFirst {
@@ -375,6 +379,17 @@ import Testing
     #expect(store.generation != nil)
   }
 
+  @Test func excessMissingWindowsAreEvictedByAgeWithoutReorderingSurvivors() throws {
+    let store = launch()
+    let missing = (0..<200).map { hint("missing-\($0)", seen: -Double(($0 * 17) % 200)) }
+    let live = (0..<100).map { hint("live-\($0)", seen: -300) }
+    let first = try #require(store.generation)
+    let token = try #require(store.checkpoint(missing, closed: [], generation: first))
+    let saved = try #require(store.checkpoint(live, closed: [], generation: token))
+    let newest = missing.filter { $0.lastSeen > start.addingTimeInterval(-156) }
+    #expect(store.load(saved) == newest + live)
+  }
+
   @Test func invalidOrExcessiveSnapshotsLeaveTheLastSessionIntact() throws {
     let store = launch()
     let a = hint("a")
@@ -384,20 +399,28 @@ import Testing
     let unresolved = SessionHint(
       id: UUID(), identity: .init(app: a.record.identity.app), space: spaces[0], floating: false,
       lastSeen: start)
-    let tooMany = (0..<SessionEvidence.windowLimit).map { hint(String($0)) }
+    let limit = (0..<SessionHint.windowLimit).map { hint(String($0)) }
     #expect(store.checkpoint([unresolved], closed: [], generation: token) == nil)
     #expect(store.checkpoint([a, a], closed: [], generation: token) == nil)
-    #expect(store.checkpoint(tooMany, closed: [], generation: token) == nil)
-    #expect(store.checkpoint(tooMany + [a], closed: [], generation: token) == nil)
+    #expect(store.checkpoint(limit + [a], closed: [], generation: token) == nil)
     #expect(try Data(contentsOf: file.url) == bytes)
     #expect(store.load(token) == [a])
+    let full = try #require(store.checkpoint(limit, closed: [], generation: token))
+    #expect(store.load(full) == limit)
   }
 
-  @Test @MainActor func wrongKeyReportsOnceAndNextSaveRestoresNormally() throws {
+  @Test(arguments: [nil, 10, SessionFile.maxPlaintext + 29])
+  @MainActor func unreadableReportsOnceAndNextSaveRestoresNormally(size: Int?) throws {
     let box = SessionSandbox()
     let preferences = box.launch()
     preferences.setEnabled(true)
-    try box.file.replace(Data(#"{"version":1,"hints":[]}"#.utf8), using: key)
+    if let size {
+      try FileManager.default.createDirectory(
+        at: box.file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data(count: size).write(to: box.file.url)
+    } else {
+      try box.file.replace(Data(#"{"version":1,"hints":[]}"#.utf8), using: key)
+    }
     let bytes = try Data(contentsOf: box.file.url)
     let store = preferences.store
     let token = try #require(store.generation)
@@ -410,12 +433,81 @@ import Testing
     } onChange: {
       changes.withLock { $0 += 1 }
     }
+    #expect(store.load(token).isEmpty)
     let next = try box.save(store)
     #expect(store.load(next).first?.nickname == "Private label")
     #expect(changes.withLock { $0 } == 0)
     let reopened = box.launch()
     #expect(reopened.store.load(try #require(reopened.store.generation)).count == 1)
     #expect(reopened.error == nil)
+  }
+
+  @Test func unsafePathsCannotReplaceEvenAnUnreadableSnapshot() throws {
+    let target = directory.appending(path: "target")
+    try FileManager.default.createDirectory(
+      at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("keep".utf8).write(to: target)
+    for kind in [S_IFLNK, S_IFDIR, S_IFIFO] {
+      let store = launch()
+      let token = try #require(store.generation)
+      try Data(count: 10).write(to: file.url)
+      #expect(store.load(token).isEmpty)
+      #expect(store.problem == .unreadable)
+      try FileManager.default.removeItem(at: file.url)
+      switch kind {
+      case S_IFLNK:
+        try FileManager.default.createSymbolicLink(at: file.url, withDestinationURL: target)
+      case S_IFDIR:
+        try FileManager.default.createDirectory(at: file.url, withIntermediateDirectories: false)
+      default:
+        try #require(mkfifo(file.url.path, 0o600) == 0)
+      }
+      #expect(store.checkpoint([hint("a")], closed: [], generation: token) == nil)
+      #expect(store.problem == .readFailed)
+      var info = stat()
+      try #require(lstat(file.url.path, &info) == 0)
+      #expect(info.st_mode & S_IFMT == kind)
+      #expect(try Data(contentsOf: target) == Data("keep".utf8))
+      try FileManager.default.removeItem(at: file.url)
+    }
+  }
+
+  @Test func failedWritesStopAcrossTenPublishesAndRetryAfterAnHour() throws {
+    let counts = Mutex((keys: 0, files: 0))
+    let store = SessionStore(
+      enabled: true, file: file,
+      readFile: { [self] key in
+        counts.withLock { $0.files += 1 }
+        return try file.read(using: key)
+      },
+      loadKey: { [key] in
+        counts.withLock { $0.keys += 1 }
+        return key
+      }, clock: { [self] in start.addingTimeInterval(elapsed.withLock { $0 }) })
+    let parent = file.url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    try #require(chmod(parent.path, 0o500) == 0)
+    defer { chmod(parent.path, 0o700) }
+    let token = try #require(store.generation)
+    let live = [hint("a")]
+    #expect(store.checkpoint(live, closed: [], generation: token) == nil)
+    #expect(store.problem == .writeFailed)
+    try #require(chmod(parent.path, 0o700) == 0)
+    for _ in 0..<10 {
+      elapsed.withLock { $0 += 2 }
+      #expect(store.generation == nil)
+      #expect(store.evidenceKey() == nil)
+      #expect(store.checkpoint(live, closed: [], generation: token) == nil)
+    }
+    elapsed.withLock { $0 = 3599 }
+    #expect(store.load(token).isEmpty)
+    #expect(counts.withLock { $0.keys == 1 && $0.files == 1 })
+    elapsed.withLock { $0 = 3600 }
+    #expect(store.load(token).isEmpty)
+    #expect(store.problem == .writeFailed)
+    let retry = try #require(store.checkpoint(live, closed: [], generation: token))
+    #expect(store.problem == nil)
+    #expect(store.load(retry) == live)
   }
 
   @Test(arguments: [false, true])
@@ -471,6 +563,15 @@ import Testing
     let rule = Adoption.place(space: spaces[1], floating: false)
     let arrival = SessionMatcher.Arrival(
       key: window, identity: a.record.identity, placement: .ordinary(rule))
+    let parent = file.url.deletingLastPathComponent().path
+    try #require(chmod(parent, 0o500) == 0)
+    defer { chmod(parent, 0o700) }
+    let current = try #require(store.generation)
+    #expect(store.checkpoint([hint("b")], closed: [], generation: current) == nil)
+    #expect(store.problem == .writeFailed)
+    expectOrdinaryAdoption(of: a, among: store.load(current))
+    #expect(try Data(contentsOf: file.url) == bytes)
+    try #require(chmod(parent, 0o700) == 0)
     for (version, fields) in [
       (2, item), (1, [:]), (1, item.merging(["width": 1.1]) { $1 }),
       (1, item.merging(["app": "AA=="]) { $1 }),
@@ -478,6 +579,7 @@ import Testing
     ] {
       let data = try JSONSerialization.data(withJSONObject: ["version": version, "hints": [fields]])
       try file.replace(data, using: key)
+      let sealed = try Data(contentsOf: file.url)
       let store = launch()
       let token = try #require(store.generation)
       let loaded = store.load(token)
@@ -488,6 +590,7 @@ import Testing
       #expect(plan.decisions[window] == .adopt(rule))
       #expect(store.checkpoint([a], closed: [], generation: token) == nil)
       #expect(try file.read(using: key) == data)
+      #expect(try Data(contentsOf: file.url) == sealed)
     }
     let preferences = SessionSandbox().resume(store)
     preferences.clear()

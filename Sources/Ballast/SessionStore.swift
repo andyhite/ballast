@@ -10,7 +10,7 @@ import Synchronization
 @Observable
 final class SessionStore: Sendable {
   enum Problem: Error {
-    case unreadable, newerVersion, keyUnavailable, readFailed
+    case unreadable, newerVersion, keyUnavailable, readFailed, writeFailed
   }
 
   private struct State {
@@ -102,6 +102,9 @@ final class SessionStore: Sendable {
     }
   }
 
+  // Remember ordinary placements and user edits during a retry delay, not new evidence.
+  var trackingGeneration: UUID? { state.withLock { $0.generation } }
+
   var generation: UUID? {
     state.withLock { state in
       guard !state.eraseFailed, state.failedAt == nil || state.canRead(at: clock()) else {
@@ -113,13 +116,17 @@ final class SessionStore: Sendable {
   var now: Date { clock() }
 
   @discardableResult
-  func setEnabled(_ enabled: Bool) -> Bool {
+  func setEnabled(_ enabled: Bool, keyAvailable: Bool = true) -> Bool {
     state.withLock { state in
       if !enabled { state.generation = nil }
       if !enabled || state.eraseFailed {
         guard erase(&state) else { return false }
       }
       if enabled && state.generation == nil { state.generation = UUID() }
+      if enabled && !keyAvailable {
+        state.failedAt = clock()
+        problem = .keyUnavailable
+      }
       return true
     }
   }
@@ -149,7 +156,9 @@ final class SessionStore: Sendable {
       let now = clock()
       guard let (key, saved) = snapshot(at: now, state: &state) else { return [] }
       let fresh = state.fresh(saved, at: now)
-      persistPruning(fresh, using: key, state: &state)
+      if !state.pendingPrune.isEmpty {
+        _ = persist(fresh, using: key, at: now, state: &state)
+      }
       return fresh
     }
   }
@@ -163,22 +172,23 @@ final class SessionStore: Sendable {
     return key
   }
 
-  private func snapshot(at now: Date, state: inout State) -> (SymmetricKey, [SessionHint])? {
+  private func snapshot(at now: Date, state: inout State, saving: Bool = false)
+    -> (SymmetricKey, [SessionHint])?
+  {
     state.checkedThrough = max(state.checkedThrough, now)
     guard state.canRead(at: now), let key = key(at: now, state: &state) else { return nil }
     state.failedAt = nil
-    if state.replaceUnreadable {
-      problem = .unreadable
-      return (key, [])
-    }
+    // Before replacing an unreadable file, check that the path still holds one.
+    if state.replaceUnreadable && !saving && problem == .unreadable { return (key, []) }
     do {
       let hints = try read(key)
+      state.replaceUnreadable = false
       if problem == .readFailed || problem == .keyUnavailable { problem = nil }
       return (key, hints)
-    } catch let failure as SessionFile.Failure where failure == .authentication {
+    } catch let failure as SessionFile.Failure where failure == .unreadable {
       state.pendingPrune.removeAll()
       state.replaceUnreadable = true
-      problem = .unreadable
+      if problem != .writeFailed { problem = .unreadable }
       return (key, [])
     } catch Problem.newerVersion {
       state.generation = nil
@@ -190,9 +200,23 @@ final class SessionStore: Sendable {
     return nil
   }
 
-  private func persistPruning(_ fresh: [SessionHint], using key: SymmetricKey, state: inout State) {
-    if !state.pendingPrune.isEmpty, (try? write(fresh, key)) != nil {
+  private func persist(
+    _ hints: [SessionHint], using key: SymmetricKey, at now: Date, state: inout State
+  ) -> Bool {
+    do {
+      if hints.isEmpty {
+        try file.erase()
+      } else {
+        try file.replace(JSONEncoder().encode(Session(hints: hints)), using: key)
+      }
       state.pendingPrune.removeAll()
+      state.replaceUnreadable = false
+      if problem == .writeFailed { problem = nil }
+      return true
+    } catch {
+      state.failedAt = now
+      problem = .writeFailed
+      return false
     }
   }
 
@@ -208,23 +232,19 @@ final class SessionStore: Sendable {
       // A failed first write can leave expired evidence only in the caller's retry queue.
       let incomingFresh = verified.allSatisfy { state.isFresh($0, at: now) }
       if !incomingFresh { state.generation = UUID() }
-      guard let (key, saved) = snapshot(at: now, state: &state) else { return nil }
+      guard let (key, saved) = snapshot(at: now, state: &state, saving: true) else { return nil }
       let pending = state.fresh(saved, at: now)
       guard incomingFresh else {
         state.checkedThrough = .distantPast
-        persistPruning(pending, using: key, state: &state)
+        if !state.pendingPrune.isEmpty {
+          _ = persist(pending, using: key, at: now, state: &state)
+        }
         return nil
       }
       let next = SessionHint.merging(verified, pending: pending, closed: closed)
-      guard next.count <= SessionEvidence.windowLimit else {
-        persistPruning(pending, using: key, state: &state)
-        return nil
-      }
       if next != saved || state.replaceUnreadable {
-        guard (try? write(next, key)) != nil else { return nil }
-        state.replaceUnreadable = false
+        guard persist(next, using: key, at: now, state: &state) else { return nil }
       }
-      state.pendingPrune.removeAll()
       state.checkedThrough = .distantPast
       state.generation = UUID()
       return state.generation
@@ -232,7 +252,7 @@ final class SessionStore: Sendable {
   }
 
   private func valid(_ hints: [SessionHint]) -> Bool {
-    let limit = SessionEvidence.windowLimit
+    let limit = SessionHint.windowLimit
     guard hints.count <= limit else { return false }
     var ids = Set<UUID>()
     return hints.allSatisfy { $0.isValid(limit: limit) && ids.insert($0.id).inserted }
@@ -245,10 +265,5 @@ final class SessionStore: Sendable {
       throw SessionFile.Failure(reason: "invalid session")
     }
     return session.hints
-  }
-
-  private func write(_ hints: [SessionHint], _ key: SymmetricKey) throws {
-    if hints.isEmpty { return try file.erase() }
-    try file.replace(JSONEncoder().encode(Session(hints: hints)), using: key)
   }
 }

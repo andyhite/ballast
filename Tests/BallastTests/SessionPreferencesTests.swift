@@ -208,6 +208,40 @@ final class SessionSandbox {
     try box.save(retried.store)
   }
 
+  @Test func deniedKeyOnLaunchRetriesAfterAnHourWithoutReplacingSavedData() throws {
+    let box = SessionSandbox()
+    let time = Mutex(10.0)
+    let keys = Mutex(SessionKeyStoreTests.Fake())
+    box.defaults.set("on", forKey: "sessionRestoration")
+    func launch() -> SessionPreferences {
+      let store = SessionStore(
+        file: box.file, loadKey: { keys.withLock { $0.store.load() } },
+        clock: { Date(timeIntervalSince1970: time.withLock { $0 }) })
+      return SessionPreferences(
+        defaults: box.defaults, store: store,
+        provision: { keys.withLock { $0.store.provision() != nil } },
+        resetKey: { keys.withLock { $0.store.reset() } })
+    }
+    let first = launch()
+    try box.save(first.store)
+    let bytes = try Data(contentsOf: box.file.url)
+    let key = try #require(keys.withLock { $0.item })
+    keys.withLock { $0.readStatus = errSecInteractionNotAllowed }
+    let denied = launch()
+    #expect(denied.enabled && denied.error != nil && denied.store.generation == nil)
+    time.withLock { $0 += 3599 }
+    #expect(denied.store.generation == nil)
+    keys.withLock { $0.readStatus = nil }
+    time.withLock { $0 += 1 }
+    let token = try #require(denied.store.generation)
+    #expect(denied.store.load(token).count == 1)
+    #expect(denied.error == nil)
+    #expect(try Data(contentsOf: box.file.url) == bytes)
+    let (item, adds, deletes) = keys.withLock { ($0.item, $0.adds, $0.deletes) }
+    #expect(item == key && adds == 1 && deletes == 0)
+    try box.save(denied.store)
+  }
+
   // An offscreen hosting view has no VoiceOver tree. Exercise SwiftUI’s actual button action.
   private struct CaptureButton: PrimitiveButtonStyle {
     let capture: (@escaping () -> Void) -> Void
@@ -265,6 +299,21 @@ final class SessionSandbox {
     #expect(store.load(try #require(store.generation)).isEmpty)
     let newer = try render("newer")
     #expect(newer != unreadable && newer != on)
+    preferences.clear()
+    try box.file.replace(Data(#"{"version":1}"#.utf8), using: box.key)
+    #expect(store.load(try #require(store.generation)).isEmpty)
+    #expect(preferences.error?.contains("Clear Saved Session") == true)
+    #expect(try render("readFailed") != on)
+    preferences.clear()
+    let token = try box.save(store)
+    let saved = store.load(token)
+    let folder = box.file.url.deletingLastPathComponent().path
+    try #require(chmod(folder, 0o500) == 0)
+    defer { chmod(folder, 0o700) }
+    #expect(store.checkpoint([], closed: Set(saved.map(\.id)), generation: token) == nil)
+    #expect(preferences.error?.contains("couldn’t save") == true)
+    #expect(try render("writeFailed") != on)
+    try #require(chmod(folder, 0o700) == 0)
     preferences.clear()
     try FileManager.default.createDirectory(at: box.file.url, withIntermediateDirectories: true)
     preferences.clear()

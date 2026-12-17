@@ -58,7 +58,9 @@ Ballast needs a unique match for the app and a stable local document URL the app
 
 Ballast keeps one encrypted session on this Mac, not a history. It saves those properties, last-seen dates and keyed fingerprints of apps and documents. The key stays separate in the local login keychain. The session contains no raw titles, paths, URLs, Accessibility identifiers or screenshots. Nicknames are saved as labels, never used to identify a window. Session data and keys stay out of diagnostic reports and bug reports.
 
-When a window closes, Ballast removes its entry only if the same app process is still running at least 15 seconds later. If the app quits during that time, Ballast keeps the entry. A missing window expires seven days after Ballast last identified it, even if you restart again.
+When a window closes, Ballast removes its entry only if the same app process is still running at least 15 seconds later. If the app quits during that time, Ballast keeps the entry. A missing window expires seven days after Ballast last identified it, even if you restart again. To stay within 256 entries, Ballast drops the oldest missing windows first. If more than 256 windows are open, Ballast keeps the previous session.
+
+If Ballast can’t access the session key, read the session or save changes, check **Settings → General** for the error. Ballast retries after an hour. A damaged file that Ballast can’t decrypt is replaced on the next save. A session from a newer version of Ballast stays untouched.
 
 Choose **Clear Saved Session** to delete the saved entries and their key and cancel pending matches. If restoration is on, Ballast creates a new key and can save windows it observes afterward, including ones still open. Turning restoration off deletes the session and its key and stops collection. Neither action moves windows, changes app rules or erases live-window or emergency recovery. If deletion fails, saving and matching stop. Check access to your login keychain and `~/Library/Application Support/Ballast/Session`, then try **Clear Saved Session** again.
 

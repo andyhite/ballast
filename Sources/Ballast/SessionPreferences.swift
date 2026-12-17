@@ -24,7 +24,10 @@ final class SessionPreferences {
     case .keyUnavailable:
       return Self.keyError
     case .readFailed:
-      return "Ballast couldn’t read the saved session. Saving and matching are paused."
+      return "Ballast couldn’t read the saved session. Use Clear Saved Session to start over."
+    case .writeFailed:
+      return "Ballast couldn’t save the session. Check available disk space "
+        + "and folder permissions. Ballast will retry in an hour."
     case nil:
       return nil
     }
@@ -47,11 +50,7 @@ final class SessionPreferences {
     consent = defaults.string(forKey: Self.key).flatMap(Consent.init(rawValue:)) ?? .off
     switch consent {
     case .on:
-      if provision() {
-        store.setEnabled(true)
-      } else {
-        consentError = Self.keyError
-      }
+      store.setEnabled(true, keyAvailable: provision())
     case .off: break
     case .clearing, .disabling: clear()
     }

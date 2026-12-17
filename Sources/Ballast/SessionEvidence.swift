@@ -7,8 +7,6 @@ import UniformTypeIdentifiers
 /// One opt-in pass over already discovered windows. No title, nickname, role or AXIdentifier
 /// (even a UUID-shaped one) proves that an app will reuse it for the same document.
 enum SessionEvidence {
-  static let windowLimit = 256
-
   /// A partial pass could hide a competitor. Keep unresolved windows in the matcher's app
   /// index, and return no batch at all if we cannot address every identified window.
   static func collect(
@@ -16,7 +14,7 @@ enum SessionEvidence {
     bundleID: (Int32) -> String?, windowKey: (WindowID) -> WindowKey?,
     read: (WindowID, String) -> String?
   ) -> [WindowKey: SessionMatcher.Identity]? {
-    guard enabled, listed.count <= windowLimit else { return nil }
+    guard enabled, listed.count <= SessionHint.windowLimit else { return nil }
     if listed.isEmpty { return [:] }
     guard let key = loadKey(), key.bitCount == 256 else { return nil }
     var result: [WindowKey: SessionMatcher.Identity] = [:]

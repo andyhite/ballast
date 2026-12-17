@@ -3,6 +3,8 @@ import Foundation
 /// The restart allowlist. Array order within a Space is its saved window order.
 package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertible, CustomReflectable
 {
+  package static let windowLimit = 256
+
   package struct Group: Codable, Equatable, Sendable {
     package let id: UUID
     package let rank: Int
@@ -101,6 +103,15 @@ package struct SessionHint: Codable, Equatable, Sendable, CustomStringConvertibl
       guard current.removeValue(forKey: hint.id) != nil else { continue }
       result.append(hint)
       if let waiting = after[hint.id] { result += waiting }
+    }
+    // Evict by age without changing Space order or dropping a live window.
+    if result.count > windowLimit {
+      let liveIDs = Set(live.map(\.id))
+      let oldest = result.indices.filter { !liveIDs.contains(result[$0].id) }
+        .sorted { result[$0].lastSeen < result[$1].lastSeen }
+        .prefix(result.count - windowLimit)
+      let evicted = Set(oldest.map { result[$0].id })
+      result.removeAll { evicted.contains($0.id) }
     }
     return result
   }
