@@ -268,6 +268,17 @@ private func expectArranged(
     #expect(!e.settling && !e.stale(since: b))
   }
 
+  @Test func delayedApplyCannotReopenASettledEpoch() {
+    let epoch = DisplayEpoch()
+    let a = epoch.issue()
+    let b = epoch.issue()
+    epoch.apply(b)
+    epoch.apply(a)
+    #expect(!epoch.settling)
+    #expect(!epoch.stale(since: b))
+    #expect(epoch.stale(since: a))
+  }
+
   @Test func displayEpochStalesInterruptedPassesAndSleepResumeTokens() {
     let e = DisplayEpoch()
     e.apply(e.issue())

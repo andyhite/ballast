@@ -16,7 +16,7 @@ package final class DisplayEpoch: Sendable {
   package var issued: UInt64 { issuedGeneration.load(ordering: .sequentiallyConsistent) }
 
   package func apply(_ generation: UInt64) {
-    appliedGeneration.store(generation, ordering: .sequentiallyConsistent)
+    appliedGeneration.max(generation, ordering: .sequentiallyConsistent)
   }
 
   package var settling: Bool {

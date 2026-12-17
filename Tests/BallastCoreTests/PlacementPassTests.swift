@@ -232,6 +232,30 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
         screens: laptopOnly.screens, concealed: []) == nil)
   }
 
+  @Test func reconcileResamplesOnlyWhileScreensAreMissing() throws {
+    let config = makeConfig()
+    var session = SpaceSession(model: makeModel(config))
+    let change = PlacementChange()
+    #expect(change.retry(arrangement: session.setup.current, plan: nil) == .none)
+    session.setup.displaysChanged(docked.displays, model: session.model, saved: config.mappings)
+    let previous = DisplaySnapshot(displays: docked.displays, screens: laptopOnly.screens)
+    let missing = session.plan(screens: previous.screens)
+    #expect(change.retry(arrangement: session.setup.current, plan: missing) == .snapshot)
+
+    let epoch = DisplayEpoch()
+    let start = epoch.issued
+    let same = DisplaySnapshot(displays: docked.displays, screens: laptopOnly.screens)
+    #expect(!same.replaces(previous, epoch: epoch, since: start))
+    let fresh = DisplaySnapshot(displays: docked.displays, screens: docked.screens)
+    #expect(fresh.replaces(previous, epoch: epoch, since: start))
+    let plan = try #require(session.plan(screens: fresh.screens))
+    expectPlaced(plan, session.setup, session.model, config, docked)
+    #expect(change.retry(arrangement: session.setup.current, plan: plan) == .none)
+
+    epoch.apply(epoch.issue())
+    #expect(!fresh.replaces(previous, epoch: epoch, since: start))
+  }
+
   @Test(
     arguments: [
       // before, now, target -> raised
@@ -389,6 +413,7 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
       FocusRestore.window(
         before: ready.before, now: nil, target: session.model.focusTarget, onScreen: [before],
         model: session.model) == before)
+    change.complete(stale: false)
 
     change.noteFocus(nil)
     change.noteFocus(before)
@@ -396,6 +421,43 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     let repeated = try #require(next)
     #expect(!repeated.changed)
     #expect(repeated.before == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func interruptedPlacementRetriesTheOriginalFocusOnce(failedShow: Bool) throws {
+    let config = makeConfig()
+    var session = SpaceSession(model: makeModel(config))
+    var change = PlacementChange()
+    let before = w(10, 1)
+    let hidden = w(40, 1)
+    change.noteFocus(before)
+    let changed = session.setup.displaysChanged(
+      docked.displays, model: session.model, saved: config.mappings)
+    let plan = try #require(session.plan(screens: docked.screens))
+    let first = change.take(changed: changed, plan: plan)
+    #expect(first?.changed == true)
+    // A failed show returns before completion; a newer event can interrupt tiling itself.
+    if !failedShow { change.complete(stale: true) }
+    #expect(change.retry(arrangement: session.setup.current, plan: plan) == .placement)
+
+    change.noteFocus(hidden)
+    let repeated = session.setup.displaysChanged(
+      docked.displays, model: session.model, saved: config.mappings)
+    #expect(!repeated)
+    let retry = change.take(changed: repeated, plan: plan)
+    let pass = try #require(retry)
+    #expect(pass.changed)
+    #expect(pass.before == before)
+    #expect(
+      FocusRestore.window(
+        before: pass.before, now: hidden, target: session.model.focusTarget, onScreen: [before],
+        model: session.model) == before)
+    change.complete(stale: false)
+    #expect(change.retry(arrangement: session.setup.current, plan: plan) == .none)
+    change.noteFocus(hidden)
+    let next = change.take(changed: repeated, plan: plan)
+    #expect(next?.changed == false)
+    #expect(next?.before == hidden)
   }
 
   @Test func aPendingSnapshotPreventsParkingUntilApplied() throws {

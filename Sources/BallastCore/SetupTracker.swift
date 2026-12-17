@@ -171,6 +171,21 @@ public struct PlacementPlan: Equatable, Sendable {
   }
 }
 
+/// A reconcile read can race a real notification while waiting for the main thread.
+package struct DisplaySnapshot: Equatable, Sendable {
+  package let displays: [DisplayDescriptor]
+  package let screens: [ScreenArea]
+
+  package init(displays: [DisplayDescriptor], screens: [ScreenArea]) {
+    self.displays = displays
+    self.screens = screens
+  }
+
+  package func replaces(_ previous: Self, epoch: DisplayEpoch, since start: UInt64) -> Bool {
+    self != previous && !epoch.stale(since: start)
+  }
+}
+
 /// One burst can span sleep and several snapshots without a usable screen. Even a nil
 /// focus is a sample; never replace it with the focus macOS picked during the change.
 package struct PlacementChange {
@@ -192,8 +207,19 @@ package struct PlacementChange {
     // The tracker may already recognize the new setup before NSScreen catches up.
     self.changed = self.changed || changed
     guard let plan else { return nil }
-    defer { self = PlacementChange() }
     return (plan, self.changed, before)
+  }
+
+  package mutating func complete(stale: Bool) {
+    if !stale { self = PlacementChange() }
+  }
+
+  package enum Retry { case snapshot, placement, none }
+
+  package func retry(arrangement: ScreenArrangement?, plan: PlacementPlan?) -> Retry {
+    guard arrangement != nil else { return .none }
+    guard plan != nil else { return .snapshot }
+    return changed || recorded ? .placement : .none
   }
 }
 

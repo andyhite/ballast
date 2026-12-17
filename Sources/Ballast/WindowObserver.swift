@@ -1603,8 +1603,29 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     // A takeover that failed is retried here, also when the listing did not change.
     pruneRecovery(alive)
     var returned = false
-    if !settling, plan() != nil, case .returning = session.comparison.phase {
-      returned = session.endComparison(.interrupted, desktop: desktop())
+    if !settling {
+      let plan = plan()
+      switch placementChange.retry(arrangement: setup.current, plan: plan) {
+      case .snapshot:
+        let start = epoch.issued
+        guard !epoch.settling else { break }
+        let previous = DisplaySnapshot(displays: displays, screens: screens)
+        DispatchQueue.main.async {
+          let fresh = DisplaySnapshot(
+            displays: ActiveDisplays.snapshot(), screens: Controller.screens())
+          if fresh.replaces(previous, epoch: self.epoch, since: start) {
+            self.displaysChanged(fresh.displays, screens: fresh.screens)
+          }
+        }
+      case .placement:
+        needsPlacement = false
+        placementPass(fullSweep: true)
+        return publish()
+      case .none:
+        if plan != nil, case .returning = session.comparison.phase {
+          returned = session.endComparison(.interrupted, desktop: desktop())
+        }
+      }
     }
     checkComparisonFocus()
     let required = retryRecovery() || returned || needsPlacement
@@ -2226,6 +2247,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       else { return }
     }
     tilePass(raising: changed && !restored)
+    defer { placementChange.complete(stale: stale(since: start)) }
     guard !restored, changed, case .success(let focused) = focusedElement(),
       !stale(since: start)
     else { return }

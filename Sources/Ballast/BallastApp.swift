@@ -1042,7 +1042,7 @@ final class Controller {
 
   /// Screens as Accessibility sees them. The first `NSScreen` is the primary, whose Cocoa
   /// origin is (0, 0) and whose top edge is y = 0 for Accessibility.
-  private static func screens() -> [ScreenArea] {
+  static func screens() -> [ScreenArea] {
     let screens = NSScreen.screens
     let primaryHeight = screens.first?.frame.height ?? 0
     return screens.map { screen in
