@@ -411,6 +411,35 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(target == nil)
   }
 
+  @Test func repeatedTitleBarSamplesPreserveThePreviewAndDrop() {
+    let cases: [(CGRect, CGPoint, DropTarget?, DragOutcome)] = [
+      (
+        CGRect(x: 280, y: 0, width: 720, height: 400), CGPoint(x: 380, y: 20),
+        .tile(primary), .run([catalog("swap-left")])
+      ),
+      (
+        CGRect(x: 470, y: 0, width: 530, height: 400), CGPoint(x: 700, y: 20),
+        nil, .restore
+      ),
+      (
+        CGRect(x: 30, y: 0, width: 970, height: 400), CGPoint(x: 80, y: 40),
+        .spaceBar(two, bar[1].1), .run([.send(to: two, follow: false)])
+      ),
+      (
+        CGRect(x: 1300, y: 30, width: 430, height: 430), CGPoint(x: 1500, y: 300),
+        .display(two), .run([catalog("follow-to-display-right")])
+      ),
+    ]
+    for (end, pointer, target, outcome) in cases {
+      var drag = WindowDrag(window: top, start: frames[1].frame, end: end, pointer: pointer)
+      // The first AX notification also calls updateDrag, then mouse-up reads the frame again.
+      (drag.end, drag.pointer) = (end, pointer)
+      #expect(land(drag).1 == target)
+      (drag.end, drag.pointer) = (end, pointer)
+      #expect(land(drag).0 == outcome)
+    }
+  }
+
   @Test func titleBarMoveStaysAMoveWhenOneEdgeReturnsAtRelease() {
     // Both edges moved in the first sample; at release the right edge is back where it began.
     // The pointer sits on the moved left edge, over the primary.

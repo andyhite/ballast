@@ -53,9 +53,13 @@ public struct WindowDrag: Equatable, Sendable {
   /// Each frame observed during the drag, ending with the frame at mouse-up.
   public var end: CGRect {
     willSet {
+      guard history != .move, !FrameApplier.same(start, end) else { return }
       // A title-bar move can return one edge to its starting point as macOS changes the size.
-      if history != .move, !FrameApplier.same(start, end) {
-        history = movedBothEdges ? .move : .resize
+      if movedBothEdges {
+        history = .move
+      } else if !FrameApplier.same(end, newValue) || resizedEdges() != (nil, nil) {
+        // A repeated frame alone proves nothing, but the pointer may have held a now-stopped edge.
+        history = .resize
       }
     }
   }
