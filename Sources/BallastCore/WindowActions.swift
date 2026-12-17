@@ -135,6 +135,8 @@ public struct ActionContext: Equatable, Sendable {
   public var resolution: SpaceResolution?
   /// The effective layout, including a temporary choice for this Space.
   public var layout: LayoutName
+  /// Includes overflow and inactive stack members. Nil until the first pass.
+  var arranged: Set<WindowID>?
 
   public init(
     frames: [WindowFrame] = [], displays: [SpaceID: CGRect] = [:],
@@ -200,9 +202,15 @@ public enum WindowActions {
         let i = windows.firstIndex(of: window)
       else { return .none }
       let step = action == .focusNext ? 1 : windows.count - 1
-      let target = windows[(i + step) % windows.count]
-      model.focus(target)
-      return .focus(target)
+      var index = i
+      for _ in 1..<windows.count {
+        index = (index + step) % windows.count
+        let target = windows[index]
+        guard context.arranged?.contains(target) != false else { continue }
+        model.focus(target)
+        return .focus(target)
+      }
+      return .none
     case .focusWindow(let target):
       guard let space = model.spaceID(containing: target), model.focus(target) else {
         return .none

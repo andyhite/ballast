@@ -100,7 +100,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Call after the Space's windows change, whatever layout shows, so Track boundaries
   /// follow closes and moves made while another layout was in use.
   public mutating func windowsChanged(_ input: LayoutInput) {
-    trackSizing = trackSizing.matched(to: input.tiled, groupSize: input.preferences.trackGroupSize)
+    trackSizing = trackSizing.matched(
+      to: input.sizingTiles, groupSize: input.preferences.trackGroupSize)
   }
 
   /// A new display setup resolved this Space. It follows the setup's layout unless Monocle
@@ -166,6 +167,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   mutating func forget(_ window: WindowID) {
     if maximized == window { maximized = nil }
     unmaximized[window] = nil
+    trackSizing.forget(window)
+    scrollSizing.forget(window)
   }
 
   /// Membership outlasts eligibility: a minimized or unlisted float still owns its frame.
@@ -274,6 +277,10 @@ public struct SpaceLayoutState: Equatable, Sendable {
     let suspended = layout == .floating && !space.stackGroups.isEmpty
     let selected = suspended ? [:] : input.project(space.stackGroups)
     if !suspended {
+      if members.windows.count != space.windows.count {
+        input.sizingOrder =
+          selected.isEmpty ? space.windows : space.windows.filter { input.tileID(for: $0) == $0 }
+      }
       windowsChanged(input)
       if let window = maximized, let active = selected[input.tileID(for: window)] {
         maximized = active

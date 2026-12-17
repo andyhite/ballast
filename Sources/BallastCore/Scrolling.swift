@@ -31,7 +31,12 @@ public enum ScrollingLayout {
     public func scrolled(_ input: LayoutInput, focus: WindowID?) -> Sizing {
       let tiled = input.tiled
       var result = self
-      result.widths = widths.filter { tiled.contains($0.key) }
+      if !widths.isEmpty {
+        let members = input.sizingOrder ?? tiled
+        result.widths = widths.filter {
+          !input.floating.contains($0.key) && members.contains($0.key)
+        }
+      }
       guard !tiled.isEmpty else {
         (result.anchor, result.position) = (nil, 0)
         return result
@@ -40,6 +45,11 @@ public enum ScrollingLayout {
       if let focus, let f = tiled.firstIndex(of: focus) { index = f }
       (result.anchor, result.position) = (tiled[index], index)
       return result
+    }
+
+    mutating func forget(_ window: WindowID) {
+      widths[window] = nil
+      if anchor == window { anchor = nil }
     }
 
     /// An anchor requests the tile width itself; only ordinary column shares include a gap.

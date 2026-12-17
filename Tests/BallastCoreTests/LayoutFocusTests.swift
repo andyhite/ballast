@@ -69,12 +69,30 @@ import Testing
     mutating func select(_ action: WindowAction, absent: WindowID? = nil) -> TransitionResult {
       let context = ActionContext(
         displays: session.isShown(key.space) ? [key.space: screen.frame] : [:])
-      let setup = session.setup
-      let (step, rollback) = WindowActions.begin(
-        action, model: &session.model, setup: setup, context: context)
+      let (step, rollback) = session.beginAction(action, context: context, desktop: desktop)
       #expect(step == .focus(target) || step == .show(key.space))
       return place(rollback, activate: true, absent: absent)
     }
+  }
+
+  @Test(arguments: [LayoutName.stack, .bsp, .grid, .monocle, .scrolling])
+  func nextSkipsAnOmittedMemberButExplicitFocusStillRefusesIt(_ layout: LayoutName) throws {
+    var scene = try Scene(layout)
+    let absent = WindowID(pid: 10, number: 5)
+    scene.session.model.adopt(absent, into: scene.key.space)
+    scene.session.model.focus(scene.front)
+    _ = try scene.place(absent: absent).get()
+    let before = scene.session.model
+    let (step, rollback) = scene.session.beginAction(
+      .focusWindow(absent), context: .init(), desktop: scene.desktop)
+    #expect(step == .focus(absent))
+    guard case .failure(.notPrepared) = scene.place(rollback, activate: true, absent: absent) else {
+      Issue.record("Explicit focus should refuse a window without a tile")
+      return
+    }
+    #expect(scene.session.model == before)
+    _ = try scene.select(.focusNext, absent: absent).get()
+    #expect(scene.desktop.activated == [scene.target])
   }
 
   @Test(arguments: [LayoutName.monocle, .scrolling])

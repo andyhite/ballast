@@ -143,6 +143,35 @@ private let stackFrames = [
     #expect(model.focusTarget == finder2)
   }
 
+  @Test func focusStepsPastWindowsTheLastPassLeftOutInEitherDirection() {
+    var (model, one, _) = twoSpaces()
+    model.adopt(notes, into: one)
+    let desktop = ScriptedDesktop(ScriptedClient([:]), screens: [])
+    for arranged in [
+      [finder1, finder2, notes], [safari, finder2, notes], [finder1, safari, finder2],
+      [finder1, notes], [finder1], [],
+    ] {
+      var session = SpaceSession(model: model)
+      session.reflows.arranged(one, arranged)
+      for action in [WindowAction.focusNext, .focusPrevious] {
+        let order = action == .focusNext ? arranged : Array(arranged.reversed())
+        session.model.focus(order.first ?? finder1)
+        if order.count < 2 {
+          let before = session.model
+          let (step, _) = session.beginAction(action, context: .init(), desktop: desktop)
+          #expect(step == .none)
+          #expect(session.model == before)
+          continue
+        }
+        for target in order.dropFirst() + order.prefix(1) {
+          let (step, _) = session.beginAction(action, context: .init(), desktop: desktop)
+          #expect(step == .focus(target))
+          #expect(session.model.focusTarget == target)
+        }
+      }
+    }
+  }
+
   @Test func swapExchangesOrderByIdentity() {
     var (model, one, _) = twoSpaces()
     let context = ActionContext(frames: stackFrames)

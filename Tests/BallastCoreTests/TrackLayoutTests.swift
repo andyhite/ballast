@@ -279,6 +279,115 @@ private struct Fixture {
     }
   }
 
+  @Test(arguments: [LayoutName.track, .grid])
+  func absentSlotsKeepTheirTrackAndShares(_ layout: LayoutName) {
+    var f = Fixture(3)
+    f.group(1, .previous)
+    f.resize(0, .columns, by: 432)
+    f.resize(1, .rows, by: 90)
+    let space = f.model.space(f.id)!
+    var state = SpaceLayoutState(layout: .track)
+    state.setTrackSizing(f.sizing)
+    let before = state.arrange(f.input, in: space, focus: f.w[0])
+    #expect(before.tiles.map(\.frame.width) == [1152, 1152, 288])
+    #expect(before.tiles.map(\.frame.height) == [360, 540, 900])
+
+    for missing in f.w {
+      var input = f.input
+      input.windows.removeAll { $0 == missing }
+      state.select(layout)
+      let away = state.arrange(input, in: space, focus: input.windows.first)
+      #expect(away.tiles.map(\.window) == input.windows)
+      #expect(state.trackSizing == f.sizing)
+      state.select(.track)
+      let back = state.arrange(f.input, in: space, focus: missing)
+      #expect(state.trackSizing.groups(f.w) == [[f.w[0], f.w[1]], [f.w[2]]])
+      #expect(back == before)
+    }
+  }
+
+  @Test func resizingVisibleNeighboursSkipsAbsentTracksAndSlots() {
+    var f = Fixture(5)
+    f.group(2, .previous)
+    f.group(3, .previous)
+    let space = f.model.space(f.id)!
+    var state = SpaceLayoutState(layout: .track)
+    state.setTrackSizing(f.sizing)
+    var input = f.input
+    input.windows = [f.w[1], f.w[3], f.w[4]]
+    let away = state.arrange(
+      input, in: space, focus: f.w[1],
+      adjust: { state, input in
+        state.resize(f.w[1], axis: .columns, by: 90, in: &input)
+        state.resize(f.w[1], axis: .rows, by: 90, in: &input)
+      })
+    #expect(away.tiles.map(\.frame.width) == [810, 810, 630])
+    #expect(away.tiles.map(\.frame.height) == [540, 360, 900])
+    let back = state.arrange(f.input, in: space, focus: f.w[1])
+    #expect(back.tiles.map(\.frame.width) == [480, 540, 540, 540, 420])
+    #expect(back.tiles.map(\.frame.height) == [900, 360, 300, 240, 900])
+  }
+
+  @Test func splittingBesideAnAbsentSlotUsesTheFullOrder() {
+    var f = Fixture(4)
+    f.group(1, .previous)
+    f.group(2, .previous)
+    var input = f.input
+    input.windows.remove(at: 2)
+    var state = SpaceLayoutState(layout: .track)
+    state.setTrackSizing(f.sizing)
+    let space = f.model.space(f.id)!
+    let tile = f.w[1]
+    let away = state.arrange(
+      input, in: space, focus: tile,
+      adjust: { state, input in
+        let change = TrackLayout.split(state.trackSizing, input, window: tile)
+        state.setTrackSizing(change.sizing)
+        guard let position = change.position else { return }
+        let anchor = input.moveTrackTile(tile, to: position)
+        f.model.reorderTile(tile, after: anchor)
+      })
+    #expect(away.tiles.map(\.window) == input.windows)
+    #expect(f.input.windows == [f.w[0], f.w[2], tile, f.w[3]])
+    #expect(state.trackSizing.groups(f.input.windows) == [[f.w[0], f.w[2]], [tile], [f.w[3]]])
+  }
+
+  @Test func closedSentAndFloatedWindowsLoseTheirSizingWhileGridShows() {
+    var f = Fixture(5)
+    f.group(1, .previous)
+    f.group(3, .previous)
+    var state = SpaceLayoutState(layout: .grid)
+    state.setTrackSizing(f.sizing)
+    for window in f.w {
+      state.setScrollSizing(
+        ScrollingLayout.resize(state.scrollSizing, f.input, window: window, by: 90))
+    }
+    f.model.remove(f.w[1])
+    f.model.move(f.w[3], to: f.model.spaceOrder[1])
+    f.model.setFloating(f.w[4], true)
+    var input = f.input
+    input.windows = [f.w[0]]
+    _ = state.arrange(input, in: f.model.space(f.id)!, focus: f.w[0])
+    #expect(state.trackSizing.tracks.map(\.shares.count) == [1, 1])
+    #expect(Set(state.scrollSizing.widths.keys) == [f.w[0], f.w[2]])
+  }
+
+  @Test func closedWindowCannotPassSizingToAReusedNumber() {
+    var f = Fixture(3)
+    f.group(1, .previous)
+    var state = SpaceLayoutState(layout: .track)
+    state.setTrackSizing(f.sizing)
+    state.setScrollSizing(ScrollingLayout.resize(.init(), f.input, window: f.w[1], by: 90))
+    var session = SpaceSession(model: f.model)
+    let key = LayoutKey(space: f.id, screen: 1)
+    session.layoutStates[key] = state
+    session.remove(f.w[1])
+    session.model.adopt(f.w[1], into: f.id)
+    let saved = session.layoutStates[key]!
+    #expect(saved.trackSizing.groups(f.w) == f.w.map { [$0] })
+    #expect(saved.scrollSizing.widths.isEmpty)
+  }
+
   @Test func setupAndLayoutChangesWhileGroupedResurrectNothing() {
     var f = Fixture(5)
     let (id, other) = (f.id, f.model.spaceOrder[1])

@@ -892,10 +892,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         state.setTrackSizing(change.sizing)
         // The window crosses its track: this pass arranges the new order, the model keeps it.
         if let position = change.position {
-          input.windows.removeAll { $0 == tile }
-          input.windows.insert(tile, at: position)
+          anchor = input.moveTrackTile(tile, to: position)
           moved = true
-          anchor = position == 0 ? nil : input.windows[position - 1]
         }
       default: break
       }

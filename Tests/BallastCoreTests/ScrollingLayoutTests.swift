@@ -339,6 +339,29 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     }
   }
 
+  @Test(arguments: [LayoutName.scrolling, .monocle])
+  func absentColumnKeepsItsWidthWhileTheViewportFollowsFocus(_ layout: LayoutName) {
+    let ids = windows(3)
+    var model = SpaceModel(names: ["One"])
+    for id in ids { model.adopt(id) }
+    let space = model.spaces[0]
+    var input = LayoutInput(bounds: laptop, windows: ids)
+    var state = SpaceLayoutState(layout: .scrolling)
+    state.resize(ids[1], axis: .columns, by: 288, in: &input)
+    let before = state.arrange(input, in: space, focus: ids[1])
+    #expect(before.frame(revealing: ids[1])?.width == 1008)
+
+    state.select(layout)
+    input.windows.remove(at: 1)
+    let away = state.arrange(input, in: space, focus: ids[2])
+    #expect(away.frame(revealing: ids[1]) == nil)
+    #expect(state.scrollSizing.anchor == ids[2])
+    #expect(state.scrollSizing.widths[ids[1]] == 0.7)
+    state.select(.scrolling)
+    input.windows = ids
+    #expect(state.arrange(input, in: space, focus: ids[1]) == before)
+  }
+
   @Test func closingKeepsOrderAndFocusShown() {
     let ids = windows(6)
     var model = SpaceModel(names: ["One"])

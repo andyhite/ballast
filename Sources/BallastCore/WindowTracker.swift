@@ -304,7 +304,7 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
 /// window's own state tells. Repeated notifications and several windows share one reflow.
 public struct MinimizeReflow: Equatable, Sendable {
   /// The windows each shown Space's last arrangement included.
-  private var arranged: [SpaceID: Set<WindowID>] = [:]
+  private(set) var arranged: [SpaceID: Set<WindowID>] = [:]
   /// Spaces waiting for the one scheduled reflow.
   public private(set) var pending: Set<SpaceID> = []
 
@@ -312,7 +312,7 @@ public struct MinimizeReflow: Equatable, Sendable {
 
   /// Call after every arrangement of `space` with the windows it included.
   public mutating func arranged(_ space: SpaceID, _ windows: [WindowID]) {
-    arranged[space] = windows.isEmpty ? nil : Set(windows)
+    arranged[space] = Set(windows)
   }
 
   package func included(_ window: WindowID, in space: SpaceID) -> Bool {

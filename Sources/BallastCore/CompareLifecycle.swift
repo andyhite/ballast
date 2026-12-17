@@ -76,6 +76,8 @@ extension SpaceSession {
   package mutating func beginAction(
     _ action: WindowAction, context: ActionContext, desktop: some CompareDesktop
   ) -> (ActionStep, ActionRollback) {
+    var context = context
+    context.arranged = reflows.arranged[model.focusedSpace]
     let (step, rollback) = WindowActions.begin(
       action, model: &model, setup: setup, context: context)
     guard let panes = comparison.panes, step != .none else { return (step, rollback) }

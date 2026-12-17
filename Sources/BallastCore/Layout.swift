@@ -29,6 +29,8 @@ public struct LayoutInput: Equatable, Sendable {
   public var windows: [WindowID]
   /// During a tiled pass, every stack member addresses the original target's slot.
   var tileIDs: [WindowID: WindowID] = [:]
+  /// Full slot order, including floats, when the pass omits members of the Space.
+  var sizingOrder: [WindowID]?
 
   public func tileID(for window: WindowID) -> WindowID { tileIDs[window] ?? window }
 
@@ -68,6 +70,8 @@ public struct LayoutInput: Equatable, Sendable {
 
   /// Windows the Space layout places, in Space order.
   public var tiled: [WindowID] { windows.filter { !floating.contains($0) } }
+
+  var sizingTiles: [WindowID] { (sizingOrder ?? windows).filter { !floating.contains($0) } }
 
   /// The declared minimum, raised to `LayoutGeometry.minimumTile` and rounded up to whole points.
   public func minimum(of window: WindowID) -> CGSize {
