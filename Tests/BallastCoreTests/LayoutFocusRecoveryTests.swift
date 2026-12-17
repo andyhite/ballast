@@ -322,7 +322,8 @@ extension LayoutFocusTests {
       } else {
         let input = LayoutInput(bounds: screen.visible, windows: [moving], frames: frames)
         let pass = LayoutPass(
-          space: space, screen: screen.id, layout: .stack, state: .init(), input: input, reads: retry)
+          space: space, screen: screen.id, layout: .stack, state: .init(), input: input,
+          reads: retry)
         _ = try session.place(pass, desktop: desktop) { _ in
           _ = applier.apply(
             pass, current: frames, now: now, client: client, report: &retry, animated: true)
