@@ -285,6 +285,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard
       let hosts = SessionEvidence.collect(
         enabled: sessionStore.generation == token, listed: listed,
+        loadKey: sessionStore.evidenceKey,
         bundleID: { self.apps[$0]?.info.bundleID }, windowKey: key,
         read: { id, name in
           guard self.sessionStore.generation == token, let element = self.apps[id.pid]?.windows[id]

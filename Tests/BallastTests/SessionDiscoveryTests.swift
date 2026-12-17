@@ -215,9 +215,9 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       model.selectInGroup(a)
     }
 
-    // Only the viewer returns before the next interruption.
-    let partial = Run(store: box.launch(time: 100).store)
-    partial.desk.processStart = 90
+    // Only the viewer returns after the hourly renewal deadline.
+    let partial = Run(store: box.launch(time: 3610).store)
+    partial.desk.processStart = 3600
     partial.list([viewer], pid: viewer.pid)
     try partial.pass(documents: [viewer: "Shared"], editor: a.pid, key: box.key)
     #expect(partial.order == [viewer])
@@ -583,6 +583,82 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     return store
   }
 
+  private var stored: Data {
+    get throws { try Data(contentsOf: directory.appending(path: "Session/latest")) }
+  }
+
+  @Test func unchangedEvidencePassesWriteOnceThenOncePerHour() throws {
+    let run = Run(store: try launch())
+    run.list([a])
+    try run.pass()
+    let first = try stored
+    for minute in 1...30 {
+      elapsed.withLock { $0 = Double(minute) * 60 }
+      run.discovery.changed()
+      try run.pass()
+    }
+    #expect(run.collections == 31)
+    #expect(try stored == first)
+    elapsed.withLock { $0 = 61 * 60 }
+    try run.pass()
+    #expect(run.collections == 32)
+    #expect(try stored != first)
+  }
+
+  @Test(arguments: [false, true])
+  func unidentifiableWindowRetriesOnlyWhileNewThenRestoresWhenItIdentifies(peer: Bool) throws {
+    let run = Run(store: try launch([hint(a)]))
+    run.list(peer ? [a, b] : [a])
+    func unidentified(_ id: WindowID) -> SessionMatcher.Identity {
+      id == a ? .init(app: app) : identity(a)
+    }
+    try run.pass(evidence: unidentified)
+    elapsed.withLock { $0 = 10 }
+    try run.pass(evidence: unidentified)
+    #expect(run.collections == 2)
+    elapsed.withLock { $0 = 31 }
+    try run.pass(evidence: unidentified)
+    #expect(run.collections == 3)
+    for minute in 1...30 {
+      elapsed.withLock { $0 = 31 + Double(minute) * 60 }
+      try run.pass(evidence: unidentified)
+    }
+    #expect(run.collections == 3)
+    #expect(run.session.model.space(home)?.windows.contains(a) != true)
+    elapsed.withLock { $0 = 3700 }
+    try run.pass()
+    #expect(run.collections == 4)
+    #expect(run.session.model.space(home)?.windows.contains(a) == true)
+  }
+
+  @Test func changeAt59MinutesDoesNotPostponeTheRenewalPass() throws {
+    let run = Run(store: try launch())
+    run.list([a])
+    try run.pass()
+    let first = try stored
+    elapsed.withLock { $0 = 3599 }
+    run.discovery.changed()
+    try run.pass()
+    #expect(try stored == first)
+    elapsed.withLock { $0 = 3600 }
+    try run.pass()
+    #expect(run.collections == 3)
+    #expect(try stored != first)
+  }
+
+  @Test func changeEventAfterTheRetryWindowStillRestores() throws {
+    let run = Run(store: try launch([hint(a)]))
+    run.list([a])
+    func unidentified(_: WindowID) -> SessionMatcher.Identity { .init(app: app) }
+    try run.pass(evidence: unidentified)
+    elapsed.withLock { $0 = 120 }
+    try run.pass(evidence: unidentified)
+    #expect(run.session.model.space(home)?.windows.contains(a) != true)
+    run.discovery.changed()
+    try run.pass()
+    #expect(run.session.model.space(home)?.windows.contains(a) == true)
+  }
+
   @Test func reverseArrivalOverridesRulesWithoutChangingFocus() throws {
     let store = try launch([hint(a), hint(b), hint(c)])
     let run = Run(store: store)
@@ -670,7 +746,8 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       #expect(run.session.model.space(ordinary)?.windows == expected)
       let saved = store.load(try #require(store.generation))
       #expect(saved.map(\.id) == (protected ? [second.id, first.id] : [first.id, second.id]))
-      #expect(saved.first { $0.id == second.id }?.lastSeen == store.now)
+      let renewed = try #require(saved.first { $0.id == second.id }?.lastSeen)
+      #expect(store.now.timeIntervalSince(renewed) < 3600)
       #expect(run.session.concealer.concealed.isEmpty)
       #expect(run.desk.frames == frames)
       #expect(run.desk.moves.isEmpty)

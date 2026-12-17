@@ -15,12 +15,15 @@ import Testing
     var host: String? = "synthetic-host-a"
     var randomData: Data? = Data(repeating: 7, count: 32)
     var adds = 0
+    var reads = 0
+    var deletes = 0
     var deleteStatus: OSStatus?
 
     var store: SessionKeyStore {
       SessionKeyStore(
         .init(
           read: { [self] in
+            reads += 1
             if let readStatus { return (readStatus, nil) }
             return item.map { (errSecSuccess, $0) } ?? (errSecItemNotFound, nil)
           },
@@ -30,9 +33,11 @@ import Testing
             return addStatus
           },
           delete: { [self] in
+            deletes += 1
             if let deleteStatus { return deleteStatus }
             guard item != nil else { return errSecItemNotFound }
             item = nil
+            readStatus = nil
             return errSecSuccess
           },
           random: { [self] _ in randomData },

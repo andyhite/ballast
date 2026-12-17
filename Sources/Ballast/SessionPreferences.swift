@@ -8,24 +8,50 @@ final class SessionPreferences {
   private static let key = "sessionRestoration"
   private let defaults: UserDefaults
   private let provision: () -> Bool
+  private let resetKey: () -> Bool
   private var consent: Consent {
     didSet { defaults.set(consent.rawValue, forKey: Self.key) }
   }
   let store: SessionStore
-  private(set) var error: String?
+  private var consentError: String?
+  var error: String? {
+    if let consentError { return consentError }
+    switch store.problem {
+    case .unreadable:
+      return "Ballast couldn’t read the saved session on this Mac. New saves will replace it."
+    case .newerVersion:
+      return "A newer version of Ballast saved this session. Update Ballast to use it."
+    case .keyUnavailable:
+      return Self.keyError
+    case .readFailed:
+      return "Ballast couldn’t read the saved session. Saving and matching are paused."
+    case nil:
+      return nil
+    }
+  }
+  private static let keyError =
+    "Ballast couldn’t access the session key in your login keychain. "
+    + "Check keychain access or use Clear Saved Session to start over."
   private(set) var cleared = false
   var enabled: Bool { consent == .on || consent == .clearing }
 
   init(
     defaults: UserDefaults = .standard, store: SessionStore = SessionStore(),
-    provision: @escaping () -> Bool = { SessionKeyStore().provision() != nil }
+    provision: @escaping () -> Bool = { SessionKeyStore().provision() != nil },
+    resetKey: @escaping () -> Bool = { SessionKeyStore().reset() }
   ) {
     self.defaults = defaults
     self.store = store
     self.provision = provision
+    self.resetKey = resetKey
     consent = defaults.string(forKey: Self.key).flatMap(Consent.init(rawValue:)) ?? .off
     switch consent {
-    case .on: store.setEnabled(true)
+    case .on:
+      if provision() {
+        store.setEnabled(true)
+      } else {
+        consentError = Self.keyError
+      }
     case .off: break
     case .clearing, .disabling: clear()
     }
@@ -37,7 +63,7 @@ final class SessionPreferences {
     // Fresh consent must not adopt a leftover snapshot from a lost preference.
     guard erase(keepingEnabled: false), on else { return }
     guard provision() else {
-      error = "Couldn’t turn on Session Restoration. Unlock your login keychain and try again."
+      consentError = "Couldn’t create a session key. Check access to your login keychain."
       return
     }
     consent = .on
@@ -52,12 +78,22 @@ final class SessionPreferences {
     // Remember an interrupted or refused deletion before any future launch can read hints.
     consent = keepingEnabled ? .clearing : .disabling
     guard store.setEnabled(false) else {
-      error =
+      consentError =
         "Couldn’t delete the saved session. Saving and matching are paused. "
         + "Try Clear Saved Session again."
       return false
     }
-    error = nil
+    guard resetKey() else {
+      consentError = "Couldn’t delete the session key. Check keychain access and try again."
+      return false
+    }
+    guard !keepingEnabled || provision() else {
+      consentError =
+        "Session cleared, but Ballast couldn’t create a new key. "
+        + "Check keychain access and try Clear Saved Session again."
+      return false
+    }
+    consentError = nil
     consent = keepingEnabled ? .on : .off
     if keepingEnabled { store.setEnabled(true) }
     return true

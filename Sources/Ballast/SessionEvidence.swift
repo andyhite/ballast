@@ -11,7 +11,7 @@ enum SessionEvidence {
   /// A partial pass could hide a competitor. Keep unresolved windows in the matcher's app
   /// index, and return no batch at all if we cannot address every identified window.
   static func collect(
-    enabled: Bool, listed: Set<WindowID>, loadKey: () -> SymmetricKey? = SessionKeyStore().load,
+    enabled: Bool, listed: Set<WindowID>, loadKey: () -> SymmetricKey?,
     bundleID: (Int32) -> String?, windowKey: (WindowID) -> WindowKey?,
     read: (WindowID, String) -> String?
   ) -> [WindowKey: SessionMatcher.Identity]? {

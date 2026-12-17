@@ -2,6 +2,7 @@ import BallastCore
 import CryptoKit
 import Darwin
 import Foundation
+import Observation
 import Synchronization
 import Testing
 
@@ -343,10 +344,12 @@ import Testing
   }
 
   @Test func disabledStoreDoesNotAskForKeysAndFailedEraseBlocksReuse() throws {
-    let store = SessionStore(file: file) {
-      Issue.record("Unexpected credential access")
-      return nil
-    }
+    let store = SessionStore(
+      file: file,
+      loadKey: {
+        Issue.record("Unexpected credential access")
+        return nil
+      })
     let token = UUID()
     #expect(store.load(token).isEmpty)
     #expect(!store.save([hint("a")], generation: token))
@@ -381,6 +384,63 @@ import Testing
     #expect(store.load(token) == [a])
   }
 
+  @Test @MainActor func wrongKeyReportsOnceAndNextSaveRestoresNormally() throws {
+    let box = SessionSandbox()
+    let preferences = box.launch()
+    preferences.setEnabled(true)
+    try box.file.replace(Data(#"{"version":1,"hints":[]}"#.utf8), using: key)
+    let bytes = try Data(contentsOf: box.file.url)
+    let store = preferences.store
+    let token = try #require(store.generation)
+    #expect(store.load(token).isEmpty)
+    #expect(preferences.error?.contains("on this Mac") == true)
+    #expect(try Data(contentsOf: box.file.url) == bytes)
+    let changes = Mutex(0)
+    withObservationTracking {
+      _ = preferences.error
+    } onChange: {
+      changes.withLock { $0 += 1 }
+    }
+    let next = try box.save(store)
+    #expect(store.load(next).first?.nickname == "Private label")
+    #expect(changes.withLock { $0 } == 0)
+    let reopened = box.launch()
+    #expect(reopened.store.load(try #require(reopened.store.generation)).count == 1)
+    #expect(reopened.error == nil)
+  }
+
+  @Test(arguments: [false, true])
+  @MainActor func failedReadsStopAcrossTenPublishes(newer: Bool) throws {
+    let box = SessionSandbox()
+    box.defaults.set("on", forKey: "sessionRestoration")
+    try file.replace(Data(#"{"version":2,"windows":{}}"#.utf8), using: key)
+    let bytes = try Data(contentsOf: file.url)
+    let counts = Mutex((keys: 0, files: 0))
+    let store = SessionStore(
+      file: file,
+      readFile: { [self] key in
+        counts.withLock { $0.files += 1 }
+        return try file.read(using: key)
+      },
+      loadKey: { [key] in
+        counts.withLock { $0.keys += 1 }
+        return newer ? key : nil
+      }, clock: { [start] in start })
+    let preferences = SessionPreferences(
+      defaults: box.defaults, store: store, provision: { box.keys.store.provision() != nil },
+      resetKey: { box.keys.store.reset() })
+    let token = try #require(store.generation)
+    #expect(store.load(token).isEmpty)
+    #expect(preferences.error?.contains(newer ? "newer version" : "session key") == true)
+    for _ in 0..<10 {
+      #expect(store.generation == nil)
+      #expect(store.evidenceKey() == nil)
+      #expect(!store.save([hint("a")], generation: token))
+    }
+    #expect(counts.withLock { $0.keys == 1 && $0.files == (newer ? 1 : 0) })
+    #expect(try Data(contentsOf: file.url) == bytes)
+  }
+
   @Test func optionalFailuresNeverBlockAdoptionOrTouchEmergencyRecovery() throws {
     let recovery = RecoveryStore(url: directory.appending(path: "recovery.json"))
     let window = WindowKey(pid: 4, started: 10, number: 9)
@@ -409,6 +469,7 @@ import Testing
     ] {
       let data = try JSONSerialization.data(withJSONObject: ["version": version, "hints": [fields]])
       try file.replace(data, using: key)
+      let store = launch()
       let token = try #require(store.generation)
       let loaded = store.load(token)
       #expect(loaded.isEmpty)

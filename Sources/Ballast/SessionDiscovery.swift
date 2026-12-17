@@ -10,6 +10,7 @@ final class SessionDiscovery {
   private var fixed: Set<WindowID> = []
   private var saved: [SessionHint] = []
   private var refresh = Date.distantPast
+  private var firstSeen: [WindowID: Date] = [:]
 
   init(store: SessionStore) { self.store = store }
 
@@ -20,6 +21,7 @@ final class SessionDiscovery {
     fixed.removeAll()
     saved.removeAll()
     refresh = .distantPast
+    firstSeen.removeAll()
   }
 
   func changed() { refresh = .distantPast }
@@ -34,9 +36,11 @@ final class SessionDiscovery {
     for id in delta.removed {
       placements[id] = nil
       self.fixed.remove(id)
+      firstSeen[id] = nil
       restoration.remove(id, closed: closed)
     }
     for id in delta.added {
+      firstSeen[id] = store.now
       guard let key = key(id), let decision = decisions[id] else { continue }
       let exact =
         recovery.leftover.spaces.contains { $0.windows.contains(key) }
@@ -120,11 +124,15 @@ final class SessionDiscovery {
       reset()
       return result
     }
-    // Discovery events invalidate this immediately. Refresh long-lived evidence even if
-    // the app never creates another window; a save alone cannot renew its seven days.
-    refresh =
-      restoration.needsEvidence(for: arrivals, in: session.model, now: now)
-      ? .distantPast : now.addingTimeInterval(3600)
+    if case .failure = result {
+      // A refused visibility change isn't a missing identity.
+      changed()
+    } else {
+      refresh =
+        restoration.needsEvidence(
+          for: arrivals, firstSeen: firstSeen, in: session.model, now: now)
+        ? .distantPast : restoration.nextRefresh(after: now)
+    }
     return result
   }
 

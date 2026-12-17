@@ -7,6 +7,7 @@ import Foundation
 struct SessionFile: Sendable {
   struct Failure: Error, Equatable {
     let reason: String
+    static let authentication = Failure(reason: "session file cannot be opened")
   }
 
   static let maxPlaintext = 2 * 1024 * 1024
@@ -55,7 +56,7 @@ struct SessionFile: Sendable {
       let box = try AES.GCM.SealedBox(combined: bytes)
       return try AES.GCM.open(box, using: Self.subkey(key), authenticating: Self.domain)
     } catch {
-      throw Failure(reason: "session file cannot be opened")
+      throw Failure.authentication
     }
   }
 

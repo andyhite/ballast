@@ -58,7 +58,7 @@ Ballast needs a unique match for the app and a stable local document URL the app
 
 Ballast keeps one encrypted session on this Mac, not a history. It saves those properties, last-seen dates and keyed fingerprints of apps and documents. The key stays separate in the local login keychain. The session contains no raw titles, paths, URLs, Accessibility identifiers or screenshots. Nicknames are saved as labels, never used to identify a window. Session data and keys stay out of diagnostic reports and bug reports. A confirmed individual close retires the entry. Otherwise, a missing window expires seven days after Ballast last identified it, even if you restart again.
 
-Choose **Clear Saved Session** to delete the saved entries and cancel pending matches. If restoration is on, Ballast can save a new session from windows it observes afterward, including ones still open. Turning restoration off also deletes the session and stops collection. Neither action moves windows, changes app rules or erases live-window or emergency recovery. If deletion fails, saving and matching stop. Check write access to `~/Library/Application Support/Ballast/Session` and try **Clear Saved Session** again.
+Choose **Clear Saved Session** to delete the saved entries and their key and cancel pending matches. If restoration is on, Ballast creates a new key and can save windows it observes afterward, including ones still open. Turning restoration off deletes the session and its key and stops collection. Neither action moves windows, changes app rules or erases live-window or emergency recovery. If deletion fails, saving and matching stop. Check access to your login keychain and `~/Library/Application Support/Ballast/Session`, then try **Clear Saved Session** again.
 
 ## Layouts
 
@@ -302,6 +302,12 @@ macOS keeps Ballast’s Accessibility access across an update when both copies h
 
 - **Homebrew:** Run `brew uninstall --cask ballast` to keep your settings, or `brew uninstall --zap --cask ballast` to erase settings, recovery data, update preferences and cached downloads too.
 - **DMG:** Delete `/Applications/Ballast.app`. To erase saved data too, delete `~/.config/ballast`, `~/Library/Application Support/Ballast` and `~/Library/Caches/io.github.andyhite.ballast`, then run `defaults delete io.github.andyhite.ballast`.
+
+If you erase saved data with either method, also remove the Session Restoration key from your login keychain. If you turned restoration off first, Ballast already removed it.
+
+```sh
+security delete-generic-password -s io.github.andyhite.ballast.session-key -a session
+```
 
 For either method, remove Ballast from the Accessibility list. If it still appears in **System Settings → General → Login Items**, remove it there. Deleting the app removes its updater; Ballast installs no background services.
 

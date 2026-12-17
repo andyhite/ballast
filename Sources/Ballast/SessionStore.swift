@@ -1,15 +1,29 @@
 import BallastCore
 import CryptoKit
 import Foundation
+import Observation
 import Synchronization
 
 /// One owner for the optional session. Capture `generation` before collecting evidence
 /// and check it again before applying a delayed read. If pruning changed the generation,
 /// reload with the new token. Nil means do not collect.
+@Observable
 final class SessionStore: Sendable {
+  enum Problem: Error {
+    case unreadable, newerVersion, keyUnavailable, readFailed
+  }
+
   private struct State {
     var generation: UUID?
     var eraseFailed = false
+    var replaceUnreadable = false
+    var failedAt: Date?
+
+    func canRead(at now: Date) -> Bool {
+      guard let failedAt else { return true }
+      return now < failedAt || now.timeIntervalSince(failedAt) >= 3600
+    }
+
     // Until disk catches up, a clock change must not make discarded hints eligible again.
     var pendingPrune = Set<UUID>()
     // A read can cross the deadline for a queued save even if there is no file yet.
@@ -38,20 +52,48 @@ final class SessionStore: Sendable {
   private struct Session: Codable {
     let version: Int
     let hints: [SessionHint]
+
+    init(hints: [SessionHint]) {
+      version = 1
+      self.hints = hints
+    }
+
+    init(from decoder: Decoder) throws {
+      let fields = try decoder.container(keyedBy: CodingKeys.self)
+      version = try fields.decode(Int.self, forKey: .version)
+      // A later format need not have a hints array we understand.
+      guard version <= 1 else { throw Problem.newerVersion }
+      hints = try fields.decode([SessionHint].self, forKey: .hints)
+    }
   }
 
   private let state: Mutex<State>
   private let file: SessionFile
+  private let readFile: @Sendable (SymmetricKey) throws -> Data?
   private let loadKey: @Sendable () -> SymmetricKey?
   private let clock: @Sendable () -> Date
+  // Settings reads only the notice, never waiting on file or keychain I/O.
+  private let notice = Mutex<Problem?>(nil)
+  private(set) var problem: Problem? {
+    get {
+      access(keyPath: \.problem)
+      return notice.withLock { $0 }
+    }
+    set {
+      guard notice.withLock({ $0 != newValue }) else { return }
+      withMutation(keyPath: \.problem) { notice.withLock { $0 = newValue } }
+    }
+  }
 
   init(
     enabled: Bool = false, file: SessionFile = SessionFile(),
+    readFile: (@Sendable (SymmetricKey) throws -> Data?)? = nil,
     loadKey: @escaping @Sendable () -> SymmetricKey? = { SessionKeyStore().load() },
     clock: @escaping @Sendable () -> Date = { Date() }
   ) {
     state = Mutex(State(generation: enabled ? UUID() : nil))
     self.file = file
+    self.readFile = readFile ?? file.read
     self.loadKey = loadKey
     self.clock = clock
     state.withLock { _ in
@@ -60,7 +102,14 @@ final class SessionStore: Sendable {
     }
   }
 
-  var generation: UUID? { state.withLock { $0.eraseFailed ? nil : $0.generation } }
+  var generation: UUID? {
+    state.withLock { state in
+      guard !state.eraseFailed, state.failedAt == nil || state.canRead(at: clock()) else {
+        return nil
+      }
+      return state.generation
+    }
+  }
   var now: Date { clock() }
 
   @discardableResult
@@ -83,7 +132,18 @@ final class SessionStore: Sendable {
     }
   }
 
+  func evidenceKey() -> SymmetricKey? {
+    state.withLock { state in
+      let now = clock()
+      guard state.generation != nil, !state.eraseFailed, state.canRead(at: now) else { return nil }
+      return key(at: now, state: &state)
+    }
+  }
+
   private func erase(_ state: inout State) -> Bool {
+    problem = nil
+    state.replaceUnreadable = false
+    state.failedAt = nil
     state.pendingPrune.removeAll()
     state.checkedThrough = .distantPast
     state.eraseFailed = (try? file.erase()) == nil
@@ -102,12 +162,40 @@ final class SessionStore: Sendable {
     }
   }
 
-  private func snapshot(at now: Date, state: inout State) -> (SymmetricKey, [SessionHint])? {
-    state.checkedThrough = max(state.checkedThrough, now)
-    guard let key = loadKey(), key.bitCount == 256, let saved = try? read(key) else {
+  private func key(at now: Date, state: inout State) -> SymmetricKey? {
+    guard let key = loadKey(), key.bitCount == 256 else {
+      state.failedAt = now
+      problem = .keyUnavailable
       return nil
     }
-    return (key, saved)
+    return key
+  }
+
+  private func snapshot(at now: Date, state: inout State) -> (SymmetricKey, [SessionHint])? {
+    state.checkedThrough = max(state.checkedThrough, now)
+    guard state.canRead(at: now), let key = key(at: now, state: &state) else { return nil }
+    state.failedAt = nil
+    if state.replaceUnreadable {
+      problem = .unreadable
+      return (key, [])
+    }
+    do {
+      let hints = try read(key)
+      if problem == .readFailed || problem == .keyUnavailable { problem = nil }
+      return (key, hints)
+    } catch let failure as SessionFile.Failure where failure == .authentication {
+      state.pendingPrune.removeAll()
+      state.replaceUnreadable = true
+      problem = .unreadable
+      return (key, [])
+    } catch Problem.newerVersion {
+      state.generation = nil
+      problem = .newerVersion
+    } catch {
+      state.failedAt = now
+      problem = .readFailed
+    }
+    return nil
   }
 
   private func persistPruning(_ fresh: [SessionHint], using key: SymmetricKey, state: inout State) {
@@ -144,8 +232,9 @@ final class SessionStore: Sendable {
         persistPruning(pending, using: key, state: &state)
         return nil
       }
-      if next != saved {
+      if next != saved || state.replaceUnreadable {
         guard (try? write(next, key)) != nil else { return nil }
+        state.replaceUnreadable = false
       }
       state.pendingPrune.removeAll()
       state.checkedThrough = .distantPast
@@ -162,7 +251,7 @@ final class SessionStore: Sendable {
   }
 
   private func read(_ key: SymmetricKey) throws -> [SessionHint] {
-    guard let bytes = try file.read(using: key) else { return [] }
+    guard let bytes = try readFile(key) else { return [] }
     let session = try JSONDecoder().decode(Session.self, from: bytes)
     guard session.version == 1, valid(session.hints) else {
       throw SessionFile.Failure(reason: "invalid session")
@@ -172,6 +261,6 @@ final class SessionStore: Sendable {
 
   private func write(_ hints: [SessionHint], _ key: SymmetricKey) throws {
     if hints.isEmpty { return try file.erase() }
-    try file.replace(JSONEncoder().encode(Session(version: 1, hints: hints)), using: key)
+    try file.replace(JSONEncoder().encode(Session(hints: hints)), using: key)
   }
 }

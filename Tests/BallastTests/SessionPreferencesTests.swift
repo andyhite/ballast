@@ -1,7 +1,9 @@
 import AppKit
 import BallastCore
 import CryptoKit
+import Security
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import Ballast
@@ -11,6 +13,7 @@ final class SessionSandbox {
   lazy var defaults = UserDefaults(suiteName: domain)!
   let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   let key = SymmetricKey(size: .bits256)
+  let keys = SessionKeyStoreTests.Fake()
   var file: SessionFile { SessionFile(url: directory.appending(path: "Session/latest")) }
 
   deinit {
@@ -18,12 +21,12 @@ final class SessionSandbox {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  @MainActor func launch(time: Double = 10, provision: @escaping () -> Bool = { true })
-    -> SessionPreferences
-  {
+  @MainActor func launch(time: Double = 10) -> SessionPreferences {
     let store = SessionStore(
       file: file, loadKey: { [key] in key }, clock: { Date(timeIntervalSince1970: time) })
-    return SessionPreferences(defaults: defaults, store: store, provision: provision)
+    return SessionPreferences(
+      defaults: defaults, store: store, provision: { [keys] in keys.store.provision() != nil },
+      resetKey: { [keys] in keys.store.reset() })
   }
 
   @discardableResult
@@ -49,8 +52,8 @@ final class SessionSandbox {
         enabled: true, file: box.file, loadKey: { [key = box.key] in key })
       try box.save(existing)
     }
-    let keys = SessionKeyStoreTests.Fake()
-    let preferences = box.launch { keys.store.provision() != nil }
+    let keys = box.keys
+    let preferences = box.launch()
     let store = preferences.store
     #expect(!preferences.enabled && store.generation == nil)
     #expect(keys.item == nil)
@@ -65,19 +68,17 @@ final class SessionSandbox {
     #expect(!store.save(saved, generation: beforeClear))
     #expect(try box.file.read(using: box.key) == nil)
     try box.save(store)
-    var provisions = 0
-    let reopened = box.launch {
-      provisions += 1
-      return keys.store.provision() != nil
-    }
-    #expect(reopened.enabled && provisions == 0)
+    let reads = keys.reads
+    let reopened = box.launch()
+    #expect(reopened.enabled && keys.reads == reads + 1)
+    #expect(keys.adds == 2)
     let beforeDisable = try #require(reopened.store.generation)
     #expect(reopened.store.load(beforeDisable).first?.nickname == "Private label")
     reopened.setEnabled(false)
     #expect(reopened.store.generation == nil)
     #expect(!box.launch().enabled)
     reopened.setEnabled(true)
-    #expect(reopened.enabled && provisions == 1)
+    #expect(reopened.enabled && keys.adds == 3)
     #expect(!reopened.store.save(saved, generation: beforeDisable))
     #expect(try box.file.read(using: box.key) == nil)
     #expect(box.defaults.bool(forKey: "showLayoutInMenuBar") == upgrade)
@@ -85,11 +86,88 @@ final class SessionSandbox {
 
   @Test func deniedKeyDoesNotGrantConsent() {
     let box = SessionSandbox()
-    let preferences = box.launch { false }
+    box.keys.addStatus = errSecAuthFailed
+    let preferences = box.launch()
     preferences.setEnabled(true)
     #expect(preferences.error != nil)
     #expect(!preferences.enabled && preferences.store.generation == nil)
     #expect(!box.launch().enabled)
+  }
+
+  @Test(arguments: [false, true])
+  func unreadableItemBlocksLaunchButFreshConsentReplacesIt(denied: Bool) throws {
+    let box = SessionSandbox()
+    box.defaults.set("on", forKey: "sessionRestoration")
+    box.keys.item = Data(repeating: 1, count: denied ? 32 : 5)
+    if denied { box.keys.readStatus = errSecInteractionNotAllowed }
+    let preferences = box.launch()
+    #expect(preferences.enabled && preferences.store.generation == nil)
+    #expect(preferences.error?.contains("session key") == true)
+    #expect(box.keys.deletes == 0 && box.keys.adds == 0)
+    box.defaults.set("off", forKey: "sessionRestoration")
+    let fresh = box.launch()
+    fresh.setEnabled(true)
+    #expect(fresh.enabled && fresh.error == nil)
+    #expect(box.keys.deletes == 1 && box.keys.adds == 1)
+    #expect(box.keys.store.load() != nil)
+    try box.save(fresh.store)
+  }
+
+  @Test func missingKeyOnLaunchAndClearRotateTheActualEncryptionKey() throws {
+    let box = SessionSandbox()
+    let keys = Mutex(SessionKeyStoreTests.Fake())
+    box.defaults.set("on", forKey: "sessionRestoration")
+    let store = SessionStore(file: box.file, loadKey: { keys.withLock { $0.store.load() } })
+    let preferences = SessionPreferences(
+      defaults: box.defaults, store: store,
+      provision: { keys.withLock { $0.store.provision() != nil } },
+      resetKey: {
+        #expect(!FileManager.default.fileExists(atPath: box.file.url.path))
+        return keys.withLock { $0.store.reset() }
+      })
+    #expect(preferences.enabled && preferences.error == nil)
+    #expect(keys.withLock { $0.adds } == 1)
+    #expect(keys.withLock { $0.deletes } == 0)
+    let token = try box.save(store)
+    #expect(store.load(token).first?.nickname == "Private label")
+    let backup = try Data(contentsOf: box.file.url)
+    keys.withLock { $0.randomData = Data(repeating: 8, count: 32) }
+    preferences.clear()
+    #expect(preferences.cleared && preferences.enabled)
+    #expect(keys.withLock { $0.adds } == 2)
+    #expect(keys.withLock { $0.deletes } == 1)
+    try backup.write(to: box.file.url)
+    let current = try #require(store.generation)
+    #expect(store.load(current).isEmpty)
+    #expect(preferences.error?.contains("on this Mac") == true)
+    try box.save(store)
+    preferences.setEnabled(false)
+    #expect(keys.withLock { $0.item } == nil)
+    #expect(keys.withLock { $0.deletes } == 2)
+    #expect(preferences.error == nil && !preferences.enabled)
+  }
+
+  @Test(arguments: [false, true])
+  func clearReportsKeyFailureAndRetriesOnLaunch(deletion: Bool) throws {
+    let box = SessionSandbox()
+    let preferences = box.launch()
+    preferences.setEnabled(true)
+    try box.save(preferences.store)
+    if deletion {
+      box.keys.deleteStatus = errSecAuthFailed
+    } else {
+      box.keys.addStatus = errSecAuthFailed
+    }
+    preferences.clear()
+    #expect(preferences.enabled && !preferences.cleared)
+    #expect(preferences.store.generation == nil)
+    #expect(preferences.error?.contains(deletion ? "delete" : "create") == true)
+    #expect(!FileManager.default.fileExists(atPath: box.file.url.path))
+    box.keys.deleteStatus = nil
+    box.keys.addStatus = errSecSuccess
+    let retried = box.launch()
+    #expect(retried.enabled && retried.error == nil)
+    try box.save(retried.store)
   }
 
   @Test(arguments: [false, true])
@@ -108,6 +186,7 @@ final class SessionSandbox {
     let blocked = box.launch()
     #expect(blocked.error != nil && blocked.store.generation == nil)
     #expect(blocked.enabled == clear)
+    #expect(box.keys.deletes == 1)
     if !clear {
       blocked.setEnabled(true)
       #expect(!blocked.enabled && blocked.error != nil)
@@ -168,6 +247,17 @@ final class SessionSandbox {
     preferences.setEnabled(true)
     let on = try render("on")
     #expect(off != on)
+    let store = preferences.store
+    try box.file.replace(Data("old".utf8), using: SymmetricKey(size: .bits256))
+    #expect(store.load(try #require(store.generation)).isEmpty)
+    let unreadable = try render("unreadable")
+    #expect(unreadable != on)
+    preferences.clear()
+    try box.file.replace(Data(#"{"version":2}"#.utf8), using: box.key)
+    #expect(store.load(try #require(store.generation)).isEmpty)
+    let newer = try render("newer")
+    #expect(newer != unreadable && newer != on)
+    preferences.clear()
     try FileManager.default.createDirectory(at: box.file.url, withIntermediateDirectories: true)
     preferences.clear()
     let failed = try render("failed")

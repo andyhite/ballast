@@ -38,10 +38,32 @@ package struct SessionRestoration {
     live[window] = nil
   }
 
+  private static let renewal: TimeInterval = 3600
+
+  /// Unrelated changes must not postpone renewal. An overdue hint that couldn't be
+  /// verified this pass waits for new evidence rather than forcing a poll.
+  package func nextRefresh(after now: Date) -> Date {
+    var next = now.addingTimeInterval(Self.renewal)
+    for hint in live.values {
+      let due = hint.lastSeen.addingTimeInterval(Self.renewal)
+      if due > now && due < next { next = due }
+    }
+    return next
+  }
+
   package func needsEvidence(
-    for arrivals: [SessionMatcher.Arrival], in model: SpaceModel, now: Date
+    for arrivals: [SessionMatcher.Arrival], firstSeen: [WindowID: Date], in model: SpaceModel,
+    now: Date
   ) -> Bool {
-    guard arrivals.contains(where: { live[$0.key.id] == nil }) else { return false }
+    // A window without a document can also hold up an identified peer in the same app.
+    func waiting(_ arrival: SessionMatcher.Arrival) -> Bool {
+      let id = arrival.key.id
+      guard live[id] == nil, let start = firstSeen[id],
+        arrival.placement != .edited, arrival.placement != .ordinary(.ignore)
+      else { return false }
+      return now.timeIntervalSince(start) < 30
+    }
+    guard arrivals.contains(where: waiting) else { return false }
     let bound = Set(live.values.map(\.id))
     let awaitingRank = Set(returned.compactMap(model.spaceID(containing:)))
     for hint in hints where !retired.contains(hint.id) && !bound.contains(hint.id) {
@@ -49,8 +71,7 @@ package struct SessionRestoration {
       guard record.isFresh(at: now) else { continue }
       for arrival in arrivals where arrival.identity.app == record.identity.app {
         let id = arrival.key.id
-        guard live[id] == nil, arrival.placement != .edited, arrival.placement != .ordinary(.ignore)
-        else { continue }
+        guard waiting(arrival) else { continue }
         if case .ordinary = arrival.placement,
           arrival.key.started > hint.lastSeen.timeIntervalSince1970
         {
@@ -230,9 +251,12 @@ package struct SessionRestoration {
         if let old { retired.insert(old.id) }
         old = nil
       }
+      // Unchanged evidence should not force a new encrypted snapshot.
+      var seen = old?.lastSeen ?? now
+      if now.timeIntervalSince(seen) >= Self.renewal { seen = now }
       live[id] = SessionHint(
         id: old?.id ?? UUID(), identity: identity, space: space.id,
-        floating: space.floating.contains(id), lastSeen: now,
+        floating: space.floating.contains(id), lastSeen: seen,
         group: old?.group)
     }
     if restoreGroups(in: &model, claims: plan.claims, carried: carried) { restored = true }
