@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// The user's Ballast configuration: one human-editable, versioned JSON file.
@@ -720,6 +721,18 @@ public struct ConfigurationStore {
   /// Where originals of upgraded files are kept: private to the user, never overwritten.
   public var backupDirectory: URL { url.deletingLastPathComponent().appending(path: "backups") }
   var steps = Configuration.migrations
+  var exchange: (URL, URL) throws -> Void = { staged, target in
+    // Parent paths can include system symlinks such as /var. Protect the two entries.
+    let dir = open(target.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard dir >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { close(dir) }
+    let flags = UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)
+    guard renameatx_np(dir, staged.lastPathComponent, dir, target.lastPathComponent, flags) == 0
+    else {
+      if errno == ENOENT { throw StaleFile(found: Data()) }
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+  }
 
   public init(url: URL = defaultURL) { self.url = url }
 
@@ -849,11 +862,7 @@ public struct ConfigurationStore {
       }
     }
     do {
-      if upgrade != nil {
-        let latest = try Data(contentsOf: target)
-        guard latest == expected else { throw StaleFile(found: latest) }
-      }
-      try write(config, to: target)
+      try write(config, to: target, upgrading: upgrade == nil ? nil : expected)
     } catch {
       if let before { try? recovery?.save(before) }
       throw error
@@ -903,13 +912,55 @@ public struct ConfigurationStore {
     return target
   }
 
-  private mutating func write(_ config: Configuration, to target: URL) throws {
-    try FileManager.default.createDirectory(
-      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+  private mutating func write(
+    _ config: Configuration, to target: URL, upgrading original: Data? = nil
+  ) throws {
     let data = try config.encoded()
-    try data.write(to: target, options: .atomic)
+    if let original {
+      try writeUpgrade(data, to: target, replacing: original)
+    } else {
+      try FileManager.default.createDirectory(
+        at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: target, options: .atomic)
+    }
     warning = nil
     known = data
+  }
+
+  private func writeUpgrade(_ data: Data, to target: URL, replacing original: Data) throws {
+    let staged = target.deletingLastPathComponent().appending(path: ".\(UUID().uuidString)")
+    let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    var discard = true
+    defer { if discard { unlink(staged.path) } }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    try handle.write(contentsOf: data)
+    try handle.synchronize()
+    try handle.close()
+
+    let latest = try Data(contentsOf: target)
+    guard latest == original, url.resolvingSymlinksInPath() == target else {
+      throw StaleFile(found: latest)
+    }
+    // Swap requires an existing destination and retains the exact file that won the race.
+    try exchange(staged, target)
+    let displaced = try? Data(contentsOf: staged)
+    if displaced == original, url.resolvingSymlinksInPath() == target { return }
+
+    // Never discard a competing edit, even if another writer prevents rollback.
+    discard = false
+    guard (try? Data(contentsOf: target)) == data,
+      (try? exchange(staged, target)) != nil,
+      (try? Data(contentsOf: staged)) == data
+    else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "",
+          message: "\(url.path) changed during upgrade. Check both it and \(staged.path).")
+      ])
+    }
+    discard = true
+    throw StaleFile(found: displaced ?? Data())
   }
 }
 

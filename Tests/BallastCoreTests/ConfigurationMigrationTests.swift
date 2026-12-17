@@ -332,6 +332,64 @@ private struct Folder {
     #expect(!store.hasFile)
   }
 
+  @Test(arguments: [false, true])
+  func editOrDeletionAtUpgradeExchangeSurvives(deleted: Bool) throws {
+    let f = try Folder()
+    defer { f.remove() }
+    try legacy.write(to: f.config)
+    let edit = try Configuration.defaults.encoded()
+    var store = ConfigurationStore(url: f.config)
+    let exchange = store.exchange
+    var first = true
+    store.exchange = { staged, target in
+      if first {
+        first = false
+        if deleted {
+          try FileManager.default.removeItem(at: target)
+        } else {
+          try edit.write(to: target, options: .atomic)
+        }
+      }
+      try exchange(staged, target)
+    }
+
+    let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try store.load() }
+    #expect(stale?.found == (deleted ? Data() : edit))
+    #expect(store.migration == nil)
+    #expect(store.active == .defaults)
+    if deleted {
+      #expect(!store.hasFile)
+    } else {
+      #expect(try Data(contentsOf: f.config) == edit)
+    }
+    let name = try #require(f.backupNames().first)
+    #expect(try Data(contentsOf: f.backups.appending(path: name)) == legacy)
+  }
+
+  @Test func anotherEditDuringRollbackKeepsBothExternalFiles() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    try legacy.write(to: f.config)
+    let first = try Configuration.defaults.encoded()
+    let second = Data("editing".utf8)
+    var store = ConfigurationStore(url: f.config)
+    let exchange = store.exchange
+    var displaced: URL?
+    store.exchange = { staged, target in
+      try first.write(to: target, options: .atomic)
+      try exchange(staged, target)
+      displaced = staged
+      try second.write(to: target, options: .atomic)
+    }
+
+    let error = #expect(throws: ConfigurationError.self) { try store.load() }
+    let saved = try #require(displaced)
+    #expect(error?.description.contains(saved.path) == true)
+    #expect(try Data(contentsOf: saved) == first)
+    #expect(try Data(contentsOf: f.config) == second)
+    #expect(store.migration == nil)
+  }
+
   @Test func keepingAChangeOverALegacyFileBacksItUpFirst() throws {
     let f = try Folder()
     defer { f.remove() }
