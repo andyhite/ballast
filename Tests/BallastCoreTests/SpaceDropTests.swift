@@ -79,6 +79,7 @@ struct DropRig {
     #expect(rig.isParked(a2) && rig.session.concealer.concealed[a2]?.restore == home)
     #expect(rig.shows(a1, on: 0))
     #expect(rig.session.model.focusTarget == a1 && rig.desktop.activated.isEmpty)
+    #expect(rig.desktop.released.isEmpty)
     #expect(rig.session.setup.visible == [.builtIn: rig.one, .external(1): rig.three])
     let saved = try rig.desktop.store.load()
     #expect(Set(saved.hidden.map(\.window.id)) == [a2, b1, b2])
@@ -106,12 +107,13 @@ struct DropRig {
     #expect(rig.session.model.focusTarget == a2 && rig.desktop.activated == [a2])
   }
 
-  enum Exclusion: CaseIterable { case minimized, fullscreen, hidden }
+  enum Exclusion: CaseIterable { case absent, minimized, fullscreen, hidden }
 
   @Test(arguments: Exclusion.allCases, [false, true])
-  func leavingWithoutASourceTileSkipsActivation(exclusion: Exclusion, send: Bool) throws {
+  func leavingWithoutASourceTileReleasesFocus(exclusion: Exclusion, send: Bool) throws {
     var rig = try DropRig()
     switch exclusion {
+    case .absent: rig.session.model.remove(a2)
     case .minimized: rig.desktop.client.minimized = [a2]
     case .fullscreen: rig.desktop.fullscreen = [a2]
     case .hidden:
@@ -122,6 +124,7 @@ struct DropRig {
     }
     try moveFocused(&rig, send: send)
     #expect(rig.desktop.activated.isEmpty)
+    #expect(rig.desktop.released == [[a1]])
     #expect(rig.session.model.spaceID(containing: a1) == rig.two)
     #expect(rig.isParked(a1))
   }
@@ -135,7 +138,25 @@ struct DropRig {
     rig.desktop.client.minimized = [a2]
     try moveFocused(&rig, send: send)
     #expect(rig.desktop.activated == [c1])
+    #expect(rig.desktop.released.isEmpty)
     #expect(rig.session.model.focusTarget == c1)
+  }
+
+  @Test(arguments: [false, true])
+  func refusedFocusReleaseRestoresTheLastWindow(send: Bool) throws {
+    var rig = try DropRig()
+    rig.session.model.remove(a2)
+    let before = rig.session.model
+    let frame = rig.frame(a1)
+    rig.desktop.refusesFocus = true
+    do {
+      try moveFocused(&rig, send: send)
+      Issue.record("The focused window stayed parked")
+    } catch TransitionRefusal.failed(let failure) {
+      #expect(failure.step == .focus && failure.window == a1 && failure.stranded.isEmpty)
+    }
+    #expect(rig.session.model == before && rig.frame(a1) == frame)
+    #expect(rig.session.concealer.concealed[a1] == nil)
   }
 
   private func moveFocused(_ rig: inout DropRig, send: Bool) throws {

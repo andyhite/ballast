@@ -2757,6 +2757,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return observer.raise(window, confirming: selection == nil ? nil : isCurrent)
     }
 
+    func releaseFocus(from parked: [WindowID]) -> WindowID? {
+      guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+        let candidate = parked.first(where: { $0.pid == pid })
+      else { return nil }
+      // AX can time out. Don't leave the parked app active, but respect a known later click.
+      let focused = observer.focusedWindow() ?? candidate
+      guard parked.contains(focused), isCurrent() else { return nil }
+      return DispatchQueue.main.sync {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == focused.pid else {
+          return nil
+        }
+        // Finder can itself own parked windows. Ballast never manages its own windows.
+        return NSRunningApplication.current.activate() ? nil : focused
+      }
+    }
+
     func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
       observer.raise(window, confirming: current)
     }

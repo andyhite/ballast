@@ -123,6 +123,12 @@ final class Desktop: CompareDesktop, ConcealClient {
   ) -> Bool { current }
   private(set) var failedMoves = 0
   func moveFailed() { failedMoves += 1 }
+  func releaseFocus(from parked: [WindowID]) -> WindowID? {
+    guard let focused, parked.contains(focused) else { return nil }
+    if refusesFocus { return focused }
+    self.focused = nil
+    return nil
+  }
   func activate(_ window: WindowID) -> Bool {
     beforeActivation?()
     guard current, !refusesFocus else { return false }

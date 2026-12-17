@@ -219,7 +219,7 @@ extension SpaceSession {
       model.focus(focus)
     }
     guard !move.hide.isEmpty || !move.relocating.isEmpty || save(committed: rollback, to: desktop),
-      var report = switchWindows(
+      let report = switchWindows(
         hiding: move.hide, showing: move.reveal, targets: move.targets, relocating: move.relocating,
         exact: { _ in true }, committed: rollback, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
@@ -235,11 +235,14 @@ extension SpaceSession {
         refusal: hidden ? TransitionRefusal.notSaved : TransitionRefusal.incompleteHide)
     }
     if activate, let focus, !desktop.activate(focus, after: rollback) {
-      let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))
-      let undone = concealer.rollback(
-        &report, failure, desktop.screens, desktop.client, relocating: move.relocating[...])
-      desktop.moveFailed()
-      return refuse(.failed(undone), rollback, desktop)
+      return undoFocus(
+        report, window: focus, rollback: rollback, desktop: desktop, relocating: move.relocating)
+    }
+    if focus == nil, !transfers.isEmpty, !report.concealed.isEmpty,
+      let stuck = desktop.releaseFocus(from: report.concealed)
+    {
+      return undoFocus(
+        report, window: stuck, rollback: rollback, desktop: desktop, relocating: move.relocating)
     }
     syncAttached(desktop: desktop)
     for window in rollback.detached {

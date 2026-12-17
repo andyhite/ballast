@@ -105,6 +105,8 @@ If you switch to another app, cancelling won’t take focus back from it. Overvi
 
 Ballast starts with four Spaces. Number keys stay with the Spaces you bound them to, even when you reorder them. New Spaces start without shortcuts. Bind them in **Settings → Shortcuts → Spaces**, or choose **Restore Default Shortcuts** to number the first nine Spaces in their current order and reset all other shortcuts. Previous and next stop at either end of the focused display’s list.
 
+When you switch to an empty Space or move the last available window to a hidden Space, the parked window stops receiving keystrokes. Ballast skips minimized windows, full-screen windows and windows in hidden apps when choosing what to focus.
+
 Updates leave existing shortcuts alone. New defaults apply only on first run or when you choose **Restore Default Shortcuts**.
 
 If an app stops responding, Ballast drops window commands that wait more than a second and reports the dropped commands in the menu. A held resize stops if its window or layout changes.

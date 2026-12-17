@@ -505,6 +505,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     }
     #expect(!desktop.client.moved.contains(c1), sourceLocation: sourceLocation)
     #expect(desktop.activated == activated, sourceLocation: sourceLocation)
+    #expect(desktop.released.isEmpty, sourceLocation: sourceLocation)
 
     let saved = try desktop.store.load()
     #expect(saved.shown == model.focusedSpace.rawValue, sourceLocation: sourceLocation)
@@ -546,6 +547,46 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     expected.focusSpace(two)
     try expectDesktop(
       session, desktop, model: expected, shows: two, hidden: [a1, a2], activated: [b1])
+  }
+
+  @Test(arguments: [true, false])
+  func switchingToAnEmptySpaceReleasesFocusOnlyWhenRaising(raise: Bool) throws {
+    var (session, desktop) = try start()
+    for id in [b1, b2] {
+      session.model.remove(id)
+      session.concealer.forget(id)
+      desktop.client.frames[id] = nil
+    }
+    let (_, rollback) = begin(.showSpace(two), &session)
+    let report = try session.show(two, raise: raise, rollback: rollback, desktop: desktop).get()
+    #expect(report.concealed == [a1, a2] && session.isShown(two))
+    #expect(desktop.released == (raise ? [[a1, a2]] : []))
+    #expect(desktop.activated.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func switchSkipsAnExcludedLastFocus(siblingAvailable: Bool) throws {
+    var (session, desktop) = try start()
+    desktop.client.minimized = siblingAvailable ? [b1] : [b1, b2]
+    _ = try session.show(two, raise: true, desktop: desktop).get()
+    #expect(desktop.activated == (siblingAvailable ? [b2] : []))
+    #expect(desktop.released == (siblingAvailable ? [] : [[a1, a2]]))
+    if siblingAvailable { #expect(session.model.focusTarget == b2) }
+  }
+
+  @Test func refusedFocusReleaseRestoresTheShownSpace() throws {
+    var (session, desktop) = try start()
+    desktop.hiddenApps = [b1.pid]
+    desktop.refusesFocus = true
+    let before = session.model
+    let result = session.show(two, raise: true, desktop: desktop)
+    guard case .failure(.failed(let failure)) = result else {
+      Issue.record("Expected refused focus release, got \(result)")
+      return
+    }
+    #expect(failure.step == .focus && failure.window == a1 && failure.stranded.isEmpty)
+    try expectDesktop(
+      session, desktop, model: before, shows: one, hidden: [b1, b2], activated: [])
   }
 
   /// Displays change after the restore frames are saved but before the first move.

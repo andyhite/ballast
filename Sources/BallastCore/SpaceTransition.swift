@@ -38,6 +38,8 @@ public protocol SpaceDesktop {
   func moveFailed()
   /// Raises the exact window and activates its app. False if either refused.
   @discardableResult func activate(_ window: WindowID) -> Bool
+  /// Take focus only from a newly parked window. Return that window if activation failed.
+  func releaseFocus(from parked: [WindowID]) -> WindowID?
 }
 
 extension SpaceDesktop {
@@ -627,10 +629,19 @@ public struct SpaceSession: Sendable {
     guard setup.show(target) else { return refuse(.noDisplay, rollback, desktop) }
     model.focusSpace(target)
     let result = showShown(rollback: rollback, desktop: desktop)
-    if case .success = result, raise, let id = model.space(target)?.lastFocus,
-      concealer.concealed[id] == nil, isRevealable(id, desktop: desktop)
-    {
+    guard case .success(let report) = result, raise, let space = model.space(target) else {
+      return result
+    }
+    func available(_ id: WindowID) -> Bool {
+      concealer.concealed[id] == nil && isRevealable(id, desktop: desktop)
+    }
+    let preferred = space.lastFocus
+    if let id = preferred, available(id) {
       desktop.activate(id, after: rollback)
+    } else if let id = space.recency.first(where: { $0 != preferred && available($0) }) {
+      if desktop.activate(id, after: rollback) { model.focus(id) }
+    } else if !report.concealed.isEmpty, let stuck = desktop.releaseFocus(from: report.concealed) {
+      return undoFocus(report, window: stuck, rollback: rollback, desktop: desktop)
     }
     return result
   }
@@ -658,6 +669,16 @@ public struct SpaceSession: Sendable {
       show(
         model.focusedSpace, raise: false, rollback: rollback, settling: settling,
         desktop: desktop))
+  }
+
+  mutating func undoFocus(
+    _ report: SwitchReport, window: WindowID, rollback: ActionRollback,
+    desktop: some SpaceDesktop, relocating: [WindowFrame] = []
+  ) -> TransitionResult {
+    undoMove(report, rollback, desktop, relocating: relocating) { stranded in
+      .failed(
+        SwitchFailure(window: window, step: .focus, error: .frame(.rejected), stranded: stranded))
+    }
   }
 
   mutating func undoMove(

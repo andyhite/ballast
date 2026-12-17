@@ -28,6 +28,7 @@ private final class TabDesktop: SpaceDesktop {
   var missingKeys: [WindowID] = []
   func missingRecoveryKey(_ window: WindowID) { missingKeys.append(window) }
   var raised: [WindowID] = []
+  var released: [WindowID] = []
   var client: RoutedClient<ScriptedClient> { RoutedClient(physical, target: target) }
 
   func target(_ id: WindowID) -> WindowID? {
@@ -55,6 +56,10 @@ private final class TabDesktop: SpaceDesktop {
     to after: [WindowFrame]
   ) -> Bool { true }
   func moveFailed() {}
+  func releaseFocus(from parked: [WindowID]) -> WindowID? {
+    released += parked.compactMap(target)
+    return nil
+  }
   @discardableResult
   func activate(_ window: WindowID) -> Bool {
     guard let host = target(window) else { return false }

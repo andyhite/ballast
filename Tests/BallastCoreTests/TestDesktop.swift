@@ -94,6 +94,7 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   /// Every state written, in order.
   private(set) var written: [RecoveryState] = []
   private(set) var activated: [WindowID] = []
+  private(set) var released: [[WindowID]] = []
   var refusesFocus = false
   private(set) var failedMoves = 0
   /// Every reserved comparison source, in order; nil when released.
@@ -147,6 +148,12 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
     beforeActivation?()
     return current() && activate(window)
+  }
+
+  func releaseFocus(from parked: [WindowID]) -> WindowID? {
+    if refusesFocus { return parked.first }
+    released.append(parked)
+    return nil
   }
 
   func activate(_ window: WindowID) -> Bool {

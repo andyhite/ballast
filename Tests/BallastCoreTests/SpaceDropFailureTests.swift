@@ -20,6 +20,7 @@ private let c1 = WindowID(pid: 30, number: 1)
     #expect(rig.session.model == before.model)
     #expect(rig.session.setup == before.setup)
     #expect(rig.desktop.activated.isEmpty)
+    #expect(rig.desktop.released.isEmpty)
     let saved = try rig.desktop.store.load()
     #expect(
       saved.spaces.map { $0.windows.map(\.id) } == before.model.spaces.map(\.windows))
