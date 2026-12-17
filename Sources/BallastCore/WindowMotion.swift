@@ -72,7 +72,8 @@ public struct WindowSlide: Sendable {
       result.append(Proxy(start: tile, end: end))
     }
     for (index, tile) in after.enumerated()
-    where new[tile.window] == index && old[tile.window] == nil && tile.frame.intersects(screen.frame) {
+    where new[tile.window] == index && old[tile.window] == nil {
+      guard tile.frame.intersects(screen.frame) else { continue }
       let start = WindowFrame(tile.window, tile.frame.offsetBy(dx: -dx, dy: 0))
       result.append(Proxy(start: start, end: tile.frame))
     }
