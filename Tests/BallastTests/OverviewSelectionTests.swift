@@ -236,9 +236,16 @@ final class Desktop: CompareDesktop, ConcealClient {
 
   @Test func pendingResizeNeverTransfersToNewFocusLayoutOrLifetime() throws {
     let scene = try Scene(overflow: false)
-    let target = try #require(scene.state.resizeTarget)
+    func resolve(_ pinned: ResizeTarget?, _ layout: LayoutName = .stack, dragging: WindowID? = nil)
+      -> ResizeTarget?
+    {
+      ResizeTarget.resolve(
+        in: scene.session, pinned: pinned, dragging: dragging, layout: layout,
+        tracker: scene.desk.tracker)
+    }
+    let target = try #require(resolve(nil))
     func matches(_ layout: LayoutName = .stack, dragging: WindowID? = nil) -> Bool {
-      target.matches(scene.session, dragging: dragging, layout: layout, tracker: scene.desk.tracker)
+      resolve(target, layout, dragging: dragging) != nil
     }
     #expect(matches())
     #expect(!matches(.track))
@@ -248,7 +255,7 @@ final class Desktop: CompareDesktop, ConcealClient {
     scene.session.model.focus(local)
     try scene.compare(.toggle)
     #expect(!matches())
-    #expect(scene.state.resizeTarget == nil)
+    #expect(resolve(nil) == nil)
     scene.session.endComparison(.dismiss, desktop: scene.desk)
     #expect(matches())
     scene.desk.tracker.reconcile(

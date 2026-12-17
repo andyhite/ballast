@@ -1,5 +1,22 @@
 import CoreGraphics
 
+/// Report a backlog once, not once per discarded command.
+package struct ActionAgeGate {
+  static let limit: Duration = .seconds(1)
+  private var dropping = false
+
+  package init() {}
+
+  package mutating func allows(
+    queuedAt: ContinuousClock.Instant, now: ContinuousClock.Instant = .now, report: (String) -> Void
+  ) -> Bool {
+    let expired = queuedAt.duration(to: now) > Self.limit
+    if expired && !dropping { report("Dropped delayed key presses or commands.") }
+    dropping = expired
+    return !expired
+  }
+}
+
 /// A direction on screen.
 public enum Heading: Sendable, CaseIterable {
   case left, right, up, down

@@ -161,6 +161,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   var lastFocusedWindow: WindowID? { keyboardFocus.withLock { $0 } }
   /// Main issues a generation immediately; only the worker installs its snapshot.
   private let epoch = DisplayEpoch()
+  private var actionAge = ActionAgeGate()
   /// Temporary layouts for this setup session, owned by the Controller and pushed here.
   private var working = WorkingLayouts()
   /// Where the last pass placed each shown Space's windows, for choosing neighbours.
@@ -587,19 +588,23 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     actionGate.allows(dragging: dragging, heldSince: heldSince, report: onDragRefusal)
   }
 
-  /// Runs one shared window or Space action (menus, bars and keys all come here). `done`
-  /// gets, on the worker thread, whether a resize changed anything (false for other actions
-  /// and when nothing ran), so a held key stops at the constraint.
+  /// Menus, bars and keys share this queue. A changed resize returns its target for the
+  /// next repeat; nil ends the chain, including when the command was dropped.
   func run(
     _ action: WindowAction, resize: ResizeTarget? = nil, heldSince: UInt64? = nil,
-    done: (@Sendable (Bool) -> Void)? = nil
+    done: (@MainActor @Sendable (ResizeTarget?) -> Void)? = nil
   ) {
     let start = epoch.issued
+    let queuedAt = ContinuousClock.now
     perform {
-      let changed =
-        self.timer != nil && (resize == nil || !self.stale(since: start))
-        && self.act(action, resize: resize, heldSince: heldSince)
-      done?(changed)
+      var resized: ResizeTarget?
+      defer {
+        if let done { DispatchQueue.main.async { [resized] in done(resized) } }
+      }
+      guard self.timer != nil, self.actionAge.allows(queuedAt: queuedAt, report: self.report)
+      else { return }
+      if case .resize = action, self.stale(since: start) { return }
+      resized = self.act(action, resize: resize, heldSince: heldSince)
     }
   }
 
@@ -863,18 +868,19 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     publish()
   }
 
-  /// Plans `action` against the model, then carries it out on the desktop. True when a
-  /// resize changed the layout.
+  /// Returns the pinned target only when the resize changed the requested dimension.
   @discardableResult
   private func act(
-    _ action: WindowAction, dragging: WindowID? = nil, resize: ResizeTarget? = nil,
+    _ action: WindowAction, dragging: WindowID? = nil, resize pinned: ResizeTarget? = nil,
     heldSince: UInt64? = nil
-  ) -> Bool {
-    guard allowsAction(dragging: dragging, heldSince: heldSince) else { return false }
+  ) -> ResizeTarget? {
+    guard allowsAction(dragging: dragging, heldSince: heldSince) else { return nil }
+    var resize: ResizeTarget?
     if case .resize = action {
-      guard let resize,
-        resize.matches(session, dragging: dragging, layout: layout(of: resize.space), tracker: self)
-      else { return false }
+      resize = ResizeTarget.resolve(
+        in: session, pinned: pinned, dragging: dragging,
+        layout: layout(of: pinned?.space ?? model.focusedSpace), tracker: self)
+      guard resize != nil else { return nil }
     }
     switch action {
     case .restoreWindowLayouts:
@@ -883,14 +889,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       working = WorkingLayouts()
       session.resetLayoutOverrides(preferences: config.layouts)
       placementPass()
-      return false
+      return nil
     case .toggleMaximize, .groupTrack, .splitTrack, .rotateTracks:
-      return adjustSession(action)
+      adjustSession(action)
+      return nil
     default: break
     }
     guard !settling else {
       report("Displays are changing: nothing moved")
-      return false
+      return nil
     }
     let before = model
     if let dragging { model.focus(dragging) }
@@ -902,7 +909,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     default: source = nil
     }
     let origin = source.flatMap(model.spaceID(containing:)) ?? model.focusedSpace
-    if source != nil && !isShown(origin) { return false }
+    if source != nil && !isShown(origin) { return nil }
     let targets = plan()?.targets ?? []
     let context = ActionContext(
       frames: placedFrames[model.focusedSpace] ?? [],
@@ -970,7 +977,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .arrange:
       arrangeMove(rollback)
     case .resize(let id, let axis, let delta, let edge):
-      guard resize?.name.window == id else { return false }
+      guard let resize, resize.name.window == id else { return nil }
       restart.edited(id)
       let space = model.focusedSpace
       let previous = placedFrames[space]?.first { $0.window == id }?.frame
@@ -978,11 +985,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         state.resize(id, axis: axis, by: delta, edge: edge, in: &input)
       }
       guard changed, let current = placedFrames[space]?.first(where: { $0.window == id })?.frame
-      else { return false }
-      return axis == .columns
-        ? current.width != previous?.width : current.height != previous?.height
+      else { return nil }
+      let grewOrShrank =
+        axis == .columns ? current.width != previous?.width : current.height != previous?.height
+      return grewOrShrank ? resize : nil
     }
-    return false
+    return nil
   }
 
   private func arrangeMove(_ rollback: ActionRollback) {
@@ -998,12 +1006,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Maximize and the Track operations: they change the focused Space's session state
   /// (`SpaceLayoutState`), never a layout or the configuration. Track operations act only
   /// while the Space shows Track.
-  private func adjustSession(_ action: WindowAction) -> Bool {
-    guard let id = model.focusTarget else { return false }
+  private func adjustSession(_ action: WindowAction) {
+    guard let id = model.focusTarget else { return }
     restart.edited(id)
     if action != .toggleMaximize, layout(of: model.focusedSpace) != .track {
       report("Track actions need the Track layout")
-      return false
+      return
     }
     adjustFocused { state, input in
       switch action {
@@ -1027,7 +1035,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       return true
     }
-    return false
   }
 
   /// Arranges the focused Space once after `adjust` changes its session state or a floating
@@ -1486,11 +1493,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       window: id, start: start, end: frame, pointer: pointer, mouseDown: mouseDown.withLock { $0 })
     guard gesture.canStart, let plan = plan() else { return }
     dragEpoch = epoch.issued
-    if let name = name(of: id), let screen = setup.current?.display(of: space) {
-      dragResize = ResizeTarget(
-        name: name, space: space, screen: screen, layout: layout(of: space),
-        floating: model.space(space)?.floating.contains(id) == true)
-    }
+    dragResize = ResizeTarget(
+      session, window: id, space: space, layout: layout(of: space), tracker: self)
     drag = gesture
     dragDisplays = plan.targets.map { ($0.space, $0.screen.frame) }
     let timer = CFRunLoopTimerCreateWithHandler(

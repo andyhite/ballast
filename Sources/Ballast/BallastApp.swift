@@ -555,11 +555,13 @@ final class Controller {
     guard case .resize = action else { return perform(action) }
     guard managing, let observer else { return }
     let generation = observer.actionGate.generation
-    guard allowsCommand(), let target = state.resizeTarget else { return }
+    guard allowsCommand() else { return }
+    var target: ResizeTarget?
     held.step = { [weak self] _, done in
       guard let observer = self?.observer else { return done(false) }
-      observer.run(action, resize: target, heldSince: generation) { changed in
-        DispatchQueue.main.async { done(changed) }
+      observer.run(action, resize: target, heldSince: generation) { resized in
+        target = resized
+        done(resized != nil)
       }
     }
     held.press(name)
@@ -692,8 +694,6 @@ final class Controller {
       guard let focused = WindowMenu(spaces: state.spaces, windows: state.windows) else { return }
       let menu = Self.anchorMenu(for: focused.window, perform: perform)
       menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    case .resize:
-      if let target = state.resizeTarget { observer?.run(action, resize: target) }
     case .toggleCompare:
       guard gate.state == .running, NSApp.modalWindow == nil else { return }
       held.stop()
