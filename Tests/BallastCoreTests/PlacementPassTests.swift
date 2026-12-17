@@ -344,6 +344,27 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     #expect(Arrangement.restack([target], focused: panel, model: model).isEmpty)
   }
 
+  @Test func attachedDialogsAndIgnoredWindowsKeepFocus() {
+    var config = makeConfig()
+    config.appRules = [.init(bundleID: "org.example.ignored", policy: .ignore)]
+    var model = makeModel(config)
+    let target = w(10, 1)
+    let otherDisplay = w(20, 1)
+    let dialog = w(10, 3)
+    let ignored = w(50, 1)
+    model.adopt(dialog, as: .attach)
+    model.adopt(ignored, as: config.adoption(of: "org.example.ignored", resizable: true))
+
+    for now in [dialog, ignored] {
+      #expect(model.isAttached(now))
+      #expect(
+        FocusRestore.window(
+          before: target, now: now, target: target, onScreen: [target, otherDisplay], model: model
+        ) == nil)
+      #expect(Arrangement.restack([target, otherDisplay], focused: now, model: model).isEmpty)
+    }
+  }
+
   @Test(arguments: [false, true])
   func wakeKeepsTheFirstFocusUntilScreensCatchUp(displaysReady: Bool) throws {
     let config = makeConfig()

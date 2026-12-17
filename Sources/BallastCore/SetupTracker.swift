@@ -199,10 +199,10 @@ package struct PlacementChange {
 
 /// Which window gets focus back after a display change, if any.
 public enum FocusRestore {
-  /// An unmanaged window owns its focus even though it is absent from every shown Space.
+  /// Attached windows follow a Space's visibility but own their focus like untracked windows.
   package static func allowsRaise(_ now: WindowID?, model: SpaceModel) -> Bool {
     guard let now else { return true }
-    return model.spaceID(containing: now) != nil
+    return model.memberSpaceID(containing: now) != nil
   }
 
   /// - Parameters:
