@@ -2,17 +2,88 @@ import BallastCore
 import Testing
 
 @Suite struct TutorialTests {
-  /// Does every lesson with its taught action, as pressing each lesson's key would.
-  @Test func eachLessonsActionCompletesIt() {
+  /// The sample action the guide's prompted key runs with the default shortcuts, as pressing
+  /// that key in the tutorial window would. Nil when the guide names no key.
+  private func promptedAction(
+    _ tutorial: Tutorial, in config: Configuration = .defaults
+  ) throws -> WindowAction? {
+    guard let name = tutorial.shortcutName(in: config.shortcuts) else { return nil }
+    let key = try #require(Tutorial.shortcut(for: name, in: config.shortcuts))
+    let action: WindowAction = try #require(Tutorial.action(for: key, in: config))
+    return action
+  }
+
+  /// Does every lesson by its prompted key.
+  @Test func eachLessonsPromptedKeyCompletesIt() throws {
     var tutorial = Tutorial()
     for lesson in Tutorial.Lesson.allCases {
       #expect(tutorial.lesson == lesson)
-      let changed = tutorial.perform(lesson.action)
+      let changed = tutorial.perform(try #require(try promptedAction(tutorial)))
       #expect(changed)
     }
     #expect(tutorial.isComplete)
     #expect(tutorial.skipped.isEmpty)
     #expect(tutorial.model.space(tutorial.model.focusedSpace)?.name == "Chat")
+  }
+
+  /// Lesson 4 reached on either sample Space, in any layout and with any window focused: the
+  /// prompted key moves the focused window, or where no key can, the guide names none and
+  /// the move buttons still finish the lesson.
+  @Test(arguments: LayoutName.all)
+  func moveLessonsPromptedKeyWorksFromEveryFocus(layout: LayoutName) throws {
+    for space in 0..<2 {
+      var start = Tutorial()
+      if space == 1 { start.perform(.showSpaceAt(1)) } else { start.skipLesson() }
+      start.perform(.setFocusedLayout(layout))
+      if start.lesson == .changeLayout { start.skipLesson() }
+      for window in start.windows {
+        var tutorial = start
+        tutorial.perform(.focusWindow(window))
+        if tutorial.lesson == .focusWindow { tutorial.skipLesson() }
+        #expect(tutorial.lesson == .moveWindow)
+        #expect(tutorial.layout == layout)
+        #expect(tutorial.model.focusTarget == window)
+        let before = tutorial.windows
+        if let action = try promptedAction(tutorial) {
+          tutorial.perform(action)
+        } else {
+          #expect([.floating, .monocle].contains(layout))
+          #expect(
+            Tutorial.keyPrompt(for: nil, title: "", in: Configuration.defaults.shortcuts)
+              == "No shortcut can do this in this layout. Use the way below.")
+          for name in Tutorial.Lesson.moveWindow.shortcutNames {
+            let swap = try #require(ShortcutAction.named(name)).action
+            let changed = tutorial.perform(swap)
+            #expect(!changed)
+          }
+          tutorial.perform(try #require(tutorial.move(by: -1) ?? tutorial.move(by: 1)))
+        }
+        #expect(tutorial.isComplete)
+        #expect(tutorial.windows != before)
+        #expect(Set(tutorial.windows) == Set(before))
+      }
+    }
+  }
+
+  /// Among the swaps that can run, the guide names one the user has a key for.
+  @Test func moveLessonPrefersASwapWithAKey() throws {
+    var tutorial = Tutorial()
+    for _ in 0..<3 { tutorial.skipLesson() }
+    tutorial.perform(.focusWindow(tutorial.windows[1]))
+    var config = Configuration.defaults
+    #expect(tutorial.shortcutName(in: config.shortcuts) == "swap-left")
+    config.shortcuts.removeAll { $0.action == "swap-left" }
+    let name = try #require(tutorial.shortcutName(in: config.shortcuts))
+    #expect(name != "swap-left")
+    let changed = tutorial.perform(try #require(try promptedAction(tutorial, in: config)))
+    #expect(changed)
+    #expect(tutorial.isComplete)
+    // With no swap bound, the guide still names one to set a key for.
+    config.shortcuts.removeAll { $0.action.hasPrefix("swap-") }
+    #expect(Tutorial().shortcutName(in: config.shortcuts) == "focus-space-next")
+    var unbound = Tutorial()
+    for _ in 0..<3 { unbound.skipLesson() }
+    #expect(unbound.shortcutName(in: config.shortcuts) == "swap-right")
   }
 
   /// The sample controls the guide offers instead of keys reach each goal: a Space button,
@@ -39,11 +110,11 @@ import Testing
   @Test(arguments: LayoutName.all.filter { $0 != .bsp })
   func unboundKeysStillFinishThroughSampleControls(layout: LayoutName) throws {
     var config = Configuration.defaults
-    let taught = Set(Tutorial.Lesson.allCases.map(\.shortcutName))
+    let taught = Set(Tutorial.Lesson.allCases.flatMap(\.shortcutNames))
     let removed = config.shortcuts.filter { taught.contains($0.action) }
     config.shortcuts.removeAll { taught.contains($0.action) }
-    for lesson in Tutorial.Lesson.allCases {
-      #expect(Tutorial.shortcut(for: lesson, in: config.shortcuts) == nil)
+    for name in taught {
+      #expect(Tutorial.shortcut(for: name, in: config.shortcuts) == nil)
     }
     // The keys those lessons used to have now run nothing on the sample.
     for shortcut in removed {
@@ -123,9 +194,11 @@ import Testing
     #expect(tutorial.skipped == Set(Tutorial.Lesson.allCases))
   }
 
-  @Test func replayStartsOverOnAFreshSample() {
+  @Test func replayStartsOverOnAFreshSample() throws {
     var tutorial = Tutorial()
-    for lesson in Tutorial.Lesson.allCases { tutorial.perform(lesson.action) }
+    for _ in Tutorial.Lesson.allCases {
+      tutorial.perform(try #require(try promptedAction(tutorial)))
+    }
     #expect(tutorial.isComplete)
     tutorial.replay()
     #expect(tutorial == Tutorial())
@@ -138,15 +211,16 @@ import Testing
     let cycle = try #require(KeyCombo("ctrl+opt+l"))
     #expect(Tutorial.action(for: cycle, in: config) == .cycleLayout)
     #expect(
-      Tutorial.keyPrompt(for: .changeLayout, title: "Cycle Layout", in: config.shortcuts)
+      Tutorial.keyPrompt(for: "cycle-layout", title: "Cycle Layout", in: config.shortcuts)
         == "Press ⌃⌥L (Cycle Layout).")
     config.shortcuts = [
       .init(action: "focus-space-next", keys: "ctrl+cmd+l"),
       .init(action: "cycle-layout", keys: cycle.description),
     ]
-    #expect(Tutorial.shortcut(for: .switchSpace, in: config.shortcuts) == KeyCombo("ctrl+cmd+l"))
-    #expect(Tutorial.shortcut(for: .focusWindow, in: config.shortcuts) == nil)
-    #expect(Tutorial.shortcut(for: .changeLayout, in: config.shortcuts) == cycle)
+    #expect(
+      Tutorial.shortcut(for: "focus-space-next", in: config.shortcuts) == KeyCombo("ctrl+cmd+l"))
+    #expect(Tutorial.shortcut(for: "focus-next", in: config.shortcuts) == nil)
+    #expect(Tutorial.shortcut(for: "cycle-layout", in: config.shortcuts) == cycle)
 
     // The customized key drives the sample; the default it replaced does nothing.
     let custom = try #require(KeyCombo("ctrl+cmd+l"))
@@ -171,10 +245,10 @@ import Testing
     }
     func prompt(_ conflicts: [ShortcutConflict]) -> String {
       Tutorial.keyPrompt(
-        for: .switchSpace, title: "Next Space", in: config.shortcuts, conflicts: conflicts)
+        for: "focus-space-next", title: "Next Space", in: config.shortcuts, conflicts: conflicts)
     }
     func key(_ conflicts: [ShortcutConflict]) -> KeyCombo? {
-      Tutorial.shortcut(for: .switchSpace, in: config.shortcuts, conflicts: conflicts)
+      Tutorial.shortcut(for: "focus-space-next", in: config.shortcuts, conflicts: conflicts)
     }
     config.shortcuts = [.init(action: "focus-space-next", keys: "ctrl+cmd+l")]
     #expect(register().isEmpty)

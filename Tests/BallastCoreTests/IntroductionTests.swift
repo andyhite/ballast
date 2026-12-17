@@ -18,6 +18,22 @@ import Testing
     #expect(!intro.shouldShowOnLaunch(existingInstall: false))
   }
 
+  /// The first launch writes the configuration, so a launch that ends with the guide still
+  /// open (a crash, a force quit, a power loss) looks like an existing install afterwards.
+  @Test func guideLeftOpenShowsAgainOnAnExistingInstallUntilClosed() throws {
+    let dir = try directory()
+    let url = dir.appending(path: "introduction.json")
+    #expect(Introduction(url: url).shouldShowOnLaunch(existingInstall: false))
+    #expect(Introduction(url: url).shouldShowOnLaunch(existingInstall: true))
+    #expect(Introduction(url: url).shouldShowOnLaunch(existingInstall: true))
+    try Introduction(url: url).complete(.skipped)
+    #expect(!Introduction(url: url).shouldShowOnLaunch(existingInstall: true))
+    // The first way it ended stays, as for a guide reopened from the menu.
+    let first = try Data(contentsOf: url)
+    try Introduction(url: url).complete(.finished)
+    #expect(try Data(contentsOf: url) == first)
+  }
+
   @Test func skipPersistsAcrossRelaunch() throws {
     let dir = try directory()
     let url = dir.appending(path: "nested/introduction.json")

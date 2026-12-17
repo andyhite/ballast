@@ -68,7 +68,8 @@ final class TutorialWindow: NSObject, NSWindowDelegate {
       let action = Tutorial.action(
         for: combo, in: controller.config, conflicts: controller.shortcutConflicts)
     else { return false }
-    session.tutorial.perform(action)
+    // A held key repeats; only the first press runs, so one lesson never spills into the next.
+    if !event.isARepeat { session.tutorial.perform(action) }
     return true
   }
 }
@@ -105,7 +106,9 @@ private struct TutorialView: View {
 
   private func guide(_ lesson: Tutorial.Lesson) -> some View {
     let all = Tutorial.Lesson.allCases
-    let title = controller.title(of: lesson.shortcutName)
+    let shortcuts = controller.config.shortcuts
+    let conflicts = controller.shortcutConflicts
+    let name = tutorial.shortcutName(in: shortcuts, conflicts: conflicts)
     return VStack(alignment: .leading, spacing: 8) {
       Text("Step \(all.firstIndex(of: lesson)! + 1) of \(all.count)")
         .foregroundStyle(.secondary)
@@ -116,8 +119,8 @@ private struct TutorialView: View {
         .fixedSize(horizontal: false, vertical: true)
       Text(
         Tutorial.keyPrompt(
-          for: lesson, title: title, in: controller.config.shortcuts,
-          conflicts: controller.shortcutConflicts)
+          for: name, title: name.map(controller.title(of:)) ?? "", in: shortcuts,
+          conflicts: conflicts)
       )
       .font(.headline)
       .fixedSize(horizontal: false, vertical: true)

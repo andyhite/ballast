@@ -8,18 +8,16 @@ public struct Tutorial: Equatable, Sendable {
   public enum Lesson: CaseIterable, Sendable {
     case switchSpace, changeLayout, focusWindow, moveWindow
 
-    /// The shortcut action the lesson teaches, by its name in the configuration.
-    public var shortcutName: String {
+    /// The shortcut actions the lesson can prompt, by their names in the configuration, most
+    /// preferred first. Which swap can run depends on the layout and the focused window.
+    public var shortcutNames: [String] {
       switch self {
-      case .switchSpace: "focus-space-next"
-      case .changeLayout: "cycle-layout"
-      case .focusWindow: "focus-next"
-      // Focus Next lands on the later window, which always has one before it.
-      case .moveWindow: "swap-left"
+      case .switchSpace: ["focus-space-next"]
+      case .changeLayout: ["cycle-layout"]
+      case .focusWindow: ["focus-next"]
+      case .moveWindow: ["swap-left", "swap-right", "swap-up", "swap-down", "swap-main"]
       }
     }
-
-    public var action: WindowAction { ShortcutAction.named(shortcutName)!.action }
 
     public var title: String {
       switch self {
@@ -222,27 +220,42 @@ public struct Tutorial: Equatable, Sendable {
   /// Starts again from the first lesson on a fresh sample desktop.
   public mutating func replay() { self = Tutorial() }
 
-  /// The key that runs `lesson`'s action now: the configured key, or while macOS or another
-  /// app holds that key, the previous key that still works. Nil when no key runs it.
-  public static func shortcut(
-    for lesson: Lesson, in shortcuts: [Configuration.Shortcut], conflicts: [ShortcutConflict] = []
-  ) -> KeyCombo? {
-    let configured = configuredKey(lesson.shortcutName, in: shortcuts)
-    guard let refused = conflict(lesson.shortcutName, configured, conflicts) else {
-      return configured
+  /// The shortcut action the guide prompts for the current lesson: the first of the lesson's
+  /// actions that finishes it on the sample as it is now, preferring one with a working key.
+  /// Nil when none can, as for a swap in Floating or with a single tile showing.
+  public func shortcutName(
+    in shortcuts: [Configuration.Shortcut], conflicts: [ShortcutConflict] = []
+  ) -> String? {
+    let possible = (lesson?.shortcutNames ?? []).filter { name in
+      guard let action = ShortcutAction.named(name)?.action else { return false }
+      var sample = self
+      sample.perform(action)
+      return sample.step != step
     }
+    return possible.first { Self.shortcut(for: $0, in: shortcuts, conflicts: conflicts) != nil }
+      ?? possible.first
+  }
+
+  /// The key that runs the shortcut action `name` now: the configured key, or while macOS or
+  /// another app holds that key, the previous key that still works. Nil when no key runs it.
+  public static func shortcut(
+    for name: String, in shortcuts: [Configuration.Shortcut], conflicts: [ShortcutConflict] = []
+  ) -> KeyCombo? {
+    let configured = configuredKey(name, in: shortcuts)
+    guard let refused = conflict(name, configured, conflicts) else { return configured }
     return refused.effective
   }
 
   /// The guide's line naming the key to press, the key the user asked for when another app
-  /// holds it, or that no key runs the action. Shown and read aloud as is.
+  /// holds it, or that no key runs the action. With no `name`, no shortcut action can do the
+  /// lesson on the sample as it is. Shown and read aloud as is.
   public static func keyPrompt(
-    for lesson: Lesson, title: String, in shortcuts: [Configuration.Shortcut],
+    for name: String?, title: String, in shortcuts: [Configuration.Shortcut],
     conflicts: [ShortcutConflict] = []
   ) -> String {
-    let refused = conflict(
-      lesson.shortcutName, configuredKey(lesson.shortcutName, in: shortcuts), conflicts)
-    switch (shortcut(for: lesson, in: shortcuts, conflicts: conflicts), refused) {
+    guard let name else { return "No shortcut can do this in this layout. Use the way below." }
+    let refused = conflict(name, configuredKey(name, in: shortcuts), conflicts)
+    switch (shortcut(for: name, in: shortcuts, conflicts: conflicts), refused) {
     case (let key?, nil): return "Press \(key.symbols) (\(title))."
     case (let key?, let refused?): return "Press \(key.symbols) (\(title)). \(refused.detail)"
     case (nil, let refused?):
