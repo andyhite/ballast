@@ -10,6 +10,9 @@ final class SessionDiscovery {
   private var fixed: Set<WindowID> = []
   private var saved: [SessionHint] = []
   private var refresh = Date.distantPast
+  private var titleChanges: Set<String> = []
+  private var evidence = Batch(identities: [:], completeApps: [])
+  private var refusal: TransitionRefusal?
   private var firstSeen: [WindowID: Date] = [:]
 
   init(store: SessionStore) { self.store = store }
@@ -21,10 +24,18 @@ final class SessionDiscovery {
     fixed.removeAll()
     saved.removeAll()
     refresh = .distantPast
+    titleChanges.removeAll()
+    evidence = Batch(identities: [:], completeApps: [])
+    refusal = nil
     firstSeen.removeAll()
   }
 
   func changed() { refresh = .distantPast }
+
+  func titleChanged(in bundle: String?) {
+    guard let bundle, generation != nil else { return }
+    titleChanges.insert(bundle)
+  }
 
   func tick(runningStart: (Int32) -> Double?) {
     guard store.trackingGeneration != nil else { return }
@@ -154,14 +165,24 @@ final class SessionDiscovery {
   }
 
   struct Batch {
-    let identities: [WindowKey: SessionMatcher.Identity]
-    let completeApps: Set<Data>
+    var identities: [WindowKey: SessionMatcher.Identity]
+    var completeApps: Set<Data>
     var ignored: Set<WindowID> = []
+
+    // A title-only pass has the same listing. Keep other apps' claims for cross-app stacks.
+    mutating func updateTitles(_ batch: Batch) {
+      for (key, identity) in batch.identities {
+        identities[key] = identity
+        completeApps.remove(identity.app)
+      }
+      completeApps.formUnion(batch.completeApps)
+      ignored = batch.ignored
+    }
   }
 
   func reconcile(
     session: inout SpaceSession, desktop: some SpaceDesktop,
-    rename: @escaping (WindowID, String) -> Void, collect: () -> Batch?
+    rename: @escaping (WindowID, String) -> Void, collect: (Set<String>?) -> Batch?
   ) -> TransitionResult? {
     guard let token = store.generation else {
       if let generation, generation != store.trackingGeneration { reset() }
@@ -174,11 +195,20 @@ final class SessionDiscovery {
       restoration = SessionRestoration(hints: hints)
       generation = token
     }
-    guard store.now >= refresh, let batch = collect(), store.generation == token else { return nil }
+    let full = store.now >= refresh
+    guard full || (refusal == nil && !titleChanges.isEmpty),
+      let batch = collect(full ? nil : titleChanges), store.generation == token
+    else { return nil }
+    titleChanges.removeAll(keepingCapacity: true)
+    if full {
+      evidence = batch
+    } else {
+      evidence.updateTitles(batch)
+    }
     let now = store.now
     // Ignore can change while a tracked window is absent from the evidence batch.
-    for id in batch.ignored { restoration.preserveOrder(of: id) }
-    let arrivals = batch.identities.map { key, identity in
+    for id in evidence.ignored { restoration.preserveOrder(of: id) }
+    let arrivals = evidence.identities.map { key, identity in
       SessionMatcher.Arrival(
         key: key, identity: identity,
         placement: batch.ignored.contains(key.id)
@@ -187,20 +217,25 @@ final class SessionDiscovery {
     }
     guard store.generation == token else { return nil }
     let result = restoration.restore(
-      arrivals, completeApps: batch.completeApps, now: now, session: &session, desktop: desktop,
+      arrivals, completeApps: evidence.completeApps, verifiedApps: batch.completeApps,
+      now: now, session: &session, desktop: desktop,
       rename: rename, isCurrent: { store.generation == token })
     guard store.generation == token else {
       reset()
       return result
     }
-    if case .failure = result {
-      // A refused visibility change isn't a missing identity.
-      changed()
+    if case .failure(let reason) = result {
+      refresh = store.now.addingTimeInterval(30)
+      guard refusal != reason else { return nil }
+      refusal = reason
     } else {
-      refresh =
-        restoration.needsEvidence(
-          for: arrivals, firstSeen: firstSeen, in: session.model, now: now)
-        ? .distantPast : restoration.nextRefresh(after: now)
+      refusal = nil
+      let next = restoration.nextRefresh(after: now)
+      refresh = full ? next : min(refresh, next)
+      if restoration.needsEvidence(for: arrivals, firstSeen: firstSeen, in: session.model, now: now)
+      {
+        refresh = .distantPast
+      }
     }
     return result
   }

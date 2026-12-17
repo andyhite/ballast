@@ -11,7 +11,7 @@ enum SessionEvidence {
   /// index, and return no batch at all if we cannot address every identified window.
   static func collect(
     enabled: Bool, listed: Set<WindowID>, loadKey: () -> SymmetricKey?,
-    bundleID: (Int32) -> String?, windowKey: (WindowID) -> WindowKey?,
+    bundles: Set<String>? = nil, bundleID: (Int32) -> String?, windowKey: (WindowID) -> WindowKey?,
     read: (WindowID, String) -> String?
   ) -> [WindowKey: SessionMatcher.Identity]? {
     guard enabled, listed.count <= SessionHint.windowLimit else { return nil }
@@ -19,7 +19,8 @@ enum SessionEvidence {
     guard let key = loadKey(), key.bitCount == 256 else { return nil }
     var result: [WindowKey: SessionMatcher.Identity] = [:]
     for id in listed {
-      guard let bundle = bundleID(id.pid), bundle.utf8.count <= 255,
+      guard let bundle = bundleID(id.pid), bundles?.contains(bundle) != false,
+        bundle.utf8.count <= 255,
         bundle.wholeMatch(of: /[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+/) != nil
       else { continue }
       guard let window = windowKey(id) else { return nil }

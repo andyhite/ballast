@@ -181,8 +181,11 @@ import Testing
     let b = hint("b", seen: 100)
     let c = hint("c")
     elapsed.withLock { $0 = 100 }
-    let token = try #require(store.generation)
-    let retry = try #require(store.checkpoint([b, c], closed: [], generation: token))
+    // Start the unavailable reader cold: a running store already holds the key used to save.
+    let writer = launch()
+    let token = try #require(writer.generation)
+    try #require(writer.checkpoint([b, c], closed: [], generation: token) != nil)
+    let retry = try #require(store.generation)
     elapsed.withLock { $0 = week }
     if !missingKey { try #require(chmod(file.url.path, 0) == 0) }
     if saving {
@@ -191,6 +194,7 @@ import Testing
     } else {
       #expect(store.load(retry).isEmpty)
     }
+    #expect(store.problem == (missingKey ? .keyUnavailable : .readFailed))
     if !missingKey { try #require(chmod(file.url.path, 0o600) == 0) }
     elapsed.withLock { $0 = week - 1 }
     #expect(store.checkpoint([a], closed: [], generation: retry) == nil)
@@ -508,6 +512,7 @@ import Testing
     let retry = try #require(store.checkpoint(live, closed: [], generation: token))
     #expect(store.problem == nil)
     #expect(store.load(retry) == live)
+    #expect(counts.withLock { $0.keys == 2 })
   }
 
   @Test(arguments: [false, true])
@@ -540,6 +545,51 @@ import Testing
     }
     #expect(counts.withLock { $0.keys == 1 && $0.files == (newer ? 1 : 0) })
     #expect(try Data(contentsOf: file.url) == bytes)
+  }
+
+  @Test @MainActor func clearAndDisableDropTheKey() throws {
+    let loads = Mutex(0)
+    let store = SessionStore(
+      enabled: true, file: file,
+      loadKey: { [key] in
+        loads.withLock { $0 += 1 }
+        return key
+      }, clock: { [start] in start })
+    let preferences = SessionSandbox().resume(store)
+    #expect(store.evidenceKey() != nil)
+    #expect(store.evidenceKey() != nil)
+    #expect(loads.withLock { $0 } == 1)
+    preferences.clear()
+    #expect(preferences.cleared)
+    #expect(store.evidenceKey() != nil)
+    #expect(loads.withLock { $0 } == 2)
+    preferences.setEnabled(false)
+    preferences.setEnabled(true)
+    #expect(store.evidenceKey() != nil)
+    #expect(loads.withLock { $0 } == 3)
+  }
+
+  @Test func readFailureDropsTheKeyUntilTheRetryDelayPasses() throws {
+    let loads = Mutex(0)
+    let failing = Mutex(true)
+    let store = SessionStore(
+      enabled: true, file: file,
+      readFile: { _ in
+        if failing.withLock({ $0 }) { throw SessionFile.Failure(reason: "synthetic read failure") }
+        return nil
+      },
+      loadKey: { [key] in
+        loads.withLock { $0 += 1 }
+        return key
+      }, clock: { [self] in start.addingTimeInterval(elapsed.withLock { $0 }) })
+    let token = try #require(store.generation)
+    #expect(store.load(token).isEmpty)
+    #expect(store.problem == .readFailed)
+    failing.withLock { $0 = false }
+    elapsed.withLock { $0 = 3600 }
+    #expect(store.load(token).isEmpty)
+    #expect(store.problem == nil)
+    #expect(loads.withLock { $0 } == 2)
   }
 
   @Test @MainActor func optionalFailuresNeverBlockAdoptionOrTouchEmergencyRecovery() throws {

@@ -281,15 +281,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Count ignored windows as competitors, never as candidates. A second process of the
   /// same app needs a fresh listing in the same sweep, not yesterday's cached answer.
-  private func sessionEvidence(fullSweep: Bool, model: SpaceModel) -> SessionDiscovery.Batch? {
+  private func sessionEvidence(
+    fullSweep: Bool, model: SpaceModel, bundles: Set<String>?
+  ) -> SessionDiscovery.Batch? {
     guard let token = sessionStore.generation else { return nil }
     var incomplete = Set(awaitingOwner.compactMap(\.bundleIdentifier))
-    var bundles: Set<String> = []
+    var seen: Set<String> = []
     var excluded: Set<WindowID> = []
     var listed: Set<WindowID> = []
     for app in apps.values {
       guard let bundle = app.info.bundleID else { continue }
-      if !app.complete || (!fullSweep && !bundles.insert(bundle).inserted) {
+      if !app.complete || (!fullSweep && !seen.insert(bundle).inserted) {
         incomplete.insert(bundle)
       }
       excluded.formUnion(app.excluded)
@@ -299,7 +301,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard
       let hosts = SessionEvidence.collect(
         enabled: sessionStore.generation == token, listed: listed,
-        loadKey: sessionStore.evidenceKey,
+        loadKey: sessionStore.evidenceKey, bundles: bundles,
         bundleID: { self.apps[$0]?.info.bundleID }, windowKey: key,
         read: { id, name in
           guard self.sessionStore.generation == token, let element = self.apps[id.pid]?.windows[id]
@@ -456,6 +458,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       self.cancelSlide()
       self.stopMotion()
+      self.restart.changed()
       self.displays = displays
       self.screens = screens
       self.epoch.apply(generation)
@@ -484,6 +487,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let generation = epoch.issue()
     perform {
       self.stopMotion()
+      self.restart.changed()
       self.displays = displays
       self.screens = screens
       self.asleep = false
@@ -1319,7 +1323,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard case .success(let value) = read else { return }
       let title = value ?? ""
       guard let host = actionTarget(id), app.routes.updateTitle(title, of: host) else { return }
-      restart.changed()
+      restart.titleChanged(in: app.info.bundleID)
       if restart.titleChanged(id, title: title, model: &model) { applyPlacement() }
       publish()
     case kAXMovedNotification, kAXResizedNotification:
@@ -1787,8 +1791,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
               || delta.removed.contains($0)
           }
         }
-      if app.complete != wasComplete || titleChanged || !change.retargeted.isEmpty {
+      if app.complete != wasComplete || !change.retargeted.isEmpty {
         restart.changed()
+      } else if titleChanged {
+        restart.titleChanged(in: app.info.bundleID)
       }
     }
     apply(
@@ -1938,7 +1944,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let desk = desktop()
     let current = model
     let result = restart.reconcile(session: &session, desktop: desk, rename: restoreNickname) {
-      self.sessionEvidence(fullSweep: fullSweep, model: current)
+      self.sessionEvidence(fullSweep: fullSweep, model: current, bundles: $0)
     }
     switch result {
     case .success: return true

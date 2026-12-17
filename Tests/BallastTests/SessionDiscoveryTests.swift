@@ -101,9 +101,7 @@ private final class Run {
     complete: Bool = true, ignored: Set<WindowID> = [], during: () -> Void = {},
     evidence: (WindowID) -> SessionMatcher.Identity = identity
   ) throws {
-    desk.carried = recovery
-    let result = discovery.reconcile(session: &session, desktop: desk, rename: rename) {
-      collections += 1
+    try collect { _ in
       let listed = desk.tracker.listed.union(ignored.subtracting(desk.tracker.windows))
       let identities = Dictionary(
         uniqueKeysWithValues: listed.map {
@@ -113,6 +111,14 @@ private final class Run {
       return .init(
         identities: identities, completeApps: complete ? Set(identities.values.map(\.app)) : [],
         ignored: ignored)
+    }
+  }
+
+  func collect(_ batch: (Set<String>?) -> SessionDiscovery.Batch?) throws {
+    desk.carried = recovery
+    let result = discovery.reconcile(session: &session, desktop: desk, rename: rename) { bundles in
+      collections += 1
+      return batch(bundles)
     }
     _ = try result?.get()
     checkpoint()
@@ -671,6 +677,111 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(try stored != original)
   }
 
+  @Test func titleReadsAllProcessesOfOneBundleAndReusesTheStoreKey() throws {
+    let loads = Mutex(0)
+    let store = SessionStore(
+      enabled: true, file: SessionFile(url: directory.appending(path: "Session/latest")),
+      loadKey: {
+        loads.withLock { $0 += 1 }
+        return SymmetricKey(data: Data(repeating: 9, count: 32))
+      }, clock: { [self] in seen.addingTimeInterval(elapsed.withLock { $0 }) })
+    let run = Run(store: store)
+    let peer = WindowID(pid: 202, number: 3)
+    let reader = WindowID(pid: 303, number: 4)
+    let terminal = WindowID(pid: 404, number: 5)
+    let editor = "test.editor"
+    let apps = [
+      a.pid: editor, peer.pid: editor, reader.pid: "test.reader", terminal.pid: "test.terminal",
+    ]
+    for id in [a, peer, reader, terminal] { run.list([id], pid: id.pid) }
+    var reads: [WindowID: Int] = [:]
+    func pass() throws {
+      try run.collect { bundles in
+        guard
+          let identities = SessionEvidence.collect(
+            enabled: true, listed: run.desk.tracker.listed, loadKey: store.evidenceKey,
+            bundles: bundles, bundleID: { apps[$0] }, windowKey: run.desk.key,
+            read: { id, _ in
+              reads[id, default: 0] += 1
+              return "file:///Users/Test/Document\(id.number)"
+            })
+        else { return nil }
+        return .init(identities: identities, completeApps: Set(identities.values.map(\.app)))
+      }
+    }
+    try pass()
+    let initial = try stored
+    for _ in 1...10 {
+      elapsed.withLock { $0 += 2 }
+      run.discovery.titleChanged(in: editor)
+      try pass()
+    }
+    #expect(reads == [a: 11, peer: 11, reader: 1, terminal: 1])
+    #expect(try stored == initial)
+    run.list([a, b])
+    try pass()
+    run.discovery.edited(b)
+    try pass()
+    #expect(reads == [a: 13, b: 2, peer: 13, reader: 3, terminal: 3])
+    for _ in 1...16 {
+      run.discovery.titleChanged(in: "test.terminal")
+      try pass()
+    }
+    elapsed.withLock { $0 = 3600 }
+    run.discovery.titleChanged(in: editor)
+    try pass()
+    #expect(reads == [a: 14, b: 3, peer: 14, reader: 4, terminal: 20])
+    #expect(run.collections == 30)
+    #expect(loads.withLock { $0 } == 1)
+  }
+
+  @Test func staggeredArrivalsRenewTogetherEveryHour() throws {
+    let store = try launch()
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    elapsed.withLock { $0 = 600 }
+    run.list([a, b])
+    try run.pass()
+    var snapshot = try stored
+    var writes: [Int] = []
+    for minute in stride(from: 20, through: 190, by: 10) {
+      elapsed.withLock { $0 = Double(minute * 60) }
+      try run.pass()
+      let current = try stored
+      if current != snapshot {
+        writes.append(minute)
+        snapshot = current
+        let saved = store.load(try #require(store.generation))
+        #expect(saved.map(\.lastSeen) == [store.now, store.now])
+      }
+    }
+    #expect(writes == [60, 120, 180])
+    #expect(run.collections == 5)
+  }
+
+  @Test func lateTitleUsesTheOtherAppsLastClaimForAStack() throws {
+    let reader = WindowID(pid: 202, number: 2)
+    let other = SessionMatcher.Identity(
+      app: Data(repeating: 8, count: 32), document: identity(reader).document)
+    let members = stackHints([a, reader])
+    let saved = SessionHint(
+      id: members[1].id, identity: other, space: home, floating: false, lastSeen: seen,
+      group: members[1].group)
+    let run = Run(store: try launch([members[0], saved]))
+    run.list([a])
+    run.list([reader], pid: reader.pid)
+    elapsed.withLock { $0 = 31 }
+    try run.pass(evidence: { $0 == reader ? other : .init(app: app) })
+    #expect(run.order == [reader])
+    run.discovery.titleChanged(in: "test.editor")
+    try run.collect { bundles in
+      #expect(bundles == ["test.editor"])
+      return .init(identities: [run.desk.key(a)!: identity(a)], completeApps: [app])
+    }
+    #expect(run.group?.members == [a, reader])
+  }
+
   @Test func unchangedEvidencePassesWriteOnceThenOncePerHour() throws {
     let run = Run(store: try launch())
     run.list([a])
@@ -1108,6 +1219,52 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.order.isEmpty)
     #expect(run.session.concealer.concealed.isEmpty)
     #expect(run.desk.moves.isEmpty)
+  }
+
+  @Test func repeatedRefusalWaitsThirtySecondsAndReportsOnce() throws {
+    let run = Run(store: try launch([hint(a)]))
+    run.list([a])
+    run.desk.refused = a
+    var attempts = 0
+    func attempt(at seconds: Int) throws {
+      elapsed.withLock { $0 = Double(seconds) }
+      run.desk.beforeEligibility = { attempts += 1 }
+      try run.pass()
+    }
+    #expect(throws: TransitionRefusal.self) { try attempt(at: 0) }
+    for tick in 1...10 {
+      run.discovery.titleChanged(in: "test.editor")
+      try attempt(at: tick * 2)
+    }
+    try attempt(at: 29)
+    #expect(attempts == 1 && run.collections == 1)
+    try attempt(at: 30)
+    #expect(attempts == 2 && run.collections == 2)
+    #expect(run.order.isEmpty)
+    run.desk.refused = nil
+    try attempt(at: 59)
+    #expect(attempts == 2)
+    try attempt(at: 60)
+    #expect(attempts == 3 && run.order == [a])
+  }
+
+  fileprivate enum Wake: CaseIterable { case listing, edit, display }
+
+  @Test(arguments: Wake.allCases)
+  fileprivate func changesWakeARefusedRestore(event: Wake) throws {
+    let run = Run(store: try launch([hint(a)]))
+    run.list([a, b])
+    run.desk.refused = a
+    #expect(throws: TransitionRefusal.self) { try run.pass() }
+    run.desk.refused = nil
+    elapsed.withLock { $0 = 2 }
+    switch event {
+    case .listing: run.list([a, b, c])
+    case .edit: run.discovery.edited(b)
+    case .display: run.discovery.changed()
+    }
+    try run.pass()
+    #expect(run.order == [a])
   }
 
   @Test func failedHideDoesNotUndoDuplicateEvidence() throws {
@@ -1792,7 +1949,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
         invalidate()
       }
     }
-    _ = run.discovery.reconcile(session: &run.session, desktop: run.desk, rename: run.rename) {
+    _ = run.discovery.reconcile(session: &run.session, desktop: run.desk, rename: run.rename) { _ in
       .init(
         identities: Dictionary(
           uniqueKeysWithValues: run.desk.tracker.listed.map { (run.desk.key($0)!, identity($0)) }),

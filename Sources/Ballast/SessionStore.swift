@@ -17,6 +17,8 @@ final class SessionStore: Sendable {
     var generation: UUID?
     var eraseFailed = false
     var replaceUnreadable = false
+    // Reused across ordinary saves; dropped on clear, disable and any failure. Never logged or persisted.
+    var cachedKey: SymmetricKey?
     var failedAt: Date?
 
     func canRead(at now: Date) -> Bool {
@@ -124,6 +126,7 @@ final class SessionStore: Sendable {
       }
       if enabled && state.generation == nil { state.generation = UUID() }
       if enabled && !keyAvailable {
+        state.cachedKey = nil
         state.failedAt = clock()
         problem = .keyUnavailable
       }
@@ -140,6 +143,7 @@ final class SessionStore: Sendable {
   }
 
   private func erase(_ state: inout State) -> Bool {
+    state.cachedKey = nil
     problem = nil
     state.replaceUnreadable = false
     state.failedAt = nil
@@ -164,11 +168,13 @@ final class SessionStore: Sendable {
   }
 
   private func key(at now: Date, state: inout State) -> SymmetricKey? {
+    if let cached = state.cachedKey { return cached }
     guard let key = loadKey(), key.bitCount == 256 else {
       state.failedAt = now
       problem = .keyUnavailable
       return nil
     }
+    state.cachedKey = key
     return key
   }
 
@@ -188,13 +194,16 @@ final class SessionStore: Sendable {
     } catch let failure as SessionFile.Failure where failure == .unreadable {
       state.pendingPrune.removeAll()
       state.replaceUnreadable = true
+      state.cachedKey = nil
       if problem != .writeFailed { problem = .unreadable }
       return (key, [])
     } catch Problem.newerVersion {
       state.generation = nil
+      state.cachedKey = nil
       problem = .newerVersion
     } catch {
       state.failedAt = now
+      state.cachedKey = nil
       problem = .readFailed
     }
     return nil
@@ -215,6 +224,7 @@ final class SessionStore: Sendable {
       return true
     } catch {
       state.failedAt = now
+      state.cachedKey = nil
       problem = .writeFailed
       return false
     }

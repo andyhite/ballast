@@ -136,7 +136,8 @@ package struct SessionRestoration {
   /// Keep the ordinary adoption until visibility commits. A refused hide must not consume
   /// the match, or leave the window assigned to a Space that isn't showing it.
   package mutating func restore(
-    _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, now: Date,
+    _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, verifiedApps: Set<Data>? = nil,
+    now: Date,
     session: inout SpaceSession, desktop: some SpaceDesktop,
     rename: ((WindowID, String) -> Void)? = nil, isCurrent: () -> Bool = { true }
   ) -> TransitionResult? {
@@ -188,7 +189,8 @@ package struct SessionRestoration {
     var matches: [WindowID: SessionHint] = [:]
     guard
       next.reconcile(
-        arrivals, byKey: byKey, plan: plan, pending: pending, completeApps: completeApps, now: now,
+        arrivals, byKey: byKey, plan: plan, pending: pending,
+        verifiedApps: verifiedApps ?? completeApps, now: now,
         model: &session.model, matches: &matches, carried: desktop.carried)
     else {
       self = next
@@ -227,7 +229,7 @@ package struct SessionRestoration {
   private mutating func reconcile(
     _ arrivals: [SessionMatcher.Arrival], byKey: [WindowKey: SessionMatcher.Arrival],
     plan: SessionMatcher.Plan, pending: [SessionHint],
-    completeApps: Set<Data>, now: Date, model: inout SpaceModel,
+    verifiedApps: Set<Data>, now: Date, model: inout SpaceModel,
     matches: inout [WindowID: SessionHint], carried: Recovery
   ) -> Bool {
     var anchors = Dictionary(
@@ -274,12 +276,19 @@ package struct SessionRestoration {
         let identity = arrival.identity
         return identity.document == nil && identity.durableWindow == nil ? identity.app : nil
       })
+    // Renew together, but never let a missing or unresolved window force repeated writes.
+    let renew = arrivals.contains { arrival in
+      guard arrival.placement != .ordinary(.attach), verifiedApps.contains(arrival.identity.app),
+        let old = live[arrival.key.id], now.timeIntervalSince(old.lastSeen) >= Self.renewal
+      else { return false }
+      return old.record.identity == arrival.identity
+    }
     for arrival in arrivals {
       let id = arrival.key.id
       let identity = arrival.identity
       guard arrival.placement != .ordinary(.attach),
         let space = model.spaceID(containing: id).flatMap(model.space),
-        completeApps.contains(identity.app),
+        verifiedApps.contains(identity.app),
         identity.document != nil || identity.durableWindow != nil
       else { continue }
       var old = live[id]
@@ -299,12 +308,9 @@ package struct SessionRestoration {
         if let old { retired.insert(old.id) }
         old = nil
       }
-      // Unchanged evidence should not force a new encrypted snapshot.
-      var seen = old?.lastSeen ?? now
-      if now.timeIntervalSince(seen) >= Self.renewal { seen = now }
       live[id] = SessionHint(
         id: old?.id ?? UUID(), identity: identity, space: space.id,
-        floating: space.floating.contains(id), lastSeen: seen,
+        floating: space.floating.contains(id), lastSeen: renew ? now : old?.lastSeen ?? now,
         group: old?.group)
     }
     if restoreGroups(in: &model, claims: plan.claims, carried: carried) { restored = true }
