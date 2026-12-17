@@ -1220,11 +1220,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// The managed tile `element` hosts; with `attached`, an attached window counts too.
   private func currentTile(
-    _ element: AXUIElement, in app: App, attached: Bool = false
+    _ element: AXUIElement, in app: App, attached: Bool = false, titleChange: Bool = false
   ) -> WindowID? {
     guard let host = windowID(element, pid: app.info.pid), let current = app.windows[host],
       CFEqual(current, element), let tile = app.routes.tile(for: host),
-      (attached ? model.spaceID(containing: tile) : model.memberSpaceID(containing: tile)) != nil,
+      model.memberSpaceID(containing: tile) != nil
+        || ((attached || (titleChange && restart.titles.contains(tile))) && model.isAttached(tile)),
       verifiedTarget(tile) == host
     else { return nil }
     return tile
@@ -1238,6 +1239,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let from = model.spaceID(containing: id), isShown(from), let frame = liveFrame(id),
       let target = shownSpace(at: frame), target != from, model.move(id, to: target)
     else { return }
+    restart.titles.cancel(id)
     windowLog.info("attached \(self.label(id), privacy: .public) moved to \(target)")
     save()
     publish()
@@ -1308,12 +1310,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       logWindow(app, element, notification)
       refreshOutline()
     case kAXTitleChangedNotification:
-      guard let id = currentTile(element, in: app) else { return }
+      guard let id = currentTile(element, in: app, titleChange: true) else { return }
       let read: Result<String?, FrameError> = self.read(element, kAXTitleAttribute)
       guard case .success(let value) = read else { return }
       let title = value ?? ""
       guard let host = actionTarget(id), app.routes.updateTitle(title, of: host) else { return }
       restart.changed()
+      if restart.titleChanged(id, title: title, model: &model) { applyPlacement() }
       publish()
     case kAXMovedNotification, kAXResizedNotification:
       if applier.isMotionEcho(
@@ -1658,6 +1661,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var attachedSpaces: [WindowID: SpaceID] = [:]
     var fixed: Set<WindowID> = []
     var titleChanged = false
+    var titles = restart.titles
+    var changedTitles: [WindowID: String] = [:]
     var direct = created
     let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
       app.notifications.register(app.info.pid, gate: gate) { name in
@@ -1705,9 +1710,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
             }
             let identifier: String? =
               needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
-            return config.adoption(
-              of: bundleID, resizable: resizable, title: title, identifier: identifier,
-              ruleDefaultSpace: model.focusedSpace)
+            return titles.opening(
+              id, config: config, bundleID: bundleID, resizable: resizable, title: title,
+              identifier: identifier, home: model.focusedSpace)
           }
           decisions[id] = attachedBySubrole ? .attach : decision
           // A new attached window belongs to the Space shown where it opened.
@@ -1719,7 +1724,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         } else if model.spaceID(containing: id) == nil {
           continue
         }
-        if routes.updateTitle(title ?? "", of: host) { titleChanged = true }
+        if routes.updateTitle(title ?? "", of: host) {
+          titleChanged = true
+          if !added, titles.contains(id) { changedTitles[id] = title ?? "" }
+        }
         if app.windows[host] == nil || replaced.contains(host) {
           for name in Self.windowNotifications {
             send(element) {
@@ -1756,6 +1764,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     app.routes = routes
+    for id in change.retargeted { titles.cancel(id) }
+    for id in change.delta.added where routes.isGrouped(id) || decisions[id] == nil {
+      titles.cancel(id)
+    }
+    restart.titles = titles
+    for (id, title) in changedTitles {
+      if restart.titleChanged(id, title: title, model: &model) { needsPlacement = true }
+    }
     for id in change.closed { app.windows[id] = nil }
     app.windows.merge(windows) { _, new in new }
     var delta = change.delta
@@ -1938,6 +1954,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func restoreNickname(_ id: WindowID, _ nickname: String) {
     guard let name = name(of: id), name.nickname == nil else { return }
+    restart.titles.cancel(id)
     _ = apps[id.pid]?.routes.rename(name, to: nickname)
   }
 

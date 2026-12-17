@@ -43,6 +43,33 @@ private func configured() -> Configuration {
 }
 
 struct AdoptionRulesTests {
+  @Test(arguments: ["", "New Tab", "Jira", "Unmatched"])
+  func onlyTheFirstChangeCanOverrideTheDefault(_ title: String) {
+    var config = configured()
+    let spaces = config.spaceOrder
+    let id = w(1, 1)
+    config.appRules.append(
+      .init(
+        bundleID: "com.apple.mail", space: spaces[2].rawValue, policy: .float,
+        match: .init(field: .title, comparison: .contains, value: "Jira")))
+    var model = SpaceModel(configuration: config)
+    var rules = FirstTitleRules()
+    let decision = rules.opening(
+      id, config: config, bundleID: "com.apple.mail", resizable: true,
+      title: title, identifier: nil, home: spaces[0])
+    model.adopt(id, as: decision)
+    #expect(rules.contains(id) == (title != "Jira"))
+    let miss = title == "Unmatched"
+    _ = rules.changed(id, title: miss ? "Inbox" : "Jira board", model: &model)
+    #expect(rules.changed(id, title: "Jira again", model: &model) == nil)
+    #expect(model.spaceID(containing: id) == (miss ? spaces[1] : spaces[2]))
+    #expect(model.space(spaces[2])?.floating.contains(id) == !miss)
+    _ = rules.opening(
+      w(2, 1), config: config, bundleID: "com.apple.calculator", resizable: true,
+      title: nil, identifier: nil, home: spaces[0])
+    #expect(rules.isEmpty)
+  }
+
   @Test func aRuleNamesTheSpaceAndPolicyAndNothingElseChangesTheDefault() {
     let config = configured()
     let s = config.spaceOrder

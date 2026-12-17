@@ -40,6 +40,16 @@ final class SessionDiscovery {
     _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
     recovery: Recovery, key: (WindowID) -> WindowKey?, closingProcess: Double?
   ) {
+    for id in delta.removed { titles.cancel(id) }
+    for id in delta.detached.keys { titles.cancel(id) }
+    for id in delta.added where titles.contains(id) {
+      if let key = key(id),
+        recovery.leftover.spaces.contains(where: { $0.windows.contains(key) })
+          || recovery.leftover.hidden.contains(where: { $0.window == key })
+      {
+        titles.cancel(id)
+      }
+    }
     guard store.generation != nil else { return }
     if !delta.isEmpty { changed() }
     for id in delta.removed {
@@ -61,11 +71,20 @@ final class SessionDiscovery {
   }
 
   func edited(_ id: WindowID) {
+    titles.cancel(id)
     guard placements[id] != nil else { return }
     placements[id] = .edited
     restoration.preserveOrder(of: id)
     restoration.supersedeDeferred(for: id)
     changed()
+  }
+
+  var titles = FirstTitleRules()
+
+  func titleChanged(_ id: WindowID, title: String, model: inout SpaceModel) -> Bool {
+    guard let decision = titles.changed(id, title: title, model: &model) else { return false }
+    if placements[id] != nil { placements[id] = .ordinary(decision) }
+    return true
   }
 
   /// Compare's exit pass can restore pending documents, so record the committed edit first.
@@ -79,7 +98,7 @@ final class SessionDiscovery {
 
   /// Only compare committed user actions, not list additions, tiling or focus history.
   func edited(from before: SpaceModel, to after: SpaceModel, action: WindowAction? = nil) {
-    guard !placements.isEmpty else { return }
+    guard !placements.isEmpty || !titles.isEmpty else { return }
     for space in before.spaces {
       let current = after.space(space.id)
       guard
@@ -101,7 +120,8 @@ final class SessionDiscovery {
         continue
       default: break
       }
-      for (index, id) in space.windows.enumerated() where placements[id] != nil {
+      for (index, id) in space.windows.enumerated()
+      where placements[id] != nil || titles.contains(id) {
         if after.spaceID(containing: id) != space.id {
           edited(id)
           continue

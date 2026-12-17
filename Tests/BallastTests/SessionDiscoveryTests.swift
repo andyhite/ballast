@@ -562,6 +562,34 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.session.model.space(ordinary)?.windows == [c])
   }
 
+  @Test func editsCancelTitleRulesEvenWithoutSessionRestoration() {
+    let off = SessionStore(enabled: false, file: SessionFile(url: directory.appending(path: "off")))
+    let discovery = SessionDiscovery(store: off)
+    var config = Configuration.defaults
+    config.appRules = [
+      .init(
+        bundleID: "editor", space: home.rawValue, policy: .float,
+        match: .init(field: .title, comparison: .equals, value: "Document"))
+    ]
+    var model = SpaceModel(configuration: config)
+    for id in [a, b, c, d, e] {
+      let decision = discovery.titles.opening(
+        id, config: config, bundleID: "editor", resizable: true,
+        title: nil, identifier: nil, home: ordinary)
+      model.adopt(id, as: decision)
+    }
+    let before = model
+    model.move(a, to: spaces[1])
+    model.setFloating(b, true)
+    model.group(c, with: d)
+    discovery.edited(from: before, to: model)
+    discovery.edited(e)  // Nickname edit.
+    for id in [a, b, c, d, e] {
+      #expect(!discovery.titleChanged(id, title: "Document", model: &model))
+    }
+    #expect(model.space(home)?.windows.isEmpty == true)
+  }
+
   @Test func exactRecoveryKeepsStacksAndAnchorsWithOptInOff() throws {
     let first = Run(store: try launch(stackHints()))
     first.list([a, b, c])

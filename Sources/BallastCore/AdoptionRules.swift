@@ -1,8 +1,6 @@
 import Foundation
 
-/// What Ballast does with a window the first time it sees it. Decided once, at adoption: a
-/// window already in a Space is never ruled again, so a manual move or a display change cannot
-/// be undone by a rule.
+/// How Ballast places a newly discovered window.
 public enum Adoption: Equatable, Sendable {
   /// Tied to the focused Space (hidden and shown with it) but otherwise invisible to Ballast:
   /// never tiled, moved, resized, focused or shown.
@@ -59,6 +57,12 @@ extension Configuration {
     ruleDefaultSpace: SpaceID? = nil
   ) -> Adoption {
     let rule = rule(for: bundleID, title: title, identifier: identifier)
+    return Self.placement(rule, resizable: resizable, ruleDefaultSpace: ruleDefaultSpace)
+  }
+
+  fileprivate static func placement(
+    _ rule: AppRule?, resizable: Bool, ruleDefaultSpace: SpaceID?
+  ) -> Adoption {
     if rule?.policy == .ignore { return .attach }
     let floating = rule?.policy == .float || !resizable
     let space = rule.flatMap { $0.space.map(SpaceID.init(rawValue:)) ?? ruleDefaultSpace }
@@ -103,5 +107,79 @@ extension SpaceModel {
   public mutating func adopt(_ window: WindowID, as adoption: Adoption) -> Bool {
     guard case .place(let target, let floating) = adoption else { return adoptAttached(window) }
     return adopt(window, into: target.flatMap { space($0) == nil ? nil : $0 }, floating: floating)
+  }
+}
+
+/// Keep the opening rules and focused Space, not whatever is current when the title arrives.
+package struct FirstTitleRules {
+  private struct Pending {
+    let rules: [Configuration.AppRule]
+    let resizable: Bool
+    let home: SpaceID
+    let initial: Adoption
+  }
+
+  private var pending: [WindowID: Pending] = [:]
+
+  package init() {}
+  package var isEmpty: Bool { pending.isEmpty }
+  package func contains(_ id: WindowID) -> Bool { pending[id] != nil }
+  package mutating func cancel(_ id: WindowID) { pending[id] = nil }
+
+  package mutating func opening(
+    _ id: WindowID, config: Configuration, bundleID: String?, resizable: Bool,
+    title: String?, identifier: String?, home: SpaceID
+  ) -> Adoption {
+    let rule = config.rule(for: bundleID, title: title, identifier: identifier)
+    cancel(id)
+    if rule?.match == nil, let bundleID {
+      let rules = config.appRules.filter { $0.bundleID == bundleID && $0.match?.field == .title }
+      if !rules.isEmpty {
+        let initial = Configuration.placement(rule, resizable: resizable, ruleDefaultSpace: home)
+        pending[id] = Pending(rules: rules, resizable: resizable, home: home, initial: initial)
+        return initial
+      }
+    }
+    return Configuration.placement(rule, resizable: resizable, ruleDefaultSpace: home)
+  }
+
+  /// Called only for a distinct title. A miss consumes the opportunity too.
+  package mutating func changed(_ id: WindowID, title: String, model: inout SpaceModel)
+    -> Adoption?
+  {
+    guard let entry = pending.removeValue(forKey: id),
+      let origin = model.spaceID(containing: id),
+      let space = model.space(origin),
+      space.stackGroup(containing: id) == nil,
+      let rule = entry.rules.first(where: {
+        $0.match?.matches(title: title, identifier: nil) == true
+      })
+    else { return nil }
+    switch entry.initial {
+    case .attach:
+      guard model.isAttached(id) else { return nil }
+    case .place(let target, let floating):
+      guard origin == (target ?? entry.home), !model.isAttached(id),
+        space.floating.contains(id) == floating
+      else { return nil }
+    }
+    let decision = Configuration.placement(
+      rule, resizable: entry.resizable, ruleDefaultSpace: entry.home)
+    switch decision {
+    case .attach:
+      if !model.isAttached(id) {
+        model.remove(id)
+        model.adoptAttached(id, into: model.space(entry.home) == nil ? origin : entry.home)
+      }
+    case .place(let target, let floating):
+      if model.isAttached(id) {
+        model.remove(id)
+        model.adopt(id, as: decision)
+      } else {
+        if let target, model.space(target) != nil { model.move(id, to: target) }
+        model.setFloating(id, floating)
+      }
+    }
+    return decision
   }
 }

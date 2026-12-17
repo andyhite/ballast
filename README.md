@@ -210,7 +210,9 @@ Choose a running or installed app. Select **All Windows** for an app-wide defaul
 
 **Preview** shows which known windows the rule would match if they opened now, accounting for earlier exceptions. Choose **Refresh Windows** to include newly opened windows. Saving won’t move existing windows.
 
-Ballast checks window rules in order, ignoring case regardless of your Mac’s language. For example, `STRASSE` matches `Straße`. The first match wins; otherwise the app default applies. Rules run when Ballast first sees a standard window. Renaming or moving it later won’t send it back.
+Ballast checks window rules in order, ignoring case regardless of your Mac’s language. For example, `STRASSE` matches `Straße`. The first match wins; otherwise the app default applies.
+
+If no specific rule matches when a standard window opens, Ballast checks title rules once more on the first title it receives or the first change to a placeholder like “New Tab”. Moving, floating, grouping or nicknaming the window cancels that check. Later title changes never move it.
 
 </details>
 
