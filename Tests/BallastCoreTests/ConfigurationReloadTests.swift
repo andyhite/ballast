@@ -20,13 +20,13 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     var store = ConfigurationStore(url: tempURL())
     try store.load()
     var external = Configuration.defaults
-    external.renameSpace(space(1), to: "Mail")
+    try external.renameSpace(space(1), to: "Mail")
     // An editor that replaces the file: a new file renamed over the old one.
     try external.encoded().write(to: store.url, options: .atomic)
     let onDisk = try Data(contentsOf: store.url)
 
     var settings = store.active
-    settings.renameSpace(space(2), to: "Web")
+    try settings.renameSpace(space(2), to: "Web")
     #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(settings) }
     #expect(try Data(contentsOf: store.url) == onDisk)
     #expect(store.active == .defaults)
@@ -34,7 +34,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     // Keep My Change: read the file, apply the held change on top, save.
     try store.accept(try store.read())
     var merged = store.active
-    merged.renameSpace(space(2), to: "Web")
+    try merged.renameSpace(space(2), to: "Web")
     try store.save(merged)
     let saved = try Configuration.parse(Data(contentsOf: store.url))
     #expect(saved.spaces.map(\.name) == ["Mail", "Web", "Space 3", "Space 4"])
@@ -69,7 +69,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     model.adopt(window(2), into: space(2))
     model.focus(window(2))
     var config = Configuration.defaults
-    config.renameSpace(space(2), to: "Web")
+    try config.renameSpace(space(2), to: "Web")
     config.moveSpace(space(2), to: 0)
     let added = try config.addSpace(named: "New")
 
@@ -498,7 +498,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     edited.appRules.removeAll { $0.space.map(ids.contains) ?? false }
     edited.shortcuts.removeAll { $0.space.map(ids.contains) ?? false }
     for i in edited.setups.indices { edited.setups[i].spaces.removeAll { ids.contains($0.space) } }
-    edited.renameSpace(space(1), to: "Mail")
+    if let i = edited.spaces.firstIndex(where: { $0.id == 1 }) { edited.spaces[i].name = "Mail" }
     return edited
   }
 

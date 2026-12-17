@@ -416,7 +416,7 @@ private struct SpaceRow: View {
       draft = name
       return
     }
-    controller.edit { $0.renameSpace(id, to: trimmed) }
+    controller.edit { try $0.renameSpace(id, to: trimmed) }
     // A held or refused rename shows the saved name again; a saved one arrives as `name`.
     draft = name
   }
@@ -517,6 +517,7 @@ private struct RemoveSpaceSheet: View {
 private struct ShortcutSettings: View {
   let controller: Controller
   @State private var group = Group.layouts
+  @State private var confirmingRestore = false
 
   private enum Group: String, CaseIterable {
     case layouts = "Layouts"
@@ -586,7 +587,14 @@ private struct ShortcutSettings: View {
         Text("Click a shortcut and press new keys. Esc cancels.")
           .foregroundStyle(.secondary)
         Spacer()
-        Button("Restore Default Shortcuts") { controller.restoreDefaultShortcuts() }
+        Button("Restore Default Shortcuts") { confirmingRestore = true }
+          .confirmationDialog("Restore the default shortcuts?", isPresented: $confirmingRestore) {
+            Button("Restore Defaults", role: .destructive) { controller.restoreDefaultShortcuts() }
+          } message: {
+            Text(
+              "Every shortcut you recorded or cleared goes back to its default key. "
+                + "This can’t be undone.")
+          }
       }
       .padding(16)
     }

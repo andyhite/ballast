@@ -54,8 +54,19 @@ extension Configuration {
     return SpaceID(rawValue: id)
   }
 
-  public mutating func renameSpace(_ id: SpaceID, to name: String) {
+  /// Another Space already has the name; nothing was renamed.
+  public struct SpaceNameTaken: Error, Equatable, CustomStringConvertible {
+    public let name: String
+    public var description: String { "Not renamed: another Space is already named “\(name)”" }
+  }
+
+  /// Renames a Space. Refuses a name another Space has, so menus and VoiceOver stay
+  /// unambiguous; a file that already has duplicates still loads.
+  public mutating func renameSpace(_ id: SpaceID, to name: String) throws(SpaceNameTaken) {
     guard let i = spaces.firstIndex(where: { $0.id == id.rawValue }) else { return }
+    guard !spaces.contains(where: { $0.id != id.rawValue && $0.name == name }) else {
+      throw SpaceNameTaken(name: name)
+    }
     spaces[i].name = name
   }
 

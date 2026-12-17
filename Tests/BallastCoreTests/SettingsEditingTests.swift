@@ -138,12 +138,31 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     config.assign(SpaceAssignment(role: .builtIn, layout: .grid), to: code, in: laptop)
     let mappings = saved(config)
 
-    config.renameSpace(code, to: "Code")
+    try config.renameSpace(code, to: "Code")
     config.moveSpace(code, to: 3)
     #expect(config.spaces.last?.name == "Code")
     #expect(config.spaceOrder.last == code)
     let read = try Configuration.parse(config.encoded())
     for (setup, mapping) in mappings { #expect(read.mapping(for: setup) == mapping) }
+  }
+
+  @Test func renameRefusesAnotherSpacesNameAndDuplicatesStillLoad() throws {
+    var config = Configuration.defaults
+    let s = config.spaceOrder
+    try config.renameSpace(s[0], to: "Mail")
+    try config.renameSpace(s[1], to: "Web")
+    try config.renameSpace(s[1], to: "Web")  // its own name
+    let before = config
+    #expect(throws: Configuration.SpaceNameTaken(name: "Web")) {
+      try config.renameSpace(s[0], to: "Web")
+    }
+    #expect(config == before)
+
+    // A hand-edited file with duplicate names keeps loading.
+    config.spaces[0].name = "Web"
+    #expect(config.validate().isEmpty)
+    let loaded = try Configuration.parse(config.encoded())
+    #expect(loaded.spaces.map(\.name).prefix(2) == ["Web", "Web"])
   }
 
   @Test func removingCarriesRulesAndShortcutsAndNeverReusesTheID() throws {
@@ -178,7 +197,7 @@ private func saved(_ config: Configuration) -> [DisplaySetup: SetupMapping] {
     #expect(!s.contains(added))
 
     // s[3] was "Space 4"; with "New" as the fourth, the next default must not repeat a name.
-    config.renameSpace(s[1], to: "Space 5")
+    try config.renameSpace(s[1], to: "Space 5")
     let unnamed = try config.addSpace()
     let names = config.spaces.map(\.name)
     #expect(Set(names).count == names.count)

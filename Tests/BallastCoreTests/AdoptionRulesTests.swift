@@ -376,7 +376,7 @@ struct AdoptionRulesTests {
   @Test func renamingASpaceKeepsItsRuleValid() throws {
     var config = configured()
     let s = config.spaceOrder
-    config.renameSpace(s[1], to: "Mail")
+    try config.renameSpace(s[1], to: "Mail")
     #expect(config.validate().isEmpty)
     #expect(
       config.adoption(of: "com.apple.mail", resizable: true) == .place(space: s[1], floating: false)

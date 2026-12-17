@@ -176,7 +176,7 @@ private let dockSequence: [(DisplaySetup, [DisplayDescriptor], [ScreenRole: UInt
     let rebound = loaded.shortcuts[0].action
     let unbound = try #require(loaded.shortcuts.last).action
     var edited = loaded
-    edited.renameSpace(space, to: "Deep Work")
+    try edited.renameSpace(space, to: "Deep Work")
     edited.setInnerGap(20)
     edited.layouts.scrollingWidth = 70
     try edited.assign(\.layout, LayoutName.monocle, to: space, in: docked)

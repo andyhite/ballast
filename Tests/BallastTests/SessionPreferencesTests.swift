@@ -273,7 +273,11 @@ final class SessionSandbox {
       if name == "on" {
         try box.save(preferences.store)
         let press = try #require(clear)
+        // The button only asks; nothing is deleted until the dialog confirms.
         press()
+        #expect(!preferences.cleared)
+        #expect(try box.file.read(using: box.key) != nil)
+        preferences.clear()
         #expect(preferences.enabled && preferences.cleared)
         #expect(try box.file.read(using: box.key) == nil)
       }

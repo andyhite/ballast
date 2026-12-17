@@ -85,13 +85,21 @@ struct GeneralSettings: View {
 
 struct SessionRestorationSettings: View {
   let preferences: SessionPreferences
+  @State private var confirmingClear = false
 
   var body: some View {
     Section {
       Toggle(
         "Session Restoration",
         isOn: Binding(get: { preferences.enabled }, set: preferences.setEnabled))
-      Button("Clear Saved Session", role: .destructive) { preferences.clear() }
+      Button("Clear Saved Session", role: .destructive) { confirmingClear = true }
+        .confirmationDialog("Clear the saved session?", isPresented: $confirmingClear) {
+          Button("Clear Saved Session", role: .destructive) { preferences.clear() }
+        } message: {
+          Text(
+            "Windows that have not reopened yet lose their saved Space, order and Stack Group. "
+              + "This can’t be undone.")
+        }
         .accessibilityHint(
           "Deletes the saved session without changing this setting or moving windows.")
       if let error = preferences.error {
