@@ -289,8 +289,11 @@ private struct Scene {
 
     let report = try scene.select(.showSpace(scene.work)).get()
     #expect(report.revealed == [neighbor] && scene.session.isShown(scene.work))
-    #expect(scene.session.model.spaces[0] == before.model.spaces[0])
-    #expect(desk.client.frames[front] == frames[front] && desk.activated.isEmpty)
+    var expected = before.model
+    expected.focus(neighbor)
+    #expect(scene.session.model.spaces[0] == expected.spaces[0])
+    #expect(desk.client.frames[front] == frames[front] && desk.activated == [neighbor])
+    #expect(desk.released.isEmpty)
     #expect(!scene.session.isRevealable(front, desktop: desk))
     #expect(scene.session.concealer.concealed[front] == before.concealer.concealed[front])
     #expect(scene.session.concealer.concealed[target] == before.concealer.concealed[target])
