@@ -7,6 +7,7 @@ package struct SessionRestoration {
   private var live: [WindowID: SessionHint] = [:]
   private var deferred: [WindowID: SessionMatcher.Identity] = [:]
   private var returned: Set<WindowID> = []
+  private var stationaryMembers: Set<WindowID> = []
   private var fragmentSelections: [[WindowID]: WindowID] = [:]
   package private(set) var retired: Set<UUID> = []
 
@@ -42,6 +43,7 @@ package struct SessionRestoration {
 
   package mutating func remove(_ window: WindowID, closingProcess: Double?, now: Date) {
     returned.remove(window)
+    stationaryMembers.remove(window)
     defer { live[window] = nil }
     guard let started = closingProcess else {
       deferred[window] = nil
@@ -137,7 +139,7 @@ package struct SessionRestoration {
   /// the match, or leave the window assigned to a Space that isn't showing it.
   package mutating func restore(
     _ arrivals: [SessionMatcher.Arrival], completeApps: Set<Data>, verifiedApps: Set<Data>? = nil,
-    now: Date,
+    firstSeen: [WindowID: Date] = [:], now: Date,
     session: inout SpaceSession, desktop: some SpaceDesktop,
     rename: ((WindowID, String) -> Void)? = nil, isCurrent: () -> Bool = { true }
   ) -> TransitionResult? {
@@ -186,18 +188,25 @@ package struct SessionRestoration {
     }
     var next = self
     var rollback = ActionRollback(model: session.model, setup: session.setup)
-    var matches: [WindowID: SessionHint] = [:]
-    guard
-      next.reconcile(
-        arrivals, byKey: byKey, plan: plan, pending: pending,
-        verifiedApps: verifiedApps ?? completeApps, now: now,
-        model: &session.model, matches: &matches, carried: desktop.carried)
-    else {
+    var matches: [WindowID: Match] = [:]
+    let changed = next.reconcile(
+      arrivals, byKey: byKey, plan: plan, pending: pending,
+      verifiedApps: verifiedApps ?? completeApps, firstSeen: firstSeen, now: now,
+      model: &session.model, matches: &matches, carried: desktop.carried)
+    func applyNicknames() {
+      for (id, match) in matches {
+        if let nickname = match.hint.nickname { rename?(id, nickname) }
+      }
+    }
+    guard changed else {
+      if !matches.isEmpty, isCurrent() { applyNicknames() }
       self = next
       return nil
     }
     rollback.anchors = session.anchors
-    for (id, hint) in matches where hint.width != nil || hint.height != nil {
+    for (id, match) in matches where match.place {
+      let hint = match.hint
+      guard hint.width != nil || hint.height != nil else { continue }
       session.anchors[id] = WindowAnchor(
         width: hint.width.map { CGFloat($0) }, height: hint.height.map { CGFloat($0) })
     }
@@ -219,18 +228,21 @@ package struct SessionRestoration {
     for id in moved {
       if let old = rollback.model.spaceID(containing: id) { session.forgetLayout(id, in: old) }
     }
-    for (id, hint) in matches {
-      if let nickname = hint.nickname { rename?(id, nickname) }
-    }
+    applyNicknames()
     self = next
     return result
+  }
+
+  private struct Match {
+    let hint: SessionHint
+    let place: Bool
   }
 
   private mutating func reconcile(
     _ arrivals: [SessionMatcher.Arrival], byKey: [WindowKey: SessionMatcher.Arrival],
     plan: SessionMatcher.Plan, pending: [SessionHint],
-    verifiedApps: Set<Data>, now: Date, model: inout SpaceModel,
-    matches: inout [WindowID: SessionHint], carried: Recovery
+    verifiedApps: Set<Data>, firstSeen: [WindowID: Date], now: Date, model: inout SpaceModel,
+    matches: inout [WindowID: Match], carried: Recovery
   ) -> Bool {
     var anchors = Dictionary(
       live.lazy.map { ($0.value.id, $0.key) }, uniquingKeysWith: { first, _ in first })
@@ -246,13 +258,19 @@ package struct SessionRestoration {
         if case .ordinary = arrival.placement, key.started > hint.lastSeen.timeIntervalSince1970,
           key.started <= now.timeIntervalSince1970
         {
-          _ = model.transfer(key.id, to: hint.space, at: nil, recency: nil)
-          model.reorder(key.id, after: previous[hint.space])
-          model.setFloating(key.id, placement.floating)
-          returned.insert(key.id)
-          matches[key.id] = hint
+          // A late identity still binds the slot, but must not displace a working window.
+          let place = now.timeIntervalSince(firstSeen[key.id] ?? now) <= 10 * 60
+          matches[key.id] = Match(hint: hint, place: place)
+          if place {
+            _ = model.transfer(key.id, to: hint.space, at: nil, recency: nil)
+            model.reorder(key.id, after: previous[hint.space])
+            model.setFloating(key.id, placement.floating)
+            returned.insert(key.id)
+            restored = true
+          } else if hint.group != nil {
+            stationaryMembers.insert(key.id)
+          }
           if hint.group != nil { links.append(key.id) }
-          restored = true
         } else if arrival.placement == .recovered,
           model.spaceID(containing: key.id) == hint.space
         {
@@ -305,6 +323,7 @@ package struct SessionRestoration {
         if conflicts.contains(where: { isClosing($0.id, in: arrival.key) }) { continue }
         retired.formUnion(conflicts.map(\.id))
         returned.remove(id)
+        stationaryMembers.remove(id)
         if let old { retired.insert(old.id) }
         old = nil
       }
@@ -368,7 +387,7 @@ package struct SessionRestoration {
     return changed
   }
 
-  private func restoreGroups(
+  private mutating func restoreGroups(
     in model: inout SpaceModel, claims: [UUID: WindowKey], carried: Recovery
   ) -> Bool {
     var changed = false
@@ -397,6 +416,14 @@ package struct SessionRestoration {
           members.contains($0.active) && selectionChanged(in: $0)
         }
         let selected = edited?.active ?? ordered.first { $0.group.selected }?.window
+        // Keep the link pending if assembling the stack would move or hide a late match.
+        if !stationaryMembers.isDisjoint(with: members) {
+          guard let active = selected ?? members.first,
+            members.allSatisfy({ $0 == active || !stationaryMembers.contains($0) }),
+            space.windows.contains(members)
+          else { continue }
+          returned.subtract(members)
+        }
         if model.restoreSessionStack(members, selected: selected) { changed = true }
       }
     }

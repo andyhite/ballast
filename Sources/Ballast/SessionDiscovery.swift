@@ -217,7 +217,7 @@ final class SessionDiscovery {
     guard store.generation == token else { return nil }
     let result = restoration.restore(
       arrivals, completeApps: evidence.completeApps, verifiedApps: batch.completeApps,
-      now: now, session: &session, desktop: desktop,
+      firstSeen: firstSeen, now: now, session: &session, desktop: desktop,
       rename: rename, isCurrent: { store.generation == token })
     guard store.generation == token else {
       reset()

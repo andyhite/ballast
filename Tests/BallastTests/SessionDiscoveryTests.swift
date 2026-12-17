@@ -655,25 +655,27 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     get throws { try Data(contentsOf: directory.appending(path: "Session/latest")) }
   }
 
-  @Test @MainActor func delayedLaunchKeyRestoresOnlyUneditedArrivals() throws {
+  @Test @MainActor func delayedLaunchKeyRestoresOnlyRecentUneditedArrivals() throws {
     let box = SessionSandbox()
-    let store = try launch([hint(a), hint(b)])
+    let store = try launch([hint(a), hint(b), hint(c)])
     let original = try stored
     box.defaults.set("on", forKey: "sessionRestoration")
     let preferences = SessionPreferences(
       defaults: box.defaults, store: store, provision: { false }, resetKey: { false })
     let run = Run(store: store)
-    run.list([a, b])
+    run.list([a])
+    elapsed.withLock { $0 = 3590 }
+    run.list([a, b, c])
     run.discovery.edited(b)
     try run.pass()
     #expect(run.collections == 0)
-    #expect(run.session.model.space(ordinary)?.windows == [a, b])
+    #expect(run.session.model.space(ordinary)?.windows == [a, b, c])
     #expect(try stored == original)
     elapsed.withLock { $0 = 3600 }
     try run.pass()
     #expect(preferences.error == nil)
-    #expect(run.order == [a])
-    #expect(run.session.model.space(ordinary)?.windows == [b])
+    #expect(run.order == [c])
+    #expect(run.session.model.space(ordinary)?.windows == [a, b])
     #expect(try stored != original)
   }
 
@@ -801,9 +803,12 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
   }
 
   @Test(arguments: [false, true])
-  func unidentifiableWindowRetriesOnlyWhileNewThenRestoresWhenItIdentifies(peer: Bool) throws {
-    let run = Run(store: try launch([hint(a)]))
-    run.list(peer ? [a, b] : [a])
+  func unidentifiableWindowRetriesOnlyWhileNewThenBindsInPlace(peer: Bool) throws {
+    let saved = hint(a)
+    let store = try launch([saved])
+    let run = Run(store: store)
+    let windows = peer ? [a, b] : [a]
+    run.list(windows)
     func unidentified(_ id: WindowID) -> SessionMatcher.Identity {
       id == a ? .init(app: app) : identity(a)
     }
@@ -811,7 +816,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     elapsed.withLock { $0 = 10 }
     try run.pass(evidence: unidentified)
     #expect(run.collections == 2)
-    elapsed.withLock { $0 = 31 }
+    elapsed.withLock { $0 = 30 }
     try run.pass(evidence: unidentified)
     #expect(run.collections == 3)
     for minute in 1...30 {
@@ -823,7 +828,15 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     elapsed.withLock { $0 = 3700 }
     try run.pass()
     #expect(run.collections == 4)
-    #expect(run.session.model.space(home)?.windows.contains(a) == true)
+    #expect(run.order.isEmpty)
+    #expect(run.session.model.space(ordinary)?.windows == windows)
+    #expect(run.session.concealer.concealed.isEmpty)
+    #expect(run.desk.moves.isEmpty)
+    let checkpoint = store.load(try #require(store.generation))
+    #expect(checkpoint.map(\.record.identity) == windows.map(identity))
+    #expect(checkpoint.first?.id == saved.id)
+    #expect(checkpoint.first?.space == ordinary)
+    #expect(checkpoint.first?.floating == true)
   }
 
   @Test func changeAt59MinutesDoesNotPostponeTheRenewalPass() throws {
@@ -841,17 +854,52 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(try stored != first)
   }
 
-  @Test func changeEventAfterTheRetryWindowStillRestores() throws {
+  @Test(arguments: [120, 600, 601])
+  func changeEventAfterTheRetryWindowStillRestores(seconds: Int) throws {
     let run = Run(store: try launch([hint(a)]))
     run.list([a])
     func unidentified(_: WindowID) -> SessionMatcher.Identity { .init(app: app) }
     try run.pass(evidence: unidentified)
-    elapsed.withLock { $0 = 120 }
+    elapsed.withLock { $0 = 31 }
     try run.pass(evidence: unidentified)
     #expect(run.session.model.space(home)?.windows.contains(a) != true)
-    run.discovery.changed()
+    elapsed.withLock { $0 = Double(seconds) }
+    run.discovery.titleChanged(in: "test.editor")
     try run.pass()
-    #expect(run.session.model.space(home)?.windows.contains(a) == true)
+    #expect(run.collections == 3)
+    #expect(run.order == (seconds <= 600 ? [a] : []))
+    #expect(run.session.model.space(ordinary)?.windows == (seconds <= 600 ? [] : [a]))
+  }
+
+  @Test(arguments: [false, true])
+  func lateMatchKeepsItsSlotAndStackLink(siblingAlreadyOpen: Bool) throws {
+    let hints = stackHints([b, a], in: ordinary)
+    let store = try launch(hints)
+    let run = Run(store: store)
+    run.config.appRules = []
+    let windows = siblingAlreadyOpen ? [d, a, b, e] : [d, b, e]
+    run.list(windows)
+    try run.pass(evidence: { $0 == b ? .init(app: app) : identity($0) })
+    elapsed.withLock { $0 = 601 }
+    run.discovery.titleChanged(in: "test.editor")
+    try run.pass()
+    #expect(run.session.model.space(ordinary)?.windows == windows)
+    #expect(run.session.model.space(ordinary)?.stackGroups.isEmpty == true)
+    #expect(run.session.concealer.concealed.isEmpty)
+    #expect(run.session.anchors[b] == nil)
+    #expect(run.desk.tracker.name(of: b)?.nickname == "Local 2")
+    let saved = store.load(try #require(store.generation))
+    let bound = try #require(saved.first { $0.id == hints[0].id })
+    #expect(bound.nickname == "Local 2")
+    #expect(bound.group == hints[0].group)
+    if !siblingAlreadyOpen {
+      run.list(windows + [a])
+      try run.pass()
+      let space = try #require(run.session.model.space(ordinary))
+      #expect(space.windows == [d, b, a, e])
+      #expect(space.stackGroups.first?.members == [b, a])
+      #expect(space.stackGroups.first?.active == b)
+    }
   }
 
   @Test func reverseArrivalOverridesRulesWithoutChangingFocus() throws {
