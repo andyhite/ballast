@@ -259,7 +259,7 @@ public struct FrameApplier: Sendable {
       move.resize = previous.resize == resize ? resize : nil
     }
     // A sibling's correction can reuse a live resize. It is still the first attempt.
-    if move.resize == nil, report.retrying.contains(window) { move.retrying = true }
+    move.retrying = move.resize == nil && report.retrying.contains(window)
     // Leave the last point of an active resize to its normal completion tick.
     if animated, !Self.same(frame, goal) || move.resize != nil,
       client.isAvailable(window.pid), !isSettled(window, goal: goal, frame: frame)

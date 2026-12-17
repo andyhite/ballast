@@ -210,12 +210,15 @@ private func pass(
     let client = desktop.client
     client.writes[window] = 0
     var applier = FrameApplier()
-    func attempt(retrying: Set<WindowID>) throws -> Bool {
+    func start(retrying: Set<WindowID>) {
       var pass = FrameReport()
       pass.retrying = retrying
       applier.apply(
         [WindowFrame(window, desktop.screens[0].visible)], current: client.frames,
         now: 0, client: client, report: &pass, animated: true)
+    }
+    func attempt(retrying: Set<WindowID>) throws -> Bool {
+      start(retrying: retrying)
       var report = FrameReport()
       applier.advance(now: tick, client: client, report: &report)
       try #require(report.outcomes[window] == .failed(.rejected))
@@ -226,7 +229,9 @@ private func pass(
     #expect(session.reflows.take(settling: false) == [fixture.one])
     #expect(try !attempt(retrying: retrying))
     #expect(session.reflows.pending.isEmpty)
-    // A later independent layout change has its own retry budget.
+    // A new layout can reuse an in-flight correction's target without inheriting its budget.
+    start(retrying: retrying)
+    try #require(applier.isAnimating)
     #expect(try attempt(retrying: []))
   }
 

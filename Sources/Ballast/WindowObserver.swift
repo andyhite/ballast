@@ -2533,6 +2533,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func reflow() {
     let retrying = session.reflows.retrying
     let spaces = session.reflows.take(settling: settling)
+    defer { session.reflows.finishReflow() }
     guard timer != nil, !spaces.isEmpty else { return }
     if spaces.contains(where: { !isShown($0) }) {
       guard showShownSpaces(failure: "Kept windows where they were") else { return }

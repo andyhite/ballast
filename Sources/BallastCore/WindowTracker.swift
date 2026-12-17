@@ -378,8 +378,15 @@ public struct MinimizeReflow: Equatable, Sendable {
   private var omitted: [SpaceID: Set<WindowID>] = [:]
   /// Spaces waiting for the one scheduled reflow.
   public private(set) var pending: Set<SpaceID> = []
-  /// A correction gets one attempt, even when the owner answers lists but not writes.
-  package private(set) var retrying: Set<WindowID> = []
+  // Keep every attempted owner's windows, even when a later pass reads none of them.
+  private var retried: [SpaceID: Set<WindowID>] = [:]
+  private var correcting: Set<SpaceID> = []
+
+  package var retrying: Set<WindowID> {
+    pending.reduce(into: []) { windows, space in
+      if let attempted = retried[space] { windows.formUnion(attempted) }
+    }
+  }
 
   public init() {}
 
@@ -387,12 +394,13 @@ public struct MinimizeReflow: Equatable, Sendable {
   public mutating func arranged(
     _ space: SpaceID, _ windows: [WindowID], unresponsive: Set<WindowID> = []
   ) {
+    if correcting.remove(space) == nil { retried[space] = nil }
     arranged[space] = Set(windows)
     omitted[space] = unresponsive.isEmpty ? nil : unresponsive
   }
 
   mutating func forget(_ window: WindowID, in space: SpaceID) {
-    retrying.remove(window)
+    retried[space]?.remove(window)
     omitted[space]?.remove(window)
     if omitted[space]?.isEmpty == true { omitted[space] = nil }
   }
@@ -408,12 +416,12 @@ public struct MinimizeReflow: Equatable, Sendable {
 
   // Cooldown covers the owner: a sibling already at its tile can fail the next read too.
   private mutating func markRetry(_ window: WindowID, in space: SpaceID) {
-    guard retrying.insert(window).inserted else { return }
+    guard retried[space, default: []].insert(window).inserted else { return }
     for sibling in arranged[space] ?? [] where sibling.pid == window.pid {
-      retrying.insert(sibling)
+      retried[space]?.insert(sibling)
     }
     for sibling in omitted[space] ?? [] where sibling.pid == window.pid {
-      retrying.insert(sibling)
+      retried[space]?.insert(sibling)
     }
   }
 
@@ -429,7 +437,7 @@ public struct MinimizeReflow: Equatable, Sendable {
       let recovered = windows.intersection(listed)
       guard !recovered.isEmpty else { continue }
       for window in recovered { markRetry(window, in: space) }
-      omitted[space]?.subtract(retrying)
+      if let attempted = retried[space] { omitted[space]?.subtract(attempted) }
       if omitted[space]?.isEmpty == true { omitted[space] = nil }
       pending.insert(space)
     }
@@ -451,6 +459,7 @@ public struct MinimizeReflow: Equatable, Sendable {
     guard !settling else { return false }
     let changed = shown ? included(window, in: space) != eligible : eligible
     guard changed else { return false }
+    retried[space] = nil
     return enqueue(space)
   }
 
@@ -461,11 +470,14 @@ public struct MinimizeReflow: Equatable, Sendable {
 
   /// The Spaces the scheduled reflow arranges; none when displays began settling since.
   public mutating func take(settling: Bool) -> Set<SpaceID> {
-    defer {
-      pending = []
-      retrying = []
-    }
-    return settling ? [] : pending
+    correcting = settling ? [] : pending
+    pending = []
+    return correcting
+  }
+
+  /// A hidden Space or a refused placement may never reach `arranged`.
+  package mutating func finishReflow() {
+    correcting = []
   }
 }
 

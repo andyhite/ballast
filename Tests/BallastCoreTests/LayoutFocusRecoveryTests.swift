@@ -279,7 +279,7 @@ extension LayoutFocusTests {
   }
 
   @Test(arguments: [false, true])
-  func cooldownCannotAlternateRetriesBetweenSiblings(partial: Bool) throws {
+  func cooldownCannotAlternateRetriesBetweenSiblingsOrOwners(partial: Bool) throws {
     let fixture = SpaceTransitionTests()
     var (session, desktop) = try fixture.start()
     let other = WindowID(pid: 40, number: 1)
@@ -308,29 +308,46 @@ extension LayoutFocusTests {
     }
     now += OwnerGate.cooldown
     try #require(recover([moving, tiled]))
-    var retry = FrameReport()
-    retry.retrying = session.reflows.retrying
-    let requested = session.reflows.take(settling: false)
-    try #require(requested == [space.id])
-    desktop.client.frameTimeouts = [partial ? tiled : moving, other]
-    let frames = applier.read(space.windows, client: client, report: &retry)
-    retry.noteSkipped(in: space, current: frames, client: client)
-    try #require(frames.count == (partial ? 1 : 0))
-    if frames.isEmpty {
-      session.reflows.arranged(space.id, [], unresponsive: retry.unresponsive(in: space))
-    } else {
-      let input = LayoutInput(bounds: screen.visible, windows: [moving], frames: frames)
-      let pass = LayoutPass(
-        space: space, screen: screen.id, layout: .stack, state: .init(), input: input, reads: retry)
-      _ = try session.place(pass, desktop: desktop) { _ in
-        _ = applier.apply(
-          pass, current: frames, now: now, client: client, report: &retry, animated: true)
-      }.get()
-      let repeated = session.scheduleReflow(after: &retry)
-      #expect(!repeated)
+    func retryPass() throws {
+      var retry = FrameReport()
+      retry.retrying = session.reflows.retrying
+      let requested = session.reflows.take(settling: false)
+      try #require(requested == [space.id])
+      desktop.client.frameTimeouts = [partial ? tiled : moving, other]
+      let frames = applier.read(space.windows, client: client, report: &retry)
+      retry.noteSkipped(in: space, current: frames, client: client)
+      try #require(frames.count == (partial ? 1 : 0))
+      if frames.isEmpty {
+        session.reflows.arranged(space.id, [], unresponsive: retry.unresponsive(in: space))
+      } else {
+        let input = LayoutInput(bounds: screen.visible, windows: [moving], frames: frames)
+        let pass = LayoutPass(
+          space: space, screen: screen.id, layout: .stack, state: .init(), input: input, reads: retry)
+        _ = try session.place(pass, desktop: desktop) { _ in
+          _ = applier.apply(
+            pass, current: frames, now: now, client: client, report: &retry, animated: true)
+        }.get()
+        let repeated = session.scheduleReflow(after: &retry)
+        #expect(!repeated)
+      }
     }
+    try retryPass()
     now += OwnerGate.cooldown
     #expect(!recover([moving, tiled]) && session.reflows.pending.isEmpty)
-    #expect(recover([other]))
+    try #require(recover([other]))
+    try retryPass()
+    for _ in 0..<6 {
+      now += OwnerGate.cooldown
+      #expect(!recover([moving, tiled]) && !recover([other]) && session.reflows.pending.isEmpty)
+    }
+
+    // A new layout loses the second owner first. Both owners get a fresh attempt.
+    session.reflows.arranged(space.id, [moving, tiled], unresponsive: [other])
+    try #require(recover([other]))
+    try retryPass()
+    now += OwnerGate.cooldown
+    try #require(recover([moving, tiled]))
+    try retryPass()
+    #expect(!recover(space.windows) && session.reflows.pending.isEmpty)
   }
 }
