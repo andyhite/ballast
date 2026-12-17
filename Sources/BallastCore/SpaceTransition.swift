@@ -65,7 +65,7 @@ extension SpaceDesktop {
 
   func deferredHide(in plan: PlacementPlan, rollback: ActionRollback) -> TransitionRefusal? {
     deferredHide { id in
-      guard plan.conceal.contains(id) else { return false }
+      guard plan.conceal.contains(id), !rollback.model.isAttached(id) else { return false }
       // Switching one display need not wait for a different, already inactive Space.
       guard let old = rollback.model.spaceID(containing: id) else { return false }
       return rollback.visible.values.contains(old)
@@ -143,7 +143,8 @@ public struct SpaceSession: Sendable {
   @discardableResult
   public mutating func apply(
     _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
-    recovery: inout Recovery, key: (WindowID) -> WindowKey?
+    attachedSpaces: [WindowID: SpaceID] = [:], recovery: inout Recovery,
+    key: (WindowID) -> WindowKey?
   ) -> Bool {
     var placed = false
     recovery.resolveJoins(delta, concealer: concealer, key: key)
@@ -161,7 +162,7 @@ public struct SpaceSession: Sendable {
       let anchor = host.flatMap(recovery.pendingAnchor)
       if recovery.adopt(
         id, key: host, as: decisions[id], resizable: !fixed.contains(id),
-        after: delta.detached[id], in: &model)
+        after: delta.detached[id], attachedSpace: attachedSpaces[id], in: &model)
       {
         if let anchor { anchors[id] = anchor }
         placed = true
@@ -479,7 +480,7 @@ public struct SpaceSession: Sendable {
     if let rollback, let failure = desktop.deferredHide(in: plan, rollback: rollback) {
       return refuse(failure, rollback, desktop)
     }
-    var outgoing = plan.conceal.filter { !isComparing($0) }
+    var outgoing = plan.conceal.filter { !isComparing($0) && !model.isAttached($0) }
     for target in plan.targets {
       guard let space = model.space(target.space), !space.stackGroups.isEmpty else { continue }
       for id in space.inactiveMembers(in: layout(of: space.id, on: desktop))
@@ -488,7 +489,8 @@ public struct SpaceSession: Sendable {
       }
     }
     var incoming: [WindowID] = []
-    for id in plan.reveal where !isComparing(id) && !isInactiveMember(id, desktop) {
+    for id in plan.reveal where !isComparing(id) && !model.isAttached(id) {
+      guard !isInactiveMember(id, desktop) else { continue }
       if overflowed.contains(id) {
         if concealer.concealed[id]?.method == .unverified { outgoing.append(id) }
       } else if isRevealable(id, desktop: desktop) {
@@ -508,6 +510,8 @@ public struct SpaceSession: Sendable {
         isCurrent: isCurrent)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = result.failure { return refuse(.failed(failure), rollback, desktop) }
+    // Attached windows follow best-effort: a refusal leaves one where it is.
+    if isCurrent() { syncAttached(desktop: desktop) }
     // Eligibility and persistence can both outlive consent, even with no visibility writes.
     if isCurrent(), !save(to: desktop) {
       let stranded = concealer.undo(result, desktop.screens, desktop.client, relocating: [])

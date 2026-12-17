@@ -188,6 +188,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// The display epoch when the current drags began; a drag across a display change is dropped.
   private var dragEpoch: UInt64 = 0
   private var dragTimer: CFRunLoopTimer?
+  /// The attached window whose hand move is waiting for the mouse button to come up.
+  private var attachedWatch: WindowID?
   /// Each Space Bar destination's Space and frame, from the main thread.
   private var spaceBar: [(SpaceID, CGRect)] = []
 
@@ -1190,16 +1192,40 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// A hand-moved attached window follows the Space shown on the display it was dropped on.
   /// Only a settled move counts: the final notification can arrive after the button is up.
   private func reattachMoved(_ id: WindowID) {
+    attachedWatch = nil
     guard !settling, !Self.buttonDown, concealer.concealed[id] == nil,
       let from = model.spaceID(containing: id), isShown(from), let frame = liveFrame(id),
-      let target = plan()?.targets.first(where: {
-        $0.screen.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
-      }), target.space != from, model.move(id, to: target.space)
+      let target = shownSpace(at: frame), target != from, model.move(id, to: target)
     else { return }
-    windowLog.info("attached \(self.label(id), privacy: .public) moved to \(target.space)")
+    windowLog.info("attached \(self.label(id), privacy: .public) moved to \(target)")
     save()
     publish()
   }
+
+  /// The Space shown on the display under the middle of `frame`.
+  private func shownSpace(at frame: CGRect) -> SpaceID? {
+    let middle = CGPoint(x: frame.midX, y: frame.midY)
+    return plan()?.targets.first { $0.screen.frame.contains(middle) }?.space
+  }
+
+  /// A move seen with the button held waits for the release, like a member drag does.
+  private func watchAttachedMove(_ id: WindowID) {
+    guard attachedWatch == nil else { return }
+    attachedWatch = id
+    let timer = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + Self.attachedPoll, Self.attachedPoll, 0, 0
+    ) { [unowned self] timer in
+      guard self.timer != nil, let watched = attachedWatch else {
+        return CFRunLoopTimerInvalidate(timer)
+      }
+      guard !Self.buttonDown else { return }
+      CFRunLoopTimerInvalidate(timer)
+      reattachMoved(watched)
+    }
+    CFRunLoopAddTimer(runLoop, timer, .defaultMode)
+  }
+
+  private static let attachedPoll: CFTimeInterval = 1.0 / 30
 
   private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
@@ -1251,7 +1277,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if notification == kAXMovedNotification,
         let id = currentTile(element, in: app, attached: true), model.isAttached(id)
       {
-        return reattachMoved(id)
+        return Self.buttonDown ? watchAttachedMove(id) : reattachMoved(id)
       }
       guard let id = currentTile(element, in: app) else { return }
       if session.isComparing(id) {
@@ -1560,6 +1586,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var routes = app.routes
     var windows: [WindowID: AXUIElement] = [:]
     var decisions: [WindowID: Adoption] = [:]
+    var attachedSpaces: [WindowID: SpaceID] = [:]
     var fixed: Set<WindowID> = []
     var titleChanged = false
     var direct = created
@@ -1615,6 +1642,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
               ruleDefaultSpace: model.focusedSpace)
           }
           decisions[id] = attachedBySubrole ? .attach : decision
+          // A new attached window belongs to the Space shown where it opened.
+          if decisions[id] == .attach, case .success(let frame) = gatedFrame(element),
+            let space = shownSpace(at: frame)
+          {
+            attachedSpaces[id] = space
+          }
         } else if model.spaceID(containing: id) == nil {
           continue
         }
@@ -1680,7 +1713,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let closed =
       !delta.removed.isEmpty && sessionStore.generation != nil && completeListing
       && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
-    apply(delta, reason: "pid \(app.info.pid)", decisions: decisions, fixed: fixed, closed: closed)
+    apply(
+      delta, reason: "pid \(app.info.pid)", decisions: decisions, attachedSpaces: attachedSpaces,
+      fixed: fixed, closed: closed)
     for id in delta.detached.keys where concealer.concealed[id] != nil {
       app.pendingTargets.insert(id)
     }
@@ -1750,6 +1785,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func apply(
     _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:],
+    attachedSpaces: [WindowID: SpaceID] = [:],
     fixed: Set<WindowID> = [], closed: Bool = false
   ) {
     guard !delta.isEmpty else { return }
@@ -1766,7 +1802,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       delta.removed.contains(where: session.isComparing)
       || delta.replaced.contains(where: session.isComparing)
     var placed = session.apply(
-      delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: key)
+      delta, decisions: decisions, fixed: fixed, attachedSpaces: attachedSpaces,
+      recovery: &recovery, key: key)
     if lostPane {
       if settling || paused {
         session.interruptComparison(desktop: desktop())
@@ -2851,7 +2888,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       focusLayout(id, rollback: rollback, focus: .observed)
     case .switched(let result):
       finishSwitch(result, to: space.flatMap(model.space), from: from)
-    case .focused where model.isAttached(id): publish()
+    case .focused where model.isAttached(id):
+      // A hidden attached window of a shown Space comes back when the user focuses it.
+      if concealer.concealed[id] != nil {
+        _ = showShownSpaces(failure: "Kept windows where they were")
+      }
+      publish()
     case .focused where before != id || overflowed.contains(id) || concealer.concealed[id] != nil:
       focusLayout(id, rollback: rollback, focus: .observed)
     case .focused: publish()

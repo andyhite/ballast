@@ -214,7 +214,8 @@ private final class TabDesktop: SpaceDesktop {
     #expect(session.model.space(work)?.floating == [b])
     #expect(desk.target(b) == b && desk.target(c) == nil)
     let hidden = try session.show(away, raise: false, desktop: desk).get()
-    #expect(hidden.concealed == [a, b, other])  // an Ignore-rule window follows its Space
+    #expect(hidden.concealed == [a, b])
+    #expect(session.concealer.concealed[other] != nil)  // an Ignore-rule window follows its Space
     if arrival == .listedWhileParked { try observe([a, b, c, other], onScreen: false) }
     if arrival == .subroleGapWhileParked || arrival == .numberGapWhileParked {
       try observe(
@@ -226,7 +227,7 @@ private final class TabDesktop: SpaceDesktop {
     #expect(Concealer.exposure(desk.physical.frames[b]!, on: desk.screens) == 0)
     #expect(desk.saved.hidden.first { $0.window == key(b) }?.restore == home)
     let shown = try session.show(work, raise: false, desktop: desk).get()
-    #expect(shown.revealed == [a, b, other])
+    #expect(shown.revealed == [a, b] && session.concealer.concealed[other] == nil)
     #expect(desk.physical.frames[b] == home && desk.saved.hidden.isEmpty)
     #expect(desk.routes.name(of: b) == first)
     #expect(session.model.spaces.map(\.windows) == [[a, b], []])

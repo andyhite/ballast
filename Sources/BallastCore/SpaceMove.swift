@@ -90,13 +90,13 @@ extension SpaceSession {
     else { return .failure(.noScreens) }
 
     if let failure = desktop.deferredHide(where: { id in
-      guard let space = model.spaceID(containing: id) else { return false }
+      guard !model.isAttached(id), let space = model.spaceID(containing: id) else { return false }
       if plan.conceal.contains(id) { return isShown(space) }
       return !isShown(space) || setup.current?.display(of: space) != arrangement.display(of: space)
     }) {
       return refuse(failure, nil, desktop)
     }
-    var move = PreparedMove(hide: plan.conceal)
+    var move = PreparedMove(hide: plan.conceal.filter { !model.isAttached($0) })
     for destination in plan.targets {
       let id = destination.space
       let screen = destination.screen
@@ -135,6 +135,7 @@ extension SpaceSession {
     if let failure = result.failure { return refuse(.failed(failure), nil, desktop) }
     setup = next
     for pass in move.passes { commit(pass) }
+    syncAttached(desktop: desktop)
     save(to: desktop)
     if let focus = model.focusTarget, move.targets[focus] != nil { desktop.activate(focus) }
     return .success(result)

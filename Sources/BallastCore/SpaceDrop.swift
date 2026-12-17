@@ -222,6 +222,7 @@ extension SpaceSession {
       desktop.moveFailed()
       return refuse(.failed(undone), rollback, desktop)
     }
+    syncAttached(desktop: desktop)
     for window in transfers {
       guard let source = rollback.model.spaceID(containing: window) else { continue }
       if let incoming = replacements[window] {

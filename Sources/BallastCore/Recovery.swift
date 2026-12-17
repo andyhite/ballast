@@ -334,8 +334,6 @@ public struct Recovery: Sendable {
   private var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
   /// Saved float state per window; absent when the state did not record one.
   private var floats: [WindowKey: Bool] = [:]
-  /// Where each saved attached window goes back to.
-  private var attachedHome: [WindowKey: SpaceID] = [:]
   /// Live identities that anchor late arrivals, including new windows at a Space transfer.
   private var placed: [WindowID: WindowKey] = [:]
   /// Failed takeovers so far and when the next try is due, per unresolved record.
@@ -354,7 +352,6 @@ public struct Recovery: Sendable {
       indexSlots(in: space)
       for key in space.floating { floats[key] = true }
       for key in space.tiled { floats[key] = false }
-      for key in space.attached { attachedHome[key] = SpaceID(rawValue: space.id) }
     }
   }
 
@@ -461,23 +458,22 @@ public struct Recovery: Sendable {
   }
 
   /// Takes a newly seen window as attached: back to the Space it was saved in (a member entry
-  /// counts, for a window whose rule or role changed since), else the focused one. True when it
-  /// went back to a saved Space.
-  private mutating func attach(_ window: WindowID, key: WindowKey?, in model: inout SpaceModel)
-    -> Bool
-  {
+  /// counts, for a window whose rule or role changed since), else `home` (the Space shown where
+  /// it opened), else the focused one. True when it went back to a saved Space.
+  private mutating func attach(
+    _ window: WindowID, key: WindowKey?, home: SpaceID?, in model: inout SpaceModel
+  ) -> Bool {
     guard let key else {
-      model.adoptAttached(window)
+      model.adoptAttached(window, into: home.flatMap { model.space($0) == nil ? nil : $0 })
       return false
     }
-    let space =
+    let saved =
       unmatchedSpace(for: key)
-      ?? attachedHome[key].flatMap { home in
-        leftover.spaces.contains { $0.id == home.rawValue && $0.attached.contains(key) }
-          ? home : nil
-      }
-    let target = space.flatMap { model.space($0) == nil ? nil : $0 }
-    guard model.adoptAttached(window, into: target), target != nil else { return false }
+      ?? leftover.spaces.first { $0.attached.contains(key) }.map { SpaceID(rawValue: $0.id) }
+    let target = (saved ?? home).flatMap { model.space($0) == nil ? nil : $0 }
+    guard model.adoptAttached(window, into: target), saved != nil, target == saved else {
+      return false
+    }
     for i in leftover.spaces.indices { leftover.spaces[i].consume { $0 == key } }
     return true
   }
@@ -522,13 +518,15 @@ public struct Recovery: Sendable {
   /// that returns late can belong to a hidden Space without any hide record.
   public mutating func adopt(
     _ window: WindowID, key: WindowKey?, as decision: Adoption?, resizable: Bool = true,
-    after source: WindowID? = nil, in model: inout SpaceModel
+    after source: WindowID? = nil, attachedSpace: SpaceID? = nil, in model: inout SpaceModel
   ) -> Bool {
     // A tile whose proven host differs owns that host's pending hide.
     if let key, key.id != window, leftover.hidden.contains(where: { $0.window == key }) {
       owners[key] = window
     }
-    if decision == .attach { return attach(window, key: key, in: &model) }
+    if decision == .attach {
+      return attach(window, key: key, home: attachedSpace, in: &model)
+    }
     // Saved float state wins; the rule's float decision is the fallback for older files.
     if let key,
       place(

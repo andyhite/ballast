@@ -360,7 +360,7 @@ extension SpaceSession {
           return refuse(failure, rollback, desktop)
         }
         hide += plan.conceal.filter {
-          guard let old = model.spaceID(containing: $0) else { return false }
+          guard !model.isAttached($0), let old = model.spaceID(containing: $0) else { return false }
           return committed.visible.values.contains(old)
         }
       }
@@ -439,6 +439,7 @@ extension SpaceSession {
     }
     if pass.resizedAnchor == nil { apply(reveal) }
     commit(pass)
+    if rollback != nil { syncAttached(desktop: desktop) }
     return .success(switched)
   }
 

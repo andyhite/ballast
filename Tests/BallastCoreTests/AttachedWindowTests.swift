@@ -149,3 +149,100 @@ private func key(_ n: Int) -> WindowKey { WindowKey(pid: 1, started: 1000, numbe
     #expect(model.spaceID(containing: w(10)) == model.focusedSpace && model.isAttached(w(10)))
   }
 }
+
+private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
+  let cocoa = CGRect(x: x, y: -800, width: 1000, height: 800)
+  return ScreenArea(id: id, frame: cocoa, visible: cocoa, primaryHeight: 0)
+}
+
+@Suite struct AttachedWindowSwitchTests {
+  private static let displays = [
+    DisplayDescriptor(
+      id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1000, height: 800)),
+    DisplayDescriptor(
+      id: 20, isBuiltIn: false, frame: DisplayFrame(x: 1000, y: 0, width: 1000, height: 800)),
+  ]
+  private let a1 = w(1)
+  private let b1 = w(2)
+  private let onOne = w(8)
+  private let onTwo = w(9)
+  var config: Configuration = {
+    var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
+    let s = config.spaceOrder
+    let roles: [ScreenRole] = [.builtIn, .builtIn, .external(1)]
+    config.setMapping(
+      SetupMapping(
+        assignments: Dictionary(
+          uniqueKeysWithValues: s.indices.map {
+            (s[$0], SpaceAssignment(role: roles[$0], layout: .stack))
+          })), for: DisplaySetup(hasBuiltIn: true, externalCount: 1))
+    return config
+  }()
+
+  private func start(refusing: Set<WindowID> = []) throws -> (SpaceSession, ScriptedDesktop) {
+    var model = SpaceModel(configuration: config)
+    let s = config.spaceOrder
+    model.adopt(a1, into: s[0])
+    model.adopt(b1, into: s[1])
+    model.adoptAttached(onOne, into: s[0])
+    model.adoptAttached(onTwo, into: s[1])
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged(Self.displays, model: model, saved: config.mappings)
+    let frames = Dictionary(
+      uniqueKeysWithValues: [a1, b1, onOne, onTwo].enumerated().map {
+        ($1, CGRect(x: 100, y: 40 + CGFloat($0) * 20, width: 300, height: 200))
+      })
+    let client = ScriptedClient(frames)
+    client.ignoresMoves = refusing
+    let desktop = ScriptedDesktop(
+      client, screens: [screen(1, x: 0), screen(20, x: 1000)])
+    return (session, desktop)
+  }
+
+  @Test func showingASpaceSwapsTheAttachedWindowsOfTheSpacesItReplaces() throws {
+    var (session, desktop) = try start()
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(Set(session.concealer.concealed.keys) == [b1, onTwo])
+    _ = try session.show(config.spaceOrder[1], raise: false, desktop: desktop).get()
+    #expect(Set(session.concealer.concealed.keys) == [a1, onOne])
+    #expect(desktop.client.frames[onTwo] == CGRect(x: 100, y: 100, width: 300, height: 200))
+    let saved = try desktop.store.load().hidden.map(\.window.id).sorted { $0.number < $1.number }
+    #expect(saved == [a1, onOne])
+  }
+
+  @Test func anAttachedWindowThatWillNotParkNeverCancelsTheSwitch() throws {
+    var (session, desktop) = try start(refusing: [onTwo])
+    let report = try session.showShown(desktop: desktop).get()
+    #expect(report.failure == nil)
+    #expect(session.concealer.concealed[b1] != nil)
+    #expect(session.concealer.concealed[onTwo]?.method != .parked(.zero))
+    #expect(desktop.client.frames[onTwo] == CGRect(x: 100, y: 100, width: 300, height: 200))
+    // Members keep all-or-nothing: the same refusal on a member stops the switch.
+    var (strict, other) = try start(refusing: [b1])
+    #expect((try? strict.showShown(desktop: other).get()) == nil)
+  }
+}
+
+@Suite struct AttachedWindowHomeTests {
+  @Test func aNewAttachedWindowJoinsTheSpaceShownWhereItOpened() {
+    var model = SpaceModel(names: ["One", "Two"])
+    let two = model.spaceOrder[1]
+    var recovery = Recovery()
+    let placed = recovery.adopt(
+      w(5), key: key(5), as: .attach, attachedSpace: two, in: &model)
+    #expect(!placed && model.spaceID(containing: w(5)) == two && model.isAttached(w(5)))
+  }
+
+  @Test func removingASpaceSendsItsSavedAttachedWindowsToTheDestination() throws {
+    var config = Configuration(spaces: (1...3).map { .init(id: UInt64($0), name: "Space \($0)") })
+    var model = SpaceModel(configuration: config)
+    let s = config.spaceOrder
+    var saved = RecoveryState()
+    saved.spaces = [.init(id: s[1].rawValue, windows: [], attached: [key(9)])]
+    var recovery = Recovery(saved)
+    try config.removeSpaces([s[1]: s[0]])
+    recovery.reconcile(&model, with: config, destinations: [s[1]: s[0]]) { _ in nil }
+    _ = recovery.adopt(w(9), key: key(9), as: .attach, in: &model)
+    #expect(model.spaceID(containing: w(9)) == s[0] && model.isAttached(w(9)))
+  }
+}
