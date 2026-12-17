@@ -75,7 +75,9 @@ public struct LayoutInput: Equatable, Sendable {
 
   /// The declared minimum, raised to `LayoutGeometry.minimumTile` and rounded up to whole points.
   public func minimum(of window: WindowID) -> CGSize {
-    let declared = minimums[window] ?? .zero
+    guard let declared = minimums[window], declared.width.isFinite, declared.height.isFinite else {
+      return LayoutGeometry.minimumTile
+    }
     return CGSize(
       width: max(declared.width, LayoutGeometry.minimumTile.width).rounded(.up),
       height: max(declared.height, LayoutGeometry.minimumTile.height).rounded(.up))
@@ -246,7 +248,9 @@ public enum LayoutGeometry {
   public static func reachable(
     _ frame: CGRect?, in area: CGRect, minimum: CGSize, preferences: LayoutPreferences = .init()
   ) -> CGRect {
-    guard let frame = frame?.standardized, frame.width > 0, frame.height > 0 else {
+    guard let frame = frame?.standardized, frame.origin.x.isFinite, frame.origin.y.isFinite,
+      frame.width.isFinite, frame.height.isFinite, frame.width > 0, frame.height > 0
+    else {
       let size = CGSize(
         width: min(area.width, max(minimum.width, (area.width * 0.6).rounded())),
         height: min(area.height, max(minimum.height, (area.height * 0.6).rounded())))
