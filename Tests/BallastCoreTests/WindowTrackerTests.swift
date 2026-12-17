@@ -1,6 +1,6 @@
-@testable import BallastCore
 import CoreGraphics
 import Testing
+@testable import BallastCore
 
 private let finderTab1 = WindowID(pid: 10, number: 101)
 private let finderTab2 = WindowID(pid: 10, number: 102)
