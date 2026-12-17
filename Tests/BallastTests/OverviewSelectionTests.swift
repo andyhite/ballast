@@ -317,7 +317,7 @@ final class Desktop: CompareDesktop, ConcealClient {
       let button = CompareButton { pending = .dismiss(id) }
       #if compiler(>=6.4)
         let renderer = ImageRenderer(
-          content: button.buttonStyle(BarButtonStyle()).font(.system(size: 12, weight: .medium))
+          content: button.font(.system(size: 12, weight: .medium))
             .background(.background))
         Attachment.record(try #require(renderer.cgImage), named: "compare-close", as: .png)
       #endif

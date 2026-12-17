@@ -65,7 +65,6 @@ private struct Bar {
       rename: { _ in }, clear: { _ in }
     )
     .frame(width: width, height: 28)
-    .buttonStyle(BarButtonStyle())
     .menuStyle(.borderlessButton)
     .controlSize(.small)
     .font(.system(size: 12, weight: .medium))

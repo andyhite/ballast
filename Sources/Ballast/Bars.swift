@@ -285,6 +285,7 @@ private struct BarSelection {
   }
 }
 
+// Apply before contextMenu: hover updates on menu commands dismiss open submenus.
 struct BarButtonStyle: ButtonStyle {
   @State private var hovered = false
 
@@ -352,7 +353,6 @@ struct BarView: View {
     .frame(maxHeight: .infinity, alignment: .bottom)
     .padding(.horizontal, 8)
     .font(.system(size: 12, weight: .medium))
-    .buttonStyle(BarButtonStyle())
     .menuStyle(.borderlessButton)
     .controlSize(.small)
   }
@@ -380,6 +380,7 @@ struct CompareButton: View {
       }
       .padding(.horizontal, 9)
     }
+    .buttonStyle(BarButtonStyle())
     .fixedSize()
     .accessibilityLabel("End Compare")
     .help("End Compare and return both windows")
@@ -420,6 +421,7 @@ private struct SpaceBarRow: View {
             }
             .padding(.horizontal, 9)
           }
+          .buttonStyle(BarButtonStyle())
           .background {
             if current {
               RoundedRectangle(cornerRadius: 11)
@@ -716,6 +718,7 @@ struct WindowBar: View {
           }
           .padding(.horizontal, 7)
         }
+        .buttonStyle(BarButtonStyle())
         .background {
           if let stack = window.stack {
             let r = 11.0
