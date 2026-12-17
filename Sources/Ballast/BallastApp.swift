@@ -27,16 +27,11 @@ struct BallastApp: App {
   private var controller: Controller { delegate.controller }
 
   init() {
-    let running = NSRunningApplication.runningApplications(
-      withBundleIdentifier: AppIdentity.bundleIdentifier
-    )
-    .sorted {
-      ($0.launchDate ?? .distantPast, $0.processIdentifier)
-        < ($1.launchDate ?? .distantPast, $1.processIdentifier)
-    }
     let decision = LaunchPolicy.decide(
       ownPID: ProcessInfo.processInfo.processIdentifier,
-      runningPIDs: running.map(\.processIdentifier)
+      running: NSRunningApplication.runningApplications(
+        withBundleIdentifier: AppIdentity.bundleIdentifier
+      ).map { (pid: $0.processIdentifier, launched: $0.launchDate) }
     )
     if case .yield(let pid) = decision {
       NSRunningApplication(processIdentifier: pid)?.activate()
