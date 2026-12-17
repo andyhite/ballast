@@ -70,8 +70,10 @@ struct AdoptionRulesTests {
     #expect(rules.isEmpty)
   }
 
-  @Test(arguments: [false, true])
-  func onlyTheOpeningNativeHostCanApplyTheFirstTitle(switchTab: Bool) throws {
+  enum NativeHost: CaseIterable { case original, switched, replaced }
+
+  @Test(arguments: NativeHost.allCases, [false, true])
+  func onlyTheOpeningNativeHostCanApplyTheFirstTitle(_ outcome: NativeHost, gap: Bool) throws {
     var config = Configuration.defaults
     let home = config.spaceOrder[0]
     let destination = config.spaceOrder[2]
@@ -93,17 +95,24 @@ struct AdoptionRulesTests {
     rules.reconcile(opening, decisions: [a: decision])
     model.adopt(a, as: decision)
 
-    let host = switchTab ? b : a
-    let change = routes.reconcile(listed: [host], alive: [a, b]) { _ in 1 }
+    if gap {
+      _ = routes.reconcile(listed: nil, alive: nil) { _ in nil }
+      let accepted = routes.updateTitle("Jira board", of: a)
+      #expect(!accepted)
+    }
+    let host = outcome == .switched ? b : a
+    let change = routes.reconcile(
+      listed: [host], alive: [a, host], replaced: outcome == .replaced ? [a] : []
+    ) { _ in 1 }
     rules.reconcile(change, decisions: [:])
     try #require(routes.tile(for: host) == a)
     let changed = routes.updateTitle("Jira board", of: host)
     try #require(changed)
     _ = rules.changed(a, title: routes.title(of: a), model: &model)
-    #expect(model.spaceID(containing: a) == (switchTab ? home : destination))
-    #expect(model.space(destination)?.floating.contains(a) == !switchTab)
+    #expect(model.spaceID(containing: a) == (outcome == .original ? destination : home))
+    #expect(model.space(destination)?.floating.contains(a) == (outcome == .original))
 
-    guard switchTab else { return }
+    guard outcome == .switched else { return }
     let split = routes.reconcile(listed: [a, b], alive: [a, b]) { $0 == a ? 1 : nil }
     let detached = try #require(split.delta.added.first)
     let next = rules.opening(

@@ -14,6 +14,8 @@ public struct NativeTabRouting<Bar: Hashable> {
   public struct Change {
     public fileprivate(set) var delta = WindowDelta()
     public fileprivate(set) var retargeted: [WindowID] = []
+    /// Losing or regaining a target alone does not change the physical owner.
+    package fileprivate(set) var changedOwners: [WindowID] = []
     public fileprivate(set) var closed: [WindowID] = []
   }
 
@@ -188,7 +190,9 @@ public struct NativeTabRouting<Bar: Hashable> {
         tile.last = host
         selected[host] = id
       }
-      if previous != tile.name.target || oldOwner != tile.last || replaced.contains(tile.last) {
+      let ownerChanged = oldOwner != tile.last || replaced.contains(tile.last)
+      if ownerChanged { change.changedOwners.append(id) }
+      if previous != tile.name.target || ownerChanged {
         if wasGrouped || tile.group != nil || replaced.contains(tile.last) {
           change.retargeted.append(id)
         } else {

@@ -1755,13 +1755,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     app.discovery = discovery
     if sessionStore.generation != nil {
-      for id in change.retargeted {
-        if change.delta.replaced.contains(id)
-          || app.routes.recoveryTarget(of: id) != routes.recoveryTarget(of: id)
-        {
-          restart.edited(id)
-        }
-      }
+      for id in change.changedOwners { restart.edited(id) }
     }
     app.routes = routes
     titles.reconcile(change, decisions: decisions)

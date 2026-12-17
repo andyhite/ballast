@@ -148,7 +148,7 @@ package struct FirstTitleRules {
     _ change: NativeTabRouting<Bar>.Change, decisions: [WindowID: Adoption]
   ) {
     guard !pending.isEmpty else { return }
-    for id in change.retargeted { cancel(id) }
+    for id in change.changedOwners { cancel(id) }
     for id in change.delta.detached.keys { cancel(id) }
     for id in change.delta.added where decisions[id] == nil { cancel(id) }
   }
