@@ -23,7 +23,7 @@ public enum SessionStart: Equatable, Sendable {
     _ config: inout ConfigurationStore, recovery: RecoveryStore,
     started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
   ) -> SessionStart {
-    if FileManager.default.fileExists(atPath: config.url.path) {
+    if config.hasFile {
       return reload(&config, recovery: recovery, started: started, alive: alive)
     }
     let start = resume(recovery, started: started, alive: alive)

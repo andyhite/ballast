@@ -42,6 +42,9 @@ struct SettingsView: View {
         Label(error, systemImage: "exclamationmark.triangle")
           .foregroundStyle(.red)
           .padding()
+      } else if let warning = controller.configWarning {
+        Label(warning, systemImage: "exclamationmark.triangle")
+          .padding()
       }
     }
     .alert(

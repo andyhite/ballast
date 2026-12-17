@@ -93,7 +93,7 @@ struct AdoptionRulesTests {
     #expect(try Configuration.parse(config.encoded()) == config)
     config.appRules.append(.init(bundleID: "a", policy: .tile, match: m))
     #expect(!config.validate().isEmpty)
-    config.removeRule(bundleID: "a", match: m)
+    try config.editRule(config.appRules[1].id, .remove)
     #expect(config.appRules.count == 1)
     let old = try JSONDecoder().decode(
       Configuration.AppRule.self, from: Data(#"{"bundleID":"a","policy":"tile"}"#.utf8))
@@ -278,7 +278,7 @@ struct AdoptionRulesTests {
     config.setRule(.init(bundleID: "com.apple.mail", space: 3, policy: .tile))
     #expect(config.appRules == [.init(bundleID: "com.apple.mail", space: 3, policy: .tile)])
     #expect(config.validate().isEmpty)
-    config.removeRule(bundleID: "com.apple.mail")
+    try config.editRule(config.appRules[0].id, .remove)
     #expect(config.appRules.isEmpty)
   }
 

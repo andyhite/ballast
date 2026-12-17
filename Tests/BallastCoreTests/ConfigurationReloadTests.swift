@@ -432,6 +432,40 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     }
   }
 
+  @Test(arguments: [false, true])
+  func keepEditsOnlyTheSelectedRuleFieldUnlessTheRuleWasDeleted(deleted: Bool) throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    let id = files.running.appRules[0].id
+    var external = files.running
+    if deleted {
+      external.appRules.removeAll()
+    } else {
+      external.appRules[0].policy = .float
+    }
+    let bytes = try external.encoded()
+    try bytes.write(to: files.store.url, options: .atomic)
+    let change: (inout Configuration) throws -> Void = { try $0.editRule(id, .space(2)) }
+    var next = files.running
+    try change(&next)
+    let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try files.store.save(next) }
+    let held = ConfigurationStore.HeldEdit(
+      change: change, destinations: [:], file: try #require(stale?.found))
+    if deleted {
+      let error = #expect(throws: ConfigurationError.self) {
+        try files.store.keep(held, over: files.running, recovery: files.recovery, moveSaved: true)
+      }
+      #expect(error?.description.contains("no longer exists") == true)
+      #expect(try files.disk == bytes)
+      #expect(files.store.active == files.running)
+    } else {
+      _ = try files.store.keep(held, over: files.running, recovery: files.recovery, moveSaved: true)
+      external.appRules[0].space = 2
+      #expect(try Configuration.parse(files.disk) == external)
+    }
+    #expect(try files.saved == files.state)
+  }
+
   @Test func settingsResolvesSpacesAFileRemovedThenKeepsItsChange() throws {
     var files = try Files()
     defer { try? FileManager.default.removeItem(at: files.dir) }

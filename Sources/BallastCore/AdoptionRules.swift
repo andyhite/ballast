@@ -73,9 +73,25 @@ extension Configuration {
     }
   }
 
-  public mutating func removeRule(bundleID: String, match: AppRule.Match? = nil) {
-    let id = AppRule.id(bundleID: bundleID, match: match)
-    appRules.removeAll { $0.id == id }
+  public enum RuleEdit {
+    case space(UInt64?)
+    case policy(AppRule.Policy)
+    case remove
+  }
+
+  /// Replay a row edit on the matching rule in the file, never on a captured copy.
+  public mutating func editRule(_ id: AppRule.ID, _ edit: RuleEdit) throws {
+    guard let index = appRules.firstIndex(where: { $0.id == id }) else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(
+          path: "appRules", message: "The rule for \(id.bundleID) no longer exists. Reload Config.")
+      ])
+    }
+    switch edit {
+    case .space(let space): appRules[index].space = space
+    case .policy(let policy): appRules[index].policy = policy
+    case .remove: appRules.removeAll { $0.id == id }
+    }
   }
 }
 

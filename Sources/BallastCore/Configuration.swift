@@ -435,12 +435,41 @@ public struct Configuration: Codable, Equatable, Sendable {
     try decode(data).configuration
   }
 
+  /// Inspect names, not values: a newer Ballast can write JSON we cannot round-trip.
+  private struct Body: Decodable {
+    private struct Key: CodingKey {
+      let stringValue: String
+      var intValue: Int? { nil }
+      init(stringValue: String) { self.stringValue = stringValue }
+      init?(intValue: Int) { nil }
+    }
+
+    let configuration: Configuration
+    let unknownKeys: [String]
+
+    init(from decoder: Decoder) throws {
+      configuration = try Configuration(from: decoder)
+      let root = try decoder.container(keyedBy: Key.self)
+      var unknown = root.allKeys.compactMap { key in
+        Configuration.CodingKeys(stringValue: key.stringValue) == nil ? key.stringValue : nil
+      }
+      let layouts = Key(stringValue: "layouts")
+      if root.contains(layouts), try !root.decodeNil(forKey: layouts) {
+        let fields = try root.nestedContainer(keyedBy: Key.self, forKey: layouts)
+        for key in fields.allKeys where !LayoutPreferences.recognizes(key.stringValue) {
+          unknown.append("layouts.\(key.stringValue)")
+        }
+      }
+      unknownKeys = unknown.sorted()
+    }
+  }
+
   /// Decodes and validates a configuration file without writing anything. `declaredVersion` is
   /// the format the file names, nil for an unversioned legacy file, so a caller can tell a
   /// file that needs rewriting in the current format from one that is already current.
   public static func decode(
     _ data: Data
-  ) throws(ConfigurationError) -> (configuration: Configuration, declaredVersion: Int?) {
+  ) throws(ConfigurationError) -> ConfigurationStore.File {
     struct Header: Decodable { var version: Int? }
     let header: Header
     do {
@@ -456,15 +485,17 @@ public struct Configuration: Codable, Equatable, Sendable {
         : "format \(version) does not exist; set version to \(currentVersion)"
       throw ConfigurationError(issues: [ConfigurationIssue(path: "version", message: message)])
     }
-    let config: Configuration
+    let body: Body
     do {
-      config = try JSONDecoder().decode(Configuration.self, from: data)
+      body = try JSONDecoder().decode(Body.self, from: data)
     } catch {
       throw ConfigurationError(issues: [issue(for: error)])
     }
-    let issues = config.validate()
+    let issues = body.configuration.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
-    return (config, header.version)
+    return ConfigurationStore.File(
+      configuration: body.configuration, declaredVersion: header.version, data: data,
+      unknownKeys: body.unknownKeys)
   }
 
   /// One step per older format, in order: `migrations[n]` turns a format `n` file (0 is
@@ -493,16 +524,16 @@ public struct Configuration: Codable, Equatable, Sendable {
         ConfigurationIssue(path: "", message: "the upgraded file is not valid JSON")
       ])
     }
-    let (config, declared) = try decode(migrated)
-    guard declared == currentVersion else {
+    let file = try decode(migrated)
+    guard file.declaredVersion == currentVersion else {
+      let declared = file.declaredVersion.map(String.init) ?? "none"
       throw ConfigurationError(issues: [
         ConfigurationIssue(
           path: "version",
-          message: "the upgrade ended at format \(declared.map(String.init) ?? "none"), "
-            + "not \(currentVersion)")
+          message: "the upgrade ended at format \(declared), not \(currentVersion)")
       ])
     }
-    return config
+    return file.configuration
   }
 
   public func encoded() throws -> Data {
@@ -571,6 +602,13 @@ public struct ConfigurationStore {
     public let configuration: Configuration
     public let declaredVersion: Int?
     let data: Data
+    let unknownKeys: [String]
+
+    var warning: String? {
+      guard !unknownKeys.isEmpty else { return nil }
+      return "Unknown keys in config.json: \(unknownKeys.joined(separator: ", ")). "
+        + "Ballast ignores them and won’t save over them. Check the names or update Ballast."
+    }
   }
 
   /// An older file Ballast rewrote in the current format, and where its original bytes are.
@@ -614,6 +652,12 @@ public struct ConfigurationStore {
 
   public let url: URL
   public private(set) var active: Configuration = .defaults
+  public private(set) var warning: String?
+  /// Only an absent directory entry is a first run. A broken link must go through `read`.
+  public var hasFile: Bool {
+    var info = stat()
+    return lstat(url.path, &info) == 0 || errno != ENOENT
+  }
   /// The bytes last read or written. A file that holds anything else was edited elsewhere.
   private var known: Data?
   /// The last older file `accept` upgraded, if any.
@@ -626,8 +670,8 @@ public struct ConfigurationStore {
 
   /// Loads the file, writing defaults on first run. On any error `active` is unchanged.
   public mutating func load() throws {
-    guard FileManager.default.fileExists(atPath: url.path) else {
-      try write(.defaults)
+    guard hasFile else {
+      try write(.defaults, to: url)
       active = .defaults
       return
     }
@@ -637,32 +681,34 @@ public struct ConfigurationStore {
   /// Reads and validates the file as it is now, by path, so an editor that replaces the file
   /// is read like one that writes in place. Changes nothing until `accept`.
   public func read() throws -> File {
+    try read(at: url)
+  }
+
+  private func read(at target: URL) throws -> File {
     let data: Data
     do {
-      data = try Data(contentsOf: url)
+      data = try Data(contentsOf: target)
     } catch {
       throw ConfigurationError(issues: [
         ConfigurationIssue(
           path: "", message: "cannot read \(url.path): \(error.localizedDescription)")
       ])
     }
-    let (configuration, declared) = try Configuration.decode(data)
-    return File(configuration: configuration, declaredVersion: declared, data: data)
+    return try Configuration.decode(data)
   }
 
-  /// Makes `file` the active configuration and the version later saves must find on disk. A
-  /// file in an older format is first upgraded and validated, its exact bytes backed up, and
-  /// then replaced atomically, unless it changed on disk since it was read. Any failure throws
-  /// with the file and `active` unchanged.
+  /// Accepts a valid file. Defer even an automatic upgrade if rewriting would lose unknown
+  /// fields. Otherwise back up the exact bytes before upgrading an older format.
   public mutating func accept(_ file: File) throws {
-    guard file.declaredVersion != Configuration.currentVersion else {
+    guard file.declaredVersion != Configuration.currentVersion, file.unknownKeys.isEmpty else {
+      warning = file.warning
       active = file.configuration
       known = file.data
       return
     }
     let config = try Configuration.migrate(file.data, from: file.declaredVersion, steps: steps)
     // A file deleted since it was read is a newer state too; never write over its absence.
-    guard FileManager.default.fileExists(atPath: url.path) else { throw StaleFile(found: Data()) }
+    guard hasFile else { throw StaleFile(found: Data()) }
     let backup = try save(config, moving: [:], in: nil, over: file.data)
     migration = backup.map { Migration(from: file.declaredVersion, backup: $0, file: url) }
   }
@@ -714,11 +760,17 @@ public struct ConfigurationStore {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
     var backup: URL?
-    if FileManager.default.fileExists(atPath: url.path) {
-      let data = try Data(contentsOf: url)
-      let declared = try Configuration.decode(data).declaredVersion
-      guard data == expected else { throw StaleFile(found: data) }
-      if declared != Configuration.currentVersion { backup = try backUp(data, from: declared) }
+    // Use the same destination for the stale check, backup and atomic replacement.
+    let target = url.resolvingSymlinksInPath()
+    if hasFile {
+      let file = try read(at: target)
+      guard file.data == expected else { throw StaleFile(found: file.data) }
+      if let warning = file.warning {
+        throw ConfigurationError(issues: [ConfigurationIssue(path: "", message: warning)])
+      }
+      if file.declaredVersion != Configuration.currentVersion {
+        backup = try backUp(file.data, from: file.declaredVersion)
+      }
     }
     var before: RecoveryState?
     if let recovery, !destinations.isEmpty {
@@ -731,7 +783,7 @@ public struct ConfigurationStore {
       }
     }
     do {
-      try write(config)
+      try write(config, to: target)
     } catch {
       if let before { try? recovery?.save(before) }
       throw error
@@ -781,11 +833,12 @@ public struct ConfigurationStore {
     return target
   }
 
-  private mutating func write(_ config: Configuration) throws {
+  private mutating func write(_ config: Configuration, to target: URL) throws {
     try FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
     let data = try config.encoded()
-    try data.write(to: url, options: .atomic)
+    try data.write(to: target, options: .atomic)
+    warning = nil
     known = data
   }
 }

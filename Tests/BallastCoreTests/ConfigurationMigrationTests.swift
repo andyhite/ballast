@@ -39,6 +39,58 @@ private struct Folder {
 }
 
 @Suite struct ConfigurationMigrationTests {
+  @Test func upgradeAndSettingsFollowTheLinkAndDetectTargetEdits() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let files = FileManager.default
+    let target = f.dir.appending(path: "dotfiles/ballast.json")
+    try files.createDirectory(
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try legacy.write(to: target)
+    let link = "dotfiles/ballast.json"
+    try files.createSymbolicLink(atPath: f.config.path, withDestinationPath: link)
+
+    var store = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    let backup = try #require(store.migration?.backup)
+    #expect(try Data(contentsOf: backup) == legacy)
+    #expect(try Configuration.decode(Data(contentsOf: target)).declaredVersion == 1)
+    #expect(try files.destinationOfSymbolicLink(atPath: f.config.path) == link)
+
+    var edited = store.active
+    edited.innerGap = 17
+    try store.save(edited)
+    #expect(try Data(contentsOf: target) == edited.encoded())
+    #expect(try files.destinationOfSymbolicLink(atPath: f.config.path) == link)
+
+    let external = try Configuration.defaults.encoded()
+    try external.write(to: target, options: .atomic)
+    let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(edited) }
+    #expect(stale?.found == external)
+    #expect(try Data(contentsOf: target) == external)
+    #expect(try files.destinationOfSymbolicLink(atPath: f.config.path) == link)
+  }
+
+  @Test func danglingLinkIsUnreadableNotAFirstRunOrASaveDestination() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let files = FileManager.default
+    let target = f.dir.appending(path: "missing/config.json")
+    try files.createSymbolicLink(at: f.config, withDestinationURL: target)
+    var store = ConfigurationStore(url: f.config)
+    guard case .hold(let reason) = SessionStart.launch(&store, recovery: f.recovery) else {
+      Issue.record("launch treated a dangling link as a first run")
+      return
+    }
+    #expect(reason.contains("cannot read \(f.config.path)"))
+    #expect(throws: ConfigurationError.self) { try store.load() }
+    let error = #expect(throws: ConfigurationError.self) { try store.save(.defaults) }
+    #expect(error?.description.contains(f.config.path) == true)
+    #expect(try files.destinationOfSymbolicLink(atPath: f.config.path) == target.path)
+    #expect(!files.fileExists(atPath: target.deletingLastPathComponent().path))
+    #expect(!files.fileExists(atPath: f.recovery.url.path))
+  }
+
   @Test func repeatedLaunchAndReloadMigrateOnceIntoOnePrivateBackup() throws {
     let f = try Folder()
     defer { f.remove() }

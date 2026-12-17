@@ -108,6 +108,7 @@ private struct Problems: View {
   private var hasProblems: Bool {
     controller.heldEdit != nil || controller.holdReason != nil
       || controller.gate.state != .running || controller.configError != nil
+      || controller.configWarning != nil
       || controller.configNotice != nil || controller.update.deferral != nil
       || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
   }
@@ -147,6 +148,7 @@ private struct Problems: View {
       Command("Retry Restore", "arrow.clockwise") { controller.retryRestore() }
     }
     if let error = controller.configError { Note(error) }
+    if let warning = controller.configWarning, warning != controller.configError { Note(warning) }
     if let notice = controller.configNotice { Note(notice, "info.circle") }
     ForEach(controller.shortcutConflicts, id: \.action) { conflict in
       Note("\(controller.title(of: conflict.action)): \(conflict.detail)")

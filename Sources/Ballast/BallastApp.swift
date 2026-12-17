@@ -163,7 +163,7 @@ final class Controller {
   @ObservationIgnored lazy var windowPreviews = WindowPreviews(
     enabled: { [weak self] in self?.slides.captureEnabled == true },
     currentName: { [weak self] id in self?.state.windows.first { $0.id == id }?.name })
-  @ObservationIgnored private var store = ConfigurationStore()
+  private var store: ConfigurationStore
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
   /// Preview the tint on every display while the slider is moving.
@@ -175,7 +175,8 @@ final class Controller {
   /// Why the last reload or Settings save was refused, if it was.
   private(set) var configError: String?
   /// Where an upgraded older config.json was backed up, and how to restore it.
-  private(set) var configNotice: String?
+  var configNotice: String? { store.migration?.description }
+  var configWarning: String? { store.warning }
   /// Why Ballast manages no windows at all: an existing configuration never loaded, or the
   /// recovery state could not be read. Cleared only by a Reload Config that succeeds.
   private(set) var holdReason: String?
@@ -224,9 +225,9 @@ final class Controller {
   @ObservationIgnored private let isNewInstall: Bool
 
   init() {
-    let existingInstall = [ConfigurationStore.defaultURL, RecoveryStore.defaultURL].contains {
-      FileManager.default.fileExists(atPath: $0.path)
-    }
+    var store = ConfigurationStore()
+    let existingInstall =
+      store.hasFile || FileManager.default.fileExists(atPath: RecoveryStore.defaultURL.path)
     isNewInstall = Introduction().shouldShowOnLaunch(existingInstall: existingInstall)
     if case .hold(let why) = SessionStart.launch(
       &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
@@ -235,7 +236,7 @@ final class Controller {
       holdReason = why
     }
     config = store.active
-    configNotice = store.migration?.description
+    self.store = store
     ring.configure(config)
     slides.onSpaceSlide = { [weak self] in self?.slidingTo = $0 }
     updates.onRelaunch = { [weak self] in self?.prepareForUpdate(install: $0) }
@@ -379,7 +380,6 @@ final class Controller {
       case .manage:
         holdReason = nil
         configError = nil
-        configNotice = store.migration?.description
         apply(store.active, destinations: [:])
         if gate.isObserving { startObserving() }
         return true
@@ -394,7 +394,6 @@ final class Controller {
       }
       try store.accept(file)
       configError = nil
-      configNotice = store.migration?.description
       stranded = nil
       // An unchanged file retries keys another app held at the last registration.
       if store.active != config {

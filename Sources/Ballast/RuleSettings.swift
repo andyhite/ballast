@@ -56,12 +56,12 @@ struct RuleSettings: View {
             }
             GridRow {
               Text("Behavior")
-              policyPicker($draft).pickerStyle(.segmented)
+              policyPicker($draft.policy).pickerStyle(.segmented)
             }
             if draft.policy != .ignore {
               GridRow {
                 Text("Open in")
-                spacePicker($draft).pickerStyle(.menu)
+                spacePicker($draft.space).pickerStyle(.menu)
               }
             }
           }
@@ -194,6 +194,8 @@ struct RuleSettings: View {
     let name = app?.name ?? rule.bundleID
     let condition =
       rule.match.map { "\($0.field.label) \($0.comparison.label) “\($0.value)”" } ?? "All Windows"
+    let id = rule.id
+    func change(_ field: Configuration.RuleEdit) { edit { try $0.editRule(id, field) } }
     return HStack {
       RuleAppIcon(path: app?.path)
       VStack(alignment: .leading) {
@@ -201,9 +203,11 @@ struct RuleSettings: View {
         Text(condition).foregroundStyle(.secondary).lineLimit(2).help(condition)
       }
       Spacer()
-      let binding = Binding(get: { rule }, set: { next in edit { $0.setRule(next) } })
-      spacePicker(binding).frame(width: 180)
-      policyPicker(binding).frame(width: 100)
+      spacePicker(Binding(get: { rule.space }, set: { change(.space($0)) }))
+        .disabled(rule.policy == .ignore)
+        .frame(width: 180)
+      policyPicker(Binding(get: { rule.policy }, set: { change(.policy($0)) }))
+        .frame(width: 100)
       Button("Add Window Rule", systemImage: "plus.circle") {
         select(rule.bundleID)
         draft.match = .init(field: .title, comparison: .contains, value: "")
@@ -212,7 +216,7 @@ struct RuleSettings: View {
       .accessibilityLabel("Add window rule for \(name)")
       .help("Add window rule for \(name)")
       Button("Remove", systemImage: "minus.circle") {
-        edit { $0.removeRule(bundleID: rule.bundleID, match: rule.match) }
+        change(.remove)
       }
       .labelStyle(.iconOnly)
       .accessibilityLabel("Remove rule for \(name), \(condition)")
@@ -220,17 +224,16 @@ struct RuleSettings: View {
     }
   }
 
-  private func spacePicker(_ rule: Binding<Rule>) -> some View {
-    Picker("Space", selection: rule.space) {
+  private func spacePicker(_ space: Binding<UInt64?>) -> some View {
+    Picker("Space", selection: space) {
       Text("Focused Space").tag(UInt64?.none)
       ForEach(config.spaces, id: \.id) { Text($0.name).tag(UInt64?.some($0.id)) }
     }
     .labelsHidden()
-    .disabled(rule.wrappedValue.policy == .ignore)
   }
 
-  private func policyPicker(_ rule: Binding<Rule>) -> some View {
-    Picker("Policy", selection: rule.policy) {
+  private func policyPicker(_ policy: Binding<Rule.Policy>) -> some View {
+    Picker("Policy", selection: policy) {
       Text("Tile").tag(Rule.Policy.tile)
       Text("Float").tag(Rule.Policy.float)
       Text("Ignore").tag(Rule.Policy.ignore)

@@ -72,6 +72,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     }
   }
 
+  static func recognizes(_ key: String) -> Bool { CodingKeys(stringValue: key) != nil }
+
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     stackWidth = try c.decodeIfPresent(Int.self, forKey: .stackWidth) ?? stackWidth

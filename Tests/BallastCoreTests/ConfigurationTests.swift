@@ -271,6 +271,49 @@ private func tempURL() -> URL {
     #expect(try Configuration.parse(Data(contentsOf: store.url)) == .defaults)
   }
 
+  @Test(arguments: [true, false])
+  func unknownKeysAllowManagementButPreventLossyWrites(versioned: Bool) throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    let extra = """
+      "barAutohide": true, "layouts": {"future": [null, {"scale": 1.2300}]},
+      """
+    let version = versioned ? #""version": 1,"# : ""
+    let original = data(edited(#""version": 1,"#, version + extra))
+    try original.write(to: url)
+    var store = ConfigurationStore(url: url)
+    #expect(SessionStart.launch(&store, recovery: recovery) == .manage(RecoveryState()))
+    let known = try Configuration.parse(data(fixture))
+    #expect(store.active == known)
+    let warning = try #require(store.warning)
+    #expect(warning.contains("barAutohide"))
+    #expect(warning.contains("layouts.future"))
+    var next = known
+    next.innerGap = 20
+    let refusal = #expect(throws: ConfigurationError.self) { try store.save(next) }
+    #expect(refusal?.description == warning)
+    #expect(store.active == known)
+    #expect(try Data(contentsOf: url) == original)
+
+    // Only the unknown keys change. Reload must still clear and restore the warning.
+    try data(fixture).write(to: url, options: .atomic)
+    try store.accept(try store.read())
+    #expect(store.warning == nil)
+    try original.write(to: url, options: .atomic)
+    let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(next) }
+    let held = ConfigurationStore.HeldEdit(
+      change: { $0.innerGap = 20 }, destinations: [:], file: try #require(stale?.found))
+    #expect(throws: ConfigurationError.self) {
+      try store.keep(held, over: known, recovery: recovery, moveSaved: false)
+    }
+    try store.accept(try store.read())
+    #expect(store.warning == warning)
+    #expect(try Data(contentsOf: url) == original)
+  }
+
   @Test func neverOverwritesMalformedOrNewerFileAndKeepsLastValid() throws {
     var store = ConfigurationStore(url: tempURL())
     try store.load()
