@@ -100,6 +100,53 @@ extension SpaceSession {
     #expect(desk.routes.tile(for: a) == b)
   }
 
+  @Test func closingTheFirstSiblingRestoresTheBarlessSourceAfterTheTimeout() throws {
+    let desk = TabDesktop()
+    var session = makeSession()
+    var recovery = Recovery()
+    let rule = Adoption.place(space: session.model.spaces[1].id, floating: false)
+    func poll(_ time: Double, _ listed: [WindowID], alive: Set<WindowID>) {
+      let change = desk.routes.reconcile(
+        listed: listed, alive: alive, now: time, orderedOut: { $0 == a },
+        bar: { $0 == b ? "bar" : nil })
+      session.apply(
+        change.delta, decisions: time == 0 ? [:] : [a: rule, b: rule], fixed: [],
+        recovery: &recovery, key: desk.key)
+    }
+    poll(0, [a, c], alive: [a, c])
+    let name = try #require(desk.routes.name(of: a))
+    let renamed = desk.routes.rename(name, to: "Research")
+    #expect(renamed)
+    let original = desk.routes.name(of: a)
+    let limit = WindowTracker.unlistedTimeout
+    poll(1, [b, c], alive: [a, b, c])
+    poll(1 + limit, [b, c], alive: [a, b, c])
+    #expect(session.model.spaces.map(\.windows) == [[a, b, c], []])
+    #expect(!desk.routes.isGrouped(a) && desk.routes.tile(for: a) == nil)
+    poll(2 + limit, [a, c], alive: [a, c])
+    poll(3 + limit, [a, c], alive: [a, c])
+    #expect(desk.routes.name(of: a) == original)
+    #expect(session.model.spaces.map(\.windows) == [[a, c], []])
+  }
+
+  @Test func firstTabProtectionEndsOnRelistingOrBarRelease() {
+    for relisted in [false, true] {
+      var routes = NativeTabRouting<String>(pid: a.pid)
+      let limit = WindowTracker.unlistedTimeout
+      func poll(_ time: Double, _ listed: [WindowID], bar: Bool) -> [WindowID] {
+        routes.reconcile(
+          listed: listed, alive: [a, b], now: time, orderedOut: { $0 == a },
+          confirmedBarless: { _ in !bar }, bar: { $0 == b && bar ? "bar" : nil }
+        ).closed
+      }
+      _ = poll(0, [a], bar: false)
+      _ = poll(1, [b], bar: true)
+      _ = poll(2, relisted ? [a, b] : [b], bar: relisted)
+      #expect(poll(3, [b], bar: relisted).isEmpty)
+      #expect(poll(3 + limit, [b], bar: relisted) == [a])
+    }
+  }
+
   @Test(arguments: [[], [a, c]])
   func newBarNeedsExactlyOneMissingStandalone(_ missing: [WindowID]) {
     let desk = TabDesktop()
@@ -345,7 +392,8 @@ extension SpaceSession {
     #expect(!desk.physical.moved.contains(c))
   }
 
-  @Test func anOrderedOutCloseExpiresWithoutEvictingTabsOrParkedWindows() throws {
+  @Test(arguments: [false, true])
+  func anOrderedOutCloseExpiresWithoutEvictingTabsOrParkedWindows(losesSubrole: Bool) throws {
     let desk = TabDesktop()
     var session = makeSession()
     var discovery = WindowDiscovery<WindowID>()
@@ -357,11 +405,13 @@ extension SpaceSession {
       let found = discovery.windows(
         listed: listed, direct: focus, ownPID: 1, identify: { $0 },
         candidate: { id, _ in
-          WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+          let missing = losesSubrole && id == other && !listed.contains(id)
+          return WindowCandidate(
+            id: id, role: "AXWindow", subrole: missing ? nil : "AXStandardWindow")
         }, confirmed: { _, _ in false })
       let before = desk.routes
       let change = desk.routes.reconcile(
-        listed: found.map(\.0), alive: alive, now: time,
+        listed: found.map(\.0), alive: alive, listing: discovery.listing, now: time,
         orderedOut: { !before.isParkedStandalone($0, in: session.concealer) },
         bar: { $0 == a || $0 == b ? "bar" : nil })
       discovery.forget(change.closed)

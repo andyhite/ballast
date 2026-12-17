@@ -22,6 +22,8 @@ public struct NativeTabRouting<Bar: Hashable> {
   private let pid: Int32
   private var tracker = WindowTracker()
   private var groups: NativeTabGroups<Bar>
+  /// An inferred first-tab source stays independent until it actually hosts the bar.
+  private var firstTabGroups: [WindowID: UUID] = [:]
   private var tiles: [WindowID: Tile] = [:]
   private var selected: [WindowID: WindowID] = [:]
   private var nextLocalNumber = -1
@@ -127,7 +129,9 @@ public struct NativeTabRouting<Bar: Hashable> {
     let physical = tracker.reconcile(
       pid: pid, listed: listed, alive: alive, replaced: replaced, afterPause: afterPause,
       listing: listing, now: now,
-      orderedOut: { previousGroups.group(of: $0) == nil && orderedOut($0) })
+      orderedOut: {
+        firstTabGroups[$0] == nil && previousGroups.group(of: $0) == nil && orderedOut($0)
+      })
     change.closed = physical.removed
     groups.reconcile(listed: listed, tracker: tracker, listing: listing, bar: bar)
     selected.removeAll(keepingCapacity: true)
@@ -245,10 +249,17 @@ public struct NativeTabRouting<Bar: Hashable> {
     if !ambiguous, let missing, let firstTab, change.delta.detached[firstTab] == nil {
       change.delta.firstTab = firstTab
       change.delta.detached[firstTab] = missing
+      if let source = tiles[missing]?.last { firstTabGroups[source] = tiles[firstTab]?.group }
     }
     // A simultaneous detach still needs the source group's identity for placement above.
     groups.releaseSurvivors(confirmedBarless: confirmedBarless) { host in
       if let id = selected[host] { tiles[id]?.group = nil }
+    }
+    for (source, group) in firstTabGroups
+    where tracker.listed.contains(source) || tracker.name(of: source) == nil
+      || groups.group(id: group) == nil
+    {
+      firstTabGroups[source] = nil
     }
     return change
   }

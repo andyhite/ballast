@@ -151,9 +151,13 @@ package struct WindowDiscovery<Element: Hashable> {
       resolved = resolved.filter { elements.contains($0.key) }
     }
     if let direct { remember(direct) }
-    func observe(_ element: Element) -> Observation {
+    func observe(_ element: Element, inList: Bool) -> Observation {
       let window = identify(element).map { candidate($0, element) }
-      if listing == .complete && (window?.role == nil || window?.subrole == nil) {
+      // A remembered element can lose its metadata after close without weakening AXWindows.
+      if inList,
+        window?.role == nil || window?.subrole == nil
+          || window?.role == "AXUnknown" || window?.subrole == "AXUnknown"
+      {
         listing = .partial
       }
       guard let window else { return .missingNumber }
@@ -169,7 +173,7 @@ package struct WindowDiscovery<Element: Hashable> {
       if case .identified(let id, let decision) = resolved[element], known[id] == element {
         observation = .identified(id, decision)
       } else {
-        observation = observe(element)
+        observation = observe(element, inList: true)
         if case .identified(_, let decision) = observation,
           decision == .standard || decision == .attached
         {
@@ -196,7 +200,7 @@ package struct WindowDiscovery<Element: Hashable> {
         references.remove(at: index)
         continue
       }
-      switch listing ?? observe(element) {
+      switch listing ?? observe(element, inList: false) {
       case .missingNumber:
         // A burst of notifications must not exhaust the retry before the next complete poll.
         if reference.missedNumber && isPoll {
