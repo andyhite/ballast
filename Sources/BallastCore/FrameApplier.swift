@@ -164,6 +164,8 @@ public struct FrameApplier: Sendable {
   private var settled: [WindowID: Settled] = [:]
   /// The last frame Ballast verified per window; a notification at that frame is its own.
   private var applied: [WindowID: CGRect] = [:]
+  /// A failed write may have moved the window. Keep both possibilities out of `applied`.
+  private(set) var uncertain: [WindowID: (before: CGRect, target: CGRect?)] = [:]
   private var motion: [WindowID: WindowMotion] = [:]
   /// Sizes apps refused to go below, for `LayoutInput.minimums`.
   public private(set) var learnedMinimums: [WindowID: CGSize] = [:]
@@ -187,7 +189,9 @@ public struct FrameApplier: Sendable {
         continue
       }
       switch client.frame(of: window) {
-      case .success(let frame): frames[window] = frame
+      case .success(let frame):
+        observed(window, at: frame)
+        frames[window] = frame
       case .failure(let error): fail(window, error, &report)
       }
     }
@@ -252,6 +256,7 @@ public struct FrameApplier: Sendable {
     {
       motion[window] = move
       applied[window] = frame
+      uncertain[window] = nil
       settled[window] = nil
       report.outcomes[window] = .animating
     } else {
@@ -293,11 +298,7 @@ public struct FrameApplier: Sendable {
       let next = finish ? move.goal : move.frame(at: now)
       if next == frame && next != move.goal { continue }
       if next != move.goal {
-        report.writes += 1
-        let written = client.setFrame(next, current: frame, of: window).flatMap {
-          client.frame(of: window)
-        }
-        switch written {
+        switch write(next, from: frame, to: window, client: client, report: &report) {
         case .failure(let error):
           motion[window] = nil
           fail(window, error, &report)
@@ -330,6 +331,18 @@ public struct FrameApplier: Sendable {
     return s.target == goal && Self.same(s.actual, frame)
   }
 
+  private mutating func write(
+    _ target: CGRect, from frame: CGRect, to window: WindowID, client: some FrameClient,
+    report: inout FrameReport
+  ) -> Result<CGRect, FrameError> {
+    report.writes += 1
+    let written = client.setFrame(target, current: frame, of: window).flatMap {
+      client.frame(of: window)
+    }
+    if case .failure = written { uncertain[window] = (frame, target) }
+    return written
+  }
+
   private mutating func apply(
     _ window: WindowID, goal: CGRect, from initial: CGRect, client: some FrameClient,
     report: inout FrameReport
@@ -346,11 +359,7 @@ public struct FrameApplier: Sendable {
       return
     }
     for _ in 0..<Self.maxAttempts {
-      report.writes += 1
-      let written = client.setFrame(goal, current: frame, of: window).flatMap {
-        client.frame(of: window)
-      }
-      switch written {
+      switch write(goal, from: frame, to: window, client: client, report: &report) {
       case .failure(let error):
         fail(window, error, &report)
         return
@@ -369,9 +378,15 @@ public struct FrameApplier: Sendable {
   /// The frame Ballast last verified for `window`, cleared once the user moves it.
   public func applied(_ window: WindowID) -> CGRect? { applied[window] }
 
+  // A fresh read resolves the write, but the window may still be a strip without a new tile.
+  private mutating func observed(_ window: WindowID, at frame: CGRect) {
+    if uncertain[window] != nil { uncertain[window] = (frame, nil) }
+  }
+
   /// Classifies a moved or resized notification. A hand drag clears what Ballast assumed
   /// about the window, so the next pass judges it afresh.
   public mutating func note(_ window: WindowID, frame: CGRect) -> FrameChange {
+    observed(window, at: frame)
     if let mine = applied[window], Self.same(mine, frame) { return .own }
     motion[window] = nil
     applied[window] = nil
@@ -384,6 +399,7 @@ public struct FrameApplier: Sendable {
     motion[window] = nil
     settled[window] = nil
     applied[window] = nil
+    uncertain[window] = nil
     learnedMinimums[window] = nil
   }
 
@@ -395,6 +411,7 @@ public struct FrameApplier: Sendable {
     _ window: WindowID, at frame: CGRect, _ report: inout FrameReport, _ outcome: FrameOutcome
   ) {
     applied[window] = frame
+    uncertain[window] = nil
     report.outcomes[window] = outcome
   }
 

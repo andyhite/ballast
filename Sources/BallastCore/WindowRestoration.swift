@@ -36,11 +36,15 @@ extension SpaceSession {
     }
     invalidate()
 
-    // Strips are ordinary tiles until management stops. A failed readback can leave only
-    // the committed target; a later pass can omit a previously positioned hidden app.
+    // A later pass can omit a cooling owner. Direct reveals may have only a committed tile.
     for space in model.spaces where isShown(space.id) {
       for id in space.windows {
-        if let frame = motion.applied(id) { recordStrip(id, frame, desktop) }
+        if let attempt = motion.uncertain[id] {
+          if let target = attempt.target { recordStrip(id, target, desktop) }
+          recordStrip(id, attempt.before, desktop)
+        } else if let frame = motion.applied(id) {
+          recordStrip(id, frame, desktop)
+        }
       }
       for tile in placedFrames[space.id] ?? [] {
         recordStrip(tile.window, tile.frame, desktop)

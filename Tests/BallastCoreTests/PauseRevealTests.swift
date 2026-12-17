@@ -81,7 +81,36 @@ private func pause(
     return session
   }
 
-  enum Stop: CaseIterable { case pause, quit, update }
+  enum Stop: CaseIterable {
+    case pause, quit, update
+
+    func restore(
+      _ session: inout SpaceSession, motion: inout FrameApplier, desktop: some SpaceDesktop
+    ) throws -> [WindowID] {
+      if self == .quit {
+        try #require(QuitRestoration(access: true, observing: true, paused: false) == .active)
+      }
+      try #require(
+        session.prepareForRestore(
+          motion: &motion, dragging: nil, desktop: desktop, motionIsCurrent: { true },
+          invalidate: {}))
+      var recovery = Recovery()
+      switch self {
+      case .pause:
+        return recovery.revealForPause(
+          live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+          screens: desktop.screens, client: desktop.client)
+      case .quit:
+        return recovery.revealAll(
+          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+          screens: desktop.screens, client: desktop.client)
+      case .update:
+        return recovery.revealForUpdate(
+          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+          screens: desktop.screens, client: desktop.client)
+      }
+    }
+  }
 
   @Test(arguments: Stop.allCases, [70, 98, 1494])
   func stoppingBringsBothStripsBackAtColumnSize(stop: Stop, width: Int) throws {
@@ -90,7 +119,6 @@ private func pause(
     let client = ScriptedClient([a: home, b: home, c: home])
     let desktop = ScriptedDesktop(client, screens: [laptop])
     var motion = FrameApplier()
-    var recovery = Recovery()
     func tile() throws {
       var input = LayoutInput(bounds: laptop.visible, gap: 8, outerGap: 0, windows: space.windows)
       input.preferences.scrollingWidth = min(98, width)
@@ -118,25 +146,7 @@ private func pause(
       if width == 1494 { #expect(strip == 1) }
     }
     #expect(session.concealer.concealed.isEmpty)
-    #expect(
-      session.prepareForRestore(
-        motion: &motion, dragging: nil, desktop: desktop, motionIsCurrent: { true },
-        invalidate: {}))
-    let kept: [WindowID]
-    switch stop {
-    case .pause:
-      kept = recovery.revealForPause(
-        live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
-        screens: [laptop], client: client)
-    case .quit:
-      kept = recovery.revealAll(
-        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-        screens: [laptop], client: client)
-    case .update:
-      kept = recovery.revealForUpdate(
-        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-        screens: [laptop], client: client)
-    }
+    let kept = try stop.restore(&session, motion: &motion, desktop: desktop)
     #expect(kept.isEmpty)
     for id in [a, b, c] {
       let frame = try #require(client.frames[id])
@@ -150,6 +160,86 @@ private func pause(
       #expect(client.frames == before)
       #expect(session.model.spaces == [space])
     }
+  }
+
+  @Test(arguments: Stop.allCases, [false, true])
+  func skippedPassKeepsAnUnverifiedStrip(stop: Stop, recovered: Bool) throws {
+    var session = shownSession()
+    let space = try #require(session.model.spaces.first)
+    let base = ScriptedClient([a: home, b: home, c: home])
+    var now = 0.0
+    let client = GatedClient(base, gate: OwnerGate(clock: { now }))
+    let desktop = TestDesktop(client, screens: [laptop])
+    var motion = FrameApplier()
+    func tile() throws {
+      var report = FrameReport()
+      let current = motion.read(space.windows, client: client, report: &report)
+      var input = LayoutInput(
+        bounds: laptop.visible, gap: 8, outerGap: 0,
+        windows: space.windows.filter { current[$0] != nil }, frames: current)
+      input.preferences.scrollingWidth = 70
+      let key = LayoutKey(space: space.id, screen: 1)
+      let pass = LayoutPass(
+        space: space, screen: 1, layout: .scrolling,
+        state: session.layoutStates[key] ?? .init(layout: .scrolling), input: input,
+        motion: motion, reads: report)
+      _ = try session.place(pass, desktop: desktop) { _ in
+        _ = motion.apply(
+          pass, current: current, now: now, client: client, report: &report, animated: false)
+      }.get()
+      #expect(report.outcomes[c] == .failed(.unresponsive))
+    }
+
+    base.blindAfterMove = [c]
+    try tile()
+    let strip = try #require(base.frames[c])
+    #expect(!Concealer.isReachable(strip, on: [laptop]))
+    now = 1
+    try tile()
+    #expect(motion.applied(c) == nil)
+    #expect(session.placedFrames[space.id]?.contains { $0.window == c } == false)
+    if recovered {
+      now = OwnerGate.cooldown + 0.01
+      base.frameTimeouts = []
+      base.blindAfterMove = []
+    }
+    let kept = try stop.restore(&session, motion: &motion, desktop: desktop)
+    #expect(session.save(to: desktop))
+    let saved = try desktop.store.load().hidden.map(\.window.id)
+    if recovered {
+      let restored = try #require(base.frames[c])
+      #expect(Concealer.isReachable(restored, on: [laptop]) && restored.size == strip.size)
+      #expect(kept.isEmpty && saved.isEmpty)
+    } else {
+      #expect(kept == [c] && saved == [c])
+      #expect(base.frames[c] == strip)
+    }
+  }
+
+  @Test func freshFramesAndClosedWindowsSupersedeFailedMoves() throws {
+    var session = shownSession()
+    let client = ScriptedClient([a: home, b: home, c: home])
+    let desktop = ScriptedDesktop(client, screens: [laptop])
+    var motion = FrameApplier()
+    var report = FrameReport()
+    let strip = home.offsetBy(dx: -899, dy: 0)
+    client.blindAfterMove = [a, b, c]
+    motion.apply(
+      [a, b, c].map { WindowFrame($0, strip) }, current: client.frames, now: 0,
+      client: client, report: &report, animated: true)
+    motion.advance(now: 0.12, client: client, report: &report)
+    #expect(report.count { $0 == .failed(.unresponsive) } == 3)
+    let partial = try #require(client.frames[a])
+    #expect(!Concealer.isReachable(partial, on: [laptop]))
+
+    client.frames[b] = home
+    client.frameTimeouts = []
+    _ = motion.read([b], client: client, report: &report)
+    motion.forget(c)
+    // No more reads can succeed. Only A still needs a restore.
+    client.unreadable = [a, b, c]
+    let kept = try Stop.quit.restore(&session, motion: &motion, desktop: desktop)
+    #expect(kept == [a])
   }
 
   @Test func refusedAndUnverifiedStripsStayNamedAndRecordedUntilRetry() throws {
