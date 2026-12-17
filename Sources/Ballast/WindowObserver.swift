@@ -204,6 +204,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     self.onOutline = onOutline
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
+      AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
       runLoop = CFRunLoopGetCurrent()
       RunLoop.current.add(NSMachPort(), forMode: .default)
       let delivery = ObservationLoop.onTurnEnd { [unowned self] in
@@ -999,7 +1000,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .hold(let why): return refused(why)
     case .manage(let state): recovery = Recovery(state)
     }
-    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
     saved = nil
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
@@ -1128,6 +1128,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     settleTimer = nil
     if let reflowTimer { CFRunLoopTimerInvalidate(reflowTimer) }
     reflowTimer = nil
+    attachedWatch = nil
     clearDrag()
     setOutline(nil)
     placementChange = PlacementChange()
@@ -1151,10 +1152,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     for event in DesktopOutline.Event.allCases {
-      guard
+      let result = gate.askAX(pid) {
         AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
-          == .success
-      else { return }
+      }
+      guard result == .success else { return }
     }
     dock = (app, observer)
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
@@ -2433,6 +2434,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func scheduleReflow() {
+    if let reflowTimer { CFRunLoopTimerInvalidate(reflowTimer) }
     let pass = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.reflowDelay, 0, 0, 0
     ) { [unowned self] _ in
