@@ -321,8 +321,19 @@ final class Controller {
     if isNewInstall { showWelcome() }
     refreshDisplays()
     refreshTrust()
-    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+    let timer = TrustWatch.timer { [weak self] in
       MainActor.assumeIsolated { self?.refreshTrust() }
+    }
+    RunLoop.main.add(timer, forMode: .default)
+    DistributedNotificationCenter.default().addObserver(
+      forName: TrustWatch.listChanged, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.refreshTrust()
+        DispatchQueue.main.asyncAfter(deadline: .now() + TrustWatch.settle) {
+          self?.refreshTrust()
+        }
+      }
     }
     NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -849,7 +860,7 @@ final class Controller {
   }
 
   /// The system prompt at most once per launch; otherwise the Accessibility settings pane.
-  /// Approval is picked up by the trust poll, never by a second prompt.
+  /// Approval is picked up by the trust watch, never by a second prompt.
   func grant() {
     switch gate.grant() {
     case .systemPrompt:
@@ -938,7 +949,8 @@ final class Controller {
               ) { [weak observer = self.observer] in observer?.compare($0) }
             }
           }
-          self.slidingTo = nil
+          // An equal write still notifies every Space bar row.
+          if self.slidingTo != nil { self.slidingTo = nil }
         }
       },
       onReport: { report in DispatchQueue.main.async { self.report = report } },

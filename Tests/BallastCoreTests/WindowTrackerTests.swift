@@ -833,6 +833,13 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(gate.update(trusted: true) == true)
     #expect(gate.guidance.action == nil)
   }
+
+  @Test func theTrustWatchIsSlowAndTolerantButSettlesAListChangeWithinTwoSeconds() {
+    let timer = TrustWatch.timer { Issue.record("Unexpected trust check") }
+    #expect(timer.timeInterval == TrustWatch.fallback && TrustWatch.fallback == 10)
+    #expect(timer.tolerance > 0)
+    #expect(TrustWatch.settle < 2)
+  }
 }
 
 @Suite struct BatchedWindowCandidateTests {

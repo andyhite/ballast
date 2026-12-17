@@ -1,3 +1,5 @@
+import Foundation
+
 /// Whether Ballast can manage windows with its current Accessibility permission.
 public enum ManagerState: Equatable, Sendable {
   /// Not trusted and never started: show Grant, observe nothing.
@@ -90,5 +92,20 @@ public struct AccessGate: Equatable, Sendable {
           + "seems missing, quit and reopen Ballast.",
         action: settings)
     }
+  }
+}
+
+/// When to read Accessibility trust again.
+package enum TrustWatch {
+  /// Posted when the Accessibility list changes. Undocumented, hence the fallback timer.
+  package static let listChanged = Notification.Name("com.apple.accessibility.api")
+  /// The list can change before the trust answer does; read once more after this.
+  package static let settle: TimeInterval = 1
+  package static let fallback: TimeInterval = 10
+
+  package static func timer(_ check: @escaping @Sendable () -> Void) -> Timer {
+    let timer = Timer(timeInterval: fallback, repeats: true) { _ in check() }
+    timer.tolerance = fallback / 10
+    return timer
   }
 }
