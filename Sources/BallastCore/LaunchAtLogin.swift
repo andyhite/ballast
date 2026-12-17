@@ -31,8 +31,12 @@ public struct LaunchAtLogin {
   /// On while registered, including while macOS waits for approval, so the user can turn it off.
   public var isOn: Bool { status == .enabled || status == .requiresApproval }
 
-  /// Picks up changes made in System Settings.
-  public mutating func refresh() { status = service.status }
+  /// Picks up changes made in System Settings. A changed status means the failure is out of date.
+  public mutating func refresh() {
+    let reported = service.status
+    if reported != status { error = nil }
+    status = reported
+  }
 
   public mutating func set(_ on: Bool) {
     do {
@@ -41,6 +45,7 @@ public struct LaunchAtLogin {
     } catch let failure {
       error = "Couldn’t turn \(on ? "on" : "off") Launch at Login: \(failure.localizedDescription)"
     }
-    refresh()
+    // Not `refresh()`: a refusal that changes the status must keep its error.
+    status = service.status
   }
 }

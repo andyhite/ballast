@@ -103,4 +103,29 @@ private final class FakeLoginItems: LoginItemService {
     #expect(login.isOn)
     #expect(login.error?.hasPrefix("Couldn’t turn off Launch at Login") == true)
   }
+
+  @Test(arguments: [LoginItemStatus.enabled, .requiresApproval])
+  func refreshClearsAFailureOnceTheStatusChanges(_ approved: LoginItemStatus) {
+    let items = FakeLoginItems()
+    items.fails = true
+    var login = LaunchAtLogin(service: items)
+    login.set(true)
+    #expect(login.error != nil)
+    items.status = approved
+    login.refresh()
+    #expect(login.isOn)
+    #expect(login.error == nil)
+  }
+
+  @Test func refreshKeepsAFailureWhileTheStatusIsTheSame() {
+    let items = FakeLoginItems()
+    items.fails = true
+    var login = LaunchAtLogin(service: items)
+    login.set(true)
+    login.refresh()
+    #expect(login.error?.hasPrefix("Couldn’t turn on Launch at Login") == true)
+    items.status = .enabled
+    login.refresh()
+    #expect(login.error == nil)
+  }
 }

@@ -784,7 +784,6 @@ final class Controller {
   /// One replayable edit, even when two Spaces exchanged displays.
   private func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
-    let name = config.spaces.first { $0.id == space.rawValue }?.name ?? "This Space"
     let resolution = config.resolution(for: liveSetup)
     let move = displayMove(of: space)
     let layout = working.layoutSave(space, resolution: resolution, setup: liveSetup)
@@ -795,11 +794,7 @@ final class Controller {
         "Not saved: choose a display for each affected Space in Settings › Spaces first."
       return
     }
-    guard move != nil || layout != nil else {
-      settingsStatus.configError =
-        "Nothing to save: \(name) already uses its saved display and layout."
-      return
-    }
+    guard move != nil || layout != nil else { return }
     write(
       {
         try move?.apply(to: &$0)

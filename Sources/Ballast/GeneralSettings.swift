@@ -20,7 +20,6 @@ struct MainAppLoginItem: LoginItemService {
 
 struct GeneralSettings: View {
   let controller: Controller
-  @Environment(\.scenePhase) private var scenePhase
   @AppStorage("showLayoutInMenuBar") private var showLayoutInMenuBar = false
 
   var body: some View {
@@ -77,7 +76,10 @@ struct GeneralSettings: View {
         }
       }
     }
-    .onChange(of: scenePhase, initial: true) { controller.refreshLaunchAtLogin() }
+    .onAppear { controller.refreshLaunchAtLogin() }
+    // A Settings scene gets no reliable scenePhase change on return from System Settings.
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in controller.refreshLaunchAtLogin() }
   }
 }
 

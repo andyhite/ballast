@@ -21,7 +21,6 @@ struct WindowSettings: View {
   /// Held locally so dragging in the color panel writes the file once, after it settles.
   @State private var picked: Color?
   @State private var screenAccess = false
-  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     let config = controller.config
@@ -112,9 +111,13 @@ struct WindowSettings: View {
       saveColor()
     }
     .onDisappear(perform: saveColor)
-    .onChange(of: scenePhase, initial: true) {
-      screenAccess = config.windowSnapshots && CGPreflightScreenCaptureAccess()
-    }
+    .onAppear(perform: refreshScreenAccess)
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in refreshScreenAccess() }
+  }
+
+  private func refreshScreenAccess() {
+    screenAccess = controller.config.windowSnapshots && CGPreflightScreenCaptureAccess()
   }
 
   private func saveColor() {
