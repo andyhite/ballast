@@ -21,7 +21,11 @@ extension SpaceSession {
       hide.append(id)
     }
     if !pending.isEmpty, !save(pending: pending, to: desktop) { hide.removeAll() }
-    for id in hide { _ = concealer.conceal(id, screens: desktop.screens, client: client) }
+    for id in hide {
+      _ = concealer.conceal(
+        id, restore: nil, wasHidden: concealer.concealed[id] != nil,
+        screens: desktop.screens, client: client)
+    }
     for id in plan.reveal
     where model.isAttached(id) && !isComparing(id) && isRevealable(id, desktop: desktop) {
       _ = concealer.reveal(id, screens: desktop.screens, client: client)

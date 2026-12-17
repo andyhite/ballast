@@ -215,11 +215,40 @@ private func screen(_ id: UInt32, x: CGFloat) -> ScreenArea {
     let report = try session.showShown(desktop: desktop).get()
     #expect(report.failure == nil)
     #expect(session.concealer.concealed[b1] != nil)
-    #expect(session.concealer.concealed[onTwo]?.method != .parked(.zero))
+    #expect(session.concealer.concealed[onTwo] == nil)
     #expect(desktop.client.frames[onTwo] == CGRect(x: 100, y: 100, width: 300, height: 200))
     // Members keep all-or-nothing: the same refusal on a member stops the switch.
     var (strict, other) = try start(refusing: [b1])
     #expect((try? strict.showShown(desktop: other).get()) == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func refusedAttachedRehideKeepsTheRestoreAndReportsTheWindow(clamps: Bool) throws {
+    var (session, desktop) = try start()
+    let client = desktop.client
+    let original = try #require(client.frames[onTwo])
+    _ = try session.showShown(desktop: desktop).get()
+
+    let exposed = clamps ? original.offsetBy(dx: 50, dy: 50) : original
+    client.frames[onTwo] = exposed
+    let moved = session.concealer.noteParkedMove(onTwo, frame: exposed, screens: desktop.screens)
+    try #require(moved)
+    if clamps {
+      client.clamped[onTwo] = original
+    } else {
+      client.writes[onTwo] = 0
+    }
+
+    _ = try session.showShown(desktop: desktop).get()
+    #expect(client.frames[onTwo] == original)
+    #expect(session.concealer.concealed[onTwo]?.method == .unverified)
+    #expect(session.concealer.concealed[onTwo]?.restore == original)
+    let saved = try desktop.store.load().hidden.first { $0.window.id == onTwo }
+    #expect(saved?.restore == original)
+    let trouble = TroubleState(
+      cooling: [], concealer: session.concealer, pending: [],
+      stranded: session.stranded(desktop: desktop), name: { _ in "Notes" })
+    #expect(trouble.unresolved == [onTwo: "Notes"])
   }
 }
 
