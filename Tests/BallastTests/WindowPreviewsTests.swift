@@ -246,6 +246,23 @@ private final class Picker {
     #expect(!WindowSnapshots.shareable(WindowID(pid: 23, number: 51), entry: entry))
   }
 
+  @Test func slideSelectionSkipsRejectedMiddleKeepsNeighboursAndLimits() {
+    func frame(_ n: Int, _ side: CGFloat = 100) -> WindowFrame {
+      WindowFrame(
+        WindowID(pid: 1, number: n), CGRect(x: 0, y: 0, width: side, height: side))
+    }
+    let three = (1...3).map { frame($0) }
+    let picked = WindowSnapshots.slides(
+      three, target: { WindowID(pid: 2, number: $0.number) }, shareable: { $0.number != 2 })
+    #expect(picked.map(\.logical.number) == [1, 3] && picked.map(\.physical.pid) == [2, 2])
+    let many = (1...10).map { frame($0) }
+    #expect(
+      WindowSnapshots.slides(many, target: { $0 }, shareable: { _ in true }).count == 8)
+    // 2048² * 4 = 16MB: four fit in 64MB, the fifth is skipped.
+    let big = (1...6).map { frame($0, 4096) }
+    #expect(WindowSnapshots.slides(big, target: { $0 }, shareable: { _ in true }).count == 4)
+  }
+
   @Test func captureSizePreservesAspectAndRejectsInvalidGeometry() {
     func size(_ width: CGFloat, _ height: CGFloat) -> CGSize {
       WindowSnapshots.pixelSize(

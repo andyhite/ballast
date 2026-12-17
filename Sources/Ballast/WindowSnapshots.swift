@@ -45,17 +45,7 @@ final class WindowSnapshots {
     else { return nil }
     let end = DispatchTime.now() + waitBudget
 
-    // Budget memory up front so work stops at the cap rather than after the fact.
-    var wanted: [(logical: WindowID, physical: WindowID, size: CGSize)] = []
-    var bytes = 0
-    for window in windows.prefix(maxWindows) {
-      guard let physical = target(window.window) else { continue }
-      let size = pixelSize(window.frame.size, limit: maxSide)
-      let cost = Int(size.width) * Int(size.height) * 4
-      guard cost > 0, bytes + cost <= maxBytes else { continue }
-      bytes += cost
-      wanted.append((window.window, physical, size))
-    }
+    let wanted = slides(windows, target: target, shareable: shareable)
     let batch = WindowSnapshots()
     let group = DispatchGroup()
     group.enter()
@@ -68,15 +58,15 @@ final class WindowSnapshots {
       }
       for (id, physical, size) in wanted {
         guard batch != nil else { return }
-        guard let window = match(physical, in: content) else { continue }
+        guard let window = match(physical, in: content), shareable(physical) else { continue }
         let config = configuration(size)
         let filter = SCContentFilter(desktopIndependentWindow: window)
         group.enter()
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
           [weak batch] image, error in
           defer { group.leave() }
-          guard let image else {
-            log.error("Window capture failed: \((error as NSError?)?.code ?? 0)")
+          guard let image, shareable(physical) else {
+            if image == nil { log.error("Window capture failed: \((error as NSError?)?.code ?? 0)") }
             return
           }
           DispatchQueue.main.async { [weak batch] in batch?.receive(image, for: id) }
@@ -113,6 +103,25 @@ final class WindowSnapshots {
     return CGSize(
       width: min(limit, (size.width * scale).rounded(.up)),
       height: min(limit, (size.height * scale).rounded(.up)))
+  }
+}
+
+extension WindowSnapshots {
+  /// Pure slide selection: first 8 windows, physical targets Overview may share, 64MB cap.
+  nonisolated static func slides(
+    _ windows: [WindowFrame], target: (WindowID) -> WindowID?, shareable: (WindowID) -> Bool
+  ) -> [(logical: WindowID, physical: WindowID, size: CGSize)] {
+    var wanted: [(logical: WindowID, physical: WindowID, size: CGSize)] = []
+    var bytes = 0
+    for window in windows.prefix(maxWindows) {
+      guard let physical = target(window.window), shareable(physical) else { continue }
+      let size = pixelSize(window.frame.size, limit: maxSide)
+      let cost = Int(size.width) * Int(size.height) * 4
+      guard cost > 0, bytes + cost <= maxBytes else { continue }
+      bytes += cost
+      wanted.append((window.window, physical, size))
+    }
+    return wanted
   }
 }
 

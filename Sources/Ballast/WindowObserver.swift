@@ -17,6 +17,20 @@ private let systemIdentity = WindowIdentity<AXUIElement>(
 
 let windowLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windows")
 
+enum ReportAudience {
+  case log, user
+
+  func space(_ space: Space?) -> String {
+    guard let space else { return "" }
+    return self == .log ? space.id.description : space.name
+  }
+
+  func window(_ id: WindowID, app: String? = nil) -> String {
+    let owner = self == .user ? app : nil
+    return "\(owner ?? "pid \(id.pid)") #\(id.number)"
+  }
+}
+
 /// A regular app and the process that owns its windows.
 private struct ObservedApp {
   /// Nil only for an app inspected for an emergency restore that LaunchServices does not know.
@@ -378,7 +392,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       guard self.timer != nil else { return }
       if let pid = self.observedPID(running), let app = self.apps[pid] {
-        windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public)")
+        windowLog.info("pid \(pid): \(event, privacy: .public)")
         self.reconcile(app, alive: Self.aliveWindows())
         if event == "hidden" || event == "unhidden" { self.appVisibilityChanged(app) }
         if event == "activated" { self.focus(app) }
@@ -1173,7 +1187,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     switch notification {
     case kAXWindowCreatedNotification, kAXUIElementDestroyedNotification,
       kAXApplicationHiddenNotification, kAXApplicationShownNotification:
-      windowLog.info("\(app.info.name, privacy: .public): \(notification, privacy: .public)")
+      windowLog.info("pid \(pid): \(notification, privacy: .public)")
       let created = notification == kAXWindowCreatedNotification ? element : nil
       reconcile(app, alive: Self.aliveWindows(), created: created)
       if notification == kAXApplicationShownNotification
@@ -1620,7 +1634,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let closed =
       !delta.removed.isEmpty && sessionStore.generation != nil && answered
       && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
-    apply(delta, reason: app.info.name, decisions: decisions, fixed: fixed, closed: closed)
+    apply(delta, reason: "pid \(app.info.pid)", decisions: decisions, fixed: fixed, closed: closed)
     for id in delta.detached.keys where concealer.concealed[id] != nil {
       app.pendingTargets.insert(id)
     }
@@ -2100,22 +2114,30 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func switchSpace(to target: SpaceID, raise: Bool, rollback: ActionRollback? = nil) {
     guard let to = model.space(target) else { return }
     let rollback = rollback ?? ActionRollback(model: model, setup: setup)
-    let from = rollback.model.space(rollback.model.focusedSpace)?.name ?? ""
+    let from = rollback.model.space(rollback.model.focusedSpace)
     let desktop = desktop(slide: slide(to: target, from: rollback.visible), showing: target)
     let result = session.show(
       target, raise: raise, rollback: rollback, settling: settling, desktop: desktop)
-    finishSwitch(result, to: to.name, from: from)
+    finishSwitch(result, to: to, from: from)
   }
 
-  /// Reports a switch to `name` and, once it committed, arranges the shown Spaces.
-  private func finishSwitch(_ result: TransitionResult, to name: String, from: String) {
+  /// Once the switch commits, arrange the shown Spaces.
+  private func finishSwitch(_ result: TransitionResult, to target: Space?, from source: Space?) {
     switch result {
     case .failure(.settling): report("Displays are changing: stayed")
-    case .failure(.noDisplay): report("Stayed on \(from): no display to show \(name) on")
+    case .failure(.noDisplay):
+      report { audience, _ in
+        "Stayed on \(audience.space(source)): no display to show \(audience.space(target)) on"
+      }
     case .failure(let refusal):
-      report { "Stayed on \(from): \(Self.describe(refusal, label: $0))" }
+      report { audience, label in
+        "Stayed on \(audience.space(source)): \(Self.describe(refusal, label: label))"
+      }
     case .success(let result):
-      report("Showing \(name): \(result.concealed.count) hidden, \(result.revealed.count) shown")
+      report { audience, _ in
+        "Showing \(audience.space(target)): \(result.concealed.count) hidden, "
+          + "\(result.revealed.count) shown"
+      }
       tilePass()
     }
   }
@@ -2143,8 +2165,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func send(
     _ id: WindowID, from: SpaceID, to target: SpaceID, follow: Bool, rollback: ActionRollback
   ) {
-    let name = model.space(target)?.name ?? ""
-    let source = model.space(from)?.name ?? ""
+    let destination = model.space(target)
+    let source = model.space(from)
     let following =
       follow ? desktop(slide: slide(to: target, from: setup.visible), showing: target) : nil
     let (sent, followed) = session.send(
@@ -2156,10 +2178,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .failure(let refusal):
       return report { "Kept \($0(id)) where it was: \(Self.describe(refusal, label: $0))" }
     case .success:
-      report { "Sent \($0(id)) to \(name)" }
+      report { audience, label in "Sent \(label(id)) to \(audience.space(destination))" }
     }
     if let followed {
-      finishSwitch(followed, to: name, from: source)
+      finishSwitch(followed, to: destination, from: source)
       // The source, when still shown on another display, closes the gap.
       if isShown(from) { tilePass() }
       return
@@ -2498,15 +2520,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
   }
 
-  /// Render window references separately: only the menu may contain nicknames.
+  /// Only user-facing messages may include names and nicknames.
   private typealias WindowMessage = (_ label: (WindowID) -> String) -> String
 
   private func report(_ text: String) { report { _ in text } }
 
   private func report(_ message: WindowMessage) {
-    let text = message(label)
+    report(log: message(label), user: message(displayLabel))
+  }
+
+  private func report(_ message: (ReportAudience, (WindowID) -> String) -> String) {
+    report(log: message(.log, label), user: message(.user, displayLabel))
+  }
+
+  private func report(log text: String, user: String) {
     windowLog.info("\(text, privacy: .public)")
-    onReport(message(displayLabel))
+    onReport(user)
     publish()
   }
 
@@ -2552,12 +2581,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func displayLabel(_ id: WindowID) -> String {
-    guard let nickname = apps[id.pid]?.routes.name(of: id)?.nickname else { return label(id) }
-    return "\(nickname) — \(label(id))"
+    let base = ReportAudience.user.window(id, app: apps[id.pid]?.info.name)
+    guard let nickname = apps[id.pid]?.routes.name(of: id)?.nickname else { return base }
+    return "\(nickname) — \(base)"
   }
 
   private func label(_ id: WindowID) -> String {
-    "\(apps[id.pid]?.info.name ?? "pid \(id.pid)") #\(id.number)"
+    ReportAudience.log.window(id)
   }
 
   /// The AX list may already have changed before its notification reaches this run loop.
@@ -2741,7 +2771,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let space = model.spaceID(containing: id)
     let before = space.flatMap(model.space)?.lastFocus
     let rollback = ActionRollback(model: model, setup: setup)
-    let from = model.space(model.focusedSpace)?.name ?? ""
+    let from = model.space(model.focusedSpace)
     let slide = space.flatMap { isShown($0) ? nil : self.slide(to: $0, from: setup.visible) }
     let desktop = desktop(slide: slide, showing: space)
     let outcome = session.focus(id, desktop: desktop)
@@ -2753,7 +2783,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .layout:
       focusLayout(id, rollback: rollback, activate: false)
     case .switched(let result):
-      finishSwitch(result, to: space.flatMap(model.space)?.name ?? "", from: from)
+      finishSwitch(result, to: space.flatMap(model.space), from: from)
     case .focused where before != id || overflowed.contains(id) || concealer.concealed[id] != nil:
       focusLayout(id, rollback: rollback, activate: false)
     case .focused: publish()
@@ -2888,7 +2918,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func logWindow(_ app: App, _ element: AXUIElement, _ event: String) {
     let number = windowID(element, pid: app.info.pid)?.number ?? 0
-    windowLog.info("\(app.info.name, privacy: .public): \(event, privacy: .public) \(number)")
+    windowLog.info("pid \(app.info.pid): \(event, privacy: .public) \(number)")
   }
 
   /// Every window the window server has, on any macOS Space, minimized or not; `nil` when the
