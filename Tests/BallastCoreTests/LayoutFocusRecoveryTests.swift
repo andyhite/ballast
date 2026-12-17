@@ -218,9 +218,9 @@ extension LayoutFocusTests {
       report.retrying = retrying
       let frames = applier.read(space.windows, client: client, report: &report)
       let input = LayoutInput(bounds: screen.visible, windows: space.windows, frames: frames)
-      let key = LayoutKey(space: space.id, screen: screen.id)
+      let key = LayoutKey(space: space.id, role: .builtIn)
       let pass = LayoutPass(
-        space: space, screen: screen.id, layout: .stack,
+        space: space, screen: screen.id, role: key.role, layout: .stack,
         state: session.layoutStates[key] ?? .init(), input: input, reads: report)
       _ = try session.place(pass, desktop: desktop) { _ in
         _ = applier.apply(
@@ -324,8 +324,8 @@ extension LayoutFocusTests {
       } else {
         let input = LayoutInput(bounds: screen.visible, windows: [moving], frames: frames)
         let pass = LayoutPass(
-          space: space, screen: screen.id, layout: .stack, state: .init(), input: input,
-          reads: retry)
+          space: space, screen: screen.id, role: .builtIn, layout: .stack, state: .init(),
+          input: input, reads: retry)
         _ = try session.place(pass, desktop: desktop) { _ in
           _ = applier.apply(
             pass, current: frames, now: now, client: client, report: &retry, animated: true)
