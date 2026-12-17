@@ -1090,6 +1090,46 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(recovery.leftover.hidden.isEmpty)
   }
 
+  @Test func gatedPlacementKeepsTheSiblingDueWhenTheOwnerRecovers() throws {
+    let parked = window.offsetBy(dx: 2000, dy: 0)
+    let client = FakeClient([notes1: parked, notes2: parked])
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    let desktop = TestDesktop(GatedClient(client, gate: gate), screens: [laptop])
+    var probes: [WindowID] = []
+    desktop.placement = { id in
+      probes.append(id)
+      return gate.ask(id.pid) { .success(true) }
+    }
+    var state = RecoveryState()
+    state.hidden = try [notes1, notes2].map { id in
+      RecoveryRecord(window: try #require(desktop.key(id)), restore: window, parked: parked)
+    }
+    var recovery = Recovery(state)
+    var session = SpaceSession(model: SpaceModel(names: ["One"]))
+    func retry(_ time: Double) -> Bool {
+      now = time
+      probes.removeAll()
+      client.stateReads.removeAll()
+      return session.retryRecovery(&recovery, now: now, settling: false, desktop: desktop)
+    }
+
+    client.unresponsive = [notes1.pid]
+    for time in [0.0, 6] {
+      #expect(!retry(time))
+      #expect(probes == [notes1] && client.stateReads == [notes1])
+      #expect(!retry(time + 2) && probes.isEmpty && client.stateReads.isEmpty)
+      #expect(!retry(time + 4) && probes.isEmpty && client.stateReads.isEmpty)
+    }
+    client.unresponsive = []
+    #expect(retry(12))
+    #expect(probes == [notes2] && client.stateReads == [notes2])
+    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1])
+    #expect(retry(14))
+    #expect(probes == [notes1] && client.stateReads == [notes1])
+    #expect(recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func failedFirstReadIsRetriedWithoutANewListing() {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, model) = relaunch(client)

@@ -297,8 +297,8 @@ public struct SpaceSession: Sendable {
       liveTile: { key, tile in
         desktop.key(tile) == key && desktop.desktopPlacement(tile) == .success(true)
       },
-      now: now, force: force, concealer: &concealer, screens: desktop.screens,
-      client: desktop.client)
+      liveTileRequiresOwner: true, now: now, force: force, concealer: &concealer,
+      screens: desktop.screens, client: desktop.client)
     for (id, hidden) in taken
     where hidden && isShown(model.spaceID(containing: id)) && !isInactiveMember(id, desktop)
       && isRevealable(id, desktop: desktop)

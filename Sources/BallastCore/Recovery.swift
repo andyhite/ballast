@@ -661,13 +661,14 @@ public struct Recovery: Sendable {
     screens: [ScreenArea], client: some ConcealClient
   ) -> [WindowID: Bool] {
     retry(
-      liveTile: { key, _ in live(key) }, now: now, force: force, concealer: &concealer,
-      screens: screens, client: client)
+      liveTile: { key, _ in live(key) }, liveTileRequiresOwner: false, now: now, force: force,
+      concealer: &concealer, screens: screens, client: client)
   }
 
   mutating func retry(
-    liveTile: (WindowKey, WindowID) -> Bool, now: Double, force: Bool, concealer: inout Concealer,
-    screens: [ScreenArea], client: some ConcealClient
+    liveTile: (WindowKey, WindowID) -> Bool, liveTileRequiresOwner: Bool,
+    now: Double, force: Bool, concealer: inout Concealer, screens: [ScreenArea],
+    client: some ConcealClient
   ) -> [WindowID: Bool] {
     var taken: [WindowID: Bool] = [:]
     var stalled: [Int32: Double] = [:]
@@ -675,18 +676,20 @@ public struct Recovery: Sendable {
     for record in leftover.hidden {
       let key = record.window
       let tile = owner(of: key)
-      let ready = (force || (schedule[key]?.due ?? now) <= now) && client.isAvailable(key.pid)
-      if ready && !liveTile(key, tile) {
+      let due = force || (schedule[key]?.due ?? now) <= now
+      let stalledUntil = stalled[key.pid]
+      let available = (due || stalledUntil != nil) && client.isAvailable(key.pid)
+      if due && available && !liveTile(key, tile) {
         kept.append(record)
         continue
       }
-      // A timeout extends sibling deadlines even when backoff or OwnerGate skipped the probe.
-      if let due = stalled[key.pid] {
-        schedule[key] = (schedule[key]?.failures ?? 0, max(due, schedule[key]?.due ?? due))
+      // A closed gate rules out desktop placement, but not a listing-only match.
+      if let until = stalledUntil, available || !liveTileRequiresOwner {
+        schedule[key] = (schedule[key]?.failures ?? 0, max(until, schedule[key]?.due ?? until))
         kept.append(record)
         continue
       }
-      guard ready else {
+      guard due && available else {
         kept.append(record)
         continue
       }
