@@ -62,13 +62,15 @@ import Testing
     ]
     let result = ScrollingLayout.arrange(input, focus: w[1])
     expectUsable(result, input, strips: true)
-    #expect(result.tiles.map(\.frame.width) == [900, 576, 720])
+    // At two shared edges the 900 and 720 pt neighbours cannot both fit behind focus.
+    let conflict = left && right
+    #expect(result.tiles.map(\.frame.width) == (conflict ? [900, 576] : [900, 576, 720]))
     let xs = result.tiles.map(\.frame.minX)
-    #expect(xs == [left ? 0 : -468, 432, right ? 720 : 1008])
+    #expect(xs == (conflict ? [0, 432] : [left ? 0 : -468, 432, right ? 720 : 1008]))
     #expect(result.anchorOutcomes[w[0]]?.width?.length == 900)
     #expect(result.anchorOutcomes[w[0]]?.width?.origin == xs.first)
     #expect(result.raised == (left || right ? w[1] : nil))
-    #expect(result.overflow.isEmpty)
+    #expect(result.overflow == (conflict ? [w[2]] : []))
   }
 
   @Test func focusRevealsAnOffscreenColumnWithoutChangingItsWidth() {

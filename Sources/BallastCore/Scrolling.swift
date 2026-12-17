@@ -3,11 +3,10 @@ import CoreGraphics
 /// A horizontal row of columns, one tiled window each, in Space order, built around the
 /// focused column. Every column keeps its own width; the row slides by one offset that puts
 /// the focused column whole in the middle, so the windows beside it show as strips of what
-/// comes next. Past a display edge with nothing beyond it a column hangs off the display;
-/// past an edge another display touches it stops flush at the edge and stacks behind the
-/// focused column, so no column spills onto a neighbouring display. Columns entirely off the
-/// work area go to `overflow`, to be concealed like another Space's windows. When every
-/// column fits, all of them show in full.
+/// comes next. A column can hang off an open edge. At a shared edge only a direct neighbour
+/// can stack behind the focused column, and only if it leaves the opposite strip clear.
+/// Other crossing columns and those entirely off the work area go to `overflow`, to be
+/// concealed like another Space's windows. When every column fits, all show in full.
 public enum ScrollingLayout {
   /// A column's share of the work-area width until the user resizes it.
   static func defaultWidth(_ input: LayoutInput) -> CGFloat {
@@ -103,18 +102,27 @@ public enum ScrollingLayout {
         input.preferences.scrollingFocusFirst ? 0 : ((area.width - lengths[a]) / 2).rounded(.down)
       offset = min(max(lead - positions[a], area.width - row), 0)
     }
+    // A pinned neighbour may reach under the focus, but not into the opposite column.
+    let focusStart = offset + positions[a]
+    let rightStart = focusStart + lengths[a] + gap
+    // If both neighbours need pinning, give the first one in Space order priority.
+    let rightCrosses =
+      input.displayRight && a + 1 < tiled.count && rightStart + lengths[a + 1] > area.width
+    var leftEnd = focusStart - gap
     for (i, window) in tiled.enumerated() {
       var lead = offset + positions[i]
-      guard lead < area.width, lead + lengths[i] > 0 else {
+      let pinLeft = input.displayLeft && lead < 0
+      let pinRight = input.displayRight && lead + lengths[i] > area.width
+      guard lead < area.width, lead + lengths[i] > 0,
+        !pinLeft || (i == a - 1 && (rightCrosses || lengths[i] <= rightStart)),
+        !pinRight || (i == a + 1 && area.width - lengths[i] >= leftEnd)
+      else {
         result.overflow.append(window)
         continue
       }
-      // Stacked behind the anchor rather than across onto the other display.
-      if lead < 0, input.displayLeft {
-        lead = 0
-        result.raised = anchor
-      } else if lead + lengths[i] > area.width, input.displayRight {
-        lead = area.width - lengths[i]
+      if pinLeft || pinRight {
+        lead = pinLeft ? 0 : area.width - lengths[i]
+        if pinLeft { leftEnd = lengths[i] }
         result.raised = anchor
       }
       let frame = CGRect(x: area.minX + lead, y: area.minY, width: lengths[i], height: area.height)

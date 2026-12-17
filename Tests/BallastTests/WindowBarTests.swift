@@ -274,6 +274,21 @@ private struct Bar {
     }
   }
 
+  @Test func nestedBSPShortageReachesTheAnchorMenuAndVoiceOver() throws {
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), gap: 8, windows: [a, b, c, x])
+    input.anchors = [a: .init(width: 0.6, height: nil), c: .init(width: 0.5, height: nil)]
+    let window = WindowSummary(
+      id: c, app: "Build", space: SpaceID(rawValue: 1), anchor: input.anchors[c],
+      anchorOutcome: BSPLayout.arrange(input).anchorOutcomes[c])
+    let line = "Width limited by other windows. Requested 50% (712 pt); available 514 pt."
+    let status = try #require(AnchorStatus(window))
+    #expect(status.warning)
+    #expect(status.detail("Build") == "Build\n\(line)")
+    let menu = Controller.anchorMenu(for: window) { _ in }
+    #expect(menu.item(withTitle: line)?.accessibilityTitle() == line)
+  }
+
   @Test func anchorMenuTargetsTheNamedLifetimeWithoutFocusingOrSamplingAParkedMember() throws {
     var bar = Bar(grouped: true)
     var model = SpaceModel(names: ["Near", "Far"])

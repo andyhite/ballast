@@ -101,6 +101,21 @@ import Testing
     #expect(competing.anchorOutcomes[w[4]]?.height?.length == 335)
   }
 
+  @Test func deeperBSPAnchorGivesWayBeforeTheRootAnchor() throws {
+    var input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), gap: 8, windows: Array(w.prefix(4)))
+    input.anchors = [
+      w[0]: .init(width: 0.6, height: nil), w[2]: .init(width: 0.5, height: nil),
+    ]
+    let result = BSPLayout.arrange(input)
+    expectUsable(result, input)
+    #expect(result.tiles.map(\.frame.width) == [854, 562, 514, 40])
+    let root = try #require(result.anchorOutcomes[w[0]]?.width)
+    #expect(root.requested == 1424 * 0.6 && root.length == 854 && root.constraint == nil)
+    let deeper = try #require(result.anchorOutcomes[w[2]]?.width)
+    #expect(deeper.requested == 712 && deeper.length == 514 && deeper.constraint == .shortage)
+  }
+
   @Test func rowsFirstBSPRespectsSubtreeMinimumsBeforeNestedRequests() {
     var input = LayoutInput(
       bounds: area, gap: 10, outerGap: 0, windows: Array(w.prefix(4)),

@@ -130,7 +130,7 @@ Hover over the anchor mark to see each saved dimension. An exclamation point mea
 
 Ballast saves a percentage of the whole usable display after reserved space and outer gaps. A 900 pt width on 1,800 usable points becomes 600 pt on 1,200. Deliberately resizing that window by dragging or using a resize shortcut updates only the anchored dimension you change. Moving a neighbor or docking doesn’t change the request.
 
-Gaps and app minimums come first. Unanchored tiles absorb changes first. Competing anchors share a shortfall equally until each reaches its minimum. A Stack Group uses the largest request on each axis, even from different members. Shared rows and columns stay aligned. Ballast restores each preference when room returns.
+Gaps and app minimums come first. Unanchored tiles absorb changes first. Competing anchors share a shortfall equally until each reaches its minimum. In BSP, this applies only to anchors that meet at the same divider. An anchor deeper in the tree gives way before one closer to the root. A Stack Group uses the largest request on each axis, even from different members. Shared rows and columns stay aligned. Ballast restores each preference when room returns.
 
 Anchors pause in Monocle, Floating, Compare and temporary maximize, and on axes without a usable split. Scrolling preserves only width. Anchors follow the same live window across Spaces, displays and Ballast restarts. [Session Restoration](#session-restoration) can also restore them for reopened documents.
 

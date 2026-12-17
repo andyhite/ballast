@@ -56,7 +56,8 @@ func expectUsable(
     #expect(
       f.height >= min(m.height, area.height), "tile \(f) shorter than \(m)",
       sourceLocation: sourceLocation)
-    for other in result.tiles[(i + 1)...] where !strips || result.raised == nil {
+    for other in result.tiles[(i + 1)...] {
+      if strips && (tile.window == result.raised || other.window == result.raised) { continue }
       let overlap = f.intersection(other.frame)
       #expect(
         overlap.isNull || overlap.width * overlap.height == 0, "tiles overlap",

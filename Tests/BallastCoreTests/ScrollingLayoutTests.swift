@@ -30,6 +30,7 @@ private func shown(
     #expect(tile.frame.height == result.workArea.height, sourceLocation: sourceLocation)
   }
   if let focus, tiled.contains(focus) {
+    #expect(result.raised == nil || result.raised == focus, sourceLocation: sourceLocation)
     #expect(ids.contains(focus), "focus \(focus.number) not shown", sourceLocation: sourceLocation)
     let frame = result.tiles.first { $0.window == focus }?.frame ?? .null
     #expect(result.workArea.contains(frame), "focus cut off", sourceLocation: sourceLocation)
@@ -214,6 +215,54 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
       // Widths stay as they are; the shared side only moves, never shrinks.
       #expect(Set(frames.map(\.width)).count == 1)
     }
+  }
+
+  @Test(arguments: [40, 33], [false, true])
+  func distantColumnsOverflowAtSharedEdges(width: Int, left: Bool) {
+    let ids = windows(5)
+    let focus = left ? ids[4] : ids[0]
+    var input = LayoutInput(bounds: laptop, gap: 8, windows: ids)
+    input.preferences.scrollingWidth = width
+    let open = ScrollingLayout.arrange(input, focus: focus)
+    let count = width == 40 ? 2 : 3
+    let crossing = left ? ids[4 - count] : ids[count]
+    #expect(open.tiles.contains { $0.window == crossing && !open.workArea.contains($0.frame) })
+
+    (input.displayLeft, input.displayRight) = (left, !left)
+    let result = ScrollingLayout.arrange(input, focus: focus)
+    let visible = left ? ids.suffix(count) : ids.prefix(count)
+    #expect(shown(result, input, focus: focus) == Array(visible))
+    #expect(result.tiles == open.tiles.filter { $0.window != crossing })
+    #expect(result.overflow.contains(crossing))
+    #expect(result.raised == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func widePinnedNeighbourCannotCoverTheOpenStrip(left: Bool) {
+    let ids = windows(3)
+    let wide = left ? ids[0] : ids[2]
+    var input = LayoutInput(
+      bounds: laptop, gap: 8, windows: ids, minimums: [wide: CGSize(width: 1300, height: 40)])
+    let open = ScrollingLayout.arrange(input, focus: ids[1])
+    (input.displayLeft, input.displayRight) = (left, !left)
+    let result = ScrollingLayout.arrange(input, focus: ids[1])
+    _ = shown(result, input, focus: ids[1])
+    #expect(result.tiles == open.tiles.filter { $0.window != wide })
+    #expect(result.overflow == [wide])
+    #expect(result.raised == nil)
+  }
+
+  @Test func twoWideNeighboursShareOnlyTheFocusedTilesSpace() {
+    let ids = windows(3)
+    let minimum = CGSize(width: 1300, height: 40)
+    var input = LayoutInput(
+      bounds: laptop, gap: 8, windows: ids, minimums: [ids[0]: minimum, ids[2]: minimum])
+    input.displayLeft = true
+    input.displayRight = true
+    let shared = ScrollingLayout.arrange(input, focus: ids[1])
+    #expect(shown(shared, input, focus: ids[1]) == [ids[0], ids[1]])
+    #expect(shared.raised == ids[1])
+    #expect(shared.overflow == [ids[2]])
   }
 
   @Test func endsShowOnlyTheirRealNeighbour() {
@@ -452,7 +501,8 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     #expect(!result.tiles.map(\.window).contains(ids[2]))
   }
 
-  @Test func offViewportWindowsAreConcealedClearOfAdjacentDisplays() {
+  @Test(arguments: [50, 40, 33])
+  func offViewportWindowsAreConcealedClearOfAdjacentDisplays(width: Int) {
     let ids = windows(6)
     let screens = [screen(1, laptop), screen(2, external)]
     // Concealed windows of the laptop Space start where they were last shown.
@@ -462,6 +512,7 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     var concealer = Concealer()
     var state = SpaceLayoutState(layout: .scrolling)
     var input = LayoutInput(bounds: screens[0].visible, gap: 8, windows: ids)
+    input.preferences.scrollingWidth = width
     (input.displayLeft, input.displayRight) = screens[0].neighbours(in: screens)
     for focus in ids + ids.reversed() {
       state.follow(input, focus: focus)
