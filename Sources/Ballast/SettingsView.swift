@@ -61,6 +61,21 @@ struct SettingsView: View {
   }
 }
 
+extension View {
+  /// Runs `save` 300 ms after `pending` last changed, and when the view disappears.
+  /// `save` must do nothing when there is nothing pending.
+  func saveWhenSettled(_ pending: (some Equatable)?, save: @escaping () -> Void) -> some View {
+    let waiting = pending != nil
+    return task(id: pending) {
+      guard waiting else { return }
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      save()
+    }
+    .onDisappear(perform: save)
+  }
+}
+
 /// The Settings toolbar's separator is visible only while the window is key.
 private struct SettingsChrome: NSViewRepresentable {
   final class Attachment: NSView {
@@ -78,6 +93,8 @@ private struct SpaceSettings: View {
   let controller: Controller
   @State private var picked: DisplaySetup?
   @State private var removing: SpaceID?
+  /// A mouse drag saves the bar tint on release, not on the timer.
+  @State private var draggingTint = false
 
   private var setup: DisplaySetup {
     picked ?? controller.liveSetup ?? DisplaySetup.common[0]
@@ -136,23 +153,12 @@ private struct SpaceSettings: View {
             Slider(
               value: Binding(
                 get: { Double(controller.barTint) },
-                set: { v in
-                  let tint = Int(v.rounded())
-                  if controller.barTintPreview != nil {
-                    controller.barTintPreview = tint
-                  } else {
-                    controller.edit { $0.barTint = tint }
-                  }
-                }),
+                set: { controller.barTintPreview = Int($0.rounded()) }),
               in: Double(range.lowerBound)...Double(range.upperBound),
               step: 1,
               onEditingChanged: { editing in
-                if editing {
-                  controller.barTintPreview = controller.config.barTint
-                } else if let tint = controller.barTintPreview {
-                  controller.barTintPreview = nil
-                  if tint != controller.config.barTint { controller.edit { $0.barTint = tint } }
-                }
+                draggingTint = editing
+                if !editing { saveTint() }
               }
             )
             .frame(width: 200)
@@ -197,8 +203,14 @@ private struct SpaceSettings: View {
         Text("Drag a handle to reorder Spaces. Names and order apply to all display setups.")
       }
     }
-    .onDisappear { controller.barTintPreview = nil }
+    .saveWhenSettled(draggingTint ? nil : controller.barTintPreview, save: saveTint)
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
+  }
+
+  private func saveTint() {
+    guard let tint = controller.barTintPreview else { return }
+    controller.barTintPreview = nil
+    if tint != controller.config.barTint { controller.edit { $0.barTint = tint } }
   }
 }
 
@@ -243,18 +255,12 @@ private struct BarTintColorControl: View {
         }
       }
     }
-    .task(id: controller.barTintColorPreview) {
-      guard controller.barTintColorPreview != nil else { return }
-      try? await Task.sleep(for: .milliseconds(300))
-      guard !Task.isCancelled else { return }
-      commit()
-    }
+    .saveWhenSettled(controller.barTintColorPreview, save: commit)
     .onChange(of: controller.config.barTintColor, initial: true) {
       if let color = controller.config.barTintColor, color != Configuration.accentTint {
         remembered = color
       }
     }
-    .onDisappear(perform: commit)
   }
 
   private func select(_ new: Mode) {

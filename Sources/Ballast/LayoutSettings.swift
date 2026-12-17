@@ -5,19 +5,25 @@ struct LayoutSettings: View {
   let config: Configuration
   let edit: (@escaping (inout Configuration) throws -> Void) -> Void
   @State private var layout = LayoutName.stack
-  // Preview a drag locally. Retile and write the file only on release.
-  @State private var drag: (field: WritableKeyPath<LayoutPreferences, Int>, value: Int)?
+  /// A percentage held until it settles. Retile and write the file once, not on every tick.
+  private struct Held: Equatable {
+    var field: WritableKeyPath<LayoutPreferences, Int>
+    var value: Int
+  }
+  @State private var held: Held?
+  /// A mouse drag saves on release, not on the timer.
+  @State private var dragging = false
 
   private var preferences: LayoutPreferences {
     var result = config.layouts
-    if let drag { result[keyPath: drag.field] = drag.value }
+    if let held { result[keyPath: held.field] = held.value }
     return result
   }
 
   private var isDefault: Bool {
-    var reset = config.layouts
+    var reset = preferences
     reset.reset(layout)
-    return reset == config.layouts
+    return reset == preferences
   }
 
   var body: some View {
@@ -53,11 +59,27 @@ struct LayoutSettings: View {
         Text("Defaults apply across display setups. Assign layouts in Spaces.")
           .foregroundStyle(.secondary)
         Spacer()
-        Button("Reset \(layout.title)") { [layout] in edit { $0.layouts.reset(layout) } }
-          .disabled(isDefault)
+        Button("Reset \(layout.title)") { [layout] in
+          held = nil
+          edit { $0.layouts.reset(layout) }
+        }
+        .disabled(isDefault)
       }
       .padding(16)
     }
+    .saveWhenSettled(dragging ? nil : held, save: save)
+  }
+
+  private func hold(_ field: WritableKeyPath<LayoutPreferences, Int>, _ value: Int) {
+    if held?.field != field { save() }
+    held = Held(field: field, value: value)
+  }
+
+  private func save() {
+    guard let held else { return }
+    self.held = nil
+    guard held.value != config.layouts[keyPath: held.field] else { return }
+    edit { $0.layouts[keyPath: held.field] = held.value }
   }
 
   private var summary: String {
@@ -137,24 +159,17 @@ struct LayoutSettings: View {
   private func percent(
     _ title: String, _ field: WritableKeyPath<LayoutPreferences, Int>, in range: ClosedRange<Int>
   ) -> some View {
-    let value = binding(field)
+    let value = Binding(get: { preferences[keyPath: field] }, set: { hold(field, $0) })
     let slider = Binding<Double>(
-      get: { Double(preferences[keyPath: field]) },
-      set: { newValue in
-        if drag == nil { value.wrappedValue = Int(newValue) } else { drag?.value = Int(newValue) }
-      })
+      get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0) })
     let display = "\(preferences[keyPath: field])%"
     return LabeledContent(title) {
       HStack(spacing: 8) {
         Slider(value: slider, in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
           Text(title)
         } onEditingChanged: { editing in
-          if editing {
-            drag = (field, value.wrappedValue)
-          } else if let final = drag?.value {
-            drag = nil
-            if final != value.wrappedValue { value.wrappedValue = final }
-          }
+          dragging = editing
+          if !editing { save() }
         }
         .labelsHidden()
         .accessibilityValue(display)

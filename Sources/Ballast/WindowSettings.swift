@@ -20,16 +20,24 @@ struct WindowSettings: View {
   let controller: Controller
   /// Held locally so dragging in the color panel writes the file once, after it settles.
   @State private var picked: Color?
+  /// Stepper values held until they settle, so a held stepper writes the file once.
+  @State private var steps: [WritableKeyPath<Configuration, Int>: Int] = [:]
   @State private var screenAccess = false
 
+  private var shown: Configuration {
+    var config = controller.config
+    for (field, value) in steps { config[keyPath: field] = value }
+    return config
+  }
+
   var body: some View {
-    let config = controller.config
+    let config = shown
     let border = picked ?? Color(nsColor: config.customBorderColor ?? .controlAccentColor)
     Form {
       Section {
         preview(config, border: border)
-        gapControl("Between windows", value: config.innerGap) { $0.setInnerGap($1) }
-        gapControl("Screen edges", value: config.outerGap) { $0.setOuterGap($1) }
+        gapControl("Between windows", \.innerGap, value: config.innerGap)
+        gapControl("Screen edges", \.outerGap, value: config.outerGap)
       } header: {
         Text("Window Gaps")
       }
@@ -50,8 +58,7 @@ struct WindowSettings: View {
         }
         let width = config.borderWidth
         Stepper(
-          value: Binding(
-            get: { width }, set: { v in controller.edit { $0.borderWidth = v } }),
+          value: Binding(get: { width }, set: { steps[\.borderWidth] = $0 }),
           in: Configuration.borderWidthRange
         ) {
           HStack {
@@ -104,13 +111,8 @@ struct WindowSettings: View {
         Text("Snapshots need Screen Recording and stay in memory. Otherwise you’ll see app icons.")
       }
     }
-    .task(id: picked) {
-      guard picked != nil else { return }
-      try? await Task.sleep(for: .milliseconds(300))
-      guard !Task.isCancelled else { return }
-      saveColor()
-    }
-    .onDisappear(perform: saveColor)
+    .saveWhenSettled(picked, save: saveColor)
+    .saveWhenSettled(steps.isEmpty ? nil : steps, save: saveSteps)
     .onAppear(perform: refreshScreenAccess)
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in refreshScreenAccess() }
@@ -125,6 +127,13 @@ struct WindowSettings: View {
     self.picked = nil
     guard let hex = Self.hex(picked), hex != controller.config.borderColor else { return }
     controller.edit { $0.borderColor = hex }
+  }
+
+  private func saveSteps() {
+    let changed = steps.filter { controller.config[keyPath: $0.key] != $0.value }
+    steps = [:]
+    guard !changed.isEmpty else { return }
+    controller.edit { for (field, value) in changed { $0[keyPath: field] = value } }
   }
 
   private func preview(_ config: Configuration, border: Color) -> some View {
@@ -155,9 +164,9 @@ struct WindowSettings: View {
   }
 
   private func gapControl(
-    _ title: String, value: Int, set: @escaping (inout Configuration, Int) -> Void
+    _ title: String, _ field: WritableKeyPath<Configuration, Int>, value: Int
   ) -> some View {
-    let binding = Binding(get: { value }, set: { v in controller.edit { set(&$0, v) } })
+    let binding = Binding(get: { value }, set: { steps[field] = $0 })
     return Stepper(value: binding, in: Configuration.gapRange) {
       HStack {
         Text(title)
