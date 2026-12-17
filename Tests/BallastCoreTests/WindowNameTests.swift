@@ -26,7 +26,7 @@ import Testing
     #expect(action.action == .renameFocusedWindow)
     let displays = [space(0, screen: 1)]
     let before = windows("shell")
-    #expect(AppBar.labels(before) == ["shell", "shell (2)"])
+    #expect(AppBar.labels(before) == ["shell (1)", "shell (2)"])
     let target = try #require(WindowMenu(spaces: displays, windows: before)?.window.name)
     #expect(target.window == second && target.nickname == nil)
     tracker.rename(target, to: "  Build server\n")
@@ -158,7 +158,7 @@ import Testing
         overflowed: true)
     }
     let labels = AppBar.labels(windows)
-    #expect(labels == [long, "\(long) (2)"])
+    #expect(labels == ["\(long) (1)", "\(long) (2)"])
     let detail = AppBar.detail(windows[1], label: labels[1])
     #expect(detail == "\(long) — Tern — build — Off screen (2)")
     let compact = WindowSummary.menuText(detail)

@@ -53,6 +53,9 @@ private let windows = [
     #expect(one.apps[1].windows.map(\.label) == ["Safari — Docs"])
     #expect(one.contents == "Terminal, 2 windows; Safari")
     #expect(entries[1].apps[0].windows.map(\.label) == ["Finder (1)", "Finder (2)"])
+    // The App Bar gives each of those windows the number the Space menu gives it.
+    let suffixes = AppBar.labels(windows.filter { $0.space == ids[2] }).map { $0.suffix(3) }
+    #expect(suffixes == entries[1].apps[0].windows.map { $0.label.suffix(3) })
   }
 
   @Test func everyWindowOfEveryDisplayAppearsExactlyOnce() {

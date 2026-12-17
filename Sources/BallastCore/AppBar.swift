@@ -30,17 +30,14 @@ public enum AppBar {
     return .reorder(dropPosition(of: index, at: x, centers: centers))
   }
 
-  /// Nickname, then title, then app name. Number repeats in Space order.
+  /// Nickname, then title, then app name. Repeats are numbered as in the Space menus.
   public static func labels(_ windows: [WindowSummary]) -> [String] {
-    var seen: [String: Int] = [:]
-    return windows.map { window in
-      let title =
-        window.name?.nickname ?? window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-      let label = title.isEmpty ? window.app : title
-      let count = seen[label, default: 0] + 1
-      seen[label] = count
-      return count == 1 ? label : "\(label) (\(count))"
-    }
+    SpaceBar.numbered(
+      windows.map { window in
+        let title =
+          window.name?.nickname ?? window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? window.app : title
+      })
   }
 
   /// Full text for help, VoiceOver and the compact Windows menu.

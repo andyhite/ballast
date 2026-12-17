@@ -96,7 +96,7 @@ private struct Lab {
 
     let original = try tiles()
     #expect(original.map(\.window) == [a, n, d])
-    checkBar(["Notes", "Editor", "Notes (2)"], hosts: [a, n, d])
+    checkBar(["Notes (1)", "Editor", "Notes (2)"], hosts: [a, n, d])
     lab.pass([n, b, d], bars: [b: "X"])
     lab.routes.updateTitle("Draft", of: b)
     checkBar(["Draft", "Editor", "Notes"], hosts: [b, n, d])
@@ -108,14 +108,14 @@ private struct Lab {
     let detached = try #require(split.added.first)
     lab.routes.updateTitle("Notes", of: a)
     #expect(lab.windows(lab.work) == [a, detached, n, d])
-    checkBar(["Draft", "Notes", "Editor", "Notes (2)"], hosts: [b, a, n, d])
+    checkBar(["Draft", "Notes (1)", "Editor", "Notes (2)"], hosts: [b, a, n, d])
     lab.pass([a, n, d])
     #expect(lab.windows(lab.work) == [a, detached, n, d])
 
     lab.pass([a, n, d], bars: [a: "X"])
     lab.routes.updateTitle("Notes", of: a)
     lab.displays([one])
-    checkBar(["Notes", "Editor", "Notes (2)"], hosts: [a, n, d])
+    checkBar(["Notes (1)", "Editor", "Notes (2)"], hosts: [a, n, d])
     #expect(lab.routes.name(of: detached) == nil)
     #expect(try tiles() == original)
   }

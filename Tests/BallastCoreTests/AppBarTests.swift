@@ -37,7 +37,13 @@ private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
       zip(ids, ["Apple", "Apple", " ", "", "Apple"]).map { id, title in
         WindowSummary(id: id, app: id == ids.last ? "Notes" : "Safari", title: title, space: one)
       })
-    #expect(labels == ["Apple", "Apple (2)", "Safari", "Safari (2)", "Apple (3)"])
+    #expect(labels == ["Apple (1)", "Apple (2)", "Safari (1)", "Safari (2)", "Apple (3)"])
+    // A title that already reads like a number is never handed out twice.
+    #expect(
+      SpaceBar.numbered(["Doc", "Doc", "Doc (2)", "Doc"])
+        == ["Doc (1)", "Doc (3)", "Doc (2)", "Doc (4)"])
+    let nested = SpaceBar.numbered(["Doc", "Doc (1)", "Doc", "Doc (1)"])
+    #expect(nested == ["Doc (2)", "Doc (1) (1)", "Doc (3)", "Doc (1) (2)"])
   }
 
   @Test func aDropLandsWhereItsCentreReaches() {

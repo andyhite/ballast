@@ -192,33 +192,42 @@ public enum SpaceBar {
   {
     let bySpace = Dictionary(grouping: windows, by: \.space)
     return spaces.map { space in
-      var groups: [(pid: Int32, windows: [WindowSummary])] = []
-      for window in bySpace[space.id] ?? [] {
-        if let i = groups.firstIndex(where: { $0.pid == window.id.pid }) {
-          groups[i].windows.append(window)
+      // Number across the whole Space, as every other menu does, then group by app.
+      var groups: [(pid: Int32, windows: [BarWindow])] = []
+      for item in labeled(bySpace[space.id] ?? []) {
+        if let i = groups.firstIndex(where: { $0.pid == item.window.id.pid }) {
+          groups[i].windows.append(item)
         } else {
-          groups.append((window.id.pid, [window]))
+          groups.append((item.window.id.pid, [item]))
         }
       }
       return SpaceBarEntry(
         space: space,
         apps: groups.map {
-          AppGroup(pid: $0.pid, app: $0.windows[0].app, windows: labeled($0.windows))
+          AppGroup(pid: $0.pid, app: $0.windows[0].window.app, windows: $0.windows)
         })
     }
   }
 
   /// Include the app and original title even when the window has a nickname.
   package static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
-    let bases = windows.map(\.label)
+    zip(windows, numbered(windows.map(\.label))).map { BarWindow(window: $0, label: $1) }
+  }
+
+  /// The one repeat numbering every bar and menu uses: each label that repeats gets
+  /// " (n)" counting from 1 in the given order, skipping a number that would spell another
+  /// window's own label. Labels that appear once stay bare, so the result has no duplicates.
+  public static func numbered(_ bases: [String]) -> [String] {
     let counts = bases.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
     var seen: [String: Int] = [:]
-    return zip(windows, bases).map { window, base in
-      guard counts[base] != 1 else {
-        return BarWindow(window: window, label: base)
-      }
-      seen[base, default: 0] += 1
-      return BarWindow(window: window, label: "\(base) (\(seen[base]!))")
+    return bases.map { base in
+      guard counts[base] != 1 else { return base }
+      var label: String
+      repeat {
+        seen[base, default: 0] += 1
+        label = "\(base) (\(seen[base]!))"
+      } while counts[label] != nil
+      return label
     }
   }
 }
