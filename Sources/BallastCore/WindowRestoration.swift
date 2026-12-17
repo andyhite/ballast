@@ -36,7 +36,7 @@ extension SpaceSession {
     }
     invalidate()
 
-    // A later pass can omit a cooling owner. Direct reveals may have only a committed tile.
+    // A later pass can omit a cooling owner. Include direct placements outside FrameApplier too.
     for space in model.spaces where isShown(space.id) {
       for id in space.windows {
         if let attempt = motion.uncertain[id] {

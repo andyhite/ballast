@@ -164,16 +164,32 @@ private func pause(
 
   @Test(arguments: Stop.allCases, [false, true])
   func skippedPassKeepsAnUnverifiedStrip(stop: Stop, recovered: Bool) throws {
+    try checkSkippedPass(stop: stop, recovered: recovered, afterReveal: false)
+  }
+
+  @Test(arguments: Stop.allCases, [false, true])
+  func skippedPassKeepsAStripWhenTheReadAfterRevealTimesOut(stop: Stop, recovered: Bool) throws {
+    try checkSkippedPass(stop: stop, recovered: recovered, afterReveal: true)
+  }
+
+  private func checkSkippedPass(stop: Stop, recovered: Bool, afterReveal: Bool) throws {
     var session = shownSession()
-    let space = try #require(session.model.spaces.first)
+    let spaceID = session.model.focusedSpace
     let base = ScriptedClient([a: home, b: home, c: home])
     var now = 0.0
     let client = GatedClient(base, gate: OwnerGate(clock: { now }))
     let desktop = TestDesktop(client, screens: [laptop])
     var motion = FrameApplier()
-    func tile() throws {
+    func tile() throws -> FrameOutcome? {
+      let space = try #require(session.model.space(spaceID))
+      let hidden = session.concealer.concealed
       var report = FrameReport()
-      let current = motion.read(space.windows, client: client, report: &report)
+      var current = motion.read(
+        space.windows.filter { hidden[$0] == nil }, client: client, report: &report)
+      for id in space.windows
+      where hidden[id] != nil && session.isRevealable(id, desktop: desktop) {
+        current[id] = hidden[id]?.restore
+      }
       var input = LayoutInput(
         bounds: laptop.visible, gap: 8, outerGap: 0,
         windows: space.windows.filter { current[$0] != nil }, frames: current)
@@ -183,21 +199,34 @@ private func pause(
         space: space, screen: 1, layout: .scrolling,
         state: session.layoutStates[key] ?? .init(layout: .scrolling), input: input,
         motion: motion, reads: report)
-      _ = try session.place(pass, desktop: desktop) { _ in
+      _ = try session.place(pass, desktop: desktop) { revealed in
+        for id in revealed {
+          if id == c { base.frameTimeouts.insert(c) }
+          current[id] = try? client.frame(of: id).get()
+        }
         _ = motion.apply(
           pass, current: current, now: now, client: client, report: &report, animated: false)
       }.get()
-      #expect(report.outcomes[c] == .failed(.unresponsive))
+      return report.outcomes[c]
     }
 
-    base.blindAfterMove = [c]
-    try tile()
+    if afterReveal {
+      session.model.focus(a)
+      _ = try tile()
+      try #require(session.overflowed.contains(c) && session.concealer.concealed[c] != nil)
+      session.model.focus(b)
+    } else {
+      base.blindAfterMove = [c]
+    }
+    let outcome = try tile()
+    if !afterReveal { #expect(outcome == .failed(.unresponsive)) }
+    try #require(session.concealer.concealed[c] == nil && !client.isAvailable(c.pid))
     let strip = try #require(base.frames[c])
     #expect(!Concealer.isReachable(strip, on: [laptop]))
     now = 1
-    try tile()
+    #expect(try tile() == .failed(.unresponsive))
     #expect(motion.applied(c) == nil)
-    #expect(session.placedFrames[space.id]?.contains { $0.window == c } == false)
+    #expect(session.placedFrames[spaceID]?.contains { $0.window == c } == false)
     if recovered {
       now = OwnerGate.cooldown + 0.01
       base.frameTimeouts = []

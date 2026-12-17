@@ -164,7 +164,7 @@ public struct FrameApplier: Sendable {
   private var settled: [WindowID: Settled] = [:]
   /// The last frame Ballast verified per window; a notification at that frame is its own.
   private var applied: [WindowID: CGRect] = [:]
-  /// A failed write may have moved the window. Keep both possibilities out of `applied`.
+  /// Possible frames after a failed write or post-reveal read, never verified `applied` frames.
   private(set) var uncertain: [WindowID: (before: CGRect, target: CGRect?)] = [:]
   private var motion: [WindowID: WindowMotion] = [:]
   /// Sizes apps refused to go below, for `LayoutInput.minimums`.
@@ -230,7 +230,12 @@ public struct FrameApplier: Sendable {
       }
     }
     for target in pass.placed where target.window != pass.resizedAnchor?.window {
-      guard let frame = current[target.window] else { continue }
+      guard let frame = current[target.window] else {
+        // A direct reveal can land at its tile before the refresh times out. The next
+        // pass may omit this owner, so keep the tile for recovery, not for motion.
+        uncertain[target.window] = (target.frame, nil)
+        continue
+      }
       apply(
         target, from: frame, now: now, client: client, report: &report, animated: animated,
         reusing: pass.reusedResizes[target.window])
