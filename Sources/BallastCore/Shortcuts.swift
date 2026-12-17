@@ -17,6 +17,19 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
   public let modifiers: Modifiers
   public let key: String
 
+  /// Enabled shortcuts from Carbon's CopySymbolicHotKeys, ignoring unrelated modifier bits.
+  public static func systemShortcuts(_ entries: [[String: Any]]) -> Set<KeyCombo> {
+    let relevant: Modifiers = [.command, .shift, .option, .control]
+    return entries.reduce(into: Set<KeyCombo>()) { keys, entry in
+      guard entry["kHISymbolicHotKeyEnabled"] as? Bool == true,
+        let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
+        let bits = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
+        let combo = KeyCombo(keyCode: code, modifiers: .init(rawValue: bits & relevant.rawValue))
+      else { return }
+      keys.insert(combo)
+    }
+  }
+
   /// Parses `ctrl+opt+g`, in any modifier order and case. Nil for an unknown key or modifier.
   public init?(_ text: String) {
     var parts = text.lowercased().split(separator: "+", omittingEmptySubsequences: false)

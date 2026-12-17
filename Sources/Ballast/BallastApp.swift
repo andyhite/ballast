@@ -209,6 +209,7 @@ final class Controller {
   /// still has. Empty while Ballast's keys are off (recording, no permission, held, quitting);
   /// kept while the tutorial is key, since it teaches the keys that work once it resigns.
   private(set) var shortcutConflicts: [ShortcutConflict] = []
+  var shortcutNotice: String? { hotKeys.installError }
   /// The action whose key Settings is recording; Ballast's own keys are off meanwhile.
   private(set) var recording: String?
   /// The tutorial is the key window: Ballast's own keys are off so its keys drive the sample.

@@ -24,6 +24,7 @@ final class HotKeys {
   var onRelease: (String) -> Void = { _ in }
   private var registry = HotKeyRegistry<EventHotKeyRef>()
   private var handler: EventHandlerRef?
+  private(set) var installError: String?
   private static let signature: OSType = 0x424C_5354  // 'BLST'
 
   init() {
@@ -33,7 +34,7 @@ final class HotKeys {
       EventTypeSpec(
         eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
     ]
-    InstallEventHandler(
+    let status = InstallEventHandler(
       GetApplicationEventTarget(),
       { _, event, context in
         guard let event, let context else { return OSStatus(eventNotHandledErr) }
@@ -46,6 +47,9 @@ final class HotKeys {
         MainActor.assumeIsolated { keys.fire(id.id, pressed: pressed) }
         return noErr
       }, types.count, types, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    if status != noErr {
+      installError = "Global shortcuts are unavailable (macOS error \(status)). Restart Ballast."
+    }
   }
 
   /// The combo each action is registered under now.
@@ -58,6 +62,7 @@ final class HotKeys {
   func update(_ shortcuts: [Configuration.Shortcut], isEnabled: (String) -> Bool)
     -> [ShortcutConflict]
   {
+    guard installError == nil else { return [] }
     let wanted = Dictionary(
       shortcuts.compactMap { s in KeyCombo(s.keys).map { (s.action, $0) } }
     ) { first, _ in first }
@@ -74,18 +79,10 @@ final class HotKeys {
   /// Carbon can accept a combo even when an enabled system shortcut intercepts it.
   private static var systemShortcuts: Set<KeyCombo> {
     var list: Unmanaged<CFArray>?
-    let relevant = UInt32(cmdKey | shiftKey | optionKey | controlKey)
     guard CopySymbolicHotKeys(&list) == noErr,
       let all = list?.takeRetainedValue() as? [[String: Any]]
     else { return [] }
-    return all.reduce(into: Set<KeyCombo>()) { keys, entry in
-      guard entry["kHISymbolicHotKeyEnabled"] as? Bool == true,
-        let code = entry["kHISymbolicHotKeyCode"] as? UInt32,
-        let mods = entry["kHISymbolicHotKeyModifiers"] as? UInt32,
-        let combo = KeyCombo(keyCode: code, modifiers: .init(rawValue: mods & relevant))
-      else { return }
-      keys.insert(combo)
-    }
+    return KeyCombo.systemShortcuts(all)
   }
 
   /// Ballast's own keys must be removed before probing another app's registrations.

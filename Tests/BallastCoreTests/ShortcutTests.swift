@@ -26,6 +26,20 @@ final class FakeRegistrar {
 private func combo(_ text: String) -> KeyCombo { KeyCombo(text)! }
 
 @Suite struct ShortcutTests {
+  @Test func systemShortcutsKeepOnlyEnabledAssignedKeysAndSupportedModifiers() {
+    func entry(_ code: UInt32, enabled: Bool) -> [String: Any] {
+      [
+        "kHISymbolicHotKeyEnabled": enabled,
+        "kHISymbolicHotKeyCode": code,
+        "kHISymbolicHotKeyModifiers": UInt32.max,
+      ]
+    }
+    let keys = KeyCombo.systemShortcuts([
+      entry(0x2E, enabled: true), entry(0x00, enabled: false), entry(65535, enabled: true),
+    ])
+    #expect(keys == [combo("ctrl+opt+shift+cmd+m")])
+  }
+
   @Test func keysParseInAnyOrderAndPrintCanonically() {
     #expect(combo("Opt+CTRL+g") == combo("ctrl+opt+g"))
     #expect(combo("alt+control+command+shift+left").description == "ctrl+opt+shift+cmd+left")

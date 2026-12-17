@@ -565,6 +565,9 @@ private struct ShortcutSettings: View {
         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
           .padding(.horizontal)
       }
+      if let notice = controller.shortcutNotice {
+        Label(notice, systemImage: "exclamationmark.triangle").padding(.horizontal)
+      }
       ForEach(controller.shortcutConflicts, id: \.action) { conflict in
         Label(
           "\(controller.title(of: conflict.action)): \(conflict.detail)",
@@ -582,6 +585,13 @@ private struct ShortcutSettings: View {
       .padding(16)
     }
     .onChange(of: group) { controller.record(nil) }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+      if controller.recording != nil { controller.record(nil) }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
+    { _ in
+      if controller.recording != nil { controller.record(nil) }
+    }
     .onDisappear { controller.record(nil) }
   }
 }

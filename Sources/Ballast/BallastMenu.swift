@@ -110,6 +110,7 @@ private struct Problems: View {
       || controller.gate.state != .running || controller.settingsStatus.configError != nil
       || controller.configWarning != nil
       || controller.configNotice != nil || controller.update.deferral != nil
+      || controller.shortcutNotice != nil
       || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
   }
 
@@ -152,6 +153,7 @@ private struct Problems: View {
       Note(warning)
     }
     if let notice = controller.configNotice { Note(notice, "info.circle") }
+    if let notice = controller.shortcutNotice { Note(notice, "exclamationmark.triangle") }
     ForEach(controller.shortcutConflicts, id: \.action) { conflict in
       Note("\(controller.title(of: conflict.action)): \(conflict.detail)")
     }
