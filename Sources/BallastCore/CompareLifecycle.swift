@@ -100,6 +100,11 @@ extension SpaceSession {
       desktop.activate(id, from: panes)
       return (.none, rollback)
     }
+    // Returning a borrowed window can change focus before we commit the plan.
+    if exit == .interrupted, let partner = panes.partner, desktop.comparisonFocus == partner {
+      endComparison(exit, desktop: desktop)
+      return (.none, rollback)
+    }
     let restored = endComparison(exit, desktop: desktop)
     guard desktop.isCurrent() else { return (.none, rollback) }
     if let focused = desktop.comparisonFocus, !panes.contains(focused) {

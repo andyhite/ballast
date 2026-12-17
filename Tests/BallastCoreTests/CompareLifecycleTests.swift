@@ -46,11 +46,40 @@ import Testing
   }
 
   @Test(arguments: [true, false])
+  func windowCommandsOnlyApplyWithOriginalFocus(partnerFocused: Bool) throws {
+    let actions: [WindowAction] = [
+      .send(to: fixture.three, follow: false), .reorder(first, to: 1), .toggleFloat,
+      .groupWindow(first, with: sibling),
+    ]
+    for action in actions {
+      var (spaces, desktop) = try fixture.start()
+      let frames = desktop.client.frames
+      let before = spaces.model
+      try spaces.startComparison(focused: first, desktop: desktop)
+      try spaces.selectComparison(hidden, desktop: desktop)
+      desktop.comparisonFocus = partnerFocused ? hidden : first
+      let (step, _) = spaces.beginAction(action, context: .init(), desktop: desktop)
+      #expect(spaces.comparison.phase == .idle)
+      #expect(desktop.client.frames == frames)
+      if partnerFocused {
+        #expect(step == .none)
+        #expect(spaces.model == before)
+      } else {
+        #expect(step != .none)
+        #expect(spaces.model != before)
+      }
+    }
+  }
+
+  @Test(arguments: [true, false])
   func spaceNavigationReturnsPanesBeforeShowingDestination(active: Bool) throws {
     var (spaces, desktop) = try fixture.start()
     let frames = desktop.client.frames
     try spaces.startComparison(focused: first, desktop: desktop)
-    if active { try spaces.selectComparison(remote, desktop: desktop) }
+    if active {
+      try spaces.selectComparison(remote, desktop: desktop)
+      desktop.comparisonFocus = remote
+    }
     let (step, rollback) = spaces.beginAction(
       .showSpaceAfter, context: ActionContext(resolution: spaces.setup.current?.resolution),
       desktop: desktop)
@@ -73,6 +102,7 @@ import Testing
       let ended = spaces.endComparisonIfFocusMoved(desktop: desktop)
       #expect(!ended && spaces.comparison == pair)
     }
+    desktop.comparisonFocus = hidden
     let (step, _) = spaces.beginAction(
       .focusWindow(hidden), context: ActionContext(), desktop: desktop)
     #expect(step == .none && desktop.activated == [hidden, hidden])
