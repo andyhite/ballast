@@ -220,7 +220,9 @@ public struct ShortcutAction: Equatable, Sendable {
     if let action = fixed.first(where: { $0.name == name }) { return action }
     for verb in spaceVerbs {
       let prefix = "\(verb.verb)-space-"
-      guard name.hasPrefix(prefix), let id = UInt64(name.dropFirst(prefix.count)) else { continue }
+      guard name.hasPrefix(prefix) else { continue }
+      let suffix = name.dropFirst(prefix.count)
+      guard let id = UInt64(suffix), suffix == String(id) else { return nil }
       return ShortcutAction(name, "\(verb.title) Space \(id)", verb.make(SpaceID(rawValue: id)))
     }
     return nil

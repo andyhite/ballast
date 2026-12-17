@@ -243,6 +243,8 @@ For instant changes, enable **System Settings → Accessibility → Display → 
 
 Ballast creates `~/.config/ballast/config.json` on first launch. In **Settings → General**, choose **Open Config File**, edit and save, then choose **Reload Config**. If the file is invalid or removes a Space that still contains windows, Ballast keeps the running configuration and explains the problem in the menu. Remove occupied Spaces in Settings so you can choose where their windows go.
 
+Use a regular file no larger than 1 MiB (1,048,576 bytes). List 1 to 128 Spaces in `spaces`. You can omit `setups`, `shortcuts` (up to 512) and `appRules` (up to 1,024). Omitted lists start empty, and Ballast writes all four lists when it saves. In shortcut actions, write the Space ID without a sign or leading zeros: `focus-space-3`, not `focus-space-03`.
+
 If `config.json` is a symbolic link, Ballast saves changes to its target and keeps the link. If the target is missing, restore it and choose **Reload Config**. Ballast won’t replace the link with defaults.
 
 If Ballast doesn’t recognize a top-level key or a key under `layouts`, the menu and Settings list it. Ballast uses the settings it knows but won’t save changes or upgrade the file while those keys remain. Check the spelling or update Ballast, then choose **Reload Config**.

@@ -216,15 +216,27 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     }
   }
 
+  /// Count even windows without recovery keys, plus earlier windows still awaiting discovery.
+  package func occupiedSpaces(in model: SpaceModel) -> Set<SpaceID> {
+    var occupied = Set<SpaceID>()
+    for space in model.spaces where !space.windows.isEmpty || !space.attached.isEmpty {
+      occupied.insert(space.id)
+    }
+    for space in spaces where space.holdsWindows { occupied.insert(SpaceID(rawValue: space.id)) }
+    return occupied
+  }
+
   /// A plain reload checks the file; Keep My Change checks the result of the edit. On
   /// refusal, Settings must offer destinations from the file, not the uncommitted edit.
   public func stranded(
     by file: ConfigurationStore.File, running: Configuration, after edit: Configuration? = nil,
-    resolved: [SpaceID: SpaceID] = [:]
+    resolved: [SpaceID: SpaceID] = [:], live: Set<SpaceID> = []
   ) -> StrandedSpaces? {
-    let occupied = Set(missingSpaces(in: edit ?? file.configuration))
+    let listed = Set((edit ?? file.configuration).spaceOrder)
+    var occupied = live
+    for space in spaces where space.holdsWindows { occupied.insert(SpaceID(rawValue: space.id)) }
     let spaces = running.spaces.filter {
-      occupied.contains($0.id) && resolved[SpaceID(rawValue: $0.id)] == nil
+      !listed.contains($0.spaceID) && occupied.contains($0.spaceID) && resolved[$0.spaceID] == nil
     }
     return spaces.isEmpty ? nil : StrandedSpaces(spaces: spaces, file: file)
   }

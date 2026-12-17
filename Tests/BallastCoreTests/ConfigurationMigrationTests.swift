@@ -211,14 +211,17 @@ private struct Folder {
     try Data("in the way".utf8).write(to: f.backups)  // The backup folder cannot be made.
 
     #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
-    #expect(store.active == (try Configuration.parse(legacy)))
+    // The running session had Space 4 before the hand edit; the unchanged file doesn't.
+    var expected = try Configuration.parse(legacy)
+    expected.nextSpaceID = 5
+    #expect(store.active == expected)
     #expect(store.warning?.contains("cannot back up the original") == true)
     #expect(store.migration == nil)
     #expect(try Data(contentsOf: f.config) == legacy)
 
     var cold = ConfigurationStore(url: f.config)
     #expect(SessionStart.launch(&cold, recovery: f.recovery) == .manage(RecoveryState()))
-    #expect(cold.active == store.active)
+    #expect(cold.active == (try Configuration.parse(legacy)))
     #expect(cold.warning?.contains("not upgraded") == true)
     var edited = cold.active
     edited.innerGap = 17

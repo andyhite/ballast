@@ -435,38 +435,58 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       self.refreshOutline()
     }
   }
+
+  typealias ConfigurationUpdate = (
+    config: Configuration, working: WorkingLayouts, destinations: [SpaceID: SpaceID]
+  )
+
+  func setConfiguration(_ update: ConfigurationUpdate) {
+    perform { self.install(update) }
+  }
+
+  /// Check and install in one worker turn. Main never waits for AX, and no window can be
+  /// adopted into a removed Space between the occupancy check and reconciliation.
+  func changeConfiguration(
+    _ change: @escaping @MainActor @Sendable (Configuration, Set<SpaceID>) -> ConfigurationUpdate?
+  ) {
+    perform {
+      let current = self.config
+      let occupied = self.recovery.leftover.occupiedSpaces(in: self.model)
+      if let update = DispatchQueue.main.sync(execute: { change(current, occupied) }) {
+        self.install(update)
+      }
+    }
+  }
+
   /// Takes a new configuration. Running, the Spaces follow it by ID at once (a removed Space's
   /// windows go to `destinations`, unmatched recovery windows too, in Space order) and the
   /// desktop changes only where the arrangement does, raising nothing. Stopped, it takes
   /// effect when permission returns; the save already moved removed Spaces' saved windows.
-  func setConfiguration(
-    _ config: Configuration, working: WorkingLayouts, destinations: [SpaceID: SpaceID] = [:]
-  ) {
-    perform {
-      let layoutsChanged = config.layouts != self.config.layouts
-      let geometryChanged = layoutsChanged || config.changesWorkArea(from: self.config)
-      if geometryChanged { self.dragResize = nil }
-      if layoutsChanged {
-        for key in self.layoutStates.keys {
-          self.layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
-        }
+  private func install(_ update: ConfigurationUpdate) {
+    let (config, working, destinations) = update
+    let layoutsChanged = config.layouts != self.config.layouts
+    let geometryChanged = layoutsChanged || config.changesWorkArea(from: self.config)
+    if geometryChanged { dragResize = nil }
+    if layoutsChanged {
+      for key in layoutStates.keys {
+        layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
       }
-      self.config = config
-      self.working = working
-      self.restart.changed()
-      guard self.timer != nil || self.paused else { return }
-      self.recovery.reconcile(
-        &self.model, with: config, destinations: destinations, key: self.key)
-      if self.paused || self.settling {
-        self.setup.forgetRemovedSpaces(in: self.model.spaceOrder)
-      }
-      if self.paused {
-        self.save()
-        return
-      }
-      self.applyConfiguration(geometryChanged: geometryChanged)
     }
+    self.config = config
+    self.working = working
+    restart.changed()
+    guard timer != nil || paused else { return }
+    recovery.reconcile(&model, with: config, destinations: destinations, key: key)
+    if paused || settling {
+      setup.forgetRemovedSpaces(in: model.spaceOrder)
+    }
+    if paused {
+      save()
+      return
+    }
+    applyConfiguration(geometryChanged: geometryChanged)
   }
+
   /// Displays or screens changed (docking, a lid, a resolution). Bursts are coalesced into
   /// one placement pass once they stop.
   func displaysChanged(_ displays: [DisplayDescriptor], screens: [ScreenArea]) {

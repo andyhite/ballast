@@ -56,6 +56,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   public static let barTintRange = 0...60
   public static let defaultBarTint = 25
   public static let accentTint = "accent"
+  private static let maxSpaces = 128
+  private static let maxShortcuts = 512
+  private static let maxAppRules = 1024
 
   public init(
     spaces: [SpaceEntry], setups: [SetupEntry] = [], shortcuts: [Shortcut] = [],
@@ -74,11 +77,19 @@ public struct Configuration: Codable, Equatable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     // An unversioned legacy file reads as format 1; `decode` reports that none was declared.
     version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
-    spaces = try c.decode([SpaceEntry].self, forKey: .spaces)
-    setups = try c.decode([SetupEntry].self, forKey: .setups)
-    shortcuts = try c.decode([Shortcut].self, forKey: .shortcuts)
+    func entries<T: Decodable>(_ key: CodingKeys, limit: Int) throws -> [T] {
+      let array = try c.nestedUnkeyedContainer(forKey: key)
+      if let count = array.count, count > limit {
+        throw DecodingError.dataCorruptedError(
+          forKey: key, in: c, debugDescription: "enter at most \(limit) entries")
+      }
+      return try c.decode([T].self, forKey: key)
+    }
+    spaces = try entries(.spaces, limit: Self.maxSpaces)
+    setups = c.contains(.setups) ? try c.decode([SetupEntry].self, forKey: .setups) : []
+    shortcuts = c.contains(.shortcuts) ? try entries(.shortcuts, limit: Self.maxShortcuts) : []
     shortcuts.removeAll { $0.action == "show-all" }
-    appRules = try c.decode([AppRule].self, forKey: .appRules)
+    appRules = c.contains(.appRules) ? try entries(.appRules, limit: Self.maxAppRules) : []
     nextSpaceID = try c.decodeIfPresent(UInt64.self, forKey: .nextSpaceID)
     innerGap = try c.decodeIfPresent(Int.self, forKey: .innerGap) ?? Self.defaultGap
     outerGap = try c.decodeIfPresent(Int.self, forKey: .outerGap) ?? Self.defaultGap
@@ -248,7 +259,15 @@ public struct Configuration: Codable, Equatable, Sendable {
   /// The lowest ID never used or retired: `nextSpaceID`, or past every listed ID when that is
   /// higher. `UInt64.max` means no ID is left.
   public var reservedSpaceID: UInt64 {
-    max(nextSpaceID ?? 0, Self.reservation(after: spaces.map(\.id).max()))
+    max(nextSpaceID ?? 0, Self.reservation(after: spaces.lazy.map(\.id).max()))
+  }
+
+  /// A hand edit can drop the highest Space or erase an earlier reservation.
+  fileprivate func reservingIDs(from prior: Configuration?) -> Self {
+    guard let floor = prior?.reservedSpaceID, floor > reservedSpaceID else { return self }
+    var result = self
+    result.nextSpaceID = floor
+    return result
   }
 
   /// The reservation that keeps `id` and every ID below it from being handed out again.
@@ -301,6 +320,13 @@ public struct Configuration: Codable, Equatable, Sendable {
       issues.append(ConfigurationIssue(path: path, message: message))
     }
 
+    for (field, count, limit) in [
+      ("spaces", spaces.count, Self.maxSpaces), ("shortcuts", shortcuts.count, Self.maxShortcuts),
+      ("appRules", appRules.count, Self.maxAppRules),
+    ] where count > limit {
+      issue(field, "enter at most \(limit) entries")
+    }
+    guard issues.isEmpty else { return issues }
     if version != Self.currentVersion {
       issue("version", "unsupported version \(version); expected \(Self.currentVersion)")
     }
@@ -494,7 +520,9 @@ public struct Configuration: Codable, Equatable, Sendable {
         _ parent: Fields, _ name: String, _ recognizes: (String) -> Bool,
         nested: (Fields) throws -> Void = { _ in }
       ) throws {
-        var array = try parent.nestedUnkeyedContainer(forKey: Key(stringValue: name))
+        let key = Key(stringValue: name)
+        guard parent.contains(key) else { return }
+        var array = try parent.nestedUnkeyedContainer(forKey: key)
         while !array.isAtEnd {
           let entry = try array.nestedContainer(keyedBy: Key.self)
           inspect(entry, recognizes)
@@ -647,6 +675,8 @@ public struct SpaceIDsExhausted: Error, Equatable, CustomStringConvertible {
 
 /// Reads and writes the configuration file. `active` is always the last valid configuration.
 public struct ConfigurationStore {
+  private static let maxBytes = 1024 * 1024
+
   public static var defaultURL: URL {
     FileManager.default.homeDirectoryForCurrentUser
       .appending(path: ".config/ballast/config.json")
@@ -742,8 +772,9 @@ public struct ConfigurationStore {
   /// Loads the file, writing defaults on first run. On any error `active` is unchanged.
   public mutating func load() throws {
     guard hasFile else {
-      try write(.defaults, to: url)
-      lastValid = .defaults
+      let config = Configuration.defaults.reservingIDs(from: lastValid)
+      try write(config, to: url)
+      lastValid = config
       return
     }
     try accept(try read())
@@ -756,21 +787,39 @@ public struct ConfigurationStore {
   }
 
   private func read(at target: URL) throws -> File {
-    let data: Data
-    do {
-      data = try Data(contentsOf: target)
-    } catch {
-      throw ConfigurationError(issues: [
-        ConfigurationIssue(
-          path: "", message: "cannot read \(url.path): \(error.localizedDescription)")
+    try Configuration.decode(bytes(at: target))
+  }
+
+  /// Follow symlinks, but check and read the same descriptor, even during upgrade rechecks.
+  private func bytes(at target: URL) throws -> Data {
+    func unreadable(_ reason: String) -> ConfigurationError {
+      ConfigurationError(issues: [
+        ConfigurationIssue(path: "", message: "cannot read \(url.path): \(reason)")
       ])
     }
-    return try Configuration.decode(data)
+    let fd = open(target.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { throw unreadable(String(cString: strerror(errno))) }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(fd, &info) == 0 else { throw unreadable(String(cString: strerror(errno))) }
+    guard info.st_mode & S_IFMT == S_IFREG else { throw unreadable("not a regular file") }
+    guard info.st_size >= 0, info.st_size <= Self.maxBytes else {
+      throw unreadable("file exceeds 1 MiB")
+    }
+    let data: Data
+    do {
+      // Probe one byte beyond the inspected size rather than accepting a growing file's prefix.
+      data = try handle.read(upToCount: Int(info.st_size) + 1) ?? Data()
+    } catch {
+      throw unreadable(error.localizedDescription)
+    }
+    guard data.count == info.st_size else { throw unreadable("file changed while reading") }
+    return data
   }
 
   /// Show a valid file during a recovery hold without upgrading it or authorizing a save.
   mutating func preview(_ file: File) {
-    lastValid = file.configuration
+    lastValid = file.configuration.reservingIDs(from: lastValid)
     warning = file.warning
     known = nil
   }
@@ -780,16 +829,17 @@ public struct ConfigurationStore {
   public mutating func accept(_ file: File) throws {
     guard file.declaredVersion != Configuration.currentVersion, file.unknownKeys.isEmpty else {
       warning = file.warning
-      lastValid = file.configuration
+      lastValid = file.configuration.reservingIDs(from: lastValid)
       known = (file.data, false)
       return
     }
     let config = try Configuration.migrate(file.data, from: file.declaredVersion, steps: steps)
+      .reservingIDs(from: lastValid)
     do {
       try save(config, moving: [:], in: nil, over: file.data, requireFile: true)
     } catch {
       // Only defer persistence of the same, successfully migrated file.
-      guard (try? Data(contentsOf: url)) == file.data else { throw error }
+      guard (try? bytes(at: url)) == file.data else { throw error }
       lastValid = config
       known = (file.data, true)
       migration = nil
@@ -820,18 +870,15 @@ public struct ConfigurationStore {
   /// names them; a file that changed again throws `StaleFile`. `moveSaved` hands removed
   /// Spaces' saved windows over in `recovery` too, for when no session tracks them live.
   public mutating func keep(
-    _ edit: HeldEdit, over running: Configuration, recovery: RecoveryStore, moveSaved: Bool
+    _ edit: HeldEdit, over running: Configuration, recovery: RecoveryStore, moveSaved: Bool,
+    live: Set<SpaceID> = []
   ) throws -> Configuration {
     let file = try read()
     guard file.data == edit.file else { throw StaleFile(found: file.data) }
-    var next = file.configuration
+    var next = file.configuration.reservingIDs(from: running)
     try edit.change(&next)
-    if !edit.destinations.isEmpty {
-      // The external file may also have dropped empty Spaces or an earlier reservation.
-      next.nextSpaceID = max(next.reservedSpaceID, running.reservedSpaceID)
-    }
     if let stranded = try recovery.load().stranded(
-      by: file, running: running, after: next, resolved: edit.destinations)
+      by: file, running: running, after: next, resolved: edit.destinations, live: live)
     {
       throw stranded
     }
@@ -932,13 +979,18 @@ public struct ConfigurationStore {
     return stat(original.path, &source) == 0 && lstat(backup.path, &copy) == 0
       && copy.st_mode & S_IFMT == S_IFREG
       && (source.st_dev != copy.st_dev || source.st_ino != copy.st_ino)
-      && (try? Data(contentsOf: backup)) == data
+      && (try? bytes(at: backup)) == data
   }
 
   private mutating func write(
     _ config: Configuration, to target: URL, upgrading upgrade: (original: Data, backup: URL)? = nil
   ) throws {
     let data = try config.encoded()
+    guard data.count <= Self.maxBytes else {
+      throw ConfigurationError(issues: [
+        ConfigurationIssue(path: "", message: "cannot save \(url.path): file exceeds 1 MiB")
+      ])
+    }
     if let upgrade {
       try writeUpgrade(data, to: target, replacing: upgrade.original, backedUpAt: upgrade.backup)
     } else {
@@ -970,23 +1022,23 @@ public struct ConfigurationStore {
     try handle.close()
     afterStaging()
 
-    let latest = try Data(contentsOf: target)
+    let latest = try bytes(at: target)
     guard latest == original, url.resolvingSymlinksInPath() == target else {
       throw StaleFile(found: latest)
     }
     guard backupHolds(original, at: backup, apartFrom: target) else { throw lostBackup }
     // Swap requires an existing destination and retains the exact file that won the race.
     try exchange(staged, target)
-    let displaced = try? Data(contentsOf: staged)
+    let displaced = try? bytes(at: staged)
     let unedited = displaced == original && url.resolvingSymlinksInPath() == target
     // The displaced original is discarded only once the reported backup is still exact.
     if unedited, backupHolds(original, at: backup, apartFrom: staged) { return }
 
     // Never discard a competing edit, even if another writer prevents rollback.
     discard = false
-    guard (try? Data(contentsOf: target)) == data,
+    guard (try? bytes(at: target)) == data,
       (try? exchange(staged, target)) != nil,
-      (try? Data(contentsOf: staged)) == data
+      (try? bytes(at: staged)) == data
     else {
       throw ConfigurationError(issues: [
         ConfigurationIssue(

@@ -1,4 +1,5 @@
 import BallastCore
+import Darwin
 import Foundation
 import Testing
 
@@ -332,6 +333,57 @@ private func tempURL() -> URL {
     #expect(try Data(contentsOf: url) == original)
   }
 
+  @Test(arguments: [false, true])
+  func unreadableFilesHoldLaunchAndPreserveRunningConfig(fifo: Bool) throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    let running = try Configuration.parse(data(fixture))
+    try store.save(running)
+    try FileManager.default.removeItem(at: url)
+    if fifo {
+      try #require(mkfifo(url.path, 0o600) == 0)
+    } else {
+      var bytes = data(fixture)
+      bytes.append(Data(repeating: 32, count: 1_048_577 - bytes.count))
+      try bytes.write(to: url)
+    }
+
+    let error = #expect(throws: ConfigurationError.self) { try store.read() }
+    #expect(error?.description.contains("cannot read \(url.path)") == true)
+    #expect(error?.description.contains(fifo ? "regular file" : "1 MiB") == true)
+    #expect(throws: ConfigurationError.self) { try store.save(.defaults) }
+    #expect(store.active == running)
+    var cold = ConfigurationStore(url: url)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    guard case .hold(let reason) = SessionStart.launch(&cold, recovery: recovery) else {
+      Issue.record("started management with an unreadable configuration")
+      return
+    }
+    #expect(reason.contains("cannot read \(url.path)"))
+  }
+
+  @Test func symlinkAtByteLimitLoadsAndOversizedSavePreservesIt() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let target = dir.appending(path: "target.json")
+    var bytes = data(fixture)
+    bytes.append(Data(repeating: 32, count: 1_048_576 - bytes.count))
+    try bytes.write(to: target)
+    try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    #expect(store.active == (try Configuration.parse(data(fixture))))
+    var edited = store.active
+    edited.spaces[0].name = String(repeating: "a", count: 1_048_576)
+    #expect(throws: ConfigurationError.self) { try store.save(edited) }
+    #expect(try Data(contentsOf: target) == bytes)
+  }
+
   @Test func neverOverwritesMalformedOrNewerFileAndKeepsLastValid() throws {
     var store = ConfigurationStore(url: tempURL())
     try store.load()
@@ -509,6 +561,42 @@ private func tempURL() -> URL {
     #expect(paths(limitFile([1, top - 1], next: top - 1)) == ["nextSpaceID"])
     #expect(paths(limitFile([1, 2], next: 2)) == ["nextSpaceID"])
     #expect(paths(#"{"version": 1, "spaces": [{"id": 18446744073709551616, "name": "A"}]}"#) != [])
+  }
+
+  @Test func collectionLimitsApplyToFilesAndSettings() throws {
+    var config = Configuration(
+      spaces: (1...128).map { .init(id: UInt64($0), name: "Space \($0)") })
+    config.appRules = (1...1024).map { .init(bundleID: "org.example.\($0)", policy: .tile) }
+    #expect(try Configuration.parse(config.encoded()) == config)
+
+    func refused(_ next: Configuration, at path: String) throws {
+      let bytes = try next.encoded()
+      let error = #expect(throws: ConfigurationError.self) { try Configuration.decode(bytes) }
+      #expect(error?.issues.map(\.path) == [path])
+      #expect(next.validate().map(\.path) == [path])
+    }
+    var extra = config
+    try extra.addSpace()
+    try refused(extra, at: "spaces")
+    extra = config
+    extra.appRules.append(.init(bundleID: "org.example.extra", policy: .float))
+    try refused(extra, at: "appRules")
+    extra = config
+    extra.shortcuts = Array(repeating: .init(action: "show-all", keys: "ctrl+a"), count: 513)
+    try refused(extra, at: "shortcuts")
+  }
+
+  @Test(arguments: ["03", "+3"])
+  func noncanonicalSpaceActionsAreUnknown(_ spelling: String) throws {
+    var config = Configuration(spaces: [.init(id: 3, name: "Three")])
+    config.shortcuts = [
+      .init(action: "focus-space-3", keys: "ctrl+3"),
+      .init(action: "focus-space-\(spelling)", keys: "ctrl+4"),
+    ]
+    let bytes = try config.encoded()
+    let error = #expect(throws: ConfigurationError.self) { try Configuration.decode(bytes) }
+    #expect(error?.issues.map(\.path) == ["shortcuts[1].action"])
+    #expect(error?.description.contains("unknown action") == true)
   }
 
   @Test func externalCountIsBoundedBeforeAnyRoleIsBuilt() {

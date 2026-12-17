@@ -502,6 +502,82 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     return edited
   }
 
+  @Test(arguments: [false, true], [nil, 42] as [UInt64?])
+  func handRemovalReservesIDsBeforeAddSpace(keep: Bool, floor: UInt64?) throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    let running = store.active
+    var edited = externalEdit(dropping: [4], in: running)
+    edited.nextSpaceID = floor
+    let bytes = try edited.encoded()
+    try bytes.write(to: url, options: .atomic)
+
+    if keep {
+      var next = running
+      try next.addSpace()
+      let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(next) }
+      let edit = ConfigurationStore.HeldEdit(
+        change: { try $0.addSpace() }, destinations: [:], file: try #require(stale?.found))
+      let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+      _ = try store.keep(edit, over: running, recovery: recovery, moveSaved: false)
+    } else {
+      try store.accept(try store.read())
+      #expect(try Data(contentsOf: url) == bytes)
+      var next = store.active
+      try next.addSpace()
+      try store.save(next)
+    }
+    #expect(store.active.spaces.map(\.id) == [1, 2, 3, floor ?? 5])
+    #expect(try store.read().configuration == store.active)
+  }
+
+  @Test func staleRecoveryCannotAuthorizeDroppingLiveOrAttachedWindows() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var store = ConfigurationStore(url: url)
+    try store.load()
+    let running = store.active
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var model = SpaceModel(configuration: running)
+    model.adopt(window(1), into: space(1))
+    try recovery.save(
+      RecoveryState(model: model, shown: space(1), concealer: Concealer()) { key($0.number) })
+
+    // Discovery advanced after the last successful save. The menu omits attached windows.
+    model.adopt(window(2), into: space(2))
+    model.adoptAttached(window(3), into: space(3))
+    var carried = RecoveryState()
+    carried.spaces = [.init(id: 4, windows: [key(4)])]
+    let live = carried.occupiedSpaces(in: model)
+    let bytes = try externalEdit(dropping: [2, 3, 4], in: running).encoded()
+    try bytes.write(to: url, options: .atomic)
+    let file = try store.read()
+    let disk = try recovery.load()
+    #expect(disk.stranded(by: file, running: running) == nil)
+    let refusal = try #require(disk.stranded(by: file, running: running, live: live))
+    #expect(refusal.spaces.map(\.id) == [2, 3, 4])
+    let edit = ConfigurationStore.HeldEdit(
+      change: { try $0.addSpace() }, destinations: [:], file: bytes)
+    #expect(throws: StrandedSpaces.self) {
+      try store.keep(edit, over: running, recovery: recovery, moveSaved: false, live: live)
+    }
+    #expect(store.active == running)
+    #expect(try Data(contentsOf: url) == bytes)
+    let removal = try refusal.holdRemoval([
+      space(2): space(1), space(3): space(1), space(4): space(1),
+    ])
+    let kept = try store.keep(
+      removal, over: running, recovery: recovery, moveSaved: false, live: live)
+    model.reconcile(with: kept, destinations: removal.destinations)
+    #expect(model.spaceOrder == kept.spaceOrder)
+    #expect(model.space(space(1))?.windows == [window(1), window(2)])
+    #expect(model.space(space(1))?.attached == [window(3)])
+  }
+
   private struct Files {
     let dir: URL
     var store: ConfigurationStore

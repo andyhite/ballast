@@ -212,6 +212,7 @@ final class Controller {
   /// the file). No other save runs until that is answered.
   private(set) var heldEdit: ConfigurationStore.HeldEdit?
   @ObservationIgnored private var heldLayout: WorkingLayouts.LayoutSave?
+  @ObservationIgnored private var readingConfiguration = false
   /// Spaces the file on disk drops that still hold windows. Removing them in Settings asks for
   /// each one's destination; nothing else accepts that file.
   private(set) var stranded: StrandedSpaces?
@@ -381,13 +382,32 @@ final class Controller {
       return
     }
     settingsStatus.configError = nil
-    apply(store.active, destinations: destinations, saving: layout)
+    let update = apply(store.active, destinations: destinations, saving: layout)
+    observer?.setConfiguration(update)
+  }
+
+  private func changeFromFile(
+    _ change: @escaping @MainActor @Sendable (Set<SpaceID>) -> WindowObserver.ConfigurationUpdate?
+  ) {
+    guard tracksLive, let observer else {
+      if let update = change([]) { self.observer?.setConfiguration(update) }
+      return
+    }
+    readingConfiguration = true
+    observer.changeConfiguration { current, occupied in
+      defer { self.readingConfiguration = false }
+      guard self.settingsStatus.holdReason == nil, self.tracksLive, current == self.config else {
+        self.settingsStatus.configError = "The session changed. Try again."
+        return nil
+      }
+      return change(occupied)
+    }
   }
 
   /// A running session refuses invalid files and stranded Spaces without changing its config.
   /// While held, show a valid file but apply it only once the session can start.
-  @discardableResult
-  func reload() -> Bool {
+  func reload() {
+    guard !readingConfiguration else { return }
     if settingsStatus.holdReason != nil {
       switch SessionStart.reload(
         &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
@@ -396,35 +416,37 @@ final class Controller {
       case .hold(let why):
         config = store.active
         settingsStatus.holdReason = why
-        return false
+        return
       case .manage:
         settingsStatus.holdReason = nil
         settingsStatus.configError = nil
-        apply(store.active, destinations: [:])
+        let update = apply(store.active, destinations: [:])
+        observer?.setConfiguration(update)
         if gate.isObserving { startObserving() }
-        return true
+        return
       }
     }
+    changeFromFile(reloadFile)
+  }
+
+  private func reloadFile(live: Set<SpaceID>) -> WindowObserver.ConfigurationUpdate? {
     do {
       let file = try store.read()
-      if let stranded = try RecoveryStore().load().stranded(by: file, running: config) {
+      if let stranded = try RecoveryStore().load().stranded(by: file, running: config, live: live) {
         self.stranded = stranded
         settingsStatus.configError = "Not reloaded: \(stranded)"
-        return false
+        return nil
       }
       try store.accept(file)
       settingsStatus.configError = nil
       stranded = nil
       // An unchanged file retries keys another app held at the last registration.
-      if store.active != config {
-        apply(store.active, destinations: [:])
-      } else {
-        registerShortcuts()
-      }
-      return true
+      if store.active != config { return apply(store.active, destinations: [:]) }
+      registerShortcuts()
+      return nil
     } catch {
       settingsStatus.configError = "Not reloaded: \(error)"
-      return false
+      return nil
     }
   }
 
@@ -432,27 +454,33 @@ final class Controller {
   /// applies it on top of the file it was held against, in one save; a removal resolves the
   /// Spaces that file drops. A changed file requires fresh destination choices.
   func resolveHeldEdit(keep: Bool) {
-    guard let held = heldEdit, allowsCommand() else { return }
-    let layout = heldLayout
-    heldEdit = nil
-    heldLayout = nil
+    guard !readingConfiguration, heldEdit != nil, allowsCommand() else { return }
     guard keep else {
+      heldEdit = nil
+      heldLayout = nil
       reload()
       return
     }
-    guard settingsStatus.allowEdit() else { return }
+    changeFromFile(keepEdit)
+  }
+
+  private func keepEdit(live: Set<SpaceID>) -> WindowObserver.ConfigurationUpdate? {
+    guard let held = heldEdit, settingsStatus.allowEdit() else { return nil }
+    let layout = heldLayout
+    heldEdit = nil
+    heldLayout = nil
     do {
       let next = try store.keep(
-        held, over: config, recovery: RecoveryStore(), moveSaved: !tracksLive)
+        held, over: config, recovery: RecoveryStore(), moveSaved: !tracksLive, live: live)
       settingsStatus.configError = nil
       stranded = nil
-      apply(next, destinations: held.destinations, saving: layout)
+      return apply(next, destinations: held.destinations, saving: layout)
     } catch let stale as ConfigurationStore.StaleFile {
       if !held.destinations.isEmpty {
         stranded = nil
         settingsStatus.configError =
           "Not saved: config.json changed again. Reload Config and choose destinations again."
-        return
+        return nil
       }
       heldEdit = .init(change: held.change, destinations: held.destinations, file: stale.found)
       heldLayout = layout
@@ -466,6 +494,7 @@ final class Controller {
     } catch {
       settingsStatus.configError = "Not saved: \(error)"
     }
+    return nil
   }
 
   func openConfigFile() {
@@ -479,16 +508,16 @@ final class Controller {
   private func apply(
     _ next: Configuration, destinations: [SpaceID: SpaceID],
     saving layout: WorkingLayouts.LayoutSave? = nil
-  ) {
+  ) -> WindowObserver.ConfigurationUpdate {
     slides.setCaptureEnabled(next.windowSnapshots && managing)
     windowPreviews.refresh()
     let updateBars = config.barAutoHide != next.barAutoHide
     working.reconcile(from: config, to: next, saving: layout)
     config = next
     ring.configure(next)
-    observer?.setConfiguration(next, working: working, destinations: destinations)
     if updateBars { refreshBars() }
     registerShortcuts()
+    return (next, working, destinations)
   }
 
   // MARK: Shortcuts
@@ -915,7 +944,7 @@ final class Controller {
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer = makeObserver()
     watchWorkspace(observer)
-    observer.setConfiguration(config, working: working)
+    observer.setConfiguration((config, working, [:]))
     observer.displaysChanged(ActiveDisplays.snapshot(), screens: Self.screens())
     observer.start(apps: NSWorkspace.shared.runningApplications) { why in
       DispatchQueue.main.async { self.hold(why) }

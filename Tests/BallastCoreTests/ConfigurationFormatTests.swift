@@ -26,6 +26,18 @@ private func issues(_ data: Data) -> [ConfigurationIssue] {
 }
 
 @Suite struct ConfigurationFormatTests {
+  @Test func onlySpacesAreRequiredAndEveryListIsWritten() throws {
+    let minimal = Data(#"{"version":1,"spaces":[{"id":3,"name":"Mail"}]}"#.utf8)
+    let config = try Configuration.parse(minimal)
+    #expect(config == Configuration(spaces: [.init(id: 3, name: "Mail")]))
+    let json = try #require(JSONSerialization.jsonObject(with: config.encoded()) as? [String: Any])
+    #expect((json["spaces"] as? [Any])?.count == 1)
+    for key in ["setups", "shortcuts", "appRules"] {
+      #expect((json[key] as? [Any])?.isEmpty == true)
+    }
+    #expect(issues(Data(#"{"version":1}"#.utf8)).map(\.path) == ["spaces"])
+  }
+
   @Test func unversionedLegacyFileReadsAsFormatOneAndIsRecognized() throws {
     let legacy = try Configuration.decode(file(version: nil))
     let current = try Configuration.decode(file(version: "1"))
