@@ -77,10 +77,11 @@ public enum SpaceMapper {
     }
 
     var resolved: [SpaceID: ResolvedSpace] = [:]
-    for (index, id) in spaceOrder.enumerated() {
+    for id in spaceOrder {
       guard let saved else {
-        resolved[id] = ResolvedSpace(
-          role: roles[index % roles.count], layout: .stack, isFallback: false)
+        // Role comes from the stable ID, so removing or reordering Spaces moves no one.
+        let role = roles[Int((id.rawValue &- 1) % UInt64(roles.count))]
+        resolved[id] = ResolvedSpace(role: role, layout: .stack, isFallback: false)
         continue
       }
       let entry = saved.assignments[id]

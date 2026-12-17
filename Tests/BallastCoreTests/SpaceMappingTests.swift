@@ -44,14 +44,34 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
     assertEachSpaceOnce(collapsed, s)
   }
 
-  @Test func unsavedSetupDistributesInOrderWithStack() {
-    let s = ids(5)
+  @Test func unsavedSetupDerivesDisplayFromStableSpaceID() {
+    let s = Configuration.defaults.spaceOrder
+    #expect(s.count == 4)
     let r = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: nil, saved: nil)
-    #expect(r.spaces(on: .builtIn) == [s[0], s[2], s[4]])
+    #expect(r.spaces(on: .builtIn) == [s[0], s[2]])
     #expect(r.spaces(on: .external(1)) == [s[1], s[3]])
     #expect(r.spaces.values.allSatisfy { $0.layout == .stack && !$0.isFallback })
     #expect(r.visible == [.builtIn: s[0], .external(1): s[1]])
     assertEachSpaceOnce(r, s)
+  }
+
+  @Test func unsavedSetupKeepsDisplaysWhenSpaceRemovedOrReordered() {
+    let s = Configuration.defaults.spaceOrder
+    let base = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: nil, saved: nil)
+
+    let removed = Array(s.dropFirst())
+    let r1 = SpaceMapper.resolve(setup: docked, spaceOrder: removed, focused: nil, saved: nil)
+    for id in removed { #expect(r1.spaces[id]?.role == base.spaces[id]?.role) }
+    assertEachSpaceOnce(r1, removed)
+
+    var swapped = s
+    swapped.swapAt(0, 3)
+    let r2 = SpaceMapper.resolve(setup: docked, spaceOrder: swapped, focused: nil, saved: nil)
+    for id in s { #expect(r2.spaces[id]?.role == base.spaces[id]?.role) }
+    #expect(r2.spaces(on: .builtIn) == [s[2], s[0]])
+    #expect(r2.spaces(on: .external(1)) == [s[3], s[1]])
+    assertEachSpaceOnce(r2, swapped)
+    #expect(r2 == SpaceMapper.resolve(setup: docked, spaceOrder: swapped, focused: nil, saved: nil))
   }
 
   @Test func missingRoleAndUnmappedSpaceFallBackToPrimary() {
@@ -71,8 +91,9 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
   @Test func fewerSpacesThanDisplaysLeavesExtrasUnassigned() {
     let s = ids(1)
     let r = SpaceMapper.resolve(setup: twoExternals, spaceOrder: s, focused: s[0], saved: nil)
-    #expect(r.visible == [.external(1): s[0]])
-    #expect(r.spaces(on: .external(2)).isEmpty)
+    // This model starts at ID zero, which wraps to the last slot on two displays.
+    #expect(r.visible == [.external(2): s[0]])
+    #expect(r.spaces(on: .external(1)).isEmpty)
     assertEachSpaceOnce(r, s)
   }
 

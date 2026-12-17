@@ -439,6 +439,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard self.timer != nil || self.paused else { return }
       self.recovery.reconcile(
         &self.model, with: config, destinations: destinations, key: self.key)
+      if self.paused || self.settling {
+        self.setup.forgetRemovedSpaces(in: self.model.spaceOrder)
+      }
       if self.paused {
         self.save()
         return

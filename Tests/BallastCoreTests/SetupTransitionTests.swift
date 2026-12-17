@@ -160,6 +160,91 @@ private func expectArranged(
 }
 
 @Suite struct SetupTransitionTests {
+  @Test func redockingRestoresTheLastMenuChoiceEvenAfterATransientLaptopSnapshot() throws {
+    let model = makeModel()
+    let s = model.spaceOrder
+    let saved = try configuredMappings(model)
+    var tracker = SetupTracker()
+    tracker.displaysChanged(shapes[1].snapshot, model: model, saved: saved)
+    for choice in [s[2], s[4]] {
+      tracker.show(choice)
+      if choice == s[4] { tracker.displaysChanged([], model: model, saved: saved) }
+      tracker.displaysChanged(shapes[0].snapshot, model: model, saved: saved)
+      #expect(tracker.visible == [.builtIn: s[0]])
+      tracker.displaysChanged(shapes[1].snapshot, model: model, saved: saved)
+      #expect(tracker.visible == [.builtIn: s[0], .external(1): choice])
+    }
+
+    var fresh = SetupTracker()
+    fresh.displaysChanged(shapes[1].snapshot, model: model, saved: saved)
+    #expect(fresh.visible[.external(1)] == s[1])
+  }
+
+  @Test func focusWinsWithoutOverwritingAnotherSetupsChoiceForTheSameRole() throws {
+    var model = makeModel()
+    let s = model.spaceOrder
+    var saved = try configuredMappings(model)
+    var tracker = SetupTracker()
+    func arrive(_ shape: Shape) {
+      tracker.displaysChanged(shape.snapshot, model: model, saved: saved)
+    }
+    let docked = shapes[1]
+    arrive(docked)
+    tracker.show(s[3])
+    arrive(shapes[0])
+    model.focusSpace(s[4])
+    arrive(docked)
+    #expect(tracker.visible == [.builtIn: s[3], .external(1): s[4]])
+
+    // Clamshell uses external(1) too, but its choice belongs only to that setup.
+    model.focusSpace(s[1])
+    arrive(shapes[2])
+    #expect(tracker.visible == [.external(1): s[1]])
+    model.focusSpace(s[0])
+    arrive(docked)
+    #expect(tracker.visible == [.builtIn: s[0], .external(1): s[4]])
+
+    arrive(shapes[0])
+    saved[docked.setup]?.assignments[s[4]]?.role = .builtIn
+    arrive(docked)
+    #expect(tracker.visible == [.builtIn: s[0], .external(1): s[1]])
+  }
+
+  @Test func deletionDuringSleepClearsTheChoiceEvenIfTheFileIsRestoredBeforeWake() {
+    let model = SpaceModel(configuration: .defaults)
+    let s = model.spaceOrder
+    var tracker = SetupTracker()
+    tracker.displaysChanged(shapes[1].snapshot, model: model, saved: [:])
+    tracker.show(s[3])
+    var edited = model
+    edited.removeSpace(s[3], into: s[0])
+    tracker.displaysChanged([], model: edited, saved: [:])
+    #expect(tracker.visible[.external(1)] == nil)
+    tracker.displaysChanged(shapes[1].snapshot, model: model, saved: [:])
+    #expect(tracker.visible[.external(1)] == s[1])
+  }
+
+  @Test(arguments: [false, true])
+  func removingTheRememberedSpaceWhileUndockedForgetsIt(restoreFile: Bool) throws {
+    var config = Configuration.defaults
+    let s = config.spaceOrder
+    var model = SpaceModel(configuration: config)
+    var tracker = SetupTracker()
+    tracker.displaysChanged(shapes[1].snapshot, model: model, saved: config.mappings)
+    tracker.show(s[3])
+    tracker.displaysChanged(shapes[0].snapshot, model: model, saved: config.mappings)
+    try config.removeSpace(s[3], into: s[0])
+    model.reconcile(with: config)
+    tracker.displaysChanged(shapes[0].snapshot, model: model, saved: config.mappings)
+    // Restoring an older file must not resurrect the deleted Space's menu selection.
+    if restoreFile {
+      config = .defaults
+      model.reconcile(with: config)
+    }
+    tracker.displaysChanged(shapes[1].snapshot, model: model, saved: config.mappings)
+    #expect(tracker.visible == [.builtIn: s[0], .external(1): s[1]])
+  }
+
   @Test func undockingMovesTheDisplayAssignmentButKeepsTheStack() throws {
     var model = makeModel()
     let code = model.spaceOrder[1]

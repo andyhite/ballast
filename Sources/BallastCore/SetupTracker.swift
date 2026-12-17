@@ -36,8 +36,19 @@ public struct SetupTracker: Equatable, Sendable {
   public private(set) var visible: [ScreenRole: SpaceID] = [:]
   public private(set) var moves: [DisplayMove] = []
   private var baseline: [SpaceID: ResolvedSpace] = [:]
+  private var inactiveVisible: [DisplaySetup: [ScreenRole: SpaceID]] = [:]
 
   public init() {}
+
+  /// A settings edit can remove Spaces while placement is paused or displays are settling.
+  package mutating func forgetRemovedSpaces(in order: [SpaceID]) {
+    guard let current, current.resolution.order != order else { return }
+    let live = Set(order)
+    visible = visible.filter { live.contains($0.value) }
+    for setup in inactiveVisible.keys {
+      inactiveVisible[setup] = inactiveVisible[setup]?.filter { live.contains($0.value) }
+    }
+  }
 
   /// Returns true when the arrangement changed. A snapshot with no active display (a lid
   /// closing before the external reports) keeps the current arrangement, and a repeat of the
@@ -46,18 +57,25 @@ public struct SetupTracker: Equatable, Sendable {
   public mutating func displaysChanged(
     _ displays: [DisplayDescriptor], model: SpaceModel, saved: [DisplaySetup: SetupMapping]
   ) -> Bool {
+    let order = model.spaceOrder
+    forgetRemovedSpaces(in: order)
     guard case .recognized(let placement) = SetupRecognizer.recognize(displays) else {
       return false
     }
+    if let previous = current?.placement.setup, previous != placement.setup {
+      inactiveVisible[previous] = visible
+      visible = inactiveVisible.removeValue(forKey: placement.setup) ?? [:]
+      moves.removeAll()
+    }
     let savedSpaces = SpaceMapper.resolve(
-      setup: placement.setup, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
+      setup: placement.setup, spaceOrder: order, focused: model.focusedSpace,
       saved: saved[placement.setup], priorVisible: visible)
-    if current?.placement.setup != placement.setup { moves.removeAll() }
     baseline = savedSpaces.spaces
     let resolution = moves.isEmpty ? savedSpaces : resolve(placement.setup, model, visible)
     guard
       placement != current?.placement || resolution.spaces != current?.resolution.spaces
         || resolution.order != current?.resolution.order
+        || visible.count != resolution.visible.count
     else { return false }
     current = ScreenArrangement(placement: placement, resolution: resolution)
     visible = resolution.visible

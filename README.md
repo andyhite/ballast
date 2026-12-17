@@ -162,6 +162,10 @@ When Compare ends, Ballast applies your current layout, tiles new windows and fi
 
 ### Move a Space
 
+By default, Ballast assigns Spaces to displays by Space ID, not list position. With two displays, Spaces 1 and 3 start on the first display and 2 and 4 on the second. Removing or reordering a Space leaves the others on their displays.
+
+Until you quit, Ballast remembers which Space each display showed in each setup. When you reconnect, the focused Space takes priority on its display. Other displays show their last Space if it’s still assigned there, or their first assigned Space.
+
 Choose **Spaces → Move Space to Display** and a direction, or use a shortcut you’ve assigned. The focused Space moves to the same neighboring display that **Go to Display** would select. Focus, window membership, order, and layouts stay intact.
 
 - **If the source display has other Spaces**, it shows the next one, or the previous one if you moved the last in the list. The Space you replaced on the destination stays assigned there. Select it in that display’s Space Bar to show it again.

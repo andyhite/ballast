@@ -706,7 +706,10 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       let saved = try desktop.store.load()
       #expect(saved.spaces.map { $0.windows.map(\.id) } == order)
     }
-    #expect(rig.session.setup == docked)
+    // The tracker now also remembers the laptop-only setup visited during the drop test.
+    #expect(rig.session.setup.current == docked.current)
+    #expect(rig.session.setup.visible == docked.visible)
+    #expect(rig.session.setup.moves == docked.moves)
   }
 
   @Test func sendWithoutFollowActivatesTheSourcesNextWindow() throws {
