@@ -69,25 +69,23 @@ private let editorB = WindowID(pid: 20, number: 202)
           return candidate(id, "AXWindow", "AXStandardWindow")
         }, confirmed: { _, _ in true })
       known = Dictionary(uniqueKeysWithValues: found)
-      return discovery.tabBars(for: known) { window in
-        NativeTabBar.find(
-          in: window,
-          children: { element in
-            requests += 1
-            return element == 10 ? [20, 21] : Array(3...10)
-          },
-          string: { element, attribute in
-            requests += 1
-            if element >= 20 { return attribute == "AXRole" ? "AXRadioButton" : "AXTabButton" }
-            return element == 10 && hasTabs ? "AXTabGroup" : "AXButton"
-          }, belongs: { _ in true })
-      }
+      return discovery.tabBars(
+        for: known,
+        children: { element in
+          requests += 1
+          return element == 10 ? [20, 21] : Array(3...10)
+        },
+        string: { element, attribute in
+          requests += 1
+          if element >= 20 { return attribute == "AXRole" ? "AXRadioButton" : "AXTabButton" }
+          return element == 10 && hasTabs ? "AXTabGroup" : "AXButton"
+        }, belongs: { _, _ in true })
     }
     #expect(poll([1, 2]).isEmpty)
     #expect(requests == 25)
     requests = 0
     for _ in 0..<3 { #expect(poll([2, 1]).isEmpty) }
-    #expect(requests == 3)
+    #expect(requests == 9)  // One listing and two child lists per poll, no per-child reads.
     hasTabs = true
     #expect(poll([2]) == [editorB: 10])
     #expect(poll([1]) == [editorA: 10])
@@ -104,6 +102,52 @@ private let editorB = WindowID(pid: 20, number: 202)
     hasTabs = false
     for _ in 0..<3 { #expect(poll([1]) == [editorA: 10]) }
     #expect(poll([1]).isEmpty)
+  }
+
+  @Test(arguments: 0...4)
+  func silentFirstBarRoutesTheNextSwitch(quietPolls: Int) {
+    var discovery = WindowDiscovery<Int>()
+    var known: [WindowID: Int] = [:]
+    var routes = NativeTabRouting<Int>(pid: editorA.pid)
+    func poll(_ host: Int, bar: Bool) {
+      let found = discovery.windows(
+        listed: [host], direct: nil, ownPID: 1, known: known,
+        identify: { $0 == 1 ? editorA : editorB },
+        candidate: { id, _ in candidate(id, "AXWindow", "AXStandardWindow") },
+        confirmed: { _, _ in true })
+      known = Dictionary(uniqueKeysWithValues: found)
+      let bars = discovery.tabBars(
+        for: known, children: { $0 == 10 ? [20, 21] : [3, bar ? 10 : 4] },
+        string: { element, key in
+          if element == 10 { return kAXTabGroupRole }
+          if element < 20 { return kAXButtonRole }
+          return key == kAXRoleAttribute ? kAXRadioButtonRole : "AXTabButton"
+        }, belongs: { _, window in window == host })
+      _ = routes.reconcile(listed: found.map(\.0), alive: [editorA, editorB]) { bars[$0] }
+    }
+    poll(1, bar: false)
+    for _ in 0..<quietPolls { poll(1, bar: false) }
+    poll(1, bar: true)
+    poll(2, bar: true)
+    #expect(routes.tile(for: editorB) == editorA)
+    #expect(routes.tile(for: editorA) == nil)
+    #expect(routes.target(of: editorA) { $0 == editorB && $1 == 10 } == editorB)
+  }
+
+  @Test func unprovenControlsRetryEvenWhenTheChildrenStayTheSame() {
+    var discovery = WindowDiscovery<Int>()
+    func probe(_ role: String?, buttons: [Int]) -> Int? {
+      discovery.tabBars(
+        for: [editorA: 1], children: { $0 == 1 ? [10] : buttons },
+        string: { element, key in
+          if element == 10 { return role }
+          return key == kAXRoleAttribute ? kAXRadioButtonRole : "AXTabButton"
+        }, belongs: { _, _ in true })[editorA]
+    }
+    #expect(probe(nil, buttons: []) == nil)
+    #expect(probe("AXUnknown", buttons: []) == nil)
+    #expect(probe(kAXTabGroupRole, buttons: [20]) == nil)
+    #expect(probe(kAXTabGroupRole, buttons: [20, 21]) == 10)
   }
 
   @Test func unknownTypesRetryAndReusedNumbersKeepTheNewElement() {

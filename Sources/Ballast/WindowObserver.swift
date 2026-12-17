@@ -1651,9 +1651,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           guard let previous = app.windows[id], !CFEqual(previous, element) else { return nil }
           return id
         })
-      let bars = discovery.tabBars(for: windows) { window in
-        NativeTabGroups.bar(in: window) { self.attribute($0, $1) }
-      }
+      let bars = discovery.tabBars(for: windows) { self.attribute($0, $1) }
       let change = routes.reconcile(
         listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused
       ) { bars[$0] }

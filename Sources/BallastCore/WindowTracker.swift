@@ -67,22 +67,33 @@ package struct WindowDiscovery<Element: Hashable> {
   private var resolved: [Element: Observation] = [:]
   private var listedElements: Set<Element> = []
   private var bars: [WindowID: Element] = [:]
+  private var nonTabControls: [WindowID: [Element]] = [:]
   private var barHosts: [WindowID: Element]?
   private var idlePolls = 0
 
   package mutating func invalidateBars() {
     barHosts = nil
     bars = [:]
+    nonTabControls = [:]
     idlePolls = 0
   }
 
   package mutating func tabBars(
-    for windows: [WindowID: Element], find: (Element) -> Element?
+    for windows: [WindowID: Element], children: (Element) -> [Element]?,
+    string: (Element, String) -> String?, belongs: (Element, Element) -> Bool
   ) -> [WindowID: Element] {
     if barHosts != windows {
+      invalidateBars()
       barHosts = windows
-      bars = windows.compactMapValues(find)
-      idlePolls = 0
+    }
+    // A first bar can appear silently. Only skip role reads for the same non-tab controls.
+    for (id, window) in windows where bars[id] == nil {
+      if let bar = NativeTabBar.find(
+        in: window, skipping: nonTabControls[id], updateNonTabs: { nonTabControls[id] = $0 },
+        children: children, string: string, belongs: { belongs($0, window) })
+      {
+        bars[id] = bar
+      }
     }
     return bars
   }
@@ -117,7 +128,10 @@ package struct WindowDiscovery<Element: Hashable> {
     let elements = Set(listed ?? [])
     if isPoll { idlePolls += 1 }
     // A background tab can close without changing AXWindows or sending a notification.
-    if idlePolls >= 4 { invalidateBars() }
+    if idlePolls >= 4 {
+      bars = [:]
+      idlePolls = 0
+    }
     if elements != listedElements {
       invalidateBars()
       listedElements = elements
