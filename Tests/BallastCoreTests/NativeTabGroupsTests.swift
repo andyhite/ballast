@@ -180,15 +180,15 @@ private struct Harness {
     #expect(h.tabs.group(of: b) == nil)
   }
 
-  @Test func appExitEndsEveryGroup() {
-    var h = Harness()
-    h.bars = [a: "bar", b: "bar"]
-    h.step([a])
-    h.step([b])
-    h.tracker.retainApps([])
-    h.tabs.reconcile(listed: nil, tracker: h.tracker) { h.bars[$0] }
-    #expect(h.tabs.group(of: a) == nil)
-    #expect(h.tabs.group(of: b) == nil)
+  @Test func appExitEndsEveryGroup() throws {
+    var routes = NativeTabRouting<String>(pid: 10)
+    _ = routes.reconcile(listed: [a], alive: [a]) { _ in "bar" }
+    _ = routes.reconcile(listed: [b], alive: [a, b]) { _ in "bar" }
+    let tile = try #require(routes.tile(for: b))
+    #expect(routes.isGrouped(tile))
+    #expect(routes.terminate().removed == [tile])
+    #expect(routes.name(of: tile) == nil)
+    #expect(!routes.isGrouped(tile))
   }
 
   @Test func lostEvidenceDoesNotRedirectAnIndependentWindow() {

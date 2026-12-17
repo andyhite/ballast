@@ -43,7 +43,7 @@ import Testing
     tracker.reconcile(pid: a.pid, listed: windows, alive: nil)
     for (id, axis) in [(b, WindowAnchor.Axes.width), (c, .height)] {
       let name = try #require(tracker.name(of: id))
-      let captured = session.updateAnchor(of: name, change: .preserve(axis), tracker: tracker)
+      let captured = session.updateAnchor(of: name, preserving: axis, tracker: tracker)
       try #require(captured)
     }
     let saved = [
@@ -112,8 +112,8 @@ import Testing
     list([b, a])
     let first = try #require(tracker.name(of: a))
     let second = try #require(tracker.name(of: b))
-    #expect(next.updateAnchor(of: first, change: .preserve([]), tracker: tracker) == true)
-    #expect(next.updateAnchor(of: second, change: .preserve(.height), tracker: tracker) == true)
+    #expect(next.updateAnchor(of: first, preserving: [], tracker: tracker) == true)
+    #expect(next.updateAnchor(of: second, preserving: .height, tracker: tracker) == true)
     list(nil)
     desk.carried.prune(started: { _ in nil }, alive: nil)
     let edited = WindowAnchor(width: nil, height: 0.25)

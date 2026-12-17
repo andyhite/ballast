@@ -85,6 +85,21 @@ import Testing
     #expect(tutorial.model.space(code)!.windows == start.space(code)!.windows)
   }
 
+  @Test func monocleReturnsToEachSpacesLastLayout() {
+    var tutorial = Tutorial()
+    tutorial.perform(.setFocusedLayout(.grid))
+    tutorial.perform(.toggleMonocle)
+    #expect(tutorial.layout == .monocle)
+    tutorial.perform(.showSpaceAt(1))
+    tutorial.perform(.setFocusedLayout(.monocle))
+    tutorial.perform(.toggleMonocle)
+    #expect(tutorial.layout == .bsp)
+    tutorial.perform(.showSpaceAt(0))
+    #expect(tutorial.layout == .monocle)
+    tutorial.perform(.toggleMonocle)
+    #expect(tutorial.layout == .grid)
+  }
+
   @Test func actionsOffTheLessonChangeTheSampleButDoNotAdvance() {
     var tutorial = Tutorial()
     let focused = tutorial.perform(.focusNext)

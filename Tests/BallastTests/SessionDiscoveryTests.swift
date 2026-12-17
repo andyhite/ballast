@@ -64,10 +64,12 @@ private final class Run {
   }
 
   func quitApps() {
-    let delta = desk.tracker.retainApps([])
-    discovery.discover(
-      delta, decisions: [:], fixed: [], recovery: recovery, key: desk.key, closed: false)
-    for id in delta.removed { session.remove(id) }
+    for pid in Set(desk.tracker.windows.map(\.pid)).sorted() {
+      let delta = desk.tracker.terminate(pid)
+      discovery.discover(
+        delta, decisions: [:], fixed: [], recovery: recovery, key: desk.key, closed: false)
+      for id in delta.removed { session.remove(id) }
+    }
   }
 
   var group: StackGroup? { session.model.space(home)?.stackGroups.first }
@@ -253,7 +255,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     let store = preferences.store
     let hints = stackHints()
     let initial = try #require(store.generation)
-    try #require(store.save(hints, generation: initial))
+    _ = try #require(store.checkpoint(hints, closed: [], generation: initial))
     let run = Run(store: store)
     run.list([a])
     try run.pass()
@@ -278,7 +280,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       #expect(run.collections == 2)
       preferences.setEnabled(true)
     }
-    #expect(!store.save(hints, generation: stale))
+    #expect(store.checkpoint(hints, closed: [], generation: stale) == nil)
     run.list([a, b, c])
     try run.pass()
     #expect(run.order == [a])
@@ -578,7 +580,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       clock: { [self] in Date(timeIntervalSince1970: time + elapsed.withLock { $0 }) })
     if let hints {
       let generation = try #require(store.generation)
-      try #require(store.save(hints, generation: generation))
+      _ = try #require(store.checkpoint(hints, closed: [], generation: generation))
     }
     return store
   }
@@ -1216,7 +1218,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(saved.map(\.record.identity) == [identity(c)])
   }
 
-  @Test func ignoreFixedExpiryDeletedSpaceAndSameProcess() throws {
+  @Test @MainActor func ignoreFixedExpiryDeletedSpaceAndSameProcess() throws {
     let removed = Configuration(spaces: [.init(id: 100, name: "Gone")]).spaceOrder[0]
     let run = Run(store: try launch([hint(a), hint(b, space: removed), hint(c)]))
     run.list([b, c], fixed: [c])
@@ -1226,7 +1228,9 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.order == [c])
     #expect(run.session.model.space(home)?.floating == [c])
     #expect(run.desk.moves.allSatisfy { $0 == c })
-    try #require(run.discovery.store.clear())
+    let preferences = SessionSandbox().resume(run.discovery.store)
+    preferences.clear()
+    try #require(preferences.cleared)
     _ = try launch([hint(a), hint(b, at: seen.addingTimeInterval(1))], time: 1)
     let past = Run(store: try launch(time: 604_800))
     past.list([a, b])
@@ -1380,11 +1384,15 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
   }
 
   @Test(arguments: [true, false])
-  func optOutDuringCollectionCannotMoveOrResave(clear: Bool) throws {
+  @MainActor func optOutDuringCollectionCannotMoveOrResave(clear: Bool) throws {
     let store = try launch([hint(a)])
     let run = Run(store: store)
     run.list([a])
-    try run.pass(during: { #expect(clear ? store.clear() : store.setEnabled(false)) })
+    let preferences = SessionSandbox().resume(store)
+    try run.pass(during: {
+      if clear { preferences.clear() } else { preferences.setEnabled(false) }
+    })
+    #expect(preferences.error == nil)
     #expect(run.order.isEmpty)
     #expect(run.desk.moves.isEmpty)
     let other = try launch()
@@ -1399,14 +1407,18 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
   }
 
   @Test(arguments: [true, false], Phase.allCases)
-  fileprivate func optOutRollsBackPlacement(clear: Bool, phase: Phase) throws {
+  @MainActor fileprivate func optOutRollsBackPlacement(clear: Bool, phase: Phase) throws {
     let store = try launch(stackHints([a, b]))
     let run = Run(store: store)
     run.list([a, b])
     let before = run.session.model
     let frames = run.desk.frames
     let token = try #require(store.generation)
-    let invalidate = { #expect(clear ? store.clear() : store.setEnabled(false)) }
+    let preferences = SessionSandbox().resume(store)
+    let invalidate = {
+      if clear { preferences.clear() } else { preferences.setEnabled(false) }
+      #expect(preferences.error == nil)
+    }
     switch phase {
     case .eligibility, .fullscreen:
       if phase == .fullscreen { run.desk.unconcealable = [a, b] }

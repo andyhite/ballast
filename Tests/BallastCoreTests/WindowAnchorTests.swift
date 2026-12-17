@@ -22,8 +22,8 @@ import Testing
       neighbor = windows[1]
     }
 
-    mutating func update(_ change: WindowAnchor.Change) -> Bool {
-      session.updateAnchor(of: name, change: change, tracker: tracker)
+    mutating func update(_ axes: WindowAnchor.Axes) -> Bool {
+      session.updateAnchor(of: name, preserving: axes, tracker: tracker)
     }
 
     mutating func place(
@@ -52,27 +52,21 @@ import Testing
 
   @Test func intentionalChangesLearnOnlySelectedAxesFromCommittedTargets() throws {
     var rig = try Rig()
-    #expect(rig.update(.preserve(.width)) == false)
+    #expect(rig.update(.width) == false)
     // AX still reports a different, intermediate size.
     try rig.place(width: 1001)
-    #expect(rig.update(.resized(.width)) == false)
-    #expect(rig.update(.preserve(.width)) == true)
+    #expect(rig.update(.width) == true)
     let target = try #require(rig.session.placedFrames[rig.fixture.one]?.first?.frame)
     #expect(target.width != rig.desktop.client.frames[rig.window]?.width)
     let first = WindowAnchor(width: target.width / 1001, height: nil)
     #expect(rig.saved == first)
     try rig.place(ratio: 0.3)
-    #expect(rig.update(.preserve(.width)) == false)
-    #expect(rig.update(.preserve([.width, .height])) == true)
+    #expect(rig.update(.width) == false)
+    #expect(rig.update([.width, .height]) == true)
     #expect(rig.saved == WindowAnchor(width: first.width, height: 1))
-    try rig.place(.grid)
-    #expect(rig.update(.resized(.width)) == true)
-    #expect(rig.saved == WindowAnchor(width: 0.5, height: 1))
-    #expect(rig.update(.preserve(.height)) == true)
-    try rig.place(.stack, ratio: 0.6)
-    #expect(rig.update(.resized(.width)) == false)
+    #expect(rig.update(.height) == true)
     #expect(rig.saved == WindowAnchor(width: nil, height: 1))
-    #expect(rig.update(.preserve([])) == true)
+    #expect(rig.update([]) == true)
     #expect(rig.session.anchors.isEmpty)
   }
 
@@ -95,7 +89,7 @@ import Testing
     let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: .init(), input: input)
     rig.session.commit(pass)
     #expect(pass.placed.first?.frame.size == CGSize(width: 900, height: 800))
-    #expect(rig.update(.preserve([.width, .height])) == true)
+    #expect(rig.update([.width, .height]) == true)
     let original = WindowAnchor(width: 0.5, height: 1)
     #expect(rig.saved == original)
     for (destination, expected) in [(rig.fixture.three, 600), (rig.fixture.two, 900)] {
@@ -115,7 +109,7 @@ import Testing
   @Test func restartUsesTodaysWorkAreaNotTheLastConstrainedFrame() throws {
     var rig = try Rig()
     try rig.place(width: 1800)
-    #expect(rig.update(.preserve(.width)) == true)
+    #expect(rig.update(.width) == true)
     try rig.place(width: 1800, minimum: 1100)
     let actual = try #require(rig.session.placedFrames[rig.fixture.one]?.first?.frame)
     #expect(actual.width == 700)
@@ -143,16 +137,16 @@ import Testing
   @Test func invalidAndSuspendedPlacementsCannotReplaceAnAnchor() throws {
     var rig = try Rig()
     try rig.place(ratio: 0.4)
-    #expect(rig.update(.preserve(.width)) == true)
+    #expect(rig.update(.width) == true)
     try rig.place(width: 0)
-    #expect(rig.update(.preserve(.height)) == false)
+    #expect(rig.update(.height) == false)
     for layout in [LayoutName.monocle, .floating, .stack] {
       try rig.place(layout, maximize: layout == .stack)
-      #expect(rig.update(.resized(.width)) == false)
+      #expect(rig.update([.width, .height]) == false)
     }
     rig.session.model.setFloating(rig.window, true)
     try rig.place()
-    #expect(rig.update(.resized(.width)) == false)
+    #expect(rig.update([.width, .height]) == false)
     #expect(rig.saved == WindowAnchor(width: 0.4, height: nil))
   }
 
@@ -176,7 +170,6 @@ import Testing
       let floating = floated || layout == .floating
       #expect(outcome.width?.length == (floating ? 600 : width))
       #expect(outcome.height?.length == (floating ? 400 : 800))
-      #expect(rig.update(.resized([.width, .height])) == false)
       #expect(rig.saved == saved)
     }
     if floated { rig.session.model.setFloating(rig.window, false) }
@@ -230,14 +223,14 @@ import Testing
   @Test func hidingAndIncompleteListingsKeepAnchorsUntilConfirmedClosure() throws {
     var rig = try Rig()
     try rig.place()
-    #expect(rig.update(.preserve(.width)) == true)
+    #expect(rig.update(.width) == true)
     let saved = rig.saved
     _ = try rig.session.show(rig.fixture.two, raise: false, desktop: rig.desktop).get()
     #expect(rig.session.concealer.concealed[rig.window] != nil)
-    #expect(rig.update(.preserve([.width, .height])) == false)
+    #expect(rig.update([.width, .height]) == false)
     _ = try rig.session.show(rig.fixture.one, raise: false, desktop: rig.desktop).get()
     rig.reconcile([rig.neighbor], alive: [rig.window, rig.neighbor])
-    #expect(rig.update(.preserve(.height)) == false)
+    #expect(rig.update(.height) == false)
     rig.reconcile(nil, alive: nil)
     rig.reconcile([rig.neighbor], alive: [])
     #expect(rig.saved == saved)
@@ -247,43 +240,38 @@ import Testing
     #expect(rig.saved == nil)
     rig.reconcile([rig.window, rig.neighbor], alive: nil)
     try rig.place()
-    #expect(rig.update(.preserve(.width)) == false)
+    #expect(rig.update(.width) == false)
   }
 
   @Test func replacementRetiresTheOldLifetimeEvenWhenTheSpaceSlotSurvives() throws {
     var rig = try Rig()
     try rig.place()
-    #expect(rig.update(.preserve(.width)) == true)
+    #expect(rig.update(.width) == true)
     rig.reconcile([rig.window, rig.neighbor], alive: nil, replace: true)
     #expect(rig.saved == nil)
     let replacement = try #require(rig.tracker.name(of: rig.window))
     try rig.place(ratio: 0.7)
     let changed = rig.session.updateAnchor(
-      of: replacement, change: .preserve(.width), tracker: rig.tracker)
+      of: replacement, preserving: .width, tracker: rig.tracker)
     #expect(changed)
-    #expect(rig.update(.preserve([])) == false)
+    #expect(rig.update([]) == false)
     #expect(rig.saved == WindowAnchor(width: 0.7, height: nil))
   }
 
-  @Test func onlyAnIntentionalHeightChangeReplacesTheStoredShare() throws {
+  @Test func addingHeightCapturesTheCommittedGridShareWithoutReplacingWidth() throws {
     var rig = try Rig()
     try rig.place()
-    #expect(rig.update(.preserve([.width, .height])) == true)
+    #expect(rig.update(.width) == true)
     let space = try #require(rig.session.model.space(rig.fixture.one))
     var input = LayoutInput(
       bounds: CGRect(x: 0, y: 0, width: 1200, height: 880),
       reserved: EdgeInsets(top: 40), gap: 14, outerGap: 20, windows: space.windows)
+    input.anchors = rig.session.anchors
     input.preferences.gridColumns = 1
     rig.session.commit(
       LayoutPass(space: space, screen: 1, layout: .grid, state: .init(), input: input))
-    #expect(rig.update(.resized(.height)) == true)
+    #expect(rig.update([.width, .height]) == true)
     let saved = WindowAnchor(width: 0.5, height: 393 / 800)
-    #expect(rig.saved == saved)
-    try rig.place(.scrolling)
-    #expect(rig.update(.resized(.height)) == false)
-    try rig.place(ratio: 0.3)
-    try rig.session.startComparison(focused: rig.window, desktop: rig.desktop)
-    #expect(rig.update(.resized([.width, .height])) == false)
     #expect(rig.saved == saved)
   }
 }

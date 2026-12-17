@@ -68,7 +68,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 
   @Test func resumeReconcilesOnceAndFollowsFocusAcrossUndocking() throws {
     var (session, desktop) = try start()
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     var recovery = Recovery()
     for pid in Set(all.map(\.pid)) {
       tracker.reconcile(pid: pid, listed: all.filter { $0.pid == pid }, alive: Set(all))
@@ -95,7 +95,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     changed.setRule(.init(bundleID: "editor", space: one.rawValue, policy: .float))
     let rule = changed.adoption(of: "editor", resizable: true)
     let deltas = [
-      tracker.retainApps([10, 20]),
+      tracker.terminate(30),
       tracker.reconcile(pid: 10, listed: [a2], alive: alive, afterPause: true),
       tracker.reconcile(
         pid: 20, listed: [b1, newcomer, b2, newcomer], alive: alive, afterPause: true),

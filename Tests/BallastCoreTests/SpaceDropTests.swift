@@ -18,7 +18,7 @@ struct DropRig {
   let fixture = SpaceTransitionTests()
   var session: SpaceSession
   let desktop: ScriptedDesktop
-  var tracker = WindowTracker()
+  var tracker = TrackedApps()
 
   var one: SpaceID { fixture.one }
   var two: SpaceID { fixture.two }

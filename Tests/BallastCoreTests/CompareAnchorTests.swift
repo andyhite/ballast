@@ -31,10 +31,8 @@ import Testing
     let requested = try #require(outcomes[0]?.width?.requested)
 
     func checkSuspension(_ split: CompareSplit, paired: Bool) {
-      #expect(spaces.updateAnchor(of: name, change: .resized(.width), tracker: tracker) == false)
       #expect(
-        spaces.updateAnchor(of: name, change: .preserve([.width, .height]), tracker: tracker)
-          == false)
+        spaces.updateAnchor(of: name, preserving: [.width, .height], tracker: tracker) == false)
       #expect(spaces.anchors == saved)
       let left = spaces.anchorOutcome(for: first)?.width
       #expect(left?.requested == requested)

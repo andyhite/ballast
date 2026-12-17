@@ -12,13 +12,6 @@ public struct WindowAnchor: Equatable, Sendable {
     public static let height = Self(rawValue: 2)
   }
 
-  public enum Change: Sendable {
-    /// Select the desired axes. An empty selection removes the anchor.
-    case preserve(Axes)
-    /// Only for the initiating window and axes of a committed manual resize.
-    case resized(Axes)
-  }
-
   public var axes: Axes {
     var result: Axes = []
     if width != nil { result.insert(.width) }
@@ -166,27 +159,17 @@ extension SpaceSession {
     return (frame.size, area.size)
   }
 
+  /// Select the desired axes. An empty selection removes the anchor.
   @discardableResult
   public mutating func updateAnchor(
-    of name: WindowName, change: WindowAnchor.Change, tracker: some WindowTracking
+    of name: WindowName, preserving desired: WindowAnchor.Axes, tracker: some WindowTracking
   ) -> Bool {
     let window = name.window
     guard tracker.name(of: window)?.lifetime == name.lifetime,
       let id = model.memberSpaceID(containing: window)
     else { return false }
     let old = anchors[window]
-    let existing = old?.axes ?? []
-    let desired: WindowAnchor.Axes
-    var capture: WindowAnchor.Axes
-    switch change {
-    case .preserve(let axes):
-      desired = axes
-      capture = axes.subtracting(existing)
-    case .resized(let changed):
-      desired = existing
-      capture = changed.intersection(existing)
-      if anchorAreas[id]?.layout == .scrolling { capture.remove(.height) }
-    }
+    let capture = desired.subtracting(old?.axes ?? [])
 
     var width = desired.contains(.width) ? old?.width : nil
     var height = desired.contains(.height) ? old?.height : nil

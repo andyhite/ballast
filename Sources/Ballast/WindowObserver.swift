@@ -551,7 +551,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     tracker: some WindowTracking, restart: SessionDiscovery, save: (SpaceSession) -> Bool
   ) throws(TransitionRefusal) -> Bool {
     var next = session
-    guard next.updateAnchor(of: name, change: .preserve(axes), tracker: tracker) else {
+    guard next.updateAnchor(of: name, preserving: axes, tracker: tracker) else {
       return false
     }
     guard save(next) else { throw .notSaved(stranded: []) }

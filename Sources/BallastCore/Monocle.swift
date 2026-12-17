@@ -31,20 +31,6 @@ public enum MonocleLayout {
     result.raised = floated ?? shown
     return result
   }
-
-  /// The tiled window `offset` places after `focus` in Space order, wrapping at both ends
-  /// (-1 is previous). With no tiled `focus`, forward starts at the first window and
-  /// backward at the last.
-  public static func step(from focus: WindowID?, by offset: Int, in tiled: [WindowID])
-    -> WindowID?
-  {
-    guard !tiled.isEmpty else { return nil }
-    guard let focus, let i = tiled.firstIndex(of: focus) else {
-      return offset >= 0 ? tiled.first : tiled.last
-    }
-    let n = tiled.count
-    return tiled[((i + offset) % n + n) % n]
-  }
 }
 
 /// What one Space shows right now, beyond window order and focus (which `SpaceModel` owns).
@@ -66,8 +52,6 @@ public struct SpaceLayoutState: Equatable, Sendable {
   /// Logical frames floating windows had before they were maximized, kept until the first
   /// pass after the maximize ends puts them back. Session state, never saved.
   private var unmaximized: [WindowID: CGRect] = [:]
-  /// The layout Monocle was toggled from; nil unless Monocle is a session choice.
-  private var previous: LayoutName?
 
   public init(layout: LayoutName = .stack, primaryRatio: CGFloat = 0.5) {
     self.layout = layout
@@ -83,13 +67,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
 
   public var isMonocle: Bool { layout == .monocle }
 
-  public mutating func setPrimaryRatio(_ ratio: CGFloat) { primaryRatio = ratio }
-
-  public mutating func setBSPSizing(_ sizing: BSPLayout.Sizing) { bspSizing = sizing }
-
   public mutating func setTrackSizing(_ sizing: TrackLayout.Sizing) { trackSizing = sizing }
-
-  public mutating func setScrollSizing(_ sizing: ScrollingLayout.Sizing) { scrollSizing = sizing }
 
   /// Call after each pass that arranged Scrolling (focus, windows or display changed), so
   /// the strip stays built around the column last shown when focus is on no tiled window.
@@ -104,35 +82,12 @@ public struct SpaceLayoutState: Equatable, Sendable {
       to: input.sizingTiles, groupSize: input.preferences.trackGroupSize)
   }
 
-  /// A new display setup resolved this Space. It follows the setup's layout unless Monocle
-  /// was toggled on in this session, which stays until toggled off.
-  public mutating func setupChanged(_ resolved: ResolvedSpace) {
-    if previous == nil { layout = resolved.layout }
-  }
-
   /// Shows `layout` for this session, chosen directly. Every layout's sizing is kept, so
-  /// coming back to one restores it. Choosing Monocle remembers the layout it came from, so
-  /// toggling Monocle returns there; any other choice ends Monocle. A change ends maximize.
+  /// coming back to one restores it. A change ends maximize.
   public mutating func select(_ layout: LayoutName) {
     guard layout != self.layout else { return }
     maximized = nil
-    previous = layout == .monocle ? self.layout : nil
     self.layout = layout
-  }
-
-  /// Enters Monocle from the current layout, or leaves it for the layout it came from
-  /// (Stack when the setup assigned Monocle). Ends any maximize.
-  public mutating func toggleMonocle() {
-    maximized = nil
-    if let back = previous {
-      layout = back
-      previous = nil
-    } else if isMonocle {
-      layout = .stack
-    } else {
-      previous = layout
-      layout = .monocle
-    }
   }
 
   /// Applies changed layout preferences to this session's state: only what a preference

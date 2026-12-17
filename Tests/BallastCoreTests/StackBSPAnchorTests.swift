@@ -173,8 +173,11 @@ import Testing
     var (session, _) = try fixture.start()
     let space = try #require(session.model.space(fixture.one))
     let first = space.windows[0]
-    var state = SpaceLayoutState(layout: layout, primaryRatio: 0.63)
-    state.setBSPSizing(.init(ratios: [0.38, 0.67, 0.77]))
+    var state = SpaceLayoutState(layout: .bsp, primaryRatio: 0.63)
+    var live = LayoutInput(bounds: area, windows: space.windows)
+    state.resize(first, axis: .columns, by: -120, in: &live)
+    state.select(layout)
+    #expect(state.bspSizing.ratios == [0.38])
     var input = LayoutInput(
       bounds: area, windows: space.windows,
       minimums: [space.windows[1]: CGSize(width: 700, height: 40)])
@@ -198,7 +201,7 @@ import Testing
       #expect(state.arrange(input, focus: nil).tiles == pass.placed)
     }
     #expect(state.primaryRatio == 0.63)
-    #expect(state.bspSizing.ratios == [0.38, 0.67, 0.77])
+    #expect(state.bspSizing.ratios == [0.38])
     input.anchors.removeAll()
     let ordinary = state.arrange(input, focus: nil)
     #expect(ordinary.tiles.first?.frame.width == (layout == .stack ? 1100 : 684))

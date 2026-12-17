@@ -2,18 +2,6 @@ import ApplicationServices
 import Foundation
 
 extension NativeTabGroups where Bar == AXUIElement {
-  /// Pass the observer's gated attribute reader. No AX calls are needed for a missing
-  /// listing, and no window is discovered or identified by probing a tab button.
-  public mutating func reconcile(
-    listed: [WindowID]?, tracker: WindowTracker, windows: [WindowID: AXUIElement],
-    attribute: (AXUIElement, String) -> CFTypeRef?
-  ) {
-    reconcile(listed: listed, tracker: tracker) { id in
-      guard let window = windows[id] else { return nil }
-      return Self.bar(in: window, attribute: attribute)
-    }
-  }
-
   public static func bar(
     in window: AXUIElement, attribute: (AXUIElement, String) -> CFTypeRef?
   ) -> AXUIElement? {

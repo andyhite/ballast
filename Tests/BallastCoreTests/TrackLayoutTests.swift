@@ -358,10 +358,10 @@ private struct Fixture {
     f.group(3, .previous)
     var state = SpaceLayoutState(layout: .grid)
     state.setTrackSizing(f.sizing)
-    for window in f.w {
-      state.setScrollSizing(
-        ScrollingLayout.resize(state.scrollSizing, f.input, window: window, by: 90))
-    }
+    var live = f.input
+    state.select(.scrolling)
+    for window in f.w { state.resize(window, axis: .columns, by: 90, in: &live) }
+    state.select(.grid)
     f.model.remove(f.w[1])
     f.model.move(f.w[3], to: f.model.spaceOrder[1])
     f.model.setFloating(f.w[4], true)
@@ -414,7 +414,10 @@ private struct Fixture {
     f.group(1, .previous)
     var state = SpaceLayoutState(layout: .track)
     state.setTrackSizing(f.sizing)
-    state.setScrollSizing(ScrollingLayout.resize(.init(), f.input, window: f.w[1], by: 90))
+    var live = f.input
+    state.select(.scrolling)
+    state.resize(f.w[1], axis: .columns, by: 90, in: &live)
+    state.select(.track)
     var session = SpaceSession(model: f.model)
     let key = LayoutKey(space: f.id, screen: 1)
     session.layoutStates[key] = state
@@ -457,7 +460,7 @@ private struct Fixture {
     #expect(grouped == f.arrange())
 
     // Docking keeps the groups; the bigger display only rescales them.
-    state.setupChanged(resolved(docked, f.model))
+    state.select(resolved(docked, f.model).layout)
     #expect(state.layout == .grid)
     f.bounds = external
     expectUsable(state.arrange(f.input, focus: nil), f.input)
@@ -471,7 +474,7 @@ private struct Fixture {
     f.model.move(f.w[3], to: f.id)
     state.windowsChanged(f.input)
 
-    state.setupChanged(resolved(alone, f.model))
+    state.select(resolved(alone, f.model).layout)
     #expect(state.layout == .track)
     f.bounds = laptop
     f.sizing = state.trackSizing

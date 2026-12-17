@@ -9,7 +9,7 @@ private final class Picker {
   var enabled = true
   var permission = true
   var checks = 0
-  var tracker = WindowTracker()
+  var tracker = TrackedApps()
   let ids = (1...4).map { WindowID(pid: 987_654, number: $0) }
   let space = SpaceModel(names: ["Work"]).spaceOrder[0]
   var requests: [WindowID] = []
@@ -185,7 +185,7 @@ private final class Picker {
       if replace {
         picker.tracker.reconcile(pid: id.pid, listed: picker.ids, alive: nil, replaced: [id])
       } else {
-        picker.tracker.retainApps([])
+        picker.tracker.terminate(id.pid)
       }
       return good
     }

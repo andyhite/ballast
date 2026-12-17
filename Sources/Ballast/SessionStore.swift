@@ -124,14 +124,6 @@ final class SessionStore: Sendable {
     }
   }
 
-  @discardableResult
-  func clear() -> Bool {
-    state.withLock { state in
-      if state.generation != nil { state.generation = UUID() }
-      return erase(&state)
-    }
-  }
-
   func evidenceKey() -> SymmetricKey? {
     state.withLock { state in
       let now = clock()
@@ -206,10 +198,6 @@ final class SessionStore: Sendable {
 
   /// `verified` is in live Space order. Omission, including an entire app quitting,
   /// never implies an individual close. A successful save supersedes older queued work.
-  func save(_ verified: [SessionHint], closed: Set<UUID> = [], generation: UUID) -> Bool {
-    checkpoint(verified, closed: closed, generation: generation) != nil
-  }
-
   /// Return the new token under the lock: a concurrent clear must not be mistaken for our save.
   func checkpoint(_ verified: [SessionHint], closed: Set<UUID>, generation: UUID) -> UUID? {
     state.withLock { state in

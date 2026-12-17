@@ -24,9 +24,18 @@ final class SessionSandbox {
   @MainActor func launch(time: Double = 10) -> SessionPreferences {
     let store = SessionStore(
       file: file, loadKey: { [key] in key }, clock: { Date(timeIntervalSince1970: time) })
-    return SessionPreferences(
-      defaults: defaults, store: store, provision: { [keys] in keys.store.provision() != nil },
-      resetKey: { [keys] in keys.store.reset() })
+    return preferences(for: store)
+  }
+
+  @MainActor func resume(_ store: SessionStore) -> SessionPreferences {
+    defaults.set("on", forKey: "sessionRestoration")
+    return preferences(for: store)
+  }
+
+  @MainActor private func preferences(for store: SessionStore) -> SessionPreferences {
+    SessionPreferences(
+      defaults: defaults, store: store, provision: { self.keys.store.provision() != nil },
+      resetKey: { self.keys.store.reset() })
   }
 
   @discardableResult
@@ -37,8 +46,7 @@ final class SessionSandbox {
       space: Configuration.defaults.spaceOrder[0], floating: false, lastSeen: store.now,
       nickname: "Private label")
     let token = try #require(store.generation)
-    try #require(store.save([hint], generation: token))
-    return try #require(store.generation)
+    return try #require(store.checkpoint([hint], closed: [], generation: token))
   }
 }
 
@@ -65,7 +73,7 @@ final class SessionSandbox {
     #expect(saved.first?.nickname == "Private label")
     preferences.clear()
     #expect(preferences.enabled && preferences.cleared)
-    #expect(!store.save(saved, generation: beforeClear))
+    #expect(store.checkpoint(saved, closed: [], generation: beforeClear) == nil)
     #expect(try box.file.read(using: box.key) == nil)
     try box.save(store)
     let reads = keys.reads
@@ -79,7 +87,7 @@ final class SessionSandbox {
     #expect(!box.launch().enabled)
     reopened.setEnabled(true)
     #expect(reopened.enabled && keys.adds == 3)
-    #expect(!reopened.store.save(saved, generation: beforeDisable))
+    #expect(reopened.store.checkpoint(saved, closed: [], generation: beforeDisable) == nil)
     #expect(try box.file.read(using: box.key) == nil)
     #expect(box.defaults.bool(forKey: "showLayoutInMenuBar") == upgrade)
   }

@@ -246,12 +246,14 @@ private func expectBSP(
     var state = SpaceLayoutState(layout: .bsp)
     let sizing = BSPLayout.resize(
       state.bspSizing, input, window: windows(4)[0], axis: .columns, by: 200)
-    state.setBSPSizing(sizing)
+    var live = input
+    #expect(state.resize(windows(4)[0], axis: .columns, by: 200, in: &live))
+    #expect(state.bspSizing == sizing)
     let resized = state.arrange(input, focus: nil)
     #expect(resized == BSPLayout.arrange(input, sizing: sizing))
     #expect(resized.tiles[0].frame.width == 920)
-    state.toggleMonocle()
-    state.toggleMonocle()
+    state.select(.monocle)
+    state.select(.bsp)
     #expect(state.layout == .bsp)
     #expect(state.arrange(input, focus: nil) == resized)
   }

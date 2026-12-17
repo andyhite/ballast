@@ -205,43 +205,4 @@ private func expectGrid(
     #expect(GridLayout.shape(input) == GridLayout.Shape(columns: 2, rows: 2, count: 4))
     expectGrid(result, input)
   }
-
-  @Test func dividerResizeMovesOneBoundaryWithinMinimums() {
-    let w = windows(6)
-    let input = LayoutInput(
-      bounds: laptop, windows: w, minimums: [w[1]: CGSize(width: 300, height: 0)])
-    let even = GridLayout.arrange(input)
-    #expect(even.tiles.prefix(3).map(\.frame.width) == [480, 480, 480])
-
-    var sizing = GridLayout.resize(.init(), input, .columns, divider: 0, by: 100)
-    let wider = GridLayout.arrange(input, sizing: sizing)
-    #expect(wider.tiles.prefix(3).map(\.frame.width) == [580, 380, 480])
-    #expect(wider.tiles[3...].map(\.frame.width) == [580, 380, 480])
-    expectGrid(wider, input)
-
-    // Column 1 stops at its 300pt minimum.
-    sizing = GridLayout.resize(sizing, input, .columns, divider: 0, by: 500)
-    #expect(
-      GridLayout.arrange(input, sizing: sizing).tiles.prefix(3).map(\.frame.width) == [
-        660, 300, 480,
-      ])
-
-    sizing = GridLayout.resize(sizing, input, .rows, divider: 0, by: -150)
-    let rows = GridLayout.arrange(input, sizing: sizing)
-    #expect(rows.tiles.map(\.frame.height) == [300, 300, 300, 600, 600, 600])
-    expectGrid(rows, input)
-
-    // Nonsense dividers and deltas leave sizing alone.
-    #expect(GridLayout.resize(sizing, input, .columns, divider: 2, by: 10) == sizing)
-    #expect(GridLayout.resize(sizing, input, .rows, divider: -1, by: 10) == sizing)
-    #expect(GridLayout.resize(sizing, input, .rows, divider: 0, by: .nan) == sizing)
-
-    // A shape change falls back to even sizes; the old sizing returns with the old shape.
-    var more = input
-    more.windows = windows(8)
-    let changed = GridLayout.arrange(more, sizing: sizing)
-    #expect(Set(changed.tiles.prefix(4).map(\.frame.width)).count == 1)
-    expectGrid(changed, more)
-    #expect(GridLayout.arrange(input, sizing: sizing) == rows)
-  }
 }

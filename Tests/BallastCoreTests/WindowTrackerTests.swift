@@ -276,21 +276,23 @@ private let editorB = WindowID(pid: 20, number: 202)
 
   @Test(arguments: [false, true])
   func remainingTileFillsTheGapOnCloseOrQuit(quit: Bool) throws {
-    var tracker = WindowTracker()
+    var finder = NativeTabRouting<String>(pid: 10)
+    var editor = NativeTabRouting<String>(pid: 20)
     var model = SpaceModel(names: ["One"])
-    model.apply(tracker.reconcile(pid: 10, listed: [finderTab1], alive: nil))
-    model.apply(tracker.reconcile(pid: 20, listed: [editorA], alive: nil))
+    model.apply(finder.reconcile(listed: [finderTab1], alive: nil) { _ in nil }.delta)
+    model.apply(editor.reconcile(listed: [editorA], alive: nil) { _ in nil }.delta)
     let change: WindowDelta
     if quit {
-      change = tracker.retainApps([10])
+      change = editor.terminate()
     } else {
-      change = tracker.reconcile(pid: 20, listed: [], alive: [finderTab1, editorA])
+      change = editor.reconcile(listed: [], alive: [finderTab1, editorA]) { _ in nil }.delta
     }
     try #require(change.listingChanged)
     model.apply(change)
     let space = try #require(model.space(model.focusedSpace))
     let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let input = LayoutInput(bounds: bounds, windows: space.windows.filter(tracker.listed.contains))
+    let listed = space.windows.filter { finder.listed.contains($0) || editor.listed.contains($0) }
+    let input = LayoutInput(bounds: bounds, windows: listed)
     #expect(StackLayout.arrange(input).tiles == [WindowFrame(finderTab1, bounds)])
   }
 
@@ -341,15 +343,17 @@ private let editorB = WindowID(pid: 20, number: 202)
   }
 
   @Test func quittingRemovesEveryWindowOfTheApp() {
-    var tracker = WindowTracker()
+    var finder = NativeTabRouting<String>(pid: 10)
+    var editor = NativeTabRouting<String>(pid: 20)
     var model = SpaceModel(names: ["One"])
-    model.apply(tracker.reconcile(pid: 10, listed: [finderTab1], alive: [finderTab1]))
-    model.apply(tracker.reconcile(pid: 20, listed: [editorA, editorB], alive: [editorA, editorB]))
-    let delta = tracker.retainApps([10])
+    model.apply(finder.reconcile(listed: [finderTab1], alive: [finderTab1]) { _ in nil }.delta)
+    let both = [editorA, editorB]
+    model.apply(editor.reconcile(listed: both, alive: Set(both)) { _ in nil }.delta)
+    let delta = editor.terminate()
     #expect(delta.removed == [editorA, editorB])
     model.apply(delta)
     #expect(model.space(model.spaceOrder[0])?.windows == [finderTab1])
-    #expect(tracker.retainApps([10]).isEmpty)
+    #expect(editor.terminate().isEmpty)
   }
 }
 

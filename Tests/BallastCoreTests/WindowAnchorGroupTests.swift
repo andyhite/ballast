@@ -28,7 +28,7 @@ import Testing
         LayoutPass(space: space, screen: 1, layout: .grid, state: .init(), input: input))
       let name = try #require(tracker.name(of: window))
       let saved = session.updateAnchor(
-        of: name, change: .preserve([.width, .height]), tracker: tracker)
+        of: name, preserving: [.width, .height], tracker: tracker)
       try #require(saved)
     }
     let originals = session.anchors

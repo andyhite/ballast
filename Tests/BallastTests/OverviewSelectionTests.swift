@@ -10,6 +10,42 @@ private let remote = WindowID(pid: local.pid, number: 2)
 private let draft = WindowID(pid: local.pid, number: 5)
 private let other = WindowID(pid: local.pid, number: 4)
 
+/// The observer's per-app routes behind `WindowTracking`: the real path to names, rename and quit.
+struct TrackedApps: WindowTracking {
+  private var apps: [Int32: NativeTabRouting<String>] = [:]
+  private(set) var windows: Set<WindowID> = []
+
+  var listed: Set<WindowID> { apps.values.reduce(into: []) { $0.formUnion($1.listed) } }
+
+  func name(of window: WindowID) -> WindowName? { apps[window.pid]?.name(of: window) }
+
+  func isPresent(_ window: WindowID) -> Bool { apps[window.pid]?.listed.contains(window) ?? false }
+
+  @discardableResult
+  mutating func reconcile(
+    pid: Int32, listed: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = []
+  ) -> WindowDelta {
+    let delta = apps[pid, default: NativeTabRouting(pid: pid)].reconcile(
+      listed: listed, alive: alive, replaced: replaced
+    ) { _ in nil }.delta
+    windows.formUnion(delta.added)
+    windows.subtract(delta.removed)
+    return delta
+  }
+
+  @discardableResult
+  mutating func rename(_ name: WindowName, to input: String?) -> Bool {
+    apps[name.window.pid]?.rename(name, to: input) ?? false
+  }
+
+  @discardableResult
+  mutating func terminate(_ pid: Int32) -> WindowDelta {
+    let delta = apps[pid]?.terminate() ?? WindowDelta()
+    windows.subtract(delta.removed)
+    return delta
+  }
+}
+
 /// The same app has windows on both displays and two in the inactive Space.
 final class Desktop: CompareDesktop, ConcealClient {
   var screens = [0, 1000].enumerated().map { index, x in
@@ -29,7 +65,7 @@ final class Desktop: CompareDesktop, ConcealClient {
   var moves: [WindowID] = []
   var saved: RecoveryState?
   var activated: [WindowID] = []
-  var tracker = WindowTracker()
+  var tracker = TrackedApps()
   let gate = OwnerGate(clock: { 1 })
   var processStart: Double = 1
   var frontmost = local.pid

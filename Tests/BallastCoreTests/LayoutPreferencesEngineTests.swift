@@ -170,7 +170,10 @@ private func input(
     var state = SpaceLayoutState(layout: .stack, primaryRatio: 0.35)
     state.setTrackSizing(
       TrackLayout.group(state.trackSizing, input(w), window: w[1], toward: .previous).sizing)
-    state.setBSPSizing(BSPLayout.Sizing(ratios: [0.3]))
+    var live = input(w)
+    state.select(.bsp)
+    state.resize(w[0], axis: .columns, by: -100, in: &live)
+    state.select(.stack)
     let before = state
     var p = LayoutPreferences()
     p.gridColumns = 3

@@ -298,7 +298,7 @@ private struct EdgeDrag {
 
   init(
     _ count: Int, _ layout: LayoutName, orientation: GridLayout.Axis = .columns,
-    groupSize: Int = 1, ratios: [CGFloat?] = [], minimums: [Int: CGSize] = [:]
+    groupSize: Int = 1, firstDividerShrink: CGFloat = 0, minimums: [Int: CGSize] = [:]
   ) {
     let w = (0..<count).map { WindowID(pid: 500, number: $0) }
     for window in w { model.adopt(window) }
@@ -310,8 +310,10 @@ private struct EdgeDrag {
       preferences: preferences)
     state = SpaceLayoutState(layout: layout)
     state.setTrackSizing(TrackLayout.Sizing(orientation: orientation))
-    state.setBSPSizing(BSPLayout.Sizing(ratios: ratios))
     self.w = w
+    if firstDividerShrink != 0 {
+      state.resize(w[0], axis: .columns, by: -firstDividerShrink, in: &input)
+    }
   }
 
   var frames: [CGRect] { state.arrange(input, focus: nil).tiles.map(\.frame) }
@@ -407,7 +409,7 @@ private struct EdgeDrag {
       (.leading, 400, [968, 968, 1008]), (.leading, -1000, [40, 40, 1008]),
     ]
     for (edge, offset, dividers) in cases {
-      var d = EdgeDrag(4, .bsp, ratios: [0.4])
+      var d = EdgeDrag(4, .bsp, firstDividerShrink: 144)
       #expect(d.frames == start)
       d.drag(2, edge, .columns, by: offset)
       let f = d.frames
@@ -416,11 +418,11 @@ private struct EdgeDrag {
       #expect(f[1].height == 450 && f[2].minY == 450)
     }
     // Rows: window 3's top edge is divider 1, two splits up.
-    var d = EdgeDrag(4, .bsp, ratios: [0.4])
+    var d = EdgeDrag(4, .bsp, firstDividerShrink: 144)
     d.drag(3, .leading, .rows, by: -100)
     #expect(d.frames.map(\.height) == [900, 350, 550, 550])
     // Window 0's left edge is the work area's.
-    var outer = EdgeDrag(4, .bsp, ratios: [0.4])
+    var outer = EdgeDrag(4, .bsp, firstDividerShrink: 144)
     outer.drag(0, .leading, .columns, by: -50)
     #expect(outer.frames == start)
   }

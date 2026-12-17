@@ -329,7 +329,7 @@ private struct Bar {
     }
     func apply(_ action: WindowAction?) -> Bool {
       guard case .preserve(let name?, let axes) = action else { return false }
-      return session.updateAnchor(of: name, change: .preserve(axes), tracker: tracker)
+      return session.updateAnchor(of: name, preserving: axes, tracker: tracker)
     }
 
     try place(width: 1800, display: 20)

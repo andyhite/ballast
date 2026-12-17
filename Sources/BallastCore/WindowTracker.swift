@@ -237,18 +237,6 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
 
   public func isPresent(_ window: WindowID) -> Bool { listed.contains(window) }
 
-  /// Nil cancels. A blank submission clears the nickname without touching the app's title.
-  @discardableResult
-  public mutating func rename(_ original: WindowName, to input: String?) -> Bool {
-    tracked[original.window]?.name.rename(original, to: input) ?? false
-  }
-
-  /// The tracked window with WindowServer `number`, else one owned by `reported`. Numbers are
-  /// unique across processes, while Accessibility can report a pid other than the owner's.
-  public func window(numbered number: Int, reported: Int32) -> WindowID {
-    tracked.keys.first { $0.number == number } ?? WindowID(pid: reported, number: number)
-  }
-
   /// A regular app can report -1 even when WindowServer knows its process. Match the
   /// running application itself, not a name or bundle ID shared with other processes.
   public static func ownerPID(
@@ -302,18 +290,6 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
       } else {
         tracked[window]?.misses = missed
       }
-    }
-    return delta
-  }
-
-  /// Drops every window of apps no longer running. Quitting or crashing is definitive closure.
-  @discardableResult
-  public mutating func retainApps(_ running: Set<Int32>) -> WindowDelta {
-    let gone = tracked.keys.filter { !running.contains($0.pid) }.sorted(by: order)
-    var delta = WindowDelta(removed: gone)
-    for window in gone {
-      tracked[window] = nil
-      if listed.remove(window) != nil { delta.listingChanged = true }
     }
     return delta
   }

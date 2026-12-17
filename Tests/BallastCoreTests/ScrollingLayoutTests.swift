@@ -96,23 +96,22 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
   }
 
   /// Mixed widths (shares 0.3 to 0.9) and one window whose minimum exceeds its share.
-  private func mixed() -> (LayoutInput, ScrollingLayout.Sizing) {
+  private func mixed() -> (LayoutInput, SpaceLayoutState) {
     let ids = windows(7)
-    let input = LayoutInput(
+    var input = LayoutInput(
       bounds: laptop, gap: 8, windows: ids,
       minimums: [ids[3]: CGSize(width: 1100, height: 2000)])
-    var sizing = ScrollingLayout.Sizing()
-    for (i, delta) in [-300, 0, 200, 0, 500, -400, 0].enumerated() {
-      sizing = ScrollingLayout.resize(sizing, input, window: ids[i], by: CGFloat(delta))
+    var state = SpaceLayoutState(layout: .scrolling)
+    for (i, delta) in [(0, -300), (2, 200), (4, 500), (5, -400)] {
+      state.resize(ids[i], axis: .columns, by: CGFloat(delta), in: &input)
     }
-    return (input, sizing)
+    return (input, state)
   }
 
   @Test func navigateEndToEndAndBackKeepsFocusShownAndWidthsFixed() {
     let (input, start) = mixed()
+    var state = start
     let ids = input.windows
-    var state = SpaceLayoutState(layout: .scrolling)
-    state.setScrollSizing(start)
     var widths: [WindowID: CGFloat] = [:]
     var forward: [[WindowID]] = []
     for focus in ids {
@@ -449,8 +448,8 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     for id in ids { model.adopt(id, into: one) }
     var state = SpaceLayoutState(layout: .scrolling)
     let input = { LayoutInput(bounds: laptop, windows: model.space(one)!.windows) }
-    state.setScrollSizing(
-      ScrollingLayout.resize(state.scrollSizing, input(), window: ids[3], by: 200))
+    var resizing = input()
+    state.resize(ids[3], axis: .columns, by: 200, in: &resizing)
     for focus in ids[...3] {
       model.focus(focus)
       state.follow(input(), focus: focus)

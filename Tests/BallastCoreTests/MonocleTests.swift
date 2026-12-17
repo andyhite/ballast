@@ -39,7 +39,7 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(before.tiles.count == 4)
     let orderBefore = m.space(id)!.windows
 
-    state.toggleMonocle()
+    state.select(.monocle)
     #expect(state.isMonocle)
     let shown = state.arrange(input(m, id), focus: m.focusTarget)
     #expect(shown.tiles == [WindowFrame(w[2], shown.workArea)], "current tile must be frontmost")
@@ -47,14 +47,14 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(shown.overflow == [w[0], w[1], w[3]])
     expectUsable(shown, input(m, id))
 
-    let tiled = input(m, id).tiled
-    focus(MonocleLayout.step(from: m.focusTarget, by: 1, in: tiled)!, &m, &state)
+    let context = ActionContext(layout: .monocle)
+    #expect(WindowActions.plan(.focusNext, model: &m, context: context) == .focus(w[3]))
     #expect(state.arrange(input(m, id), focus: m.focusTarget).tiles.map(\.window) == [w[3]])
-    focus(MonocleLayout.step(from: m.focusTarget, by: -1, in: tiled)!, &m, &state)
-    focus(MonocleLayout.step(from: m.focusTarget, by: -1, in: tiled)!, &m, &state)
+    #expect(WindowActions.plan(.focusPrevious, model: &m, context: context) == .focus(w[2]))
+    #expect(WindowActions.plan(.focusPrevious, model: &m, context: context) == .focus(w[1]))
     #expect(m.focusTarget == w[1])
 
-    state.toggleMonocle()
+    state.select(.stack)
     #expect(state.layout == .stack)
     #expect(state.primaryRatio == 0.3)
     #expect(m.space(id)!.windows == orderBefore, "Monocle must not reorder")
@@ -64,15 +64,6 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(after.tiles.map(\.window).contains(w[1]))
   }
 
-  @Test func stepWrapsOverSpaceOrder() {
-    let w = windows(3)
-    #expect(MonocleLayout.step(from: w[2], by: 1, in: w) == w[0])
-    #expect(MonocleLayout.step(from: w[0], by: -1, in: w) == w[2])
-    #expect(MonocleLayout.step(from: nil, by: 1, in: w) == w[0])
-    #expect(MonocleLayout.step(from: nil, by: -1, in: w) == w[2])
-    #expect(MonocleLayout.step(from: w[0], by: 1, in: []) == nil)
-  }
-
   /// Tiles A, B, C and a float F. Focusing F keeps the most recently focused tile under it,
   /// with F in front; closing that tile falls back to the next most recent, then Space order.
   @Test func aFocusedFloatStaysInFrontOfTheRecentTile() {
@@ -80,7 +71,7 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     let (a, f, b, c) = (w[0], w[1], w[2], w[3])
     m.setFloating(f, true)
     var state = SpaceLayoutState()
-    state.toggleMonocle()
+    state.select(.monocle)
     func shown() -> Arrangement {
       state.arrange(input(m, id), focus: m.focusTarget, recency: m.space(id)!.recency)
     }
@@ -111,7 +102,6 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     m.remove(c)
     #expect(shown().tiles.map(\.window) == [b])
     #expect(m.space(id)!.windows == order.filter { $0 != a && $0 != c }, "order is untouched")
-    #expect(MonocleLayout.step(from: b, by: 1, in: input(m, id).tiled) == b)
   }
 
   @Test func closingTheActiveWindow() {
@@ -119,7 +109,7 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     var state = SpaceLayoutState(layout: .stack, primaryRatio: 0.4)
     focus(w[0], &m, &state)
     focus(w[2], &m, &state)
-    state.toggleMonocle()
+    state.select(.monocle)
 
     m.remove(w[2])
     state.focusChanged(to: m.focusTarget)
@@ -128,18 +118,18 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     #expect(shown.tiles.map(\.window) == [w[0]])
     #expect(shown.overflow == [w[1], w[3]])
 
-    state.toggleMonocle()
+    state.select(.stack)
     #expect(m.space(id)!.windows == [w[0], w[1], w[3]])
     #expect(state.arrange(input(m, id), focus: m.focusTarget).tiles.count == 3)
     #expect(state.primaryRatio == 0.4)
 
     // Closing the last window leaves an empty Monocle, not a crash.
-    state.toggleMonocle()
+    state.select(.monocle)
     for gone in [w[0], w[1], w[3]] { m.remove(gone) }
     #expect(state.arrange(input(m, id), focus: m.focusTarget).tiles.isEmpty)
   }
 
-  @Test func switchingSetupsKeepsMonocleAndSavesNothing() {
+  @Test func switchingSetupsDropsTemporaryMonocleAndSavesNothing() {
     var (m, id, w) = model(3)
     let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
     let alone = DisplaySetup(hasBuiltIn: true, externalCount: 0)
@@ -156,27 +146,18 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
 
     var state = SpaceLayoutState(layout: resolved(alone).layout, primaryRatio: 0.35)
     focus(w[1], &m, &state)
-    state.toggleMonocle()
-
-    state.setupChanged(resolved(docked))
-    #expect(state.isMonocle, "a session Monocle outlives a setup change")
+    var working = WorkingLayouts()
+    working.sync(setup: alone)
+    working.toggleMonocle(id, resolved: resolved(alone))
+    state.select(working.layout(of: id, resolved: resolved(alone)))
+    #expect(state.isMonocle)
     #expect(state.arrange(input(m, id), focus: m.focusTarget).tiles.map(\.window) == [w[1]])
-    state.setupChanged(resolved(alone))
-    state.setupChanged(resolved(docked))
-
-    state.toggleMonocle()
-    #expect(state.layout == .stack, "leaving returns to the layout it was toggled from")
+    working.sync(setup: docked)
+    state.select(working.layout(of: id, resolved: resolved(docked)))
     #expect(state.primaryRatio == 0.35)
-    state.setupChanged(resolved(docked))
     #expect(state.layout == .grid, "an untouched Space follows the setup's saved layout")
     #expect(m.space(id)!.windows == w)
     #expect(saved == savedBefore, "no session action may save a layout")
-  }
-
-  @Test func monocleAssignedBySetupLeavesForStack() {
-    var state = SpaceLayoutState(layout: .monocle)
-    state.toggleMonocle()
-    #expect(state.layout == .stack)
   }
 
   @Test func maximizeEnlargesOneWindowWithoutChangingLayout() {
@@ -216,11 +197,11 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     let (m, id, w) = model(2)
     var state = SpaceLayoutState()
     state.toggleMaximize(w[0])
-    state.toggleMonocle()
+    state.select(.monocle)
     #expect(state.maximized == nil, "entering Monocle ends the maximize")
     state.toggleMaximize(w[0])
     #expect(state.maximized == nil, "Monocle ignores maximize")
-    state.toggleMonocle()
+    state.select(.stack)
     #expect(state.arrange(input(m, id), focus: w[0]).raised == nil)
   }
 
@@ -233,12 +214,12 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
       x: bounds.minX, y: bounds.minY + bars.top, width: bounds.width,
       height: bounds.height - bars.top - bars.bottom)
 
-    state.toggleMonocle()
+    state.select(.monocle)
     let mono = state.arrange(i, focus: w[0])
     #expect(mono.workArea == usable)
     #expect(mono.tiles.map(\.frame) == [usable])
 
-    state.toggleMonocle()
+    state.select(.stack)
     state.toggleMaximize(w[2])
     let big = state.arrange(i, focus: w[2])
     #expect(big.tiles.first { $0.window == w[2] }?.frame == usable)

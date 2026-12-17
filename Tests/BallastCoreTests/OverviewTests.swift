@@ -88,7 +88,7 @@ import Testing
   }
 
   @Test func searchesNicknameRealTitleAppAndSpaceWithoutLosingAccessibleText() throws {
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     tracker.reconcile(pid: 1, listed: [id(1)], alive: nil)
     let target = try #require(tracker.name(of: id(1)))
     tracker.rename(target, to: "Build Server")

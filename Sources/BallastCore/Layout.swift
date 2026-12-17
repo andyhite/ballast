@@ -391,24 +391,13 @@ public enum GridLayout {
     public var lastRow: Int { count - (rows - 1) * columns }
   }
 
-  /// Divider positions as relative column widths and row heights. Each applies while the
-  /// grid has that many columns or rows; otherwise sizes are even.
-  public struct Sizing: Equatable, Sendable {
-    public var columns: [CGFloat]
-    public var rows: [CGFloat]
-
-    public init(columns: [CGFloat] = [], rows: [CGFloat] = []) {
-      (self.columns, self.rows) = (columns, rows)
-    }
-  }
-
   public enum Axis: Sendable { case columns, rows }
 
-  public static func arrange(_ input: LayoutInput, sizing: Sizing = Sizing()) -> Arrangement {
+  public static func arrange(_ input: LayoutInput) -> Arrangement {
     let (start, gap) = LayoutGeometry.arrangement(floating: input)
     var result = start
     let tiled = input.tiled
-    let grid = Grid(input, tiled: tiled, area: result.workArea, gap: gap, sizing: sizing)
+    let grid = Grid(input, tiled: tiled, area: result.workArea, gap: gap)
     for i in 0..<grid.shape.count {
       let (row, column) = (i / grid.shape.columns, i % grid.shape.columns)
       let widths = row == grid.shape.rows - 1 ? grid.last : grid.columns
@@ -428,36 +417,12 @@ public enum GridLayout {
       columns: input.preferences.gridColumns)
   }
 
-  /// Moves the divider after column or row `divider` by `delta` points (right or down),
-  /// keeping both neighbours at or above their minimums. Returns the sizing to arrange with.
-  public static func resize(
-    _ sizing: Sizing, _ input: LayoutInput, _ axis: Axis, divider: Int, by delta: CGFloat
-  ) -> Sizing {
-    let (area, gap) = LayoutGeometry.workArea(
-      bounds: input.bounds, reserved: input.reserved, gap: input.gap, outerGap: input.outerGap)
-    let grid = Grid(input, tiled: input.tiled, area: area, gap: gap, sizing: sizing)
-    var lengths = (axis == .columns ? grid.columns : grid.rows).map(\.length)
-    let mins = axis == .columns ? grid.columnMinimums : grid.rowMinimums
-    guard divider >= 0, divider + 1 < lengths.count, delta.isFinite else { return sizing }
-    let lower = min(0, mins[divider] - lengths[divider])
-    let upper = max(0, lengths[divider + 1] - mins[divider + 1])
-    let d = min(max(delta.rounded(), lower), upper)
-    lengths[divider] += d
-    lengths[divider + 1] -= d
-    var result = sizing
-    if axis == .columns { result.columns = lengths } else { result.rows = lengths }
-    return result
-  }
-
   /// The shared rows and columns, and the widths used by the final row.
   struct Grid {
     let shape: Shape
     let columns, rows, last: [LayoutGeometry.AnchorSpan]
-    let columnMinimums, rowMinimums: [CGFloat]
 
-    init(
-      _ input: LayoutInput, tiled: [WindowID], area: CGRect, gap: CGFloat, sizing: Sizing
-    ) {
+    init(_ input: LayoutInput, tiled: [WindowID], area: CGRect, gap: CGFloat) {
       let minimums = tiled.map(input.minimum(of:))
       let preferences = input.preferences
       let shape = Grid.shape(minimums, area: area, gap: gap, columns: preferences.gridColumns)
@@ -485,11 +450,10 @@ public enum GridLayout {
       }
       columns = LayoutGeometry.fittedSplit(
         origin: area.minX, length: area.width, minimums: columnMinimums,
-        weights: sizing.columns.count == shape.columns ? sizing.columns : nil, gap: gap,
-        fractions: widths)
+        gap: gap, fractions: widths)
       rows = LayoutGeometry.fittedSplit(
         origin: area.minY, length: area.height, minimums: rowMinimums,
-        weights: sizing.rows.count == shape.rows ? sizing.rows : nil, gap: gap, fractions: heights)
+        gap: gap, fractions: heights)
       last =
         aligned
         ? columns
@@ -497,7 +461,6 @@ public enum GridLayout {
           origin: area.minX, length: area.width, minimums: lastMinimums, gap: gap,
           fractions: tiled[lastStart..<shape.count].map { input.anchors[$0]?.width })
       self.shape = shape
-      (self.columnMinimums, self.rowMinimums) = (columnMinimums, rowMinimums)
     }
 
     /// Minimum widths of the columns (over full rows) and of the last row's tiles, and

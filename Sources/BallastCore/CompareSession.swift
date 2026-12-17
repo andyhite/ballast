@@ -20,7 +20,6 @@ public struct CompareSession: Equatable, Sendable {
     public let window: WindowID
     public let space: Space
     public let screen: UInt32
-    public let layout: SpaceLayoutState
     public let frame: CGRect
     public let visible: Bool
 
@@ -30,7 +29,7 @@ public struct CompareSession: Equatable, Sendable {
       guard let id = spaces.model.memberSpaceID(containing: window),
         let space = spaces.model.space(id), let setup = spaces.setup.current,
         let screen = setup.display(of: id),
-        let resolved = setup.resolution.spaces[id], let current = input.frames[window]
+        let current = input.frames[window]
       else { throw .unavailable(window) }
       let concealed = spaces.concealer.concealed[window]
       let frame = concealed?.restore ?? current
@@ -43,14 +42,6 @@ public struct CompareSession: Equatable, Sendable {
       self.frame = frame
       visible =
         spaces.isShown(id) && concealed == nil && !spaces.overflowed.contains(window) && !hidden
-      let key = LayoutKey(space: id, screen: screen)
-      if let state = spaces.layoutStates[key] {
-        layout = state
-      } else {
-        var state = SpaceLayoutState(layout: resolved.layout)
-        state.applyPreferences(input.preferences, replacing: LayoutPreferences())
-        layout = state
-      }
     }
   }
 

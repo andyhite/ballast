@@ -48,16 +48,15 @@ import Testing
       w[0]: .init(width: 0.2, height: 0.25), w[1]: .init(width: nil, height: 0.5),
       w[3]: .init(width: 0.4, height: nil),
     ]
-    let sizing = GridLayout.Sizing(columns: [1, 2, 3], rows: [1, 2])
-    let aligned = GridLayout.arrange(input, sizing: sizing)
+    let aligned = GridLayout.arrange(input)
     #expect(aligned.workArea == area)
     #expect(
       aligned.tiles.map(\.frame) == [
         CGRect(x: -1000, y: 30, width: 400, height: 400),
-        CGRect(x: -590, y: 30, width: 232, height: 400),
-        CGRect(x: -348, y: 30, width: 348, height: 400),
+        CGRect(x: -590, y: 30, width: 290, height: 400),
+        CGRect(x: -290, y: 30, width: 290, height: 400),
         CGRect(x: -1000, y: 440, width: 400, height: 390),
-        CGRect(x: -590, y: 440, width: 232, height: 390),
+        CGRect(x: -590, y: 440, width: 290, height: 390),
       ])
     #expect(aligned.anchorOutcomes[w[0]]?.width?.requested == 200)
     #expect(aligned.anchorOutcomes[w[0]]?.width?.constraint == .shared)
@@ -65,9 +64,9 @@ import Testing
     #expect(aligned.anchorOutcomes[w[3]]?.width?.length == 400)
 
     input.preferences.gridStretchLastRow = true
-    let stretched = GridLayout.arrange(input, sizing: sizing)
+    let stretched = GridLayout.arrange(input)
     expectUsable(stretched, input)
-    #expect(stretched.tiles.map(\.frame.width) == [200, 312, 468, 400, 590])
+    #expect(stretched.tiles.map(\.frame.width) == [200, 390, 390, 400, 590])
     #expect(stretched.tiles.last?.frame.maxX == area.maxX)
     #expect(stretched.anchorOutcomes[w[0]]?.width?.constraint == nil)
 
@@ -75,7 +74,7 @@ import Testing
     input.preferences.gridStretchLastRow = false
     input.minimums[w[2]] = CGSize(width: 500, height: 40)
     input.minimums[w[3]] = CGSize(width: 550, height: 40)
-    let fallback = GridLayout.arrange(input, sizing: sizing)
+    let fallback = GridLayout.arrange(input)
     #expect(fallback.tiles.map(\.frame.width) == [200, 280, 500, 550, 440])
     #expect(fallback.anchorOutcomes[w[3]]?.width?.constraint == .minimum)
   }

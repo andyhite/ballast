@@ -46,7 +46,6 @@ import Testing
     #expect(right.frame == frames[sibling])
     #expect(right.visible && right.space.floating == [sibling])
     #expect(right.space.windows == [first, sibling])
-    #expect(right.layout == before.layoutStates[key])
     #expect(compare.end(.activated(first), in: spaces.model) == nil)
     #expect(compare.end(.activated(sibling), in: spaces.model) == nil)
     let dismissal = compare.end(.dismiss, in: spaces.model)

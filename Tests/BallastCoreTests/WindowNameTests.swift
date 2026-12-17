@@ -13,7 +13,7 @@ import Testing
   }
 
   @Test func keyboardRenameTargetsOnlyTheFocusedWindowAndLeavesTheRealTitleForRules() throws {
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     tracker.reconcile(pid: 7, listed: [first, second], alive: nil)
     func windows(_ title: String) -> [WindowSummary] {
       [first, second].map { id in
@@ -56,7 +56,7 @@ import Testing
   }
 
   @Test func nicknameFollowsOrderMoveHidingAndDisplayChanges() throws {
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     var model = SpaceModel(names: ["Work", "Home"])
     model.apply(tracker.reconcile(pid: 7, listed: [first, second], alive: nil))
     let target = try #require(tracker.name(of: second))
@@ -67,7 +67,7 @@ import Testing
         space.windows.map { id in
           WindowSummary(
             id: id, app: "Safari", title: "Tab", name: tracker.name(of: id), space: space.id,
-            listed: tracker.listed.contains(id), concealed: space.id != model.focusedSpace)
+            listed: tracker.isPresent(id), concealed: space.id != model.focusedSpace)
         }
       }
     }
@@ -92,7 +92,7 @@ import Testing
 
   @Test(arguments: ["close", "quit", "replacement"])
   func reuseRejectsEvenAnEditorOpenedBeforeTheFirstRename(_ reason: String) throws {
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     tracker.reconcile(pid: 7, listed: [first], alive: nil)
     let initial = try #require(tracker.name(of: first))
     tracker.rename(initial, to: "Private")
@@ -101,7 +101,7 @@ import Testing
       tracker.reconcile(pid: 7, listed: [first], alive: [first], replaced: [first])
     } else {
       if reason == "quit" {
-        tracker.retainApps([])
+        tracker.terminate(7)
       } else {
         for _ in 0..<WindowTracker.closureMisses {
           tracker.reconcile(pid: 7, listed: [], alive: [])
@@ -120,7 +120,7 @@ import Testing
   }
 
   @Test func longDuplicateNamesKeepFullHelpAndDistinctCompactLabels() throws {
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     tracker.reconcile(pid: 7, listed: [first, second], alive: nil)
     let long = String(repeating: "café ", count: 80) + "work"
     let windows = try [first, second].map { id in

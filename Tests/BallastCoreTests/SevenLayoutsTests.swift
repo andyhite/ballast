@@ -63,9 +63,12 @@ private func input(_ model: SpaceModel, _ id: SpaceID) -> LayoutInput {
     let (model, id, w) = space()
     let shape = input(model, id)
     var state = SpaceLayoutState(layout: .stack, primaryRatio: 0.35)
-    state.setBSPSizing(
-      BSPLayout.resize(state.bspSizing, shape, window: w[1], axis: .columns, by: 120))
-    state.setScrollSizing(ScrollingLayout.resize(state.scrollSizing, shape, window: w[2], by: -90))
+    var live = shape
+    state.select(.bsp)
+    state.resize(w[1], axis: .columns, by: 120, in: &live)
+    state.select(.scrolling)
+    state.resize(w[2], axis: .columns, by: -90, in: &live)
+    state.select(.stack)
     var shown: [LayoutName: Arrangement] = [:]
     for layout in LayoutName.all {
       state.select(layout)
@@ -82,19 +85,27 @@ private func input(_ model: SpaceModel, _ id: SpaceID) -> LayoutInput {
   @Test func monocleChosenDirectlyTogglesBackToWhereItCameFrom() {
     let (model, id, w) = space()
     var state = SpaceLayoutState()
-    state.select(.grid)
+    var working = WorkingLayouts()
+    let resolved = ResolvedSpace(role: .builtIn, layout: .stack, isFallback: false)
+    func show() { state.select(working.layout(of: id, resolved: resolved)) }
+    working.set(.grid, for: id, resolved: resolved)
+    show()
     state.toggleMaximize(w[1])
-    state.select(.monocle)
+    working.set(.monocle, for: id, resolved: resolved)
+    show()
     #expect(state.maximized == nil, "a layout change ends maximize")
     #expect(state.arrange(input(model, id), focus: model.focusTarget).raised == w[2])
-    state.toggleMonocle()
+    working.toggleMonocle(id, resolved: resolved)
+    show()
     #expect(state.layout == .grid)
 
-    state.select(.monocle)
-    state.select(.track)
-    state.toggleMonocle()
+    working.set(.monocle, for: id, resolved: resolved)
+    working.set(.track, for: id, resolved: resolved)
+    working.toggleMonocle(id, resolved: resolved)
+    show()
     #expect(state.layout == .monocle, "leaving Monocle directly forgets where it came from")
-    state.toggleMonocle()
+    working.toggleMonocle(id, resolved: resolved)
+    show()
     #expect(state.layout == .track)
   }
 }

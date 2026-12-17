@@ -152,3 +152,30 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
     return true
   }
 }
+
+/// The observer's per-app routes behind `WindowTracking`: the real path to names, rename and quit.
+struct TrackedApps: WindowTracking {
+  private var apps: [Int32: NativeTabRouting<String>] = [:]
+
+  func name(of window: WindowID) -> WindowName? { apps[window.pid]?.name(of: window) }
+
+  func isPresent(_ window: WindowID) -> Bool { apps[window.pid]?.listed.contains(window) ?? false }
+
+  @discardableResult
+  mutating func reconcile(
+    pid: Int32, listed: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
+    afterPause: Bool = false
+  ) -> WindowDelta {
+    apps[pid, default: NativeTabRouting(pid: pid)].reconcile(
+      listed: listed, alive: alive, replaced: replaced, afterPause: afterPause
+    ) { _ in nil }.delta
+  }
+
+  @discardableResult
+  mutating func rename(_ name: WindowName, to input: String?) -> Bool {
+    apps[name.window.pid]?.rename(name, to: input) ?? false
+  }
+
+  @discardableResult
+  mutating func terminate(_ pid: Int32) -> WindowDelta { apps[pid]?.terminate() ?? WindowDelta() }
+}

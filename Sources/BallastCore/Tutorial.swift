@@ -59,6 +59,7 @@ public struct Tutorial: Equatable, Sendable {
 
   public private(set) var model: SpaceModel
   public private(set) var layouts: [SpaceID: SpaceLayoutState]
+  private var working = WorkingLayouts()
   /// Frames floating windows keep, as on a real display.
   private var frames: [WindowID: CGRect] = [:]
   private let titles: [WindowID: String]
@@ -83,11 +84,23 @@ public struct Tutorial: Equatable, Sendable {
     self.model = model
     self.titles = titles
     self.frames = frames
-    // Chat starts in BSP so cycling lands on another tiling layout, where windows still swap.
     layouts = Dictionary(
-      uniqueKeysWithValues: zip(model.spaceOrder, [LayoutName.stack, .bsp]).map {
-        ($0, SpaceLayoutState(layout: $1))
+      uniqueKeysWithValues: model.spaceOrder.map {
+        ($0, SpaceLayoutState(layout: Self.resolved($0, in: model).layout))
       })
+  }
+
+  // Chat starts in BSP so cycling lands on another tiling layout, where windows still swap.
+  private static func resolved(_ space: SpaceID, in model: SpaceModel) -> ResolvedSpace {
+    ResolvedSpace(
+      role: .builtIn, layout: space == model.spaceOrder.first ? .stack : .bsp, isFallback: false)
+  }
+
+  private mutating func changeLayout(_ change: (inout WorkingLayouts, ResolvedSpace) -> Void) {
+    let space = model.focusedSpace
+    let resolved = Self.resolved(space, in: model)
+    change(&working, resolved)
+    layouts[space]?.select(working.layout(of: space, resolved: resolved))
   }
 
   public var lesson: Lesson? {
@@ -155,12 +168,12 @@ public struct Tutorial: Equatable, Sendable {
     let before = self
     let space = model.focusedSpace
     switch action {
-    case .setFocusedLayout(let name): layouts[space]?.select(name)
+    case .setFocusedLayout(let name):
+      changeLayout { $0.set(name, for: space, resolved: $1) }
     case .cycleLayout:
-      let all = LayoutName.all
-      let next = all[((all.firstIndex(of: layout) ?? -1) + 1) % all.count]
-      layouts[space]?.select(next)
-    case .toggleMonocle: layouts[space]?.toggleMonocle()
+      changeLayout { $0.cycle(space, resolved: $1) }
+    case .toggleMonocle:
+      changeLayout { $0.toggleMonocle(space, resolved: $1) }
     case .toggleMaximize:
       if let window = model.focusTarget {
         layouts[space]?.toggleMaximize(window, frame: frames[window])

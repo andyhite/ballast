@@ -163,8 +163,9 @@ import Testing
     let input = LayoutInput(bounds: desktop.screens[0].visible, windows: windows)
     var state = SpaceLayoutState(layout: .scrolling)
     state.setTrackSizing(TrackLayout.group(.init(), input, window: b, toward: .previous).sizing)
-    state.setScrollSizing(ScrollingLayout.resize(.init(), input, window: a, by: 100))
-    state.setScrollSizing(ScrollingLayout.resize(state.scrollSizing, input, window: b, by: 200))
+    var live = input
+    state.resize(a, axis: .columns, by: 100, in: &live)
+    state.resize(b, axis: .columns, by: 200, in: &live)
     state.toggleMaximize(b, frame: desktop.client.frames[b])
     session.layoutStates[home] = state
     _ = try session.moveSpace(toDisplayOf: fixture.three, desktop: desktop).get()

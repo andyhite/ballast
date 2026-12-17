@@ -70,7 +70,7 @@ private func snapshot(
       unresponsive: [42: "SecretApp", 99: "jdoe"],
       unresolved: [WindowID(pid: 42, number: 1): "SecretApp", WindowID(pid: 99, number: 7): "jdoe"])
     let data = snapshot(issues: DiagnosticIssue.allCases, trouble: trouble)
-    var tracker = WindowTracker()
+    var tracker = TrackedApps()
     let id = WindowID(pid: 42, number: 1)
     tracker.reconcile(pid: id.pid, listed: [id], alive: nil)
     let name = try #require(tracker.name(of: id))
