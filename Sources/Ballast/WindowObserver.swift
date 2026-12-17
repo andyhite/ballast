@@ -102,6 +102,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var updates = ObserverUpdates<ObserverState, AXUIElement>()
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
+  private let onDragRefusal: @Sendable (String) -> Void
   private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
   private var dock: (app: NSRunningApplication, observer: AXObserver)?
   private var desktopOutline = DesktopOutline()
@@ -201,12 +202,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     slides: SlideOverlay, sessionStore: SessionStore,
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
+    onDragRefusal: @escaping @Sendable (String) -> Void,
     onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void
   ) {
     self.slides = slides
     self.sessionStore = sessionStore
     self.onChange = onChange
     self.onReport = onReport
+    self.onDragRefusal = onDragRefusal
     self.onOutline = onOutline
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
@@ -272,7 +275,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Retry shown Spaces without resetting layout overrides or changing focus.
   func retryRestore() {
     perform {
-      guard self.timer != nil, !self.settling, self.plan() != nil else { return }
+      guard self.allowsAction(), self.timer != nil, !self.settling, self.plan() != nil else {
+        return
+      }
       if case .returning = self.session.comparison.phase {
         if self.session.endComparison(.interrupted, desktop: self.desktop()) {
           self.applyPlacement()
@@ -379,7 +384,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   func rename(_ name: WindowName, to input: String?) {
     perform {
-      guard self.timer != nil, let input,
+      guard self.timer != nil, let input, self.allowsAction(),
         self.name(of: name.window)?.canRename(from: name) == true
       else { return }
       _ = self.apps[name.window.pid]?.routes.rename(name, to: input)
@@ -544,12 +549,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  var dragGeneration: UInt64 { dragActions.withLock { $0.generation } }
+  var actionGate: DragActionGate { dragActions.withLock { $0 } }
 
-  /// Check before controller-side effects and again when queued work reaches the worker.
-  func allowsAction(dragging: WindowID? = nil, heldSince: UInt64? = nil) -> Bool {
-    let gate = dragActions.withLock { $0 }
-    return gate.allows(dragging: dragging, heldSince: heldSince, report: onReport)
+  /// Recheck on the worker in case a drag began after the controller accepted the command.
+  private func allowsAction(dragging: WindowID? = nil, heldSince: UInt64? = nil) -> Bool {
+    actionGate.allows(dragging: dragging, heldSince: heldSince, report: onDragRefusal)
   }
 
   /// Runs one shared window or Space action (menus, bars and keys all come here). `done`

@@ -106,7 +106,8 @@ private struct Problems: View {
   let controller: Controller
 
   private var hasProblems: Bool {
-    controller.heldEdit != nil || controller.settingsStatus.holdReason != nil
+    controller.dragNotice != nil || controller.heldEdit != nil
+      || controller.settingsStatus.holdReason != nil
       || controller.gate.state != .running || controller.settingsStatus.configError != nil
       || controller.configWarning != nil
       || controller.configNotice != nil || controller.update.deferral != nil
@@ -115,6 +116,7 @@ private struct Problems: View {
   }
 
   var body: some View {
+    if let notice = controller.dragNotice { Note(notice) }
     if controller.heldEdit != nil {
       Note("config.json changed before your change was saved")
       Command("Keep My Change", "checkmark") { controller.resolveHeldEdit(keep: true) }
@@ -142,7 +144,7 @@ private struct Problems: View {
     }
     if let deferral = controller.update.deferral {
       Note(deferral, "arrow.down.circle")
-      Command("Install Update", "arrow.down.circle") { controller.installUpdate() }
+      Command("Install Update", "arrow.down.circle") { controller.retryUpdate() }
     }
     ForEach(controller.troubles, id: \.self) { Note($0) }
     if controller.managing, !controller.state.trouble.unresolved.isEmpty {

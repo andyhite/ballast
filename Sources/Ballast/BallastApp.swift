@@ -50,6 +50,8 @@ struct BallastApp: App {
     } label: {
       if controller.tiling != .active {
         Image(systemName: "pause.circle").accessibilityLabel("Ballast, tiling paused")
+      } else if let notice = controller.dragNotice {
+        Image(systemName: "exclamationmark.triangle").accessibilityLabel("Ballast: \(notice)")
       } else if controller.heldEdit == nil {
         Image(nsImage: MenuBarIcon.stack).accessibilityLabel("Ballast")
       } else {
@@ -154,6 +156,8 @@ final class Controller {
   private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
   private(set) var report: String?
+  /// Keep the refusal through the drop's tile pass, until the next permitted command.
+  private(set) var dragNotice: String?
   /// App trouble to show in the menu; empty unless Accessibility is on.
   var troubles: [String] {
     managing ? AppTrouble.notices(access: gate.state, trouble: state.trouble) : []
@@ -425,7 +429,7 @@ final class Controller {
   /// applies it on top of the file it was held against, in one save; a removal resolves the
   /// Spaces that file drops. A changed file requires fresh destination choices.
   func resolveHeldEdit(keep: Bool) {
-    guard let held = heldEdit else { return }
+    guard let held = heldEdit, allowsCommand() else { return }
     let layout = heldLayout
     heldEdit = nil
     heldLayout = nil
@@ -524,10 +528,9 @@ final class Controller {
       return
     }
     guard case .resize = action else { return perform(action) }
-    guard managing, let observer, observer.allowsAction(), let target = state.resizeTarget else {
-      return
-    }
-    let generation = observer.dragGeneration
+    guard managing, let observer else { return }
+    let generation = observer.actionGate.generation
+    guard allowsCommand(), let target = state.resizeTarget else { return }
     held.step = { [weak self] _, done in
       guard let observer = self?.observer else { return done(false) }
       observer.run(action, resize: target, heldSince: generation) { changed in
@@ -606,8 +609,16 @@ final class Controller {
     unsavedDisplay(of: space) != nil || unsavedLayout(of: space) != nil
   }
 
+  private func allowsCommand() -> Bool {
+    guard observer?.actionGate.allows(report: { dragNotice = $0 }) != false else { return false }
+    if dragNotice != nil { dragNotice = nil }
+    return true
+  }
+
   func renameWindow(_ window: WindowSummary) {
-    guard managing, let name = window.name, NSApp.modalWindow == nil else { return }
+    guard managing, allowsCommand(), let name = window.name, NSApp.modalWindow == nil else {
+      return
+    }
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
     field.stringValue = name.nickname ?? ""
     field.placeholderString = "Nickname"
@@ -626,23 +637,24 @@ final class Controller {
   }
 
   func clearNickname(_ window: WindowSummary) {
-    if managing, let name = window.name { observer?.rename(name, to: "") }
+    guard managing, allowsCommand(), let name = window.name else { return }
+    observer?.rename(name, to: "")
   }
 
   private var focusedSpace: SpaceID? { state.spaces.first(where: \.focused)?.id }
 
   func resizeComparison(by delta: CGFloat, id: UUID) {
-    if managing { observer?.compare(.resize(id, delta)) }
+    if managing, allowsCommand() { observer?.compare(.resize(id, delta)) }
   }
 
   func dismissComparison(_ id: UUID) {
-    if managing { observer?.compare(.dismiss(id)) }
+    if managing, allowsCommand() { observer?.compare(.dismiss(id)) }
   }
 
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   /// Layout actions change the temporary layouts here; the rest run on the observer.
   func perform(_ action: WindowAction) {
-    guard observer?.allowsAction() != false else { return }
+    guard allowsCommand() else { return }
     if action == .toggleTiling { return toggleTiling() }
     guard managing else { return }
     switch action {
@@ -842,6 +854,7 @@ final class Controller {
   }
 
   func retryRestore() {
+    guard allowsCommand() else { return }
     refreshTrust()
     guard canToggle, let observer else { return }
     if tiling == .active { return observer.retryRestore() }
@@ -895,6 +908,9 @@ final class Controller {
         }
       },
       onReport: { report in DispatchQueue.main.async { self.report = report } },
+      onDragRefusal: { reason in
+        DispatchQueue.main.async { if self.managing { self.dragNotice = reason } }
+      },
       onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) })
     self.observer = observer
     return observer
@@ -1031,7 +1047,11 @@ final class Controller {
   }
 
   /// Tries the waiting update again.
-  func installUpdate() {
+  func retryUpdate() {
+    if allowsCommand() { installUpdate() }
+  }
+
+  private func installUpdate() {
     guard installUpdateNow != nil, update.requested() == .restore else { return }
     guard gate.isObserving, settingsStatus.holdReason == nil, let observer else {
       return handle(update.restored(unmanagedRestoration()))
@@ -1120,6 +1140,7 @@ final class Controller {
 
   /// Quit and loss of permission both release every global shortcut.
   private func stopWatching() {
+    dragNotice = nil
     bars.cancelDrags()
     slides.setCaptureEnabled(false)
     overview.panel?.dismiss(restore: false)
