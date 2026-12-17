@@ -6,23 +6,30 @@ import Testing
 @testable import Ballast
 
 struct ShortcutRecordingTests {
-  @Test func interruptionsAreScopedToSettingsAndAppDeactivation() {
+  @Test(arguments: [
+    NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+    NSApplication.didResignActiveNotification,
+  ])
+  func interruptionsAreScopedToSettingsAndAppDeactivation(_ interruption: Notification.Name) {
     let center = NotificationCenter()
     let settings = NSObject()
     var events: [Notification.Name] = []
-    let subscription = ShortcutRecording.interruptions(window: settings, center: center)
-      .sink { events.append($0.name) }
-    defer { subscription.cancel() }
-    for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
-      center.post(name: name, object: NSObject())
-      center.post(name: name, object: settings)
-    }
-    center.post(name: NSApplication.didResignActiveNotification, object: NSObject())
-    #expect(
-      events == [
-        NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
-        NSApplication.didResignActiveNotification,
-      ])
+    var subscription: AnyCancellable?
+    subscription = ShortcutRecording.interruptions(window: settings, center: center)
+      .sink {
+        events.append($0.name)
+        subscription = nil  // record(nil) releases the subscription during delivery.
+      }
+    defer { subscription?.cancel() }
+    center.post(name: NSWindow.didResignKeyNotification, object: NSObject())
+    center.post(name: NSWindow.willCloseNotification, object: NSObject())
+    #expect(events.isEmpty)
+
+    let source = interruption == NSApplication.didResignActiveNotification ? NSObject() : settings
+    center.post(name: interruption, object: source)
+    #expect(events == [interruption])
+    center.post(name: NSApplication.didResignActiveNotification, object: source)
+    #expect(events == [interruption])
   }
 
   private func refusal(_ keys: String, taken: Bool = false) -> String? {
