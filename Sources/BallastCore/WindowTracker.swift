@@ -407,10 +407,14 @@ public struct MinimizeReflow: Equatable, Sendable {
 
   mutating func interrupted(_ window: WindowID, in space: SpaceID, unresponsive: Bool) -> Bool {
     if unresponsive {
+      // A first attempt can stall after a sibling has queued an owner-wide correction.
+      retried[space]?.remove(window)
       omitted[space, default: []].insert(window)
       return false
     }
     markRetry(window, in: space)
+    // Interruptions on the same tick can arrive in either order. Wait for a fresh listing.
+    if let waiting = omitted[space] { retried[space]?.subtract(waiting) }
     return enqueue(space)
   }
 

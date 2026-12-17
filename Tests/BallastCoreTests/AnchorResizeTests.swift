@@ -280,6 +280,83 @@ import Testing
     #expect(try rig.savedAnchor()?.width == 0.4)
   }
 
+  enum NeighbourCorrection: CaseIterable { case beforeStall, duringCooldown, reportedAfterStall }
+
+  @Test(arguments: NeighbourCorrection.allCases)
+  func stalledGrowSurvivesNeighbourCorrection(_ timing: NeighbourCorrection) throws {
+    var rig = try Rig(.stack)
+    let (window, neighbour) = (rig.first, rig.second)
+    let space = try #require(rig.session.model.space(rig.fixture.one))
+    let base = rig.desktop.client
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    let before = base.frames
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    try rig.advance(at: 1.02)
+    base.writes[neighbour] = 0
+    var rejection = try rig.advance(at: 1.04)
+    base.writes[neighbour] = nil
+    try #require(rejection.outcomes[neighbour] == .failed(.rejected))
+    func takeCorrection() throws -> Set<WindowID> {
+      let retrying = rig.session.reflows.retrying
+      let requested = rig.session.reflows.take(settling: false)
+      try #require(requested == [space.id])
+      return retrying
+    }
+    if timing != .reportedAfterStall {
+      let scheduled = rig.session.scheduleReflow(after: &rejection)
+      try #require(scheduled)
+    }
+    if timing == .beforeStall {
+      let retrying = try takeCorrection()
+      let pass = try rig.prepare()
+      try rig.place(pass, retrying: retrying)
+      rig.session.reflows.finishReflow()
+    }
+
+    var now = 1.05
+    let client = GatedClient(base, gate: OwnerGate(clock: { now }))
+    base.onWrite = { if $0 == window { now += OwnerGate.slowAnswer + 0.1 } }
+    var stall = FrameReport()
+    rig.applier.advance(now: now, client: client, report: &stall)
+    base.onWrite = { _ in }
+    try #require(stall.outcomes[window] == .failed(.unresponsive))
+    let early = rig.session.scheduleReflow(after: &stall)
+    #expect(!early && !rig.applier.isAnimating)
+    if timing == .reportedAfterStall {
+      let scheduled = rig.session.scheduleReflow(after: &rejection)
+      try #require(scheduled)
+    }
+    if timing != .beforeStall {
+      var reads = FrameReport()
+      reads.retrying = try takeCorrection()
+      let frames = rig.applier.read(space.windows, client: client, report: &reads)
+      try #require(frames.isEmpty)
+      rig.session.reflows.arranged(space.id, [], unresponsive: reads.unresponsive(in: space))
+      rig.session.reflows.finishReflow()
+    }
+
+    now += OwnerGate.cooldown
+    let listed = try client.gate.ask(window.pid) { .success(space.windows) }.get()
+    func recover() -> Bool {
+      rig.session.reflows.recover(
+        from: .complete, listed: listed, shown: [space.id], settling: false)
+    }
+    try #require(recover())
+    let retrying = try takeCorrection()
+    let correction = try rig.prepare()
+    try rig.place(correction, retrying: retrying)
+    rig.session.reflows.finishReflow()
+    var follow = try rig.advance()
+    let repeated = rig.session.scheduleReflow(after: &follow)
+    #expect(!repeated && !recover() && rig.session.reflows.pending.isEmpty)
+    #expect(base.frames == before && rig.desktop.activated.isEmpty)
+    #expect(try rig.frame(neighbour) == before[neighbour])
+    #expect(try rig.savedAnchor()?.width == 0.4)
+    #expect(rig.session.anchors[window]?.width == 0.4)
+  }
+
   @Test func changedLayoutOrNewerPreferenceSupersedesPendingMotion() throws {
     var rig = try Rig(.stack)
     let window = rig.first
