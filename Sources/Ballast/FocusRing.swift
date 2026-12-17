@@ -42,6 +42,11 @@ final class FocusRing {
     updateTracking { $0.show(focus, destination: destination) }
   }
 
+  /// The worker raised `window`; the ring has to follow it to the new depth.
+  nonisolated func raised(_ window: WindowID) {
+    updateTracking { $0.raised(window) }
+  }
+
   private nonisolated func updateTracking(
     _ update: (inout FocusRingTracking) -> FocusRingTracking.Effect
   ) {
@@ -57,7 +62,7 @@ final class FocusRing {
   }
 
   private func render(redraw: Bool) {
-    let (focus, destination) = tracking.withLock { $0.beginRender() }
+    let (focus, destination, reorder) = tracking.withLock { $0.beginRender() }
     let targetChanged = redraw || self.destination != destination
     if self.focus?.window != focus?.window || self.focus?.frame.size != focus?.frame.size,
       let focus
@@ -81,7 +86,8 @@ final class FocusRing {
     let dropWidth: CGFloat = contrast ? 4 : 2
     let frame = FocusOutline.ring(around: focus.frame, width: width, primaryHeight: height)
     ring.show(
-      frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw)
+      frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw,
+      reorder: reorder)
     let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
     updateTracking { $0.finishRender(focus, panel: panel, width: width) }
     guard targetChanged else { return }
@@ -134,7 +140,10 @@ private final class RingPanel: NSWindow {
     contentView = drawing
   }
 
-  func show(_ target: CGRect, height: CGFloat, width: CGFloat, placement: Placement, redraw: Bool) {
+  func show(
+    _ target: CGRect, height: CGFloat, width: CGFloat, placement: Placement, redraw: Bool,
+    reorder: Bool = false
+  ) {
     drawing.width = width
     let origin = CGPoint(x: target.minX, y: height - target.maxY)
     if frame.size != target.size {
@@ -144,7 +153,7 @@ private final class RingPanel: NSWindow {
       setFrameOrigin(target.origin)
     }
     if redraw { drawing.needsDisplay = true }
-    guard !isVisible || self.placement != placement else { return }
+    guard reorder || !isVisible || self.placement != placement else { return }
     self.placement = placement
     level = placement == .spaceBar ? .floating : .normal
     switch placement {

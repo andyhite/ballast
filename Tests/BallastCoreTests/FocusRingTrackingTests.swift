@@ -98,4 +98,20 @@ struct FocusRingTrackingTests {
     #expect(returning.move == nil)
     #expect(returning.scheduleRender)
   }
+
+  @Test func raisingTheOutlinedWindowReordersOnceAndMovesNever() {
+    var ring = renderedRing()
+    #expect(!ring.show(moved, destination: nil).scheduleRender)
+    #expect(ring.requestRender() == true)
+    #expect(ring.beginRender().reorder == false)
+    #expect(!ring.raised(WindowID(pid: 1, number: 11)).scheduleRender)
+    let raise = ring.raised(window)
+    #expect(raise.move == nil)
+    #expect(raise.scheduleRender)
+    // A second raise before the render adds no second ordering call.
+    #expect(!ring.raised(window).scheduleRender)
+    #expect(ring.beginRender().reorder == true)
+    #expect(ring.beginRender().reorder == false)
+    #expect(ring.show(initial, destination: nil).move?.panel == 42)
+  }
 }

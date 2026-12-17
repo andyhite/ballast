@@ -104,6 +104,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private let onReport: @Sendable (String) -> Void
   private let onDragRefusal: @Sendable (String) -> Void
   private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
+  private let onRaise: @Sendable (WindowID) -> Void
   private var dock: (app: NSRunningApplication, observer: AXObserver)?
   private var desktopOutline = DesktopOutline()
   private var outline: WindowFrame?
@@ -207,7 +208,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
     onDragRefusal: @escaping @Sendable (String) -> Void,
-    onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void
+    onOutline: @escaping @Sendable (WindowFrame?, DropPreview?) -> Void,
+    onRaise: @escaping @Sendable (WindowID) -> Void
   ) {
     self.slides = slides
     self.sessionStore = sessionStore
@@ -215,6 +217,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     self.onReport = onReport
     self.onDragRefusal = onDragRefusal
     self.onOutline = onOutline
+    self.onRaise = onRaise
     let ready = DispatchSemaphore(value: 0)
     let thread = Thread { [unowned self] in
       AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
@@ -2906,6 +2909,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return false
     }
     if let current, !current() { return false }
+    // A raise leaves the focus ring at its old depth; activation can reorder too, so tell it last.
+    defer { onRaise(host) }
     let raised = accepted { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
     if let current, !raised || !current() { return false }
     let main = accepted {

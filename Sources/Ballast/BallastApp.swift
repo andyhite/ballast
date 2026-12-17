@@ -936,7 +936,8 @@ final class Controller {
       onDragRefusal: { reason in
         DispatchQueue.main.async { if self.managing { self.dragNotice = reason } }
       },
-      onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) })
+      onOutline: { [ring] focus, destination in ring.show(focus, destination: destination) },
+      onRaise: { [ring] window in ring.raised(window) })
     self.observer = observer
     return observer
   }

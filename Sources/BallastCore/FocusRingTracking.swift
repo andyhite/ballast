@@ -24,6 +24,7 @@ package struct FocusRingTracking: Sendable {
   private var focus: WindowFrame?
   private var destination: DropPreview?
   private var pending = false
+  private var reorder = false
 
   package init() {}
 
@@ -39,9 +40,18 @@ package struct FocusRingTracking: Sendable {
     return Effect(move: move(to: next.frame), scheduleRender: targetChanged && requestRender())
   }
 
-  package mutating func beginRender() -> (WindowFrame?, DropPreview?) {
+  /// The worker raised `window`. Only then does the outline need ordering below it again;
+  /// a move or drag never does.
+  package mutating func raised(_ window: WindowID) -> Effect {
+    guard focus?.window == window else { return Effect() }
+    reorder = true
+    return Effect(scheduleRender: requestRender())
+  }
+
+  package mutating func beginRender() -> (WindowFrame?, DropPreview?, reorder: Bool) {
+    defer { reorder = false }
     pending = false
-    return (focus, destination)
+    return (focus, destination, reorder)
   }
 
   package mutating func finishRender(_ rendered: WindowFrame, panel: CGWindowID, width: CGFloat)
