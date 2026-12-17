@@ -1029,18 +1029,19 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(probes == [terminal] && recovery.leftover.hidden.isEmpty)
   }
 
-  @Test func timeoutExtendsASiblingsExistingBackoff() {
+  @Test(arguments: [false, true])
+  func timeoutExtendsOnlyAListedSiblingsExistingBackoff(missingAtFour: Bool) {
     let client = FakeClient([notes1: window, notes2: window])
     var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
     var concealer = Concealer()
-    var probes: [WindowID] = []
+    var lookups: [WindowID] = []
     func retry(_ now: Double) -> [WindowID: Bool] {
-      probes.removeAll()
+      lookups.removeAll()
       client.stateReads.removeAll()
       return recovery.retry(
         live: { key in
-          probes.append(key.id)
-          return key.id == notes1 || now >= 2
+          lookups.append(key.id)
+          return key.id == notes1 || (now >= 2 && !(missingAtFour && now == 4))
         }, now: now, concealer: &concealer, screens: [laptop], client: client)
     }
 
@@ -1050,43 +1051,59 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(retry(2).isEmpty && client.stateReads == [notes2])
     client.rejectedState = nil
     client.unresponsive = [notes1.pid]
-    #expect(retry(4).isEmpty && probes == [notes1])
+    #expect(retry(4).isEmpty && lookups == [notes1, notes2] && client.stateReads == [notes1])
     client.unresponsive = []
-    // Notes 2 was due at 6, but Notes 1's second failure moved both tries to 12.
-    #expect(retry(6).isEmpty && probes.isEmpty && client.stateReads.isEmpty)
-    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
-    #expect(retry(12) == [notes1: true, notes2: true])
+    if missingAtFour {
+      #expect(retry(6) == [notes2: true])
+      #expect(lookups == [notes2] && client.stateReads == [notes2])
+      #expect(recovery.leftover.hidden.map(\.window.id) == [notes1])
+      #expect(retry(12) == [notes1: true])
+    } else {
+      #expect(retry(6).isEmpty && lookups.isEmpty && client.stateReads.isEmpty)
+      #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
+      #expect(retry(12) == [notes1: true, notes2: true])
+    }
     #expect(recovery.leftover.hidden.isEmpty)
   }
 
-  @Test func ownerCooldownDoesNotMaskASiblingDeadlineExtension() {
+  @Test(arguments: [false, true])
+  func onlyListedSiblingsInheritTimeoutDuringCooldown(missingAtSix: Bool) {
     let client = FakeClient([notes1: window, notes2: window])
     var recovery = Recovery(crashedSession([notes1, notes2], screens: [laptop], client: client))
     var concealer = Concealer()
     var now = 0.0
     let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
-    var probes: [WindowID] = []
+    var lookups: [WindowID] = []
     func retry(_ time: Double) -> [WindowID: Bool] {
       now = time
-      probes.removeAll()
+      lookups.removeAll()
       client.stateReads.removeAll()
       return recovery.retry(
         live: { key in
-          probes.append(key.id)
-          return true
+          lookups.append(key.id)
+          return !(missingAtSix && now == 6 && key.id == notes2)
         }, now: now, concealer: &concealer, screens: [laptop], client: gated)
     }
 
     client.unresponsive = [notes1.pid]
     for time in [0.0, 6] {
       #expect(retry(time).isEmpty)
-      #expect(probes == [notes1] && client.stateReads == [notes1])
+      #expect(lookups == [notes1, notes2] && client.stateReads == [notes1])
+      #expect(retry(time + 2).isEmpty && lookups.isEmpty && client.stateReads.isEmpty)
+      #expect(retry(time + 4).isEmpty && lookups.isEmpty && client.stateReads.isEmpty)
     }
     client.unresponsive = []
-    #expect(retry(12).isEmpty && probes.isEmpty && client.stateReads.isEmpty)
-    #expect(gated.isAvailable(notes1.pid))
-    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
-    #expect(retry(14) == [notes1: true, notes2: true])
+    if missingAtSix {
+      #expect(retry(12) == [notes2: true])
+      #expect(lookups == [notes2] && client.stateReads == [notes2])
+      #expect(recovery.leftover.hidden.map(\.window.id) == [notes1])
+      #expect(retry(14) == [notes1: true])
+    } else {
+      #expect(retry(12).isEmpty && lookups.isEmpty && client.stateReads.isEmpty)
+      #expect(gated.isAvailable(notes1.pid))
+      #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, notes2])
+      #expect(retry(14) == [notes1: true, notes2: true])
+    }
     #expect(recovery.leftover.hidden.isEmpty)
   }
 

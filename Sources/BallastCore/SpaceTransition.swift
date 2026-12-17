@@ -294,10 +294,9 @@ public struct SpaceSession: Sendable {
   ) -> Bool {
     guard !settling, !desktop.screens.isEmpty else { return false }
     let taken = recovery.retry(
-      liveTile: { key, tile in
-        desktop.key(tile) == key && desktop.desktopPlacement(tile) == .success(true)
-      },
-      liveTileRequiresOwner: true, now: now, force: force, concealer: &concealer,
+      listed: { key, tile in desktop.key(tile) == key },
+      canPlace: { desktop.desktopPlacement($0) == .success(true) },
+      now: now, force: force, concealer: &concealer,
       screens: desktop.screens, client: desktop.client)
     for (id, hidden) in taken
     where hidden && isShown(model.spaceID(containing: id)) && !isInactiveMember(id, desktop)

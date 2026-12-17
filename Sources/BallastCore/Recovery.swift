@@ -661,12 +661,12 @@ public struct Recovery: Sendable {
     screens: [ScreenArea], client: some ConcealClient
   ) -> [WindowID: Bool] {
     retry(
-      liveTile: { key, _ in live(key) }, liveTileRequiresOwner: false, now: now, force: force,
+      listed: { key, _ in live(key) }, canPlace: nil, now: now, force: force,
       concealer: &concealer, screens: screens, client: client)
   }
 
   mutating func retry(
-    liveTile: (WindowKey, WindowID) -> Bool, liveTileRequiresOwner: Bool,
+    listed: (WindowKey, WindowID) -> Bool, canPlace: ((WindowID) -> Bool)?,
     now: Double, force: Bool, concealer: inout Concealer, screens: [ScreenArea],
     client: some ConcealClient
   ) -> [WindowID: Bool] {
@@ -678,18 +678,16 @@ public struct Recovery: Sendable {
       let tile = owner(of: key)
       let due = force || (schedule[key]?.due ?? now) <= now
       let stalledUntil = stalled[key.pid]
-      let available = (due || stalledUntil != nil) && client.isAvailable(key.pid)
-      if due && available && !liveTile(key, tile) {
+      // A sibling timeout can require a cached listing check, never an early AX probe.
+      let listingOnly = stalledUntil != nil && canPlace == nil
+      guard listingOnly || (due && client.isAvailable(key.pid)),
+        listed(key, tile), canPlace?(tile) ?? true
+      else {
         kept.append(record)
         continue
       }
-      // A closed gate rules out desktop placement, but not a listing-only match.
-      if let until = stalledUntil, available || !liveTileRequiresOwner {
+      if let until = stalledUntil {
         schedule[key] = (schedule[key]?.failures ?? 0, max(until, schedule[key]?.due ?? until))
-        kept.append(record)
-        continue
-      }
-      guard due && available else {
         kept.append(record)
         continue
       }
