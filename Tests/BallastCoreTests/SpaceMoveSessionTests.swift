@@ -154,6 +154,59 @@ import Testing
     #expect(session.model == model)
   }
 
+  @Test func floatingOnAnotherDisplayForgetsOnlyTheCommittedTilesSizing() throws {
+    var (session, desktop) = try fixture.start()
+    let home = LayoutKey(space: fixture.one, screen: panel.id)
+    let windows = try #require(session.model.space(fixture.one)?.windows)
+    let (a, b) = (windows[0], windows[1])
+    session.model.focus(b)
+    let input = LayoutInput(bounds: desktop.screens[0].visible, windows: windows)
+    var state = SpaceLayoutState(layout: .scrolling)
+    state.setTrackSizing(TrackLayout.group(.init(), input, window: b, toward: .previous).sizing)
+    state.setScrollSizing(ScrollingLayout.resize(.init(), input, window: a, by: 100))
+    state.setScrollSizing(ScrollingLayout.resize(state.scrollSizing, input, window: b, by: 200))
+    state.toggleMaximize(b, frame: desktop.client.frames[b])
+    session.layoutStates[home] = state
+    _ = try session.moveSpace(toDisplayOf: fixture.three, desktop: desktop).get()
+    let away = LayoutKey(space: fixture.one, screen: monitor.id)
+
+    func toggle() throws -> TransitionResult {
+      let (step, rollback) = session.beginAction(
+        .toggleFloat, context: .init(layout: .grid), desktop: desktop)
+      try #require(step == .arrange)
+      let space = try #require(session.model.space(fixture.one))
+      let pass = LayoutPass(
+        space: space, screen: away.screen, layout: .grid,
+        state: try #require(session.layoutStates[away]),
+        input: LayoutInput(
+          bounds: desktop.screens[1].visible, windows: windows, floating: space.floating,
+          frames: desktop.client.frames))
+      return session.place(pass, rollback: rollback, desktop: desktop) { _ in
+        var applier = FrameApplier()
+        var report = FrameReport()
+        applier.apply(
+          pass.placed, current: desktop.client.frames, now: 0, client: desktop.client,
+          report: &report)
+      }
+    }
+
+    desktop.displaysChange = true
+    let refused = try toggle()
+    #expect(refused == .failure(.notPrepared))
+    #expect(session.layoutStates[home] == state)
+    desktop.displaysChange = false
+    _ = try toggle().get()
+    #expect(session.model.space(fixture.one)?.floating == [b])
+    #expect(session.layoutStates[home]?.hasRestoreFrame(b) == true)
+    _ = try toggle().get()
+    _ = try session.moveSpace(toDisplayOf: fixture.two, desktop: desktop).get()
+    let back = try #require(session.layoutStates[home])
+    #expect(session.model.space(fixture.one)?.windows == windows)
+    #expect(session.model.focusTarget == b)
+    #expect(back.trackSizing.groups(windows) == [[a], [b]])
+    #expect(back.scrollSizing.widths == [a: 0.6])
+  }
+
   @Test func refusingAVisibleTileRestoresEarlierMovesAndTheVisibilitySwitch() throws {
     var (session, desktop) = try fixture.start()
     let before = session

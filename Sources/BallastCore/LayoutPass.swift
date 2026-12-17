@@ -396,6 +396,12 @@ extension SpaceSession {
     overflowed.subtract(pass.members)
     if let current = model.space(space) {
       for group in current.stackGroups { overflowed.subtract(group.members) }
+      // Float membership is global; the pass reconciled sizing only on its own display.
+      if !current.floating.isEmpty {
+        for key in layoutStates.keys where key.space == space && key != pass.key {
+          for window in current.floating { layoutStates[key]?.forgetTileSizing(window) }
+        }
+      }
     }
     overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
     layoutStates[pass.key] = pass.state

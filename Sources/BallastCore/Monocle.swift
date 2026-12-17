@@ -167,6 +167,10 @@ public struct SpaceLayoutState: Equatable, Sendable {
   mutating func forget(_ window: WindowID) {
     if maximized == window { maximized = nil }
     unmaximized[window] = nil
+    forgetTileSizing(window)
+  }
+
+  mutating func forgetTileSizing(_ window: WindowID) {
     trackSizing.forget(window)
     scrollSizing.forget(window)
   }
@@ -278,10 +282,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     let selected = suspended ? [:] : input.project(space.stackGroups)
     if suspended {
       // Floating suspends the stack slots, but an individual float still leaves its tile.
-      for window in space.floating {
-        trackSizing.forget(window)
-        scrollSizing.forget(window)
-      }
+      for window in space.floating { forgetTileSizing(window) }
     } else {
       if members.windows.count != space.windows.count {
         input.sizingOrder =
