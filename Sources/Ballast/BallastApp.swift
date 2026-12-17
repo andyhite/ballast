@@ -20,6 +20,9 @@ private final class WindowMenuTarget: NSObject {
   }
 }
 
+/// Held for the life of the process. Nil when another copy already manages windows.
+private let managerLock = ManagerLock()
+
 @main
 struct BallastApp: App {
   @NSApplicationDelegateAdaptor(BallastDelegate.self) private var delegate
@@ -37,6 +40,8 @@ struct BallastApp: App {
       NSRunningApplication(processIdentifier: pid)?.activate()
       exit(0)
     }
+    // Claimed only after the policy says run and never given up, so exactly one copy survives.
+    if managerLock == nil { exit(0) }
   }
 
   var body: some Scene {
