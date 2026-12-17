@@ -165,6 +165,9 @@ private func pass(
     #expect(middle.height > start.height && middle.height < goal.height)
     #expect(applier.note(editor, frame: middle) == .own)
     #expect(applier.destination(editor) == goal)
+    #expect(applier.isMotionEcho(pid: editor.pid, buttonDown: false) { $0 == editor })
+    #expect(!applier.isMotionEcho(pid: editor.pid, buttonDown: true) { $0 == editor })
+    #expect(!applier.isMotionEcho(pid: editor.pid, buttonDown: false) { $0 == terminal })
     applier.apply(
       [WindowFrame(editor, start)], current: client.frames, now: 0.04,
       client: client, report: &report, animated: true)
@@ -176,6 +179,7 @@ private func pass(
     #expect(client.writes == writes + 2)
     #expect(client.frames == [editor: start, terminal: start])
     #expect(!applier.isAnimating)
+    #expect(!applier.isMotionEcho(pid: editor.pid, buttonDown: false) { $0 == editor })
   }
 
   @Test func interruptionLeavesHandDragsAndHiddenWindowsAlone() {

@@ -65,7 +65,6 @@ struct ObserverState: Sendable, Equatable {
 /// All mutable state is touched only on that thread.
 final class WindowObserver: WindowTracking, @unchecked Sendable {
   private static let messagingTimeout: Float = 1
-  private static let reconcileInterval: CFTimeInterval = 2
   /// Quiet time after the last display, sleep or wake event before a placement pass.
   private static let settleDelay: CFTimeInterval = 1
   /// Gathers a minimize or restore and its repeats into one reflow.
@@ -100,6 +99,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private let onChange: @Sendable (ObserverState) -> Void
+  private var updates = ObserverUpdates<ObserverState, AXUIElement>()
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
   private let onOutline: @Sendable (WindowFrame?, DropPreview?) -> Void
@@ -206,6 +206,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let thread = Thread { [unowned self] in
       runLoop = CFRunLoopGetCurrent()
       RunLoop.current.add(NSMachPort(), forMode: .default)
+      let delivery = ObservationLoop.onTurnEnd { [unowned self] in
+        updates.flush(snapshot: snapshot, onChange: self.onChange, refreshFocus: refreshOutline)
+      }
+      CFRunLoopAddObserver(runLoop, delivery, .defaultMode)
       ready.signal()
       RunLoop.current.run()
     }
@@ -1006,9 +1010,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func startTimer() {
-    timer = CFRunLoopTimerCreateWithHandler(
-      nil, CFAbsoluteTimeGetCurrent() + Self.reconcileInterval, Self.reconcileInterval, 0, 0
-    ) { [unowned self] _ in reconcileAll() }
+    timer = ObservationLoop.timer { [unowned self] in updates.poll(reconcileAll) }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
     observeDesktop()
   }
@@ -1110,6 +1112,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     stopMotion()
     CFRunLoopTimerInvalidate(timer)
     self.timer = nil
+    updates = ObserverUpdates()
     stopObservingDesktop()
     if let settleTimer { CFRunLoopTimerInvalidate(settleTimer) }
     settleTimer = nil
@@ -1305,19 +1308,23 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       restart.changed()
       publish()
     case kAXMovedNotification, kAXResizedNotification:
-      if notification == kAXMovedNotification,
-        let id = currentTile(element, in: app, attached: true), model.isAttached(id)
+      if applier.isMotionEcho(
+        pid: pid, buttonDown: Self.buttonDown,
+        matches: {
+          actionElement($0) == element && !session.isComparing($0)
+        })
       {
+        return
+      }
+      guard let id = currentTile(element, in: app, attached: true) else { return }
+      if model.isAttached(id) {
+        guard notification == kAXMovedNotification else { return }
         return Self.buttonDown ? watchAttachedMove(id) : reattachMoved(id)
       }
-      guard let id = currentTile(element, in: app) else { return }
       if session.isComparing(id) {
         if id == outline?.window { refreshOutline() }
         return
       }
-      // The motion tick already verified the frame and moved the outline. A hand drag
-      // still gets the usual readback and takes over from the live frame.
-      if applier.destination(id) != nil && !Self.buttonDown { return }
       if drag?.window == id, let frame = liveFrame(id) {
         updateDrag(frame)
         return
@@ -1630,6 +1637,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       app.complete = true
       if direct == nil, app.info.running?.isActive == true {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
+        updates.activeWindow = direct
       }
       guard
         let listing = standardWindows(
@@ -2529,9 +2537,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         observer.apps[id.pid] != nil
           || NSRunningApplication(processIdentifier: id.pid)?.activationPolicy == .regular
       else { return nil }
-      let candidate = WindowCandidate(
-        id: id, role: observer.attribute(element, kAXRoleAttribute),
-        subrole: observer.attribute(element, kAXSubroleAttribute))
+      let candidate = observer.windowCandidate(id, element)
       return WindowClassifier.isManageable(candidate, ownPID: observer.ownPID)
         && !observer.model.isAttached(id) ? id : nil
     }
@@ -2949,9 +2955,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         return id
       },
       candidate: { id, element in
-        let candidate = WindowCandidate(
-          id: id, role: self.attribute(element, kAXRoleAttribute),
-          subrole: self.attribute(element, kAXSubroleAttribute))
+        let candidate = self.windowCandidate(id, element)
         let decision = WindowClassifier.classify(candidate, ownPID: self.ownPID)
         if decision == .unresolved { app.complete = false }
         if element == direct {
@@ -3006,6 +3010,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return recovery.leftover.hidden.contains {
       $0.window.id == host && $0.window.started == started
     }
+  }
+
+  private func windowCandidate(_ id: WindowID, _ element: AXUIElement) -> WindowCandidate {
+    gate.windowCandidate(
+      id, copy: { AXUIElementCopyMultipleAttributeValues(element, $0, $1, &$2) },
+      attribute: { self.attribute(element, $0) })
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
@@ -3068,6 +3078,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func publish() {
     guard !paused else { return }
     save()
+    updates.request()
+  }
+
+  private func snapshot() -> ObserverState {
     let windows = model.spaces.flatMap { space in
       let layout = layout(of: space.id)
       let marksOverflow = isShown(space.id) && layout != .monocle && layout != .scrolling
@@ -3093,20 +3107,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id),
         preview: preview(of: $0))
     }
-    onChange(
-      ObserverState(
-        windows: windows, spaces: spaces, placement: setup.current?.placement,
-        moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
-        comparisonRefusals: session.comparison.handlesEscape
-          ? session.comparisonRefusals(
-            for: windows, desktop: desktop(), config: config, minimums: applier.learnedMinimums,
-            isFixed: isFixed) : [:],
-        trouble: TroubleState(
-          cooling: gate.cooling, concealer: concealer,
-          pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,
-          stranded: session.stranded(desktop: desktop()),
-          name: { apps[$0]?.info.name ?? "pid \($0)" })))
-    refreshOutline()
+    return ObserverState(
+      windows: windows, spaces: spaces, placement: setup.current?.placement,
+      moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
+      comparisonRefusals: session.comparison.handlesEscape
+        ? session.comparisonRefusals(
+          for: windows, desktop: desktop(), config: config, minimums: applier.learnedMinimums,
+          isFixed: isFixed) : [:],
+      trouble: TroubleState(
+        cooling: gate.cooling, concealer: concealer,
+        pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,
+        stranded: session.stranded(desktop: desktop()),
+        name: { apps[$0]?.info.name ?? "pid \($0)" }))
   }
 
   /// Reuse the tile pass for shown Spaces. Project hidden ones from their restore frames

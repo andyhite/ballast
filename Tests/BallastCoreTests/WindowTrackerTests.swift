@@ -1,4 +1,6 @@
+import ApplicationServices
 import CoreGraphics
+import Foundation
 import Testing
 @testable import BallastCore
 
@@ -625,5 +627,87 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(gate.guidance != AccessGate().guidance)
     #expect(gate.update(trusted: true) == true)
     #expect(gate.guidance.action == nil)
+  }
+}
+
+@Suite struct BatchedWindowCandidateTests {
+  private func read(
+    _ gate: OwnerGate, _ answer: [Any]?, _ error: AXError = .success,
+    individually: [String: String] = [:], asked: inout [String]
+  ) -> WindowCandidate {
+    gate.windowCandidate(
+      editorA,
+      copy: { names, options, out in
+        #expect(names as? [String] == [kAXRoleAttribute, kAXSubroleAttribute])
+        #expect(options.contains(.stopOnError))
+        out = answer.map { $0 as CFArray }
+        return error
+      },
+      attribute: {
+        asked.append($0)
+        return individually[$0]
+      })
+  }
+
+  @Test func oneBatchedRequestReadsBoth() {
+    var asked: [String] = []
+    let result = read(OwnerGate(clock: { 0 }), ["AXWindow", "AXStandardWindow"], asked: &asked)
+    #expect(result == WindowCandidate(id: editorA, role: "AXWindow", subrole: "AXStandardWindow"))
+    #expect(asked.isEmpty)
+  }
+
+  @Test func aFieldTheBatchMissedIsReadAgainAlone() {
+    var asked: [String] = []
+    let result = read(
+      OwnerGate(clock: { 0 }), ["AXWindow", NSNull()], .attributeUnsupported,
+      individually: ["AXSubrole": "AXDialog"], asked: &asked)
+    #expect(result == WindowCandidate(id: editorA, role: "AXWindow", subrole: "AXDialog"))
+    #expect(asked == ["AXSubrole"])
+  }
+
+  @Test func unsupportedOrMalformedBatchFallsBackPreservingPartialAnswers() {
+    var asked: [String] = []
+    let result = read(
+      OwnerGate(clock: { 0 }), ["a", "b", "c"], .illegalArgument,
+      individually: ["AXRole": "AXWindow"], asked: &asked)
+    #expect(result == WindowCandidate(id: editorA, role: "AXWindow", subrole: nil))
+    #expect(asked == ["AXRole", "AXSubrole"])
+  }
+
+  @Test func theSameElementCanLoseItsSubroleAndRecoverWithoutAnEvent() {
+    let gate = OwnerGate(clock: { 0 })
+    var asked: [String] = []
+    for subrole in ["AXStandardWindow", nil, "AXUnknown", "AXDialog"] {
+      let values = ["AXWindow"] + [subrole].compactMap { $0 }
+      let window = read(gate, values, asked: &asked)
+      #expect(window.subrole == subrole)
+    }
+    #expect(asked == [kAXSubroleAttribute])
+  }
+
+  @Test func timeoutCoolsTheOwnerWithoutFallbackAndBlocksTheNextRead() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var asked: [String] = []
+    let result = gate.windowCandidate(
+      editorA,
+      copy: { _, _, _ in
+        now += 1
+        return .cannotComplete
+      },
+      attribute: {
+        asked.append($0)
+        return "x"
+      })
+    #expect(result == WindowCandidate(id: editorA, role: nil, subrole: nil))
+    #expect(asked.isEmpty && !gate.isAvailable(20))
+    var copies = 0
+    _ = gate.windowCandidate(
+      editorA,
+      copy: { _, _, _ in
+        copies += 1
+        return .success
+      }, attribute: { _ in "x" })
+    #expect(copies == 0)
   }
 }

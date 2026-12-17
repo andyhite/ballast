@@ -141,13 +141,13 @@ package struct AppNotifications {
 
   package mutating func register(_ pid: Int32, gate: OwnerGate, add: (String) -> AXError) {
     pending.removeAll { name in
-      var registered = false
-      gate.send(pid) {
+      let answer: Result<AXError, FrameError> = gate.ask(pid) {
         let result = add(name)
-        registered = result == .success || result == .notificationAlreadyRegistered
-        return result
+        return result == .cannotComplete ? .failure(.unresponsive) : .success(result)
       }
-      return registered
+      guard case .success(let result) = answer else { return false }
+      return result == .success || result == .notificationAlreadyRegistered
+        || result == .notificationUnsupported
     }
   }
 }

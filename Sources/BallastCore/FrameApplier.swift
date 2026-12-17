@@ -271,6 +271,13 @@ public struct FrameApplier: Sendable {
 
   public var isAnimating: Bool { !motion.isEmpty }
 
+  /// Ignore animation feedback locally, but let a hand drag take over from the live frame.
+  package func isMotionEcho(
+    pid: Int32, buttonDown: @autoclosure () -> Bool, matches: (WindowID) -> Bool
+  ) -> Bool {
+    isAnimating && !buttonDown() && motion.keys.contains { $0.pid == pid && matches($0) }
+  }
+
   /// The logical frame for a resize, floating layout or recovery record, never a slide offset.
   public func destination(_ window: WindowID) -> CGRect? { motion[window]?.goal }
 

@@ -87,13 +87,14 @@ import Testing
       ])
   }
 
-  @Test func alreadyRegisteredAndSuccessfulNotificationsAreNotRetried() {
+  @Test func onlyTransientRegistrationFailuresAreRetried() {
     let gate = OwnerGate(clock: { 0 })
     var notifications = AppNotifications()
     notifications.register(1, gate: gate) { name in
       switch name {
       case kAXWindowCreatedNotification: .notificationAlreadyRegistered
       case kAXFocusedWindowChangedNotification: .failure
+      case kAXApplicationHiddenNotification: .notificationUnsupported
       default: .success
       }
     }
@@ -105,6 +106,25 @@ import Testing
       }
     }
     #expect(retried == [kAXFocusedWindowChangedNotification])
+  }
+
+  @Test func slowRegistrationRetriesEvenAfterALateSuccess() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var notifications = AppNotifications()
+    var attempts: [String] = []
+    notifications.register(1, gate: gate) { name in
+      attempts.append(name)
+      now += OwnerGate.slowAnswer + 0.001
+      return .success
+    }
+    #expect(attempts == [kAXWindowCreatedNotification])
+    now += OwnerGate.cooldown
+    notifications.register(1, gate: gate) { name in
+      attempts.append(name)
+      return .notificationAlreadyRegistered
+    }
+    #expect(attempts.count == 5 && attempts[1] == kAXWindowCreatedNotification)
   }
 
   @Test func registrationAndDiscoveryShareOneHungProbePerCooldown() {
