@@ -105,25 +105,30 @@ private let editorB = WindowID(pid: 20, number: 202)
   }
 
   @Test(arguments: 0...4)
-  func silentFirstBarRoutesTheNextSwitch(quietPolls: Int) {
+  func silentFirstBarRoutesTheNextSwitchAndReleasesAfterSilentClose(quietPolls: Int) {
     var discovery = WindowDiscovery<Int>()
     var known: [WindowID: Int] = [:]
     var routes = NativeTabRouting<Int>(pid: editorA.pid)
+    var alive: Set<WindowID> = [editorA, editorB]
     func poll(_ host: Int, bar: Bool) {
       let found = discovery.windows(
         listed: [host], direct: nil, ownPID: 1, known: known,
         identify: { $0 == 1 ? editorA : editorB },
         candidate: { id, _ in candidate(id, "AXWindow", "AXStandardWindow") },
         confirmed: { _, _ in true })
-      known = Dictionary(uniqueKeysWithValues: found)
+      let windows = Dictionary(uniqueKeysWithValues: found)
       let bars = discovery.tabBars(
-        for: known, elements: { element, _ in element == 10 ? [20, 21] : [3, bar ? 10 : 4] },
+        for: windows, elements: { element, _ in element == 10 ? [20, 21] : [3, bar ? 10 : 4] },
         string: { element, key in
           if element == 10 { return kAXTabGroupRole }
           if element < 20 { return kAXButtonRole }
           return key == kAXRoleAttribute ? kAXRadioButtonRole : "AXTabButton"
         }, belongs: { _, window in window == host })
-      _ = routes.reconcile(listed: found.map(\.0), alive: [editorA, editorB]) { bars[$0] }
+      let change = routes.reconcile(
+        listed: found.map(\.0), alive: alive, confirmedBarless: discovery.confirmedBarless
+      ) { bars[$0] }
+      for closed in change.closed { known[closed] = nil }
+      known.merge(windows) { _, new in new }
     }
     poll(1, bar: false)
     for _ in 0..<quietPolls { poll(1, bar: false) }
@@ -132,6 +137,20 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(routes.tile(for: editorB) == editorA)
     #expect(routes.tile(for: editorA) == nil)
     #expect(routes.target(of: editorA) { $0 == editorB && $1 == 10 } == editorB)
+
+    // B stays listed with a cached bar. No destruction event announces A's closure.
+    alive.remove(editorA)
+    for _ in 0..<WindowTracker.closureMisses { poll(2, bar: false) }
+    #expect(known[editorA] == nil)
+    poll(2, bar: false)
+    #expect(!routes.isGrouped(editorA))
+    var gap = routes
+    _ = gap.reconcile(listed: nil, alive: nil) { _ in nil }
+    #expect(gap.target(of: editorA) { _, _ in false } == editorB)
+
+    let newTab = WindowID(pid: editorB.pid, number: 203)
+    let opened = routes.reconcile(listed: [newTab], alive: [editorB, newTab]) { _ in 11 }
+    #expect(opened.delta.detached[newTab] == editorA)
   }
 
   @Test func unprovenControlsRetryEvenWhenTheChildrenStayTheSame() {

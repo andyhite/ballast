@@ -69,6 +69,7 @@ package struct WindowDiscovery<Element: Hashable> {
   private var bars: [WindowID: Element] = [:]
   private var nonTabControls: [WindowID: [Element]] = [:]
   private var barHosts: [WindowID: Element]?
+  private var knownCount = 0
   private var idlePolls = 0
 
   package mutating func invalidateBars() {
@@ -133,11 +134,12 @@ package struct WindowDiscovery<Element: Hashable> {
     listing = listed == nil ? .failed : .complete
     let elements = Set(listed ?? [])
     if isPoll { idlePolls += 1 }
-    // A background tab can close without changing AXWindows or sending a notification.
-    if idlePolls >= 4 {
+    // A silent background close shrinks the tracked set without changing AXWindows.
+    if known.count < knownCount || idlePolls >= 4 {
       bars = [:]
       idlePolls = 0
     }
+    knownCount = known.count
     if elements != listedElements {
       invalidateBars()
       listedElements = elements
