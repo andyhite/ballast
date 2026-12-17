@@ -185,6 +185,7 @@ extension SpaceSession {
       }
       let key = LayoutKey(space: id, screen: screen.id)
       var state = moveState(key, config: config)
+      for window in rollback.detached { state.detach(window) }
       for old in transfers where rollback.model.spaceID(containing: old) == id {
         if let incoming = replacements[old] {
           state.exchange(old, for: incoming)
@@ -239,6 +240,12 @@ extension SpaceSession {
       return refuse(.failed(undone), rollback, desktop)
     }
     syncAttached(desktop: desktop)
+    for window in rollback.detached {
+      guard let source = rollback.model.spaceID(containing: window) else { continue }
+      for key in layoutStates.keys where key.space == source && key != move.passes.first?.key {
+        layoutStates[key]?.detach(window)
+      }
+    }
     for window in transfers {
       guard let source = rollback.model.spaceID(containing: window) else { continue }
       if let incoming = replacements[window] {

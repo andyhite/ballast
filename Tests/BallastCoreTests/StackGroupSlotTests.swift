@@ -150,22 +150,12 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     }
     for id in members.dropFirst() { session.model.group(id, with: head) }
     session.model.focus(leaving)
-    let space = try #require(session.model.space(home))
     let bounds = CGRect(x: 0, y: 0, width: 1600, height: 900)
-    let initial = LayoutInput(bounds: bounds, windows: space.windows)
     let keys = desktop.screens.map { LayoutKey(space: home, screen: $0.id) }
+    let space = try #require(session.model.space(home))
     for key in keys {
-      let sized = LayoutPass(
-        space: space, screen: key.screen, layout: layout, state: .init(), input: initial
-      ) { state, input in
-        if layout == .track {
-          let change = TrackLayout.group(.init(), input, window: peer, toward: .previous)
-          state.setTrackSizing(change.sizing)
-          state.resize(head, axis: .rows, by: 90, in: &input)
-        }
-        state.resize(head, axis: .columns, by: key == keys[0] ? 300 : 100, in: &input)
-      }
-      session.layoutStates[key] = sized.state
+      session.layoutStates[key] = sizedState(
+        space, key, layout, bounds, head: head, joining: peer, by: key == keys[0] ? 300 : 100)
     }
     let before = session.layoutStates
     switch departure {
@@ -220,6 +210,93 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
         if inserted {
           #expect(pass.placed.first { $0.window == leaving }?.frame.width == 800)
         }
+      }
+    }
+  }
+
+  private func sizedState(
+    _ space: Space, _ key: LayoutKey, _ layout: LayoutName, _ bounds: CGRect,
+    head: WindowID, joining: WindowID, by delta: CGFloat
+  ) -> SpaceLayoutState {
+    let input = LayoutInput(bounds: bounds, windows: space.windows)
+    let pass = LayoutPass(
+      space: space, screen: key.screen, layout: layout, state: .init(), input: input
+    ) { state, input in
+      if layout == .track {
+        let change = TrackLayout.group(.init(), input, window: joining, toward: .previous)
+        state.setTrackSizing(change.sizing)
+        state.resize(head, axis: .rows, by: 90, in: &input)
+      }
+      state.resize(head, axis: .columns, by: delta, in: &input)
+    }
+    return pass.state
+  }
+
+  @Test(arguments: [LayoutName.track, .scrolling], [1, 2])
+  func draggingBeforeAPeerKeepsTheSurvivorsSlot(layout: LayoutName, member: Int) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let home = fixture.one
+    let keys = desktop.screens.map { LayoutKey(space: home, screen: $0.id) }
+    let ids = (1...4).map { WindowID(pid: 10, number: $0) }
+    let (peer, head, other, side) = (ids[0], ids[1], ids[2], ids[3])
+    let dragged = ids[member]
+    let survivor = member == 1 ? other : head
+    for id in [other, side] {
+      session.model.adopt(id, into: home)
+      desktop.client.frames[id] = desktop.client.frames[head]
+    }
+    session.model.group(other, with: head)
+    session.model.focus(dragged)
+    let bounds = CGRect(x: 0, y: 0, width: 1600, height: 900)
+    let space = try #require(session.model.space(home))
+    for key in keys {
+      session.layoutStates[key] = sizedState(
+        space, key, layout, bounds, head: head, joining: head, by: key == keys[0] ? 300 : 100)
+    }
+    let drop = AppBar.drop(of: member, from: home, over: nil, at: -10, centers: [10, 30, 50, 70])
+    guard case .reorder(let index) = drop else {
+      Issue.record("Expected a reorder before the first window")
+      return
+    }
+    var working = WorkingLayouts()
+    let resolved = try #require(session.setup.current?.resolution.spaces[home])
+    working.set(layout, for: home, resolved: resolved)
+
+    func drag() throws -> TransitionResult {
+      let (step, rollback) = session.beginAction(
+        .reorder(dragged, to: index), context: .init(layout: layout), desktop: desktop)
+      try #require(step == .arrange)
+      let result = session.arrangeDetached(rollback: rollback, desktop: desktop, working: working)
+      return try #require(result)
+    }
+
+    let (model, states) = (session.model, session.layoutStates)
+    desktop.displaysChange = true
+    #expect(try drag() == .failure(.notPrepared))
+    #expect(session.model == model)
+    #expect(session.layoutStates == states)
+    desktop.displaysChange = false
+    _ = try drag().get()
+
+    let current = try #require(session.model.space(home))
+    try #require(current.windows == [dragged, peer, survivor, side])
+    try #require(current.stackGroups.isEmpty)
+    for key in keys {
+      let before = try #require(states[key])
+      let state = try #require(session.layoutStates[key])
+      let after = LayoutPass(
+        space: current, screen: key.screen, layout: layout, state: state,
+        input: LayoutInput(bounds: bounds, windows: current.windows))
+      if layout == .track {
+        let sizing = after.state.trackSizing
+        #expect(sizing.groups(current.windows) == [[dragged], [peer, survivor], [side]])
+        try #require(sizing.tracks.count == 3)
+        #expect(sizing.tracks[1] == before.trackSizing.tracks[0])
+      } else {
+        let width = try #require(before.scrollSizing.widths[head])
+        #expect(state.scrollSizing.widths == [survivor: width])
+        #expect(after.placed.first { $0.window == dragged }?.frame.width == 800)
       }
     }
   }

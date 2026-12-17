@@ -842,7 +842,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     let (step, planned) = session.beginAction(action, context: context, desktop: desk)
-    let rollback = dragging == nil ? planned : ActionRollback(model: before, setup: setup)
+    var rollback = planned
+    if dragging != nil {
+      rollback = ActionRollback(model: before, setup: setup)
+      rollback.detached = planned.detached
+    }
     switch step {
     case .none:
       if dragging != nil { model = before }
@@ -1533,8 +1537,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .restore:
       break
     case .exchange(let target):
-      let rollback = ActionRollback(model: model, setup: setup)
+      var rollback = ActionRollback(model: model, setup: setup)
       if model.swap(id, target) {
+        rollback.noteDetachment(id)
+        rollback.noteDetachment(target)
         model.focus(id)
         arrangeMove(rollback)
         restart.edited(from: rollback.model, to: model)

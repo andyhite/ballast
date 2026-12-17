@@ -120,19 +120,20 @@ public struct SpaceLayoutState: Equatable, Sendable {
     trackSizing.replace(old, with: window)
   }
 
-  /// A detached head becomes a new tile. Re-key before matching the new Space order,
-  /// including when a two-member stack has dissolved into two ordinary windows.
+  /// Reconcile model changes made outside an action. A plain detach puts the departing
+  /// member immediately after the run; moves to arbitrary positions call `detach` first.
   mutating func reconcileStacks(in space: Space) {
     guard !stackRuns.elementsEqual(space.stackGroups, by: { $0 == $1.members }) else { return }
     for run in stackRuns {
       let head = run[0]
       let next = run[1]
       guard space.stackGroup(containing: head)?.members.first != head,
-        let survivor = space.windows.firstIndex(of: next), !space.floating.contains(next)
+        space.windows.contains(next), !space.floating.contains(next)
       else { continue }
       if let group = space.stackGroup(containing: next) {
         guard group.members.first == next else { continue }
-      } else if let index = space.windows.firstIndex(of: head), index < survivor,
+      } else if let index = space.windows.firstIndex(of: head),
+        index == 0 || space.windows[index - 1] != next,
         !space.floating.contains(head), space.stackGroup(containing: head) == nil
       {
         continue
@@ -149,16 +150,20 @@ public struct SpaceLayoutState: Equatable, Sendable {
     scrollSizing.replace(head, with: next)
   }
 
-  /// A confirmed close can precede reuse of the same window number without a layout pass.
-  mutating func forget(_ window: WindowID) {
+  mutating func detach(_ window: WindowID) {
     if let i = stackRuns.firstIndex(where: { $0.contains(window) }) {
       if stackRuns[i].first == window { handOverSlot(window, to: stackRuns[i][1]) }
       stackRuns[i].removeAll { $0 == window }
       if stackRuns[i].count == 1 { stackRuns.remove(at: i) }
     }
+    forgetTileSizing(window)
+  }
+
+  /// A confirmed close can precede reuse of the same window number without a layout pass.
+  mutating func forget(_ window: WindowID) {
+    detach(window)
     if maximized == window { maximized = nil }
     unmaximized[window] = nil
-    forgetTileSizing(window)
   }
 
   mutating func forgetTileSizing(_ window: WindowID) {

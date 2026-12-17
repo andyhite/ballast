@@ -158,10 +158,19 @@ public struct ActionRollback: Equatable, Sendable {
   public let visible: [ScreenRole: SpaceID]
   var panes: CompareSession.Panes?
   var anchors: [WindowID: WindowAnchor]?
+  /// A pair can dissolve in either order. Keep the action's source until the move commits.
+  package var detached: [WindowID] = []
 
   public init(model: SpaceModel, setup: SetupTracker) {
     self.model = model
     visible = setup.visible
+  }
+
+  package mutating func noteDetachment(_ window: WindowID) {
+    guard let space = model.spaceID(containing: window).flatMap(model.space),
+      space.stackGroup(containing: window) != nil
+    else { return }
+    detached.append(window)
   }
 
   public func restore(_ model: inout SpaceModel, _ setup: inout SetupTracker) {
@@ -178,8 +187,11 @@ public enum WindowActions {
   public static func begin(
     _ action: WindowAction, model: inout SpaceModel, setup: SetupTracker, context: ActionContext
   ) -> (ActionStep, ActionRollback) {
-    let rollback = ActionRollback(model: model, setup: setup)
-    return (plan(action, model: &model, context: context), rollback)
+    var rollback = ActionRollback(model: model, setup: setup)
+    let step = plan(action, model: &model, context: context) { window in
+      rollback.noteDetachment(window)
+    }
+    return (step, rollback)
   }
 
   /// Applies `action` to `model` and returns what the desktop must do. The model changes only
@@ -189,6 +201,13 @@ public enum WindowActions {
   public static func plan(_ action: WindowAction, model: inout SpaceModel, context: ActionContext)
     -> ActionStep
   {
+    plan(action, model: &model, context: context) { _ in }
+  }
+
+  private static func plan(
+    _ action: WindowAction, model: inout SpaceModel, context: ActionContext,
+    detaching: (WindowID) -> Void
+  ) -> ActionStep {
     let focused = model.focusedSpace
     let window = model.focusTarget
     switch action {
@@ -218,6 +237,7 @@ public enum WindowActions {
       return context.displays[space] == nil && space != focused ? .show(space) : .focus(target)
     case .groupWindow(let source, let target):
       guard context.layout != .floating, model.group(source, with: target) else { return .none }
+      detaching(source)
       model.focus(source)
       return .arrange
     case .cycleMember(let member, let direction):
@@ -228,6 +248,7 @@ public enum WindowActions {
     case .detachWindow(let member):
       guard context.layout != .floating, let id = member ?? window, model.detachFromGroup(id)
       else { return .none }
+      detaching(id)
       return .arrange
     case .ungroup(let member):
       guard context.layout != .floating, let id = member ?? window, model.ungroup(containing: id)
@@ -238,6 +259,7 @@ public enum WindowActions {
         space.windows.firstIndex(of: target) != min(max(position, 0), space.windows.count - 1),
         model.reorder(target, to: position)
       else { return .none }
+      detaching(target)
       return .arrange
     case .swap(let heading):
       // Only tiles swap: a float neither moves in order nor is a target, as for a drop.
@@ -247,6 +269,8 @@ public enum WindowActions {
           of: window, toward: heading, model, context, skipping: space.floating),
         model.swap(window, target)
       else { return .none }
+      detaching(window)
+      detaching(target)
       return .arrange
     case .focusLast:
       guard let target = model.previousWindow else { return .none }
@@ -264,6 +288,8 @@ public enum WindowActions {
           ?? space.windows.first(where: isTile),
         model.swap(window, main)
       else { return .none }
+      detaching(window)
+      detaching(main)
       // A regular swap leaves the replacement after the survivors. Main must stay first.
       if let group = space.stackGroup(containing: main),
         let start = space.windows.firstIndex(of: group.members[0])
@@ -277,6 +303,7 @@ public enum WindowActions {
     case .toggleFloat:
       guard let window, let space = model.space(focused) else { return .none }
       model.setFloating(window, !space.floating.contains(window))
+      detaching(window)
       return .arrange
     case .showSpace(let id):
       return model.space(id) == nil ? .none : .show(id)
