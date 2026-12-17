@@ -370,15 +370,16 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
   }
 }
 
-/// Spaces to arrange again after a minimize, restore or newly learned minimum. Some apps
-/// keep a minimized window in their Accessibility list, so the tracker sees no change and
-/// only the window's own state tells. Repeated notifications share one reflow.
+/// Coalesce reflows after a minimize, restore, interrupted write or newly learned minimum.
+/// Some apps keep minimized windows in their Accessibility list, so only their state tells.
 public struct MinimizeReflow: Equatable, Sendable {
   /// The windows each shown Space's last arrangement included.
   private(set) var arranged: [SpaceID: Set<WindowID>] = [:]
   private var omitted: [SpaceID: Set<WindowID>] = [:]
   /// Spaces waiting for the one scheduled reflow.
   public private(set) var pending: Set<SpaceID> = []
+  /// A correction gets one attempt, even when the owner answers lists but not writes.
+  package private(set) var retrying: Set<WindowID> = []
 
   public init() {}
 
@@ -391,8 +392,18 @@ public struct MinimizeReflow: Equatable, Sendable {
   }
 
   mutating func forget(_ window: WindowID, in space: SpaceID) {
+    retrying.remove(window)
     omitted[space]?.remove(window)
     if omitted[space]?.isEmpty == true { omitted[space] = nil }
+  }
+
+  mutating func interrupted(_ window: WindowID, in space: SpaceID, unresponsive: Bool) -> Bool {
+    if unresponsive {
+      omitted[space, default: []].insert(window)
+      return false
+    }
+    retrying.insert(window)
+    return enqueue(space)
   }
 
   /// A failed list can still have remembered direct windows. Only a fresh answer counts.
@@ -404,9 +415,14 @@ public struct MinimizeReflow: Equatable, Sendable {
     let idle = pending.isEmpty
     for space in shown {
       guard let windows = omitted[space] else { continue }
-      let remaining = windows.subtracting(listed)
-      guard remaining.count < windows.count else { continue }
-      omitted[space] = remaining.isEmpty ? nil : remaining
+      let recovered = windows.intersection(listed)
+      guard !recovered.isEmpty else { continue }
+      retrying.formUnion(recovered)
+      if recovered == windows {
+        omitted[space] = nil
+      } else {
+        omitted[space]?.subtract(recovered)
+      }
       pending.insert(space)
     }
     return idle && !pending.isEmpty
@@ -437,7 +453,10 @@ public struct MinimizeReflow: Equatable, Sendable {
 
   /// The Spaces the scheduled reflow arranges; none when displays began settling since.
   public mutating func take(settling: Bool) -> Set<SpaceID> {
-    defer { pending = [] }
+    defer {
+      pending = []
+      retrying = []
+    }
     return settling ? [] : pending
   }
 }

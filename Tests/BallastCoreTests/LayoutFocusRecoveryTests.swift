@@ -196,3 +196,85 @@ extension LayoutFocusTests {
     for id in hidden.keys { #expect(!client.base.moved.dropFirst(before).contains(id)) }
   }
 }
+
+@Suite struct LayoutFocusRecoveryTests {
+  enum Stall: CaseIterable { case immediate, firstTickWrite, secondTickWrite }
+
+  @Test(arguments: Stall.allCases, [false, true])
+  func stalledWriteRecoversBothTilesOnce(_ stall: Stall, stallsAgain: Bool) throws {
+    let animated = stall != .immediate
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let space = try #require(session.model.space(fixture.one))
+    let screen = desktop.screens[0]
+    let original = session.model
+    var now = 0.0
+    let client = GatedClient(desktop.client, gate: OwnerGate(clock: { now }))
+    var applier = FrameApplier()
+    func arrange(retrying: Set<WindowID> = []) throws -> FrameReport {
+      var report = FrameReport()
+      report.retrying = retrying
+      let frames = applier.read(space.windows, client: client, report: &report)
+      let input = LayoutInput(bounds: screen.visible, windows: space.windows, frames: frames)
+      let key = LayoutKey(space: space.id, screen: screen.id)
+      let pass = LayoutPass(
+        space: space, screen: screen.id, layout: .stack,
+        state: session.layoutStates[key] ?? .init(), input: input, reads: report)
+      _ = try session.place(pass, desktop: desktop) { _ in
+        _ = applier.apply(
+          pass, current: frames, now: now, client: client, report: &report, animated: animated)
+      }.get()
+      if animated {
+        report = FrameReport()
+        applier.advance(now: now + 0.04, client: client, report: &report) { id in
+          client.isAvailable(id.pid)
+        }
+      }
+      return report
+    }
+
+    var writesBeforeStall = stall == .secondTickWrite ? 1 : 0
+    desktop.client.onWrite = { _ in
+      if writesBeforeStall == 0 {
+        now += OwnerGate.slowAnswer + 0.1
+      } else {
+        writesBeforeStall -= 1
+      }
+    }
+    var report = try arrange()
+    #expect(report.writes == (stall == .secondTickWrite ? 2 : 1))
+    #expect(!applier.isAnimating)
+    for id in space.windows { #expect(report.outcomes[id] == .failed(.unresponsive)) }
+    let early = session.scheduleReflow(after: &report)
+    #expect(!early && session.reflows.pending.isEmpty)
+    func reconcile(_ listing: WindowListing) -> Bool {
+      guard client.isAvailable(space.windows[0].pid) else { return false }
+      return session.reflows.recover(
+        from: listing, listed: space.windows, shown: session.setup.visible.values, settling: false)
+    }
+    #expect(!reconcile(.complete))
+    now += OwnerGate.cooldown
+    #expect(!reconcile(.failed))
+    #expect(reconcile(.complete))
+    #expect(!reconcile(.complete))
+    let retrying = session.reflows.retrying
+    let requested = session.reflows.take(settling: false)
+    try #require(requested == [space.id])
+    if !stallsAgain { desktop.client.onWrite = { _ in } }
+    var follow = try arrange(retrying: retrying)
+    if animated && !stallsAgain {
+      applier.advance(now: now + 1, client: client, report: &follow)
+    }
+    if stallsAgain {
+      #expect(follow.count { $0 == .failed(.unresponsive) } > 0)
+    } else {
+      let placed = try #require(session.placedFrames[space.id])
+      #expect(placed.map(\.window) == space.windows)
+      for tile in placed { #expect(desktop.client.frames[tile.window] == tile.frame) }
+    }
+    let repeated = session.scheduleReflow(after: &follow)
+    now += OwnerGate.cooldown
+    #expect(!repeated && !reconcile(.complete) && session.reflows.pending.isEmpty)
+    #expect(session.model == original && desktop.activated.isEmpty)
+  }
+}

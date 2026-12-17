@@ -202,6 +202,64 @@ private func pass(
     #expect(!applier.isAnimating)
   }
 
+  @Test(arguments: [0.04, 1.0])
+  func repeatedWriteRefusalGetsOneCorrection(tick: Double) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let window = try #require(session.model.space(fixture.one)?.windows.first)
+    let client = desktop.client
+    client.writes[window] = 0
+    var applier = FrameApplier()
+    func attempt(retrying: Set<WindowID>) throws -> Bool {
+      var pass = FrameReport()
+      pass.retrying = retrying
+      applier.apply(
+        [WindowFrame(window, desktop.screens[0].visible)], current: client.frames,
+        now: 0, client: client, report: &pass, animated: true)
+      var report = FrameReport()
+      applier.advance(now: tick, client: client, report: &report)
+      try #require(report.outcomes[window] == .failed(.rejected))
+      return session.scheduleReflow(after: &report)
+    }
+    #expect(try attempt(retrying: []))
+    let retrying = session.reflows.retrying
+    #expect(session.reflows.take(settling: false) == [fixture.one])
+    #expect(try !attempt(retrying: retrying))
+    #expect(session.reflows.pending.isEmpty)
+    // A later independent layout change has its own retry budget.
+    #expect(try attempt(retrying: []))
+  }
+
+  @Test func cooldownDoesNotReviveDraggedConcealedOrHiddenMotions() throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let shown = try #require(session.model.space(fixture.one))
+    let dragged = shown.windows[0]
+    let concealed = shown.windows[1]
+    let hidden = WindowID(pid: dragged.pid, number: 90)
+    session.model.adopt(hidden, into: fixture.two)
+    desktop.client.frames[hidden] = desktop.client.frames[dragged]
+    let windows = [dragged, concealed, hidden]
+    var now = 0.0
+    let client = GatedClient(desktop.client, gate: OwnerGate(clock: { now }))
+    var applier = FrameApplier()
+    var report = FrameReport()
+    applier.apply(
+      windows.map { WindowFrame($0, desktop.screens[0].visible) },
+      current: desktop.client.frames, now: now, client: client, report: &report, animated: true)
+    _ = try session.concealer.conceal(concealed, screens: desktop.screens, client: client).get()
+    desktop.client.frameTimeouts = [dragged]
+    #expect(client.frame(of: dragged) == .failure(.unresponsive))
+    report = FrameReport()
+    applier.advance(now: 1, client: client, report: &report, dragging: dragged) { _ in false }
+    #expect(!applier.isAnimating && report.writes == 0)
+    let scheduled = session.scheduleReflow(after: &report)
+    now += OwnerGate.cooldown
+    let recovered = session.reflows.recover(
+      from: .complete, listed: windows, shown: [fixture.one, fixture.two], settling: false)
+    #expect(!scheduled && !recovered && session.reflows.pending.isEmpty)
+  }
+
   @Test func reduceMotionSettlesExistingMovesAndSkipsNewOnes() {
     let start = CGRect(x: 200, y: 100, width: 600, height: 400)
     let goal = ScreenAreaTests.laptop.visible

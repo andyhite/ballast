@@ -80,12 +80,16 @@ import Testing
       }
     }
 
-    mutating func advance(at now: Double = 2, cancelling window: WindowID? = nil) throws {
+    @discardableResult
+    mutating func advance(at now: Double = 2, cancelling window: WindowID? = nil) throws
+      -> FrameReport
+    {
       var report = FrameReport()
       applier.advance(now: now, client: desktop.client, report: &report) { $0 != window }
       guard session.finishResizes(report, desktop: desktop) else {
         throw TransitionRefusal.notSaved(stranded: [])
       }
+      return report
     }
 
     func savedAnchor() throws -> WindowAnchor? {
@@ -191,6 +195,54 @@ import Testing
     try rig.advance()
     #expect(rig.desktop.client.frames[window]?.width == 425)
     #expect(try rig.savedAnchor()?.width == 0.425)
+  }
+
+  enum Interruption: CaseIterable { case refused, ignored, cancelled, dragged }
+
+  @Test(arguments: Interruption.allCases)
+  func interruptedGrowRestoresTheNeighbourUnlessDragged(_ failure: Interruption) throws {
+    var rig = try Rig(.stack)
+    let (window, neighbour) = (rig.first, rig.second)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    let before = rig.desktop.client.frames
+    rig.animated = true
+    try rig.run(.resize(window, .columns, by: 50))
+    var cancelling: WindowID?
+    switch failure {
+    case .refused: rig.desktop.client.writes[window] = 0
+    case .ignored: rig.desktop.client.ignoresMoves.insert(window)
+    case .cancelled: cancelling = window
+    case .dragged:
+      var hand = try #require(before[window])
+      hand.origin.x += 100
+      rig.desktop.client.frames[window] = hand
+      #expect(rig.applier.note(window, frame: hand) == .user)
+    }
+    #expect(rig.session.reflows.pending.isEmpty)
+    var report = try rig.advance(cancelling: cancelling)
+    #expect(rig.desktop.client.frames[neighbour] != before[neighbour])
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    #expect(try rig.savedAnchor()?.width == 0.4)
+    let scheduled = rig.session.scheduleReflow(after: &report)
+    #expect(scheduled == (failure != .dragged))
+    guard scheduled else {
+      #expect(rig.session.reflows.pending.isEmpty && rig.desktop.activated.isEmpty)
+      return
+    }
+    let spaces = rig.session.reflows.take(settling: false)
+    #expect(spaces == [rig.fixture.one])
+    let duplicate = rig.session.scheduleReflow(after: &report)
+    #expect(!duplicate)
+    try rig.run()
+    var follow = try rig.advance()
+    #expect(rig.desktop.client.frames[neighbour] == before[neighbour])
+    #expect(try rig.frame(neighbour) == before[neighbour])
+    let repeated = rig.session.scheduleReflow(after: &follow)
+    #expect(!repeated)
+    #expect(rig.session.reflows.pending.isEmpty && rig.desktop.activated.isEmpty)
+    #expect(rig.session.anchors[window]?.width == 0.4)
+    #expect(try rig.savedAnchor()?.width == 0.4)
   }
 
   @Test func changedLayoutOrNewerPreferenceSupersedesPendingMotion() throws {

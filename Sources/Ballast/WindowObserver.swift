@@ -2068,13 +2068,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let focused = outline?.window
     applier.advance(
       now: ProcessInfo.processInfo.systemUptime, client: axClient,
-      report: &report, finish: finish
+      report: &report, finish: finish, dragging: drag?.window
     ) { id in
-      !self.stale(since: self.motionEpoch) && self.drag?.window != id
+      !self.stale(since: self.motionEpoch)
         && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
         && self.isTileable(id)
     }
-    if session.scheduleReflow(after: &report) { scheduleReflow() }
+    if !stale(since: motionEpoch), session.scheduleReflow(after: &report) { scheduleReflow() }
     if report.hasCompletedResizes, !stale(since: motionEpoch) {
       if !session.finishResizes(report, desktop: desktop()) {
         onReport("Could not save the resized window’s anchor")
@@ -2099,7 +2099,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// again mid-pass. `raising` brings each Space's front window forward on its display; a
   /// pass never activates an app.
   private func tilePass(
-    raising: Bool = true, only spaces: Set<SpaceID>? = nil, allowSlide: Bool = true
+    raising: Bool = true, only spaces: Set<SpaceID>? = nil, allowSlide: Bool = true,
+    retrying: Set<WindowID> = []
   ) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
@@ -2107,6 +2108,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     let start = epoch.issued
     var report = FrameReport()
+    report.retrying = retrying
     var failures: [WindowMessage] = []
     var raised: [WindowID] = []
     for target in plan.targets where spaces?.contains(target.space) ?? true {
@@ -2522,13 +2524,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Re-hide restored windows on hidden Spaces and reflow affected shown Spaces without
   /// raising or activating anything. During display changes the placement pass does this.
   private func reflow() {
+    let retrying = session.reflows.retrying
     let spaces = session.reflows.take(settling: settling)
     guard timer != nil, !spaces.isEmpty else { return }
     if spaces.contains(where: { !isShown($0) }) {
       guard showShownSpaces(failure: "Kept windows where they were") else { return }
     }
     let shown = spaces.filter(isShown)
-    if !shown.isEmpty { tilePass(raising: false, only: shown) }
+    if !shown.isEmpty { tilePass(raising: false, only: shown, retrying: retrying) }
   }
 
   private func byNumber(_ a: WindowID, _ b: WindowID) -> Bool {

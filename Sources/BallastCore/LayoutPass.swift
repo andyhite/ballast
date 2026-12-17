@@ -106,9 +106,12 @@ extension FrameReport {
     }
   }
 
-  package func unresponsive(in space: Space) -> Set<WindowID> {
+  package func unresponsive(in space: Space, includingRetries: Bool = false) -> Set<WindowID> {
     guard !outcomes.isEmpty else { return [] }
-    return Set(space.windows.filter { outcomes[$0] == .failed(.unresponsive) })
+    return Set(
+      space.windows.filter {
+        outcomes[$0] == .failed(.unresponsive) && (includingRetries || !retrying.contains($0))
+      })
   }
 }
 
@@ -143,8 +146,8 @@ public struct LayoutPass {
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
     state.select(layout)
-    let missing = reads.unresponsive(in: space)
-    unresponsive = missing
+    let missing = reads.unresponsive(in: space, includingRetries: true)
+    unresponsive = missing.subtracting(reads.retrying)
     rejectedRead =
       !reads.outcomes.isEmpty
       && space.windows.contains(where: { reads.outcomes[$0] == .failed(.rejected) })
@@ -235,15 +238,26 @@ public enum LayoutFocus: Sendable {
 }
 
 extension SpaceSession {
-  /// Consume each new constraint once, even when several Spaces share a pass report.
+  /// Consume each event once, even when several Spaces share a pass report.
   package mutating func scheduleReflow(after report: inout FrameReport) -> Bool {
-    guard !report.raisedMinimums.isEmpty else { return false }
+    guard !report.raisedMinimums.isEmpty || !report.interrupted.isEmpty else { return false }
     var schedule = false
     for window in report.raisedMinimums {
       guard let space = model.spaceID(containing: window), isShown(space) else { continue }
       if reflows.enqueue(space) { schedule = true }
     }
     report.raisedMinimums.removeAll()
+    for window in report.interrupted {
+      guard let space = model.spaceID(containing: window), isShown(space),
+        concealer.concealed[window] == nil
+      else { continue }
+      if reflows.interrupted(
+        window, in: space, unresponsive: report.outcomes[window] == .failed(.unresponsive))
+      {
+        schedule = true
+      }
+    }
+    report.interrupted.removeAll()
     return schedule
   }
 

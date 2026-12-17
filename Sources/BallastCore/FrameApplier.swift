@@ -121,6 +121,8 @@ public enum FrameOutcome: Equatable, Sendable {
 public struct FrameReport: Equatable, Sendable {
   public var outcomes: [WindowID: FrameOutcome] = [:]
   var raisedMinimums: Set<WindowID> = []
+  var interrupted: Set<WindowID> = []
+  package var retrying: Set<WindowID> = []
   var completedResizes: [PendingAnchor] = []
   package var hasCompletedResizes: Bool { !completedResizes.isEmpty }
   /// `setFrame` calls made.
@@ -256,6 +258,7 @@ public struct FrameApplier: Sendable {
       // A cancelled motion cannot be resurrected by an already prepared pass.
       move.resize = previous.resize == resize ? resize : nil
     }
+    move.retrying = move.retrying || report.retrying.contains(window)
     // Leave the last point of an active resize to its normal completion tick.
     if animated, !Self.same(frame, goal) || move.resize != nil,
       client.isAvailable(window.pid), !isSettled(window, goal: goal, frame: frame)
@@ -301,11 +304,23 @@ public struct FrameApplier: Sendable {
   /// a minimum or trigger retries. A clamp skips straight to that final target.
   public mutating func advance(
     now: Double, client: some FrameClient, report: inout FrameReport,
-    finish: Bool = false, canMove: (WindowID) -> Bool = { _ in true }
+    finish: Bool = false, dragging: WindowID? = nil, canMove: (WindowID) -> Bool = { _ in true }
   ) {
     for (window, move) in motion {
-      guard var frame = applied[window], canMove(window), client.isAvailable(window.pid) else {
+      guard var frame = applied[window], window != dragging else {
         motion[window] = nil
+        continue
+      }
+      // Eligibility itself can time out and put every sibling into cooldown.
+      let eligible = canMove(window)
+      let available = client.isAvailable(window.pid)
+      guard available else {
+        stop(window, move, error: .unresponsive, report: &report)
+        continue
+      }
+      guard eligible else {
+        motion[window] = nil
+        if move.resize != nil && !move.retrying { report.interrupted.insert(window) }
         continue
       }
       let next = finish ? move.goal : move.frame(at: now)
@@ -313,8 +328,7 @@ public struct FrameApplier: Sendable {
       if next != move.goal {
         switch write(next, from: frame, to: window, client: client, report: &report) {
         case .failure(let error):
-          motion[window] = nil
-          fail(window, error, &report)
+          stop(window, move, error: error, report: &report)
           continue
         case .success(let actual):
           applied[window] = actual
@@ -324,18 +338,38 @@ public struct FrameApplier: Sendable {
       }
       self.finish(window, move, from: frame, client: client, report: &report)
     }
+    // A later write can stall a sibling that already advanced on this tick.
+    if !motion.isEmpty && report.outcomes.values.contains(.failed(.unresponsive)) {
+      for (window, move) in motion where !client.isAvailable(window.pid) {
+        stop(window, move, error: .unresponsive, report: &report)
+      }
+    }
+  }
+
+  private mutating func stop(
+    _ window: WindowID, _ move: WindowMotion, error: FrameError, report: inout FrameReport
+  ) {
+    motion[window] = nil
+    report.outcomes[window] = .failed(error)
+    if !move.retrying { report.interrupted.insert(window) }
   }
 
   private mutating func finish(
     _ window: WindowID, _ move: WindowMotion, from frame: CGRect, client: some FrameClient,
     report: inout FrameReport
   ) {
-    motion[window] = nil
+    let animated = motion.removeValue(forKey: window) != nil
     apply(window, goal: move.goal, from: frame, client: client, report: &report)
-    guard let resize = move.resize, !ignored(resize, from: move.start) else { return }
-    switch report.outcomes[window] {
-    case .moved, .unchanged, .clamped: report.completedResizes.append(resize)
-    case .failed, .animating, nil: break
+    if case .failed(let error) = report.outcomes[window] {
+      if !move.retrying && (animated || error == .unresponsive) {
+        report.interrupted.insert(window)
+      }
+    } else if let resize = move.resize {
+      if ignored(resize, from: move.start) {
+        if !move.retrying { report.interrupted.insert(window) }
+      } else {
+        report.completedResizes.append(resize)
+      }
     }
   }
 

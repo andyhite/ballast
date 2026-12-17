@@ -9,6 +9,7 @@ struct WindowMotion: Sendable {
   let goal: CGRect
   let began: Double
   var resize: PendingAnchor?
+  var retrying = false
 
   func frame(at now: Double) -> CGRect {
     let t = (now - began) / Self.duration
