@@ -286,6 +286,63 @@ import Testing
     #expect(try rig.savedAnchor()?.width == 0.59)
   }
 
+  @Test(arguments: [CGFloat(50), 1, -50, -1])
+  func refusedScrollingResizeRestoresOverflowAndRecovery(_ delta: CGFloat) throws {
+    var rig = try Rig(.scrolling)
+    let window = rig.first
+    let neighbour = rig.second
+    let width: CGFloat = delta < 0 ? 990 : (delta == 1 ? 989 : 980)
+    rig.session.anchors[window] = .init(width: width / 1000, height: nil)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    let recovery = try rig.desktop.store.load()
+    let concealed = rig.session.concealer.concealed
+    let frames = rig.desktop.client.frames
+    let placed = rig.session.placedFrames
+    #expect((concealed[neighbour] != nil) == (delta < 0))
+    rig.animated = abs(delta) == 1
+    rig.desktop.client.ignoresMoves.insert(window)
+    let pass = try rig.prepare(.resize(window, .columns, by: delta))
+    #expect(pass.overflow.contains(neighbour) == (delta > 0))
+    #expect(throws: TransitionRefusal.notPrepared) { try rig.place(pass) }
+    try rig.advance()
+    #expect(rig.desktop.client.frames == frames)
+    #expect(rig.session.concealer.concealed == concealed)
+    #expect(rig.session.placedFrames == placed)
+    #expect(try rig.desktop.store.load() == recovery)
+  }
+
+  @Test func refusedResizeRestoresAnInterruptedNeighbourWhereItWas() throws {
+    var rig = try Rig(.scrolling)
+    rig.session.anchors[rig.first] = .init(width: 0.98, height: nil)
+    try rig.run()
+    let client = rig.desktop.client
+    let neighbour = rig.second
+    rig.desktop.destinations[neighbour] = client.frames[neighbour]
+    client.frames[neighbour]?.origin.x = 930
+    client.ignoresMoves.insert(rig.first)
+    #expect(throws: TransitionRefusal.notPrepared) {
+      try rig.run(.resize(rig.first, .columns, by: 50))
+    }
+    #expect(client.frames[neighbour]?.minX == 930)
+  }
+
+  @Test func refusedResizeReportsANeighbourThatCannotBePutBack() throws {
+    var rig = try Rig(.scrolling)
+    rig.session.anchors[rig.first] = .init(width: 0.98, height: nil)
+    try rig.run()
+    let neighbour = rig.second
+    let before = rig.desktop.client.frames[neighbour]
+    rig.desktop.client.writes[neighbour] = 1
+    rig.desktop.client.ignoresMoves.insert(rig.first)
+    #expect(throws: TransitionRefusal.cancelled(stranded: [neighbour])) {
+      try rig.run(.resize(rig.first, .columns, by: 50))
+    }
+    let key = rig.desktop.key(neighbour)
+    let record = try rig.desktop.store.load().hidden.first { $0.window == key }
+    #expect(record?.restore == before)
+  }
+
   @Test(arguments: [false, true])
   func onePointResizeAtTheNeighborMinimumRequiresMovement(ignored: Bool) throws {
     var rig = try Rig(.stack)

@@ -395,6 +395,7 @@ public struct SpaceSession: Sendable {
     }
     let client = desktop.client
     var originals: [WindowID: CGRect] = [:]
+    var interrupted: [WindowID: CGRect] = [:]
     var minimized: Set<WindowID> = []
     var before: [WindowFrame] = []
     // A retry that restores committed visibility isn't a change to undo on refusal.
@@ -417,7 +418,9 @@ public struct SpaceSession: Sendable {
         continue
       }
       guard case .success(let frame) = client.frame(of: id) else { return nil }
-      originals[id] = desktop.destination(of: id) ?? frame
+      let restore = desktop.destination(of: id) ?? frame
+      if restore != frame { interrupted[id] = frame }
+      originals[id] = restore
       before.append(WindowFrame(id, frame))
     }
     // Even a visible relocation can strand a window offscreen before rollback or a crash.
@@ -449,11 +452,12 @@ public struct SpaceSession: Sendable {
     let hiding = before.count == outgoing.count ? outgoing : before.map(\.window)
     guard isCurrent(), desktop.willMove(hiding: hiding, showing: incoming, from: before, to: after)
     else { return nil }
-    let result = concealer.switchSpaces(
+    var result = concealer.switchSpaces(
       conceal: outgoing, reveal: incoming, screens: desktop.screens, client: client,
       restoreFrames: originals, targets: targets, relocating: relocating, exact: exact,
       unprepared: minimized, repairs: repairs, isCurrent: isCurrent)
     if result.failure != nil { desktop.moveFailed() }
+    result.interrupted = interrupted
     return result
   }
 

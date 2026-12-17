@@ -62,6 +62,8 @@ public struct SwitchReport: Equatable, Sendable {
   // Activation or the final save can still refuse after the visibility switch.
   fileprivate var repairs: Set<WindowID> = []
   fileprivate var prior: [WindowID: Concealment] = [:]
+  // A refused resize restores the actual frame, not an interrupted animation's goal.
+  var interrupted: [WindowID: CGRect] = [:]
 
   public init() {}
 }
@@ -429,7 +431,7 @@ public struct Concealer: Sendable {
   /// Also used when the desktop accepted every move but the final recovery write failed.
   mutating func undo(
     _ report: SwitchReport, _ screens: [ScreenArea], _ client: some ConcealClient,
-    relocating: ArraySlice<WindowFrame>
+    relocating: ArraySlice<WindowFrame>, interrupted: [WindowID: CGRect] = [:]
   ) -> [WindowID] {
     var stranded: [WindowID] = []
     for old in relocating.reversed() {
@@ -461,7 +463,7 @@ public struct Concealer: Sendable {
       }
     }
     for window in report.concealed.reversed() where !report.repairs.contains(window) {
-      if case .failure = restoreShown(window, screens, client) {
+      if case .failure = restoreShown(window, screens, client, at: interrupted[window]) {
         stranded.append(window)
       }
     }
@@ -469,10 +471,11 @@ public struct Concealer: Sendable {
   }
 
   private mutating func restoreShown(
-    _ window: WindowID, _ screens: [ScreenArea], _ client: some ConcealClient
+    _ window: WindowID, _ screens: [ScreenArea], _ client: some ConcealClient,
+    at start: CGRect? = nil
   ) -> Result<Void, ConcealError> {
     // A Scrolling strip was deliberately less than half visible before the switch.
-    let frame = concealed[window]?.restore
+    let frame = start ?? concealed[window]?.restore
     let target = frame.flatMap { Self.isParked($0, on: screens) ? nil : $0 }
     return reveal(window, at: target, exact: true, screens: screens, client: client)
   }

@@ -350,7 +350,28 @@ extension SpaceSession {
       desktop.moveFailed()
       return refuse(.failed(rolledBack), rollback, desktop)
     }
-    if rollback != nil || !hide.isEmpty || !reveal.isEmpty, !save(to: desktop) {
+    // Keep the pre-switch recovery record until the resize accepts the new visibility.
+    if let moved = relocating.first { reveal.append(moved.window) }
+    let visibilityChanged = rollback != nil || !hide.isEmpty || !reveal.isEmpty
+    let saved: Bool
+    if let resize = pass.resizedAnchor {
+      apply(reveal)
+      switch resizeOutcome() {
+      case .animating: saved = !visibilityChanged || save(to: desktop)
+      case .failed, nil:
+        let stranded = concealer.undo(
+          switched, desktop.screens, desktop.client, relocating: relocating[...],
+          interrupted: switched.interrupted)
+        desktop.moveFailed()
+        let refusal: TransitionRefusal =
+          stranded.isEmpty ? .notPrepared : .cancelled(stranded: stranded)
+        return refuse(refusal, rollback, desktop)
+      case .moved, .unchanged, .clamped: saved = saveResize(resize, to: desktop)
+      }
+    } else {
+      saved = !visibilityChanged || save(to: desktop)
+    }
+    if !saved {
       let stranded = concealer.undo(
         switched, desktop.screens, desktop.client, relocating: relocating[...])
       desktop.moveFailed()
@@ -360,17 +381,7 @@ extension SpaceSession {
       }
       return result
     }
-    // The observer's pre-pass frames are stale for visible relocations too.
-    if let moved = relocating.first { reveal.append(moved.window) }
-    apply(reveal)
-    if let resize = pass.resizedAnchor {
-      switch resizeOutcome() {
-      case .animating: break
-      case .failed, nil: return .failure(.notPrepared)
-      case .moved, .unchanged, .clamped:
-        guard saveResize(resize, to: desktop) else { return .failure(.notSaved(stranded: [])) }
-      }
-    }
+    if pass.resizedAnchor == nil { apply(reveal) }
     commit(pass)
     return .success(switched)
   }

@@ -122,7 +122,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
     return placement?(window) ?? .success(true)
   }
   func isAppHidden(_ pid: Int32) -> Bool { hiddenApps.contains(pid) }
-  func destination(of window: WindowID) -> CGRect? { nil }
+  var destinations: [WindowID: CGRect] = [:]
+  func destination(of window: WindowID) -> CGRect? { destinations[window] }
 
   func persist(_ state: RecoveryState) -> Bool {
     guard !failSaves, written.count != failSaveAt, (try? store.save(state)) != nil else {
