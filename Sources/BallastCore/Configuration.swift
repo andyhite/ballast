@@ -98,6 +98,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   public enum BarPlacement: String, Codable, CaseIterable, Sendable { case centered, edges }
 
   public struct SpaceEntry: Codable, Equatable, Sendable {
+    fileprivate static func recognizes(_ name: String) -> Bool {
+      CodingKeys(stringValue: name) != nil
+    }
     public var id: UInt64
     public var name: String
     public var spaceID: SpaceID { SpaceID(rawValue: id) }
@@ -109,6 +112,9 @@ public struct Configuration: Codable, Equatable, Sendable {
 
   /// A saved setup: which display and layout each listed Space gets.
   public struct SetupEntry: Codable, Equatable, Sendable {
+    fileprivate static func recognizes(_ name: String) -> Bool {
+      CodingKeys(stringValue: name) != nil
+    }
     public var builtIn: Bool
     public var externals: Int
     public var spaces: [Placement]
@@ -121,6 +127,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   }
 
   public struct Placement: Codable, Equatable, Sendable {
+    fileprivate static func recognizes(_ name: String) -> Bool {
+      CodingKeys(stringValue: name) != nil
+    }
     public var space: UInt64
     /// `builtin` or `external-N` (1-based, left to right).
     public var display: String
@@ -133,6 +142,9 @@ public struct Configuration: Codable, Equatable, Sendable {
   }
 
   public struct Shortcut: Codable, Equatable, Sendable {
+    fileprivate static func recognizes(_ name: String) -> Bool {
+      CodingKeys(stringValue: name) != nil
+    }
     public var action: String
     public var keys: String
     public init(action: String, keys: String) {
@@ -146,10 +158,16 @@ public struct Configuration: Codable, Equatable, Sendable {
   }
 
   public struct AppRule: Codable, Equatable, Sendable, Identifiable {
+    fileprivate static func recognizes(_ name: String) -> Bool {
+      CodingKeys(stringValue: name) != nil
+    }
     public enum Policy: String, Codable, Sendable { case tile, float, ignore }
 
     /// Narrows a rule to windows whose title or AXIdentifier satisfies the comparison.
     public struct Match: Hashable, Codable, Sendable {
+      fileprivate static func recognizes(_ name: String) -> Bool {
+        CodingKeys(stringValue: name) != nil
+      }
       public enum Field: String, Codable, Hashable, Sendable, CaseIterable {
         case title, identifier
       }
@@ -461,12 +479,37 @@ public struct Configuration: Codable, Equatable, Sendable {
       var unknown = root.allKeys.compactMap { key in
         Configuration.CodingKeys(stringValue: key.stringValue) == nil ? key.stringValue : nil
       }
-      let layouts = Key(stringValue: "layouts")
-      if root.contains(layouts), try !root.decodeNil(forKey: layouts) {
-        let fields = try root.nestedContainer(keyedBy: Key.self, forKey: layouts)
-        for key in fields.allKeys where !LayoutPreferences.recognizes(key.stringValue) {
-          unknown.append("layouts.\(key.stringValue)")
+      typealias Fields = KeyedDecodingContainer<Key>
+      func inspect(_ fields: Fields, _ recognizes: (String) -> Bool) {
+        for key in fields.allKeys where !recognizes(key.stringValue) {
+          unknown.append(Configuration.path(fields.codingPath + [key]))
         }
+      }
+      func entries(
+        _ parent: Fields, _ name: String, _ recognizes: (String) -> Bool,
+        nested: (Fields) throws -> Void = { _ in }
+      ) throws {
+        var array = try parent.nestedUnkeyedContainer(forKey: Key(stringValue: name))
+        while !array.isAtEnd {
+          let entry = try array.nestedContainer(keyedBy: Key.self)
+          inspect(entry, recognizes)
+          try nested(entry)
+        }
+      }
+      func object(_ parent: Fields, _ name: String, _ recognizes: (String) -> Bool) throws {
+        let key = Key(stringValue: name)
+        if parent.contains(key), try !parent.decodeNil(forKey: key) {
+          inspect(try parent.nestedContainer(keyedBy: Key.self, forKey: key), recognizes)
+        }
+      }
+      try object(root, "layouts", LayoutPreferences.recognizes)
+      try entries(root, "spaces", SpaceEntry.recognizes)
+      try entries(root, "setups", SetupEntry.recognizes) {
+        try entries($0, "spaces", Placement.recognizes)
+      }
+      try entries(root, "shortcuts", Shortcut.recognizes)
+      try entries(root, "appRules", AppRule.recognizes) {
+        try object($0, "match", AppRule.Match.recognizes)
       }
       unknownKeys = unknown.sorted()
     }

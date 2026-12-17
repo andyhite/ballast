@@ -271,26 +271,43 @@ private func tempURL() -> URL {
     #expect(try Configuration.parse(Data(contentsOf: store.url)) == .defaults)
   }
 
-  @Test(arguments: [true, false])
-  func unknownKeysAllowManagementButPreventLossyWrites(versioned: Bool) throws {
+  @Test(
+    arguments: [true, false],
+    [
+      (
+        #""version": 1,"#,
+        #""barAutohide": true, "layouts": {"future": [null, {"scale": 1.2300}]},"#,
+        "barAutohide, layouts.future"
+      ),
+      (#""id": 11"#, #""future": null,"#, "spaces[1].future"),
+      (#""externals": 2"#, #""future": true,"#, "setups[3].future"),
+      (#""layout": "floating""#, #""future": {},"#, "setups[1].spaces[1].future"),
+      (#""action": "layout-grid""#, #""future": [],"#, "shortcuts[0].future"),
+      (#""policy": "float""#, #""matches": {"value": "Help"},"#, "appRules[1].matches"),
+      (#""policy": "float""#, #""Space": 3,"#, "appRules[1].Space"),
+      (#""field": "title""#, #""future": 1.2300,"#, "appRules[0].match.future"),
+    ])
+  func unknownKeysAllowManagementButPreventLossyWrites(
+    versioned: Bool, example: (String, String, String)
+  ) throws {
     let url = tempURL()
     let dir = url.deletingLastPathComponent()
     defer { try? FileManager.default.removeItem(at: dir) }
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
-    let extra = """
-      "barAutohide": true, "layouts": {"future": [null, {"scale": 1.2300}]},
-      """
-    let version = versioned ? #""version": 1,"# : ""
-    let original = data(edited(#""version": 1,"#, version + extra))
+    let (anchor, extra, path) = example
+    let match = #""match": {"field": "title", "comparison": "equals", "value": "Help"},"#
+    let clean = edited(#""policy": "tile""#, match + #""policy": "tile""#)
+    var json = clean.replacingOccurrences(of: anchor, with: extra + anchor)
+    if !versioned { json = json.replacingOccurrences(of: #""version": 1,"#, with: "") }
+    let original = data(json)
     try original.write(to: url)
     var store = ConfigurationStore(url: url)
     #expect(SessionStart.launch(&store, recovery: recovery) == .manage(RecoveryState()))
-    let known = try Configuration.parse(data(fixture))
+    let known = try Configuration.parse(data(clean))
     #expect(store.active == known)
     let warning = try #require(store.warning)
-    #expect(warning.contains("barAutohide"))
-    #expect(warning.contains("layouts.future"))
+    #expect(warning.contains("Unknown keys in config.json: \(path)."))
     var next = known
     next.innerGap = 20
     let refusal = #expect(throws: ConfigurationError.self) { try store.save(next) }
@@ -299,16 +316,17 @@ private func tempURL() -> URL {
     #expect(try Data(contentsOf: url) == original)
 
     // Only the unknown keys change. Reload must still clear and restore the warning.
-    try data(fixture).write(to: url, options: .atomic)
+    try data(clean).write(to: url, options: .atomic)
     try store.accept(try store.read())
     #expect(store.warning == nil)
     try original.write(to: url, options: .atomic)
     let stale = #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(next) }
     let held = ConfigurationStore.HeldEdit(
       change: { $0.innerGap = 20 }, destinations: [:], file: try #require(stale?.found))
-    #expect(throws: ConfigurationError.self) {
+    let heldRefusal = #expect(throws: ConfigurationError.self) {
       try store.keep(held, over: known, recovery: recovery, moveSaved: false)
     }
+    #expect(heldRefusal?.description == warning)
     try store.accept(try store.read())
     #expect(store.warning == warning)
     #expect(try Data(contentsOf: url) == original)
