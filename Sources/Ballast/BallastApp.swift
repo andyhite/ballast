@@ -165,6 +165,7 @@ final class Controller {
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
   @ObservationIgnored private var screenToken: NSObjectProtocol?
+  @ObservationIgnored private var mouseMonitor: Any?
   @ObservationIgnored private let bars = BarHost()
   @ObservationIgnored private let ring = FocusRing()
   @ObservationIgnored private let slides = SlideOverlay()
@@ -1150,10 +1151,17 @@ final class Controller {
     workspaceTokens = []
     if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
     screenToken = nil
+    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    mouseMonitor = nil
+    observer?.setMouseDown(nil)
     releaseShortcuts()
   }
 
   private func watchWorkspace(_ observer: WindowObserver) {
+    let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp]
+    mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: buttons) { event in
+      observer.setMouseDown(event.type == .leftMouseDown ? event.cgEvent?.location : nil)
+    }
     screenToken = NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in

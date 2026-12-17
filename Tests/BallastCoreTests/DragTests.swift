@@ -338,10 +338,12 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
   }
 
   /// Match the observer: start with the first change and sample through mouse-up.
-  func sampled(_ window: WindowID, _ samples: [(CGRect, CGPoint)]) -> WindowDrag {
+  func sampled(
+    _ window: WindowID, _ samples: [(CGRect, CGPoint)], mouseDown: CGPoint? = nil
+  ) -> WindowDrag {
     var drag = WindowDrag(
       window: window, start: frames.first { $0.window == window }!.frame, end: samples[0].0,
-      pointer: samples[0].1)
+      pointer: samples[0].1, mouseDown: mouseDown)
     for (end, pointer) in samples.dropFirst() { (drag.end, drag.pointer) = (end, pointer) }
     return drag
   }
@@ -411,46 +413,89 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(target == nil)
   }
 
-  @Test func pointerTravelPastAnAlreadyStoppedEdgeNeedsNoSampleAtTheGrip() {
+  @Test func observerReplayWithMouseDownKeepsResizesAndMovesApart() {
     let displays = [
       (one, CGRect(x: 0, y: 0, width: 1200, height: 800)),
       (two, CGRect(x: 1200, y: 0, width: 1200, height: 800)),
     ]
     let left = WindowFrame(primary, CGRect(x: 0, y: 0, width: 600, height: 800))
-    let cases: [(WindowID, CGFloat, CGFloat, [CGFloat], DragOutcome)] = [
-      (top, 600, 500, [535, 525, 480], .run([.resize(.columns, by: 100, edge: .leading)])),
-      (top, 600, 500, [535, 525, 520], .run([.resize(.columns, by: 100, edge: .leading)])),
-      (top, 600, 650, [665, 700, 750], .run([.resize(.columns, by: -50, edge: .leading)])),
-      (float, 500, 600, [1180, 1185, 1220], .keep),
-    ]
-    for (window, width, x, samples, expected) in cases {
-      let start = CGRect(x: 600, y: 0, width: width, height: 800)
-      let end = CGRect(x: x, y: 0, width: 1200 - x, height: 800)
+    func replay(
+      _ x: CGFloat, to right: CGFloat = 1200, down: CGPoint, samples: [CGFloat],
+      floating: Bool = false, target: DropTarget? = nil, outcome: DragOutcome
+    ) {
+      let window = floating ? float : top
+      let start = CGRect(x: 600, y: 0, width: floating ? 500 : 600, height: 800)
+      let end = CGRect(x: x, y: 0, width: right - x, height: 800)
       let frames = [left, WindowFrame(window, start)]
       var drag = WindowDrag(
-        window: window, start: start, end: end, pointer: CGPoint(x: samples[0], y: 400))
-      for x in samples.dropFirst() {
+        window: window, start: start, end: end, pointer: CGPoint(x: samples[0], y: down.y),
+        mouseDown: down)
+      #expect(drag.canStart)
+      for pointerX in samples {
+        // The observer writes end and pointer on every notification, repeats included.
         drag.end = end
-        drag.pointer = CGPoint(x: x, y: 400)
+        drag.pointer = CGPoint(x: pointerX, y: down.y)
         #expect(
           drag.dropTarget(
-            space: one, frames: frames, floats: [float], floating: window == float,
-            displays: displays, spaceBar: bar) == nil)
+            space: one, frames: frames, floats: [float], floating: floating,
+            displays: displays, spaceBar: bar) == target)
       }
       drag.end = end
-      drag.pointer = CGPoint(x: samples.last!, y: 400)
+      drag.pointer = CGPoint(x: samples.last!, y: down.y)
       #expect(
         drag.resolve(
-          space: one, frames: frames, floats: [float], floating: window == float,
-          displays: displays, spaceBar: bar) == expected)
+          space: one, frames: frames, floats: [float], floating: floating,
+          displays: displays, spaceBar: bar) == outcome)
+    }
+
+    let edge = CGPoint(x: 600, y: 400)
+    let grow = DragOutcome.run([.resize(.columns, by: 100, edge: .leading)])
+    let shrink = DragOutcome.run([.resize(.columns, by: -50, edge: .leading)])
+    replay(500, down: edge, samples: [535, 525, 480], outcome: grow)
+    replay(500, down: edge, samples: [535, 525, 520], outcome: grow)
+    replay(500, down: edge, samples: [520, 520], outcome: grow)
+    replay(500, down: edge, samples: [480, 480], outcome: grow)
+    replay(650, down: edge, samples: [665, 700, 750], outcome: shrink)
+    replay(650, down: edge, samples: [750, 750], outcome: shrink)
+    let floatEdge = CGPoint(x: 1100, y: 400)
+    replay(600, down: floatEdge, samples: [1180, 1185, 1220], floating: true, outcome: .keep)
+    replay(600, to: 1240, down: floatEdge, samples: [1220, 1220], floating: true, outcome: .keep)
+
+    // Identical frame and pointer, different original grips.
+    replay(500, down: CGPoint(x: 600, y: 20), samples: [520], outcome: grow)
+    replay(
+      500, down: CGPoint(x: 620, y: 20), samples: [520], target: .tile(primary),
+      outcome: .run([catalog("swap-left")]))
+    for drift in [CGFloat(0), 1] {
+      replay(
+        380, down: CGPoint(x: 700, y: 20), samples: [480, 480 + drift], target: .tile(primary),
+        outcome: .run([catalog("swap-left")]))
+      replay(
+        30, down: CGPoint(x: 650, y: 40), samples: [80, 80 + drift],
+        target: .spaceBar(two, bar[1].1), outcome: .run([.send(to: two, follow: false)]))
+    }
+    replay(
+      1300, to: 1730, down: CGPoint(x: 800, y: 20), samples: [1500, 1501], target: .display(two),
+      outcome: .run([catalog("follow-to-display-right")]))
+  }
+
+  @Test func pointerOutsideTheChangedFrameNeedsAMatchingGrip() {
+    let start = CGRect(x: 600, y: 0, width: 600, height: 800)
+    let end = CGRect(x: 500, y: 0, width: 700, height: 800)
+    for down in [nil, CGPoint(x: 300, y: 400), CGPoint(x: 700, y: 400)] {
+      let drag = WindowDrag(
+        window: top, start: start, end: end, pointer: CGPoint(x: 480, y: 400), mouseDown: down)
+      #expect(!drag.canStart)
     }
   }
 
-  @Test func onlyPointerTravelAlongTheChangedAxisIdentifiesAStoppedResize() {
+  @Test func verticalResizeStoppedAtItsEdgeHasNoPreviewWithAKnownEdgeGrip() {
     let end = CGRect(x: 500, y: 0, width: 500, height: 500)
+    // Top's bottom edge began at y 400; the pointer stays over `bottom` or trails off it.
     var drag = sampled(
-      top, [(end, CGPoint(x: 700, y: 470)), (end, CGPoint(x: 710, y: 470))])
-    #expect(land(drag).1 == .tile(bottom))
+      top, [(end, CGPoint(x: 700, y: 470)), (end, CGPoint(x: 710, y: 470))],
+      mouseDown: CGPoint(x: 700, y: 400))
+    #expect(land(drag).1 == nil)
     drag.end = end
     drag.pointer = CGPoint(x: 710, y: 520)
     let (outcome, target) = land(drag)
@@ -483,6 +528,10 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
       (drag.end, drag.pointer) = (end, pointer)
       #expect(land(drag).1 == target)
       (drag.end, drag.pointer) = (end, pointer)
+      #expect(land(drag).0 == outcome)
+      // With no press and no new frame, pointer drift alone is not resize evidence.
+      drag.pointer.x += 1
+      #expect(land(drag).1 == target)
       #expect(land(drag).0 == outcome)
     }
   }

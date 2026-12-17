@@ -180,6 +180,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private lazy var restart = SessionDiscovery(store: sessionStore)
   private var batchingDiscovery = false
   private var needsPlacement = false
+  /// Main records the original press before the first changed frame reaches the AX thread.
+  private let mouseDown = Mutex<CGPoint?>(nil)
   /// One pointer, one source. The live preview never mutates the layout or Space order.
   private let dragActions = Mutex(DragActionGate())
   private var drag: WindowDrag? {
@@ -230,6 +232,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   // MARK: Main-thread entry points
+
+  func setMouseDown(_ point: CGPoint?) {
+    mouseDown.withLock { $0 = point }
+  }
 
   /// Starts observing. `refused` gets why, on the worker thread, when the recovery state
   /// cannot be read; nothing is observed or written then.
@@ -1443,18 +1449,19 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func noteDrag(_ id: WindowID, at frame: CGRect, from before: CGRect?) {
     guard drag == nil, Self.buttonDown,
       let pointer = CGEvent(source: nil)?.location,
-      frame.insetBy(dx: -WindowDrag.edgeSlop, dy: -WindowDrag.edgeSlop).contains(pointer),
       let space = model.spaceID(containing: id), isShown(space),
-      let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame,
-      let plan = plan()
+      let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame
     else { return }
+    let gesture = WindowDrag(
+      window: id, start: start, end: frame, pointer: pointer, mouseDown: mouseDown.withLock { $0 })
+    guard gesture.canStart, let plan = plan() else { return }
     dragEpoch = epoch.issued
     if let name = name(of: id), let screen = setup.current?.display(of: space) {
       dragResize = ResizeTarget(
         name: name, space: space, screen: screen, layout: layout(of: space),
         floating: model.space(space)?.floating.contains(id) == true)
     }
-    drag = WindowDrag(window: id, start: start, end: frame, pointer: pointer)
+    drag = gesture
     dragDisplays = plan.targets.map { ($0.space, $0.screen.frame) }
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0

@@ -57,8 +57,9 @@ public struct WindowDrag: Equatable, Sendable {
       // A title-bar move can return one edge to its starting point as macOS changes the size.
       if movedBothEdges {
         history = .move
-      } else if !FrameApplier.same(end, newValue) || resizedEdges() != (nil, nil) {
-        // A repeated frame alone proves nothing, but the pointer may have held a now-stopped edge.
+      } else if mouseDown == nil, !FrameApplier.same(end, newValue) || resizedEdges() != (nil, nil)
+      {
+        // Without the original press, retain an earlier grip or a distinct anchored frame.
         history = .resize
       }
     }
@@ -66,24 +67,28 @@ public struct WindowDrag: Equatable, Sendable {
   private enum Motion { case unknown, resize, move }
   private var history = Motion.unknown
   /// The pointer at the current sample.
-  public var pointer: CGPoint {
-    willSet {
-      guard history == .unknown, pointer != newValue, !movedBothEdges else { return }
-      // A size limit can stop the edge before the first sample while the pointer travels on.
-      let tolerance = FrameApplier.tolerance
-      if (pointer.x != newValue.x && abs(end.width - start.width) > tolerance)
-        || (pointer.y != newValue.y && abs(end.height - start.height) > tolerance)
-      {
-        history = .resize
-      }
-    }
-  }
+  public var pointer: CGPoint
+  private let mouseDown: CGPoint?
 
-  public init(window: WindowID, start: CGRect, end: CGRect, pointer: CGPoint) {
+  public init(
+    window: WindowID, start: CGRect, end: CGRect, pointer: CGPoint, mouseDown: CGPoint? = nil
+  ) {
     self.window = window
     self.start = start
     self.end = end
     self.pointer = pointer
+    self.mouseDown = mouseDown
+  }
+
+  /// A size limit can leave the pointer outside the window before the first AX notification.
+  public var canStart: Bool {
+    if let mouseDown {
+      guard start.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(mouseDown) else {
+        return false
+      }
+      if resizedEdges() != (nil, nil) { return true }
+    }
+    return end.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(pointer)
   }
 
   /// An unreadable drop cannot safely infer a swap or resize from an earlier frame.
@@ -184,10 +189,10 @@ public struct WindowDrag: Equatable, Sendable {
     return (
       draggedEdge(
         startMin: start.minX, startMax: start.maxX, endMin: end.minX, endMax: end.maxX,
-        pointer: pointer.x),
+        grip: mouseDown?.x, pointer: pointer.x),
       draggedEdge(
         startMin: start.minY, startMax: start.maxY, endMin: end.minY, endMax: end.maxY,
-        pointer: pointer.y)
+        grip: mouseDown?.y, pointer: pointer.y)
     )
   }
 
@@ -232,15 +237,19 @@ public struct WindowDrag: Equatable, Sendable {
   /// How far outside a window's frame the pointer may be while resizing it by an edge.
   public static let edgeSlop: CGFloat = 12
 
-  /// With only a final frame, use pointer proximity to disambiguate an apparent resize.
+  /// Match the original grip to the edge that moved. Only fall back to the current pointer
+  /// when neither the press nor an earlier resize was observed.
   private func draggedEdge(
-    startMin: CGFloat, startMax: CGFloat, endMin: CGFloat, endMax: CGFloat, pointer: CGFloat
+    startMin: CGFloat, startMax: CGFloat, endMin: CGFloat, endMax: CGFloat,
+    grip: CGFloat?, pointer: CGFloat
   ) -> ResizeEdge? {
     let tolerance = FrameApplier.tolerance
     let minMoved = abs(endMin - startMin) > tolerance
     let maxMoved = abs(endMax - startMax) > tolerance
     if minMoved == maxMoved { return nil }
-    if history == .unknown, abs(pointer - (minMoved ? endMin : endMax)) > Self.edgeSlop {
+    if let grip {
+      guard abs(grip - (minMoved ? startMin : startMax)) <= Self.edgeSlop else { return nil }
+    } else if history == .unknown, abs(pointer - (minMoved ? endMin : endMax)) > Self.edgeSlop {
       return nil
     }
     return minMoved ? .leading : .trailing
