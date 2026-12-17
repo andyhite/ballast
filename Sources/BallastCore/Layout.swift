@@ -31,6 +31,7 @@ public struct LayoutInput: Equatable, Sendable {
   var tileIDs: [WindowID: WindowID] = [:]
   /// Full slot order, including floats, when the pass omits members of the Space.
   var sizingOrder: [WindowID]?
+  var trackMove: TrackMove?
 
   public func tileID(for window: WindowID) -> WindowID { tileIDs[window] ?? window }
 

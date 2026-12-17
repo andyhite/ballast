@@ -327,8 +327,14 @@ public enum TrackLayout {
   }
 }
 
+struct TrackMove: Equatable, Sendable {
+  let tile: WindowID
+  let after: WindowID?
+}
+
 extension LayoutInput {
-  /// Return the model anchor even when the preceding slot isn't in this pass.
+  /// Stage the model move with the pass, even when the preceding slot isn't visible.
+  @discardableResult
   package mutating func moveTrackTile(_ tile: WindowID, to position: Int) -> WindowID? {
     var order = sizingOrder ?? windows
     order.removeAll { $0 == tile }
@@ -340,7 +346,9 @@ extension LayoutInput {
     } else {
       windows = order
     }
-    return position == 0 ? nil : order[position - 1]
+    let anchor = position == 0 ? nil : order[position - 1]
+    trackMove = TrackMove(tile: tile, after: anchor)
+    return anchor
   }
 }
 

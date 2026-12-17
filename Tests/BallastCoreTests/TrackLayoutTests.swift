@@ -328,6 +328,50 @@ private struct Fixture {
     #expect(back.tiles.map(\.frame.height) == [900, 360, 300, 240, 900])
   }
 
+  @Test(arguments: [false, true])
+  func trackOrderAndSizingCommitTogether(split: Bool) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let key = LayoutKey(space: fixture.one, screen: desktop.screens[0].id)
+    session.model.adopt(WindowID(pid: 10, number: 3), into: key.space)
+    let space = try #require(session.model.space(key.space))
+    let w = space.windows
+    let input = LayoutInput(bounds: laptop, windows: w)
+    var state = SpaceLayoutState(layout: .track)
+    if split {
+      state.setTrackSizing(
+        TrackLayout.group(.init(), input, window: w[1], toward: .previous).sizing)
+    }
+    state.setTrackSizing(
+      TrackLayout.group(state.trackSizing, input, window: w[2], toward: .previous).sizing)
+    session.layoutStates[key] = state
+    let tile = split ? w[1] : w[2]
+    let pass = LayoutPass(
+      space: space, screen: key.screen, layout: .track, state: state, input: input
+    ) { state, input in
+      let change =
+        split
+        ? TrackLayout.split(state.trackSizing, input, window: tile)
+        : TrackLayout.group(state.trackSizing, input, window: tile, toward: .previous)
+      state.setTrackSizing(change.sizing)
+      if let position = change.position { input.moveTrackTile(tile, to: position) }
+    }
+    let order = [w[0], w[2], w[1]]
+    #expect(pass.placed.map(\.window) == order)
+    desktop.displaysChange = true
+    let refused = session.place(pass, desktop: desktop) { _ in
+      Issue.record("Applied refused pass")
+    }
+    #expect(refused == .failure(.notPrepared))
+    #expect(session.model.space(key.space)?.windows == w)
+    #expect(session.layoutStates[key] == state)
+
+    desktop.displaysChange = false
+    _ = try session.place(pass, desktop: desktop) { _ in }.get()
+    #expect(session.model.space(key.space)?.windows == order)
+    #expect(session.layoutStates[key]?.trackSizing.groups(order) == [[w[0], w[2]], [w[1]]])
+  }
+
   @Test func splittingBesideAnAbsentSlotUsesTheFullOrder() {
     var f = Fixture(4)
     f.group(1, .previous)

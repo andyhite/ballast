@@ -927,8 +927,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       report("Track actions need the Track layout")
       return false
     }
-    var moved = false
-    var anchor: WindowID?
     adjustFocused { state, input in
       switch action {
       case .toggleMaximize:
@@ -946,17 +944,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
             TrackLayout.split(state.trackSizing, input, window: tile)
           }
         state.setTrackSizing(change.sizing)
-        // The window crosses its track: this pass arranges the new order, the model keeps it.
-        if let position = change.position {
-          anchor = input.moveTrackTile(tile, to: position)
-          moved = true
-        }
+        if let position = change.position { input.moveTrackTile(tile, to: position) }
       default: break
       }
       return true
     }
-    if moved { model.reorderTile(id, after: anchor) }
-    publish()
     return false
   }
 

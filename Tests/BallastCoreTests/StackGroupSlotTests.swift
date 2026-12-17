@@ -52,7 +52,8 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
       #expect(actual.placed == selecting(active, in: reference.placed))
       #expect(actual.overflow == reference.overflow)
       #expect(actual.raised == (reference.raised == target ? active : reference.raised))
-      #expect(actual.state == reference.state)
+      #expect(actual.state.trackSizing == reference.state.trackSizing)
+      #expect(actual.state.scrollSizing == reference.state.scrollSizing)
       let hidden = actual.state.preview(of: space, input: input(space))
       #expect(hidden == selecting(active, in: preview))
       if layout == .monocle { #expect(actual.placed.map(\.window) == [active]) }
@@ -118,5 +119,108 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     #expect(grouped.spaces[0].windows == [ids[0], ids[2], ids[4], target, other])
     #expect(pass(grouped, .track).placed.map(\.window) == [ids[0], ids[4], other])
     #expect(grouped.focusTarget == other)
+  }
+
+  enum Departure: CaseIterable { case close, detach, float, replace, send }
+
+  @Test(arguments: [LayoutName.track, .scrolling], Departure.allCases)
+  func departingMemberKeepsTheSurvivorsSlot(_ layout: LayoutName, _ departure: Departure) throws {
+    for count in 2...3 {
+      for index in 0..<count {
+        try checkDeparture(departure, layout: layout, count: count, index: index)
+      }
+    }
+  }
+
+  private func checkDeparture(
+    _ departure: Departure, layout: LayoutName, count: Int, index: Int
+  ) throws {
+    let fixture = SpaceTransitionTests()
+    var (session, desktop) = try fixture.start()
+    let home = fixture.one
+    let pair = try #require(session.model.space(home)?.windows)
+    let members = count == 2 ? pair : pair + [ids[4]]
+    let head = members[0]
+    let leaving = members[index]
+    let survivor = index == 0 ? members[1] : head
+    let (peer, side) = (ids[2], ids[3])
+    for id in [peer, side] + members.dropFirst(2) {
+      session.model.adopt(id, into: home)
+      desktop.client.frames[id] = desktop.client.frames[head]
+    }
+    for id in members.dropFirst() { session.model.group(id, with: head) }
+    session.model.focus(leaving)
+    let space = try #require(session.model.space(home))
+    let bounds = CGRect(x: 0, y: 0, width: 1600, height: 900)
+    let initial = LayoutInput(bounds: bounds, windows: space.windows)
+    let keys = desktop.screens.map { LayoutKey(space: home, screen: $0.id) }
+    for key in keys {
+      let sized = LayoutPass(
+        space: space, screen: key.screen, layout: layout, state: .init(), input: initial
+      ) { state, input in
+        if layout == .track {
+          let change = TrackLayout.group(.init(), input, window: peer, toward: .previous)
+          state.setTrackSizing(change.sizing)
+          state.resize(head, axis: .rows, by: 90, in: &input)
+        }
+        state.resize(head, axis: .columns, by: key == keys[0] ? 300 : 100, in: &input)
+      }
+      session.layoutStates[key] = sized.state
+    }
+    let before = session.layoutStates
+    switch departure {
+    case .close:
+      session.remove(leaving)
+    case .replace:
+      var delta = WindowDelta()
+      delta.replaced = [leaving]
+      var recovery = Recovery()
+      session.apply(delta, decisions: [:], fixed: [], recovery: &recovery, key: desktop.key)
+    case .detach, .float:
+      let action: WindowAction = departure == .float ? .toggleFloat : .detachWindow(leaving)
+      let (_, rollback) = fixture.begin(action, &session)
+      let result = session.arrangeDetached(rollback: rollback, desktop: desktop)
+      _ = try #require(result).get()
+    case .send:
+      let (_, rollback) = fixture.begin(.send(to: fixture.two, follow: false), &session)
+      _ = try session.send(
+        leaving, from: home, to: fixture.two, follow: false, rollback: rollback, desktop: desktop
+      ).sent.get()
+    }
+
+    let current = try #require(session.model.space(home))
+    let inserted = departure == .detach || departure == .replace
+    let run = members.filter { $0 != leaving }
+    let extra = inserted || departure == .float ? [leaving] : []
+    #expect(current.windows == run + extra + [peer, side])
+    let input = LayoutInput(bounds: bounds, windows: current.windows, floating: current.floating)
+    for key in keys {
+      let state = try #require(session.layoutStates[key])
+      let pass = LayoutPass(
+        space: current, screen: key.screen, layout: layout, state: state, input: input)
+      if layout == .track {
+        let old = try #require(before[key]?.trackSizing.tracks.first)
+        let lane = try #require(pass.state.trackSizing.tracks.first)
+        #expect(lane.width == old.width)
+        #expect(lane.shares.first == old.shares.first)
+        #expect(lane.shares.last == old.shares.last)
+        let expected = inserted ? [survivor, leaving, peer] : [survivor, peer]
+        #expect(pass.state.trackSizing.groups(expected + [side]) == [expected, [side]])
+        if inserted {
+          try #require(lane.shares.count == 3)
+          #expect(lane.shares[1] != old.shares.first)
+        }
+      } else {
+        let width = try #require(before[key]?.scrollSizing.widths[head])
+        #expect(state.scrollSizing.widths == [survivor: width])
+        if !inserted { #expect(state.scrollSizing.anchor == survivor) }
+        let active = current.stackGroup(containing: survivor)?.active ?? survivor
+        let tile = try #require(pass.placed.first { $0.window == active })
+        #expect(tile.frame.width == (key == keys[0] ? 1100 : 900))
+        if inserted {
+          #expect(pass.placed.first { $0.window == leaving }?.frame.width == 800)
+        }
+      }
+    }
   }
 }

@@ -47,6 +47,8 @@ public struct SpaceLayoutState: Equatable, Sendable {
   public private(set) var trackSizing = TrackLayout.Sizing()
   /// Scrolling column widths and focused column, kept the same way.
   public private(set) var scrollSizing = ScrollingLayout.Sizing()
+  /// Last projected runs, independent of which member was selected.
+  private var stackRuns: [[WindowID]] = []
   /// A window enlarged over the work area for now. Not a layout and never saved.
   public private(set) var maximized: WindowID?
   /// Logical frames floating windows had before they were maximized, kept until the first
@@ -118,8 +120,42 @@ public struct SpaceLayoutState: Equatable, Sendable {
     trackSizing.replace(old, with: window)
   }
 
+  /// A detached head becomes a new tile. Re-key before matching the new Space order,
+  /// including when a two-member stack has dissolved into two ordinary windows.
+  mutating func reconcileStacks(in space: Space) {
+    guard !stackRuns.elementsEqual(space.stackGroups, by: { $0 == $1.members }) else { return }
+    for run in stackRuns {
+      let head = run[0]
+      let next = run[1]
+      guard space.stackGroup(containing: head)?.members.first != head,
+        let survivor = space.windows.firstIndex(of: next), !space.floating.contains(next)
+      else { continue }
+      if let group = space.stackGroup(containing: next) {
+        guard group.members.first == next else { continue }
+      } else if let index = space.windows.firstIndex(of: head), index < survivor,
+        !space.floating.contains(head), space.stackGroup(containing: head) == nil
+      {
+        continue
+      }
+      handOverSlot(head, to: next)
+    }
+    stackRuns = space.stackGroups.map(\.members)
+  }
+
+  private mutating func handOverSlot(_ head: WindowID, to next: WindowID) {
+    // A display that missed the join can still have a separate slot for the successor.
+    forgetTileSizing(next)
+    trackSizing.replace(head, with: next)
+    scrollSizing.replace(head, with: next)
+  }
+
   /// A confirmed close can precede reuse of the same window number without a layout pass.
   mutating func forget(_ window: WindowID) {
+    if let i = stackRuns.firstIndex(where: { $0.contains(window) }) {
+      if stackRuns[i].first == window { handOverSlot(window, to: stackRuns[i][1]) }
+      stackRuns[i].removeAll { $0 == window }
+      if stackRuns[i].count == 1 { stackRuns.remove(at: i) }
+    }
     if maximized == window { maximized = nil }
     unmaximized[window] = nil
     forgetTileSizing(window)
@@ -233,6 +269,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
   ) -> Arrangement {
     var members = input
     var input = input
+    reconcileStacks(in: space)
     let suspended = layout == .floating && !space.stackGroups.isEmpty
     let selected = suspended ? [:] : input.project(space.stackGroups)
     if suspended {
@@ -250,6 +287,7 @@ public struct SpaceLayoutState: Equatable, Sendable {
     }
     focusChanged(to: focus)
     input.resize = nil
+    input.trackMove = nil
     adjust(&self, &input)
     if let resize = input.resize, let old = members.anchors[resize.window] {
       let window = resize.window

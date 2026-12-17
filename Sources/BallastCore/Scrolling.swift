@@ -46,6 +46,11 @@ public enum ScrollingLayout {
       return result
     }
 
+    mutating func replace(_ old: WindowID, with window: WindowID) {
+      widths[window] = widths.removeValue(forKey: old)
+      if anchor == old { anchor = window }
+    }
+
     mutating func forget(_ window: WindowID) {
       widths[window] = nil
       if anchor == window { anchor = nil }

@@ -117,6 +117,7 @@ extension FrameReport {
 public struct LayoutPass {
   let key: LayoutKey
   let state: SpaceLayoutState
+  let trackMove: TrackMove?
   let members: [WindowID]
   let unresponsive: Set<WindowID>
   let rejectedRead: Bool
@@ -174,9 +175,15 @@ public struct LayoutPass {
       }
     }
     var resize: (WindowID, WindowAnchor, GridLayout.Axis, CGFloat)?
+    var move: TrackMove?
     var arrangement = state.arrange(
       proposed, in: space, focus: space.lastFocus,
-      onResize: { resize = ($0, $1, $2, $3) }, adjust: adjust)
+      onResize: { resize = ($0, $1, $2, $3) },
+      adjust: { state, input in
+        adjust(&state, &input)
+        move = input.trackMove
+      })
+    trackMove = move
     if let (window, anchor, axis, before) = resize, let original = input.anchors[window] {
       resizedAnchor = PendingAnchor(
         window: window, key: key, layout: layout, area: arrangement.workArea.size,
@@ -475,14 +482,14 @@ extension SpaceSession {
 
   mutating func commit(_ pass: LayoutPass) {
     let space = pass.key.space
+    if let move = pass.trackMove { model.reorderTile(move.tile, after: move.after) }
     overflowed.subtract(pass.members)
     if let current = model.space(space) {
       for group in current.stackGroups { overflowed.subtract(group.members) }
-      // Float membership is global; the pass reconciled sizing only on its own display.
-      if !current.floating.isEmpty {
-        for key in layoutStates.keys where key.space == space && key != pass.key {
-          for window in current.floating { layoutStates[key]?.forgetTileSizing(window) }
-        }
+      // Membership changes apply to every display, but only this pass arranged its tiles.
+      for key in layoutStates.keys where key.space == space && key != pass.key {
+        layoutStates[key]?.reconcileStacks(in: current)
+        for window in current.floating { layoutStates[key]?.forgetTileSizing(window) }
       }
     }
     overflowed.formUnion(pass.overflow.filter { concealer.concealed[$0] != nil })
