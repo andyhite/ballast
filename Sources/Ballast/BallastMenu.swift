@@ -136,7 +136,11 @@ private struct Problems: View {
       Command(action, "lock.shield") { controller.grant() }
     }
     if let reason = controller.settingsStatus.holdReason {
-      Note("Ballast is not managing windows: \(reason)")
+      Note(reason)
+      Command("Reload Config", "arrow.clockwise") { controller.reload() }
+      if let config = controller.lastValidConfig {
+        HeldConfigurationMenu(config: config)
+      }
       if controller.gate.isObserving {
         Command("Restore Hidden Windows", "eye") { controller.restoreHidden() }
         if let report = controller.report { Note(report, "info.circle") }
@@ -163,6 +167,36 @@ private struct Problems: View {
       SettingsButton(title: "Choose Another Key in Settings…", shortcut: false)
     }
     if hasProblems { Divider() }
+  }
+}
+
+/// The file's settings, not live window commands or registered keys.
+private struct HeldConfigurationMenu: View {
+  let config: Configuration
+
+  var body: some View {
+    Menu("Last Valid Configuration") {
+      Section("Spaces") {
+        ForEach(config.spaces, id: \.id) { space in
+          Text("\(space.name) (ID \(space.id))")
+        }
+      }
+      Section("App Rules") {
+        if config.appRules.isEmpty { Text("No app rules") }
+        ForEach(config.appRules) { rule in
+          let summary = RuleLabels.summary(rule, in: config)
+          Text(WindowSummary.menuText(summary)).accessibilityLabel(summary)
+        }
+      }
+      Section("Shortcuts") {
+        if config.shortcuts.isEmpty { Text("No shortcuts") }
+        let actions = ShortcutAction.all(spaces: config.spaces)
+        ForEach(config.shortcuts, id: \.action) { binding in
+          let title = actions.first { $0.name == binding.action }?.title ?? binding.action
+          Text("\(title): \(KeyCombo(binding.keys)?.symbols ?? binding.keys)")
+        }
+      }
+    }
   }
 }
 

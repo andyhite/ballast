@@ -23,54 +23,52 @@ public enum SessionStart: Equatable, Sendable {
     _ config: inout ConfigurationStore, recovery: RecoveryStore,
     started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
   ) -> SessionStart {
-    if config.hasFile {
-      return reload(&config, recovery: recovery, started: started, alive: alive)
-    }
-    let start = resume(recovery, started: started, alive: alive)
-    guard case .manage(let state) = start else { return start }
-    if state.holdsWindows {
-      return .hold(
-        "Not managing windows: \(config.url.path) is missing, but the last session still "
-          + "has windows in its Spaces. Put the file back, then choose Reload Config. To "
-          + "start over with the default Spaces instead, choose Restore Hidden Windows, quit "
-          + "Ballast, move \(recovery.url.path) aside and open Ballast again.")
-    }
+    let file: ConfigurationStore.File?
     do {
-      try config.load()
-    } catch {
-      return .hold(
-        "Not managing windows: \(config.url.path) could not be loaded. "
-          + "Fix it, then choose Reload Config.\n\(error)")
-    }
-    return start
-  }
-
-  /// Reload Config while held. Manages only once the file is valid, the recovery state reads
-  /// and the file lists every Space the recovery state still holds windows in; only then is
-  /// the file accepted into `config`. A missing file holds: it is not a first run.
-  public static func reload(
-    _ config: inout ConfigurationStore, recovery: RecoveryStore,
-    started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
-  ) -> SessionStart {
-    let file: ConfigurationStore.File
-    do {
-      file = try config.read()
+      file = config.hasFile ? try config.read() : nil
     } catch {
       return .hold(
         "Not managing windows: \(config.url.path) could not be loaded. "
           + "Fix it, then choose Reload Config.\n\(error)")
     }
     let start = resume(
-      recovery, config: file.configuration, file: config.url, started: started, alive: alive)
-    guard case .manage = start else { return start }
-    do {
-      try config.accept(file)
-    } catch {
+      recovery, config: file?.configuration, file: config.url, started: started, alive: alive)
+    guard case .manage(let state) = start else {
+      if let file { config.preview(file) }
+      return start
+    }
+    if let file {
+      do {
+        try config.accept(file)
+      } catch {
+        return .hold(
+          "Not managing windows: \(config.url.path) could not be upgraded. "
+            + "Fix it, then choose Reload Config.\n\(error)")
+      }
+    } else if state.holdsWindows {
       return .hold(
-        "Not managing windows: \(config.url.path) could not be upgraded. "
-          + "Fix it, then choose Reload Config.\n\(error)")
+        "Not managing windows: \(config.url.path) is missing, but the last session still "
+          + "has windows in its Spaces. Put the file back, then choose Reload Config. To "
+          + "start over with the default Spaces instead, choose Restore Hidden Windows, quit "
+          + "Ballast, move \(recovery.url.path) aside and open Ballast again.")
+    } else {
+      do {
+        try config.load()
+      } catch {
+        return .hold(
+          "Not managing windows: could not create \(config.url.path). "
+            + "Make sure the folder is writable, then choose Reload Config.\n\(error)")
+      }
     }
     return start
+  }
+
+  /// Reload Config while held retries the whole launch decision, including a failed first run.
+  public static func reload(
+    _ config: inout ConfigurationStore, recovery: RecoveryStore,
+    started: (Int32) -> Double? = { _ in nil }, alive: Set<WindowID>? = nil
+  ) -> SessionStart {
+    launch(&config, recovery: recovery, started: started, alive: alive)
   }
 
   /// Whether observation may start; checked each time it does. Windows must be identifiable,

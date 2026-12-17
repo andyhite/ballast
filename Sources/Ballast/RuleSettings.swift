@@ -193,8 +193,7 @@ struct RuleSettings: View {
   private func ruleRow(_ rule: Rule) -> some View {
     let app = apps.first { $0.id == rule.bundleID }
     let name = app?.name ?? rule.bundleID
-    let condition =
-      rule.match.map { "\($0.field.label) \($0.comparison.label) “\($0.value)”" } ?? "All Windows"
+    let condition = RuleLabels.condition(rule)
     let id = rule.id
     func change(_ field: Configuration.RuleEdit) { edit { try $0.editRule(id, field) } }
     return HStack {
@@ -261,7 +260,7 @@ private struct RuleAppIcon: View {
   }
 }
 
-/// Visible text of the rule pickers, shared with their VoiceOver values.
+/// Rule labels shared by Settings, VoiceOver and the menu.
 enum RuleLabels {
   static func application(_ app: RuleApplication?, selection: String) -> String {
     app?.name ?? (selection.isEmpty ? "None" : selection)
@@ -269,6 +268,17 @@ enum RuleLabels {
 
   static func window(example: String?, hasMatch: Bool) -> String {
     example ?? (hasMatch ? "Custom Match" : "All Windows")
+  }
+
+  static func condition(_ rule: Configuration.AppRule) -> String {
+    rule.match.map { "\($0.field.label) \($0.comparison.label) “\($0.value)”" } ?? "All Windows"
+  }
+
+  static func summary(_ rule: Configuration.AppRule, in config: Configuration) -> String {
+    let label = "\(rule.bundleID) — \(condition(rule)): \(rule.policy.rawValue.capitalized)"
+    guard rule.policy != .ignore else { return label }
+    let target = config.spaces.first { $0.id == rule.space }?.name ?? "Focused Space"
+    return "\(label) in \(target)"
   }
 }
 

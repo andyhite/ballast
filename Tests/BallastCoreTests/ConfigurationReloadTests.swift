@@ -182,7 +182,7 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
       Issue.record("a malformed file started management")
       return
     }
-    // Still broken, missing, or valid but without Space 9: held, nothing accepted or written.
+    // Still broken, missing, or valid but without Space 9: held, nothing written.
     #expect(SessionStart.reload(&relaunched, recovery: recovery) != .manage(state))
     try FileManager.default.removeItem(at: url)
     #expect(SessionStart.reload(&relaunched, recovery: recovery) != .manage(state))
@@ -368,6 +368,126 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
       return
     }
     #expect(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  /// Held reload makes the same decision as launch; a first run that could not write retries.
+  @Test func firstRunWriteFailureHoldsUntilHeldReloadCanWrite() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+    var store = ConfigurationStore(url: url)
+    guard case .hold(let reason) = SessionStart.launch(&store, recovery: recovery) else {
+      Issue.record("an unwritable first run started management")
+      return
+    }
+    #expect(reason.contains("Reload Config"))
+    #expect(!FileManager.default.fileExists(atPath: recovery.url.path))
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+    #expect(SessionStart.reload(&store, recovery: recovery) == .manage(RecoveryState()))
+    #expect(try Data(contentsOf: url) == Configuration.defaults.encoded())
+    #expect(store.active == .defaults)
+  }
+
+  @Test func missingFileWithUnreadableRecoveryWritesDefaultsOnlyAfterItMovesAside() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("{ not json".utf8).write(to: recovery.url)
+    var store = ConfigurationStore(url: url)
+    guard case .hold = SessionStart.launch(&store, recovery: recovery) else {
+      Issue.record("an unreadable recovery file started management")
+      return
+    }
+    guard case .hold = SessionStart.reload(&store, recovery: recovery) else {
+      Issue.record("a held reload started management")
+      return
+    }
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    try FileManager.default.moveItem(at: recovery.url, to: dir.appending(path: "aside.json"))
+    #expect(SessionStart.reload(&store, recovery: recovery) == .manage(RecoveryState()))
+    #expect(try Data(contentsOf: url) == Configuration.defaults.encoded())
+  }
+
+  private func olderFile(named name: String) -> Data {
+    Data(
+      """
+      {"spaces": [{"id": 7, "name": "\(name)"}], "setups": [],
+       "shortcuts": [{"action": "focus-space-7", "keys": "ctrl+7"}],
+       "appRules": [{"bundleID": "com.apple.mail", "space": 7, "policy": "float"}]}
+      """.utf8)
+  }
+
+  @Test func unreadableRecoveryHoldsWithTheValidFileActiveAndUntouched() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let brokenRecovery = Data("{ not json".utf8)
+    try brokenRecovery.write(to: recovery.url)
+    let first = olderFile(named: "Mail")
+    try first.write(to: url)
+
+    var store = ConfigurationStore(url: url)
+    guard case .hold = SessionStart.launch(&store, recovery: recovery) else {
+      Issue.record("an unreadable recovery file started management")
+      return
+    }
+    #expect(store.active == (try Configuration.parse(first)))
+    #expect(try Data(contentsOf: url) == first)
+    #expect(try Data(contentsOf: recovery.url) == brokenRecovery)
+    #expect(!FileManager.default.fileExists(atPath: store.backupDirectory.path))
+    let second = olderFile(named: "Inbox")
+    try second.write(to: url)
+    guard case .hold = SessionStart.reload(&store, recovery: recovery) else {
+      Issue.record("a held reload started management")
+      return
+    }
+    #expect(store.active == (try Configuration.parse(second)))
+    // Neither file is written, upgraded or backed up while held.
+    #expect(try Data(contentsOf: url) == second)
+    #expect(try Data(contentsOf: recovery.url) == brokenRecovery)
+    #expect(!FileManager.default.fileExists(atPath: store.backupDirectory.path))
+
+    try FileManager.default.removeItem(at: recovery.url)
+    #expect(SessionStart.reload(&store, recovery: recovery) == .manage(RecoveryState()))
+    let backup = try #require(store.migration?.backup)
+    #expect(try Data(contentsOf: backup) == second)
+  }
+
+  @Test func attachedOnlyWindowsInSpaceNineHoldAMissingFile() throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var state = RecoveryState()
+    state.spaces = [.init(id: 9, windows: [], attached: [key(1)])]
+    try recovery.save(state)
+    let saved = try Data(contentsOf: recovery.url)
+    let alive: Set<WindowID> = [window(1)]
+
+    var store = ConfigurationStore(url: url)
+    for start in [
+      SessionStart.launch(&store, recovery: recovery, alive: alive),
+      SessionStart.reload(&store, recovery: recovery, alive: alive),
+    ] {
+      guard case .hold(let reason) = start else {
+        Issue.record("attached windows did not hold")
+        continue
+      }
+      #expect(reason.contains("Put the file back"))
+      #expect(!FileManager.default.fileExists(atPath: url.path))
+      #expect(try Data(contentsOf: recovery.url) == saved)
+    }
   }
 
   /// config.json as a hand edit leaves it: Spaces 3 and 4 gone with their references, Space 1

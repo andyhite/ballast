@@ -247,7 +247,9 @@ If `config.json` is a symbolic link, Ballast saves changes to its target and kee
 
 If Ballast doesn’t recognize a top-level key or a key under `layouts`, the menu and Settings list it. Ballast uses the settings it knows but won’t save changes or upgrade the file while those keys remain. Check the spelling or update Ballast, then choose **Reload Config**.
 
-The same check runs when Ballast opens. If the file is invalid, lacks a Space that still contains open windows from the last session, or is missing while such windows remain, Ballast manages no windows until you fix the file and choose **Reload Config**. The menu and Settings explain why. Settings may show defaults while the file is on hold. **Restore Hidden Windows** shows any window Ballast had hidden. Windows that have since closed don’t count.
+If Ballast can’t read the configuration or recovery file at startup, it manages no windows. The same applies if a Space still has windows from the last session (including attached windows) and the Space or `config.json` is missing. **Restore Hidden Windows** shows any window Ballast had hidden. Windows that have since closed don’t count.
+
+The menu and Settings explain what to fix. If Ballast could read a valid configuration, Settings and **Last Valid Configuration** in the menu show its Spaces, shortcuts and app rules. Ballast won’t save edits or upgrade the file until you fix the problem and choose **Reload Config**. If Ballast couldn’t create `config.json` on first launch, make the folder writable and choose **Reload Config** to create it.
 
 If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top. For an App Rules row, **Keep My Change** updates only the field you edited. If the rule is gone, Ballast tells you and leaves the file alone.
 

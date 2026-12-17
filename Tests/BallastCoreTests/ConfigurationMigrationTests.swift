@@ -184,7 +184,7 @@ private struct Folder {
       }
       #expect(why.contains("id 9") && why.contains("Reload Config"))
     }
-    #expect(store.active == .defaults)
+    #expect(store.active == (try Configuration.parse(legacy)))
     #expect(try Data(contentsOf: f.config) == legacy)
     #expect(f.backupNames().isEmpty)
     #expect(try f.recovery.load() == state)

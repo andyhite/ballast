@@ -707,7 +707,8 @@ public struct ConfigurationStore {
   }
 
   public let url: URL
-  public private(set) var active: Configuration = .defaults
+  package private(set) var lastValid: Configuration?
+  public var active: Configuration { lastValid ?? .defaults }
   public private(set) var warning: String?
   /// Only an absent directory entry is a first run. A broken link must go through `read`.
   public var hasFile: Bool {
@@ -742,7 +743,7 @@ public struct ConfigurationStore {
   public mutating func load() throws {
     guard hasFile else {
       try write(.defaults, to: url)
-      active = .defaults
+      lastValid = .defaults
       return
     }
     try accept(try read())
@@ -767,12 +768,19 @@ public struct ConfigurationStore {
     return try Configuration.decode(data)
   }
 
+  /// Show a valid file during a recovery hold without upgrading it or authorizing a save.
+  mutating func preview(_ file: File) {
+    lastValid = file.configuration
+    warning = file.warning
+    known = nil
+  }
+
   /// Accepts a valid file. Defer even an automatic upgrade if rewriting would lose unknown
   /// fields. Otherwise back up the exact bytes before upgrading an older format.
   public mutating func accept(_ file: File) throws {
     guard file.declaredVersion != Configuration.currentVersion, file.unknownKeys.isEmpty else {
       warning = file.warning
-      active = file.configuration
+      lastValid = file.configuration
       known = (file.data, false)
       return
     }
@@ -782,7 +790,7 @@ public struct ConfigurationStore {
     } catch {
       // Only defer persistence of the same, successfully migrated file.
       guard (try? Data(contentsOf: url)) == file.data else { throw error }
-      active = config
+      lastValid = config
       known = (file.data, true)
       migration = nil
       warning =
@@ -871,7 +879,7 @@ public struct ConfigurationStore {
       if let before { try? recovery?.save(before) }
       throw error
     }
-    active = config
+    lastValid = config
     if let upgrade { migration = upgrade.notice }
   }
 

@@ -177,6 +177,7 @@ final class Controller {
   private var store: ConfigurationStore
   /// The last configuration written or loaded; Settings edits always start from it.
   private(set) var config: Configuration
+  var lastValidConfig: Configuration? { store.lastValid }
   /// Preview the tint on every display while the slider is moving.
   var barTintPreview: Int?
   var barTint: Int { barTintPreview ?? config.barTint }
@@ -194,6 +195,12 @@ final class Controller {
 
     /// A refused edit must not obscure why Ballast isn't managing windows.
     var error: String? { holdReason ?? configError }
+
+    mutating func allowEdit() -> Bool {
+      guard holdReason != nil else { return true }
+      configError = "Not saved: Ballast is not managing windows until Reload Config succeeds."
+      return false
+    }
   }
 
   private(set) var settingsStatus: SettingsStatus
@@ -350,11 +357,7 @@ final class Controller {
     _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID],
     saving layout: WorkingLayouts.LayoutSave? = nil
   ) {
-    guard settingsStatus.holdReason == nil else {
-      settingsStatus.configError =
-        "Not saved: Ballast is not managing windows until Reload Config succeeds."
-      return
-    }
+    guard settingsStatus.allowEdit() else { return }
     guard heldEdit == nil else {
       settingsStatus.configError =
         "Not saved: config.json changed. Choose Keep My Change or Reload File for the "
@@ -381,10 +384,8 @@ final class Controller {
     apply(store.active, destinations: destinations, saving: layout)
   }
 
-  /// Reads the file again through the same validation as Settings. An unchanged file applies
-  /// nothing; an invalid one, or one that drops a Space still holding windows (a file cannot
-  /// say where they go), is refused and changes nothing. While held, a valid file that keeps
-  /// every Space holding windows starts management once.
+  /// A running session refuses invalid files and stranded Spaces without changing its config.
+  /// While held, show a valid file but apply it only once the session can start.
   @discardableResult
   func reload() -> Bool {
     if settingsStatus.holdReason != nil {
@@ -393,6 +394,7 @@ final class Controller {
         alive: WindowObserver.aliveWindows())
       {
       case .hold(let why):
+        config = store.active
         settingsStatus.holdReason = why
         return false
       case .manage:
@@ -438,11 +440,7 @@ final class Controller {
       reload()
       return
     }
-    guard settingsStatus.holdReason == nil else {
-      settingsStatus.configError =
-        "Not saved: Ballast is not managing windows until Reload Config succeeds."
-      return
-    }
+    guard settingsStatus.allowEdit() else { return }
     do {
       let next = try store.keep(
         held, over: config, recovery: RecoveryStore(), moveSaved: !tracksLive)

@@ -207,7 +207,11 @@ private final class PauseClient: ConcealClient {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let url = dir.appending(path: "config.json")
-    try Configuration.defaults.encoded().write(to: url)
+    let config = Configuration(
+      spaces: [.init(id: 3, name: "Inbox")],
+      shortcuts: [.init(action: "focus-space-3", keys: "ctrl+3")],
+      appRules: [.init(bundleID: "com.apple.mail", space: 3, policy: .float)])
+    try config.encoded().write(to: url)
     let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
     var state = RecoveryState()
     state.spaces = [.init(id: 9, windows: [WindowKey(pid: 987_654, started: 5, number: 17)])]
@@ -218,12 +222,20 @@ private final class PauseClient: ConcealClient {
     let reason = try #require(status.holdReason)
     #expect(reason.contains("id 9"))
     #expect(status.error == reason)
-    status.configError = "Not saved"
+    let preview = try #require(store.lastValid)
+    #expect(preview == config)
+    let rule = try #require(preview.appRules.first)
+    #expect(RuleLabels.summary(rule, in: preview).contains("Float in Inbox"))
+    let allowedWhileHeld = status.allowEdit()
+    #expect(!allowedWhileHeld)
+    #expect(status.configError?.contains("Not saved") == true)
     #expect(status.error == reason)
 
     try FileManager.default.removeItem(at: recovery.url)
     status = Controller.SettingsStatus(SessionStart.launch(&store, recovery: recovery))
     #expect(status.error == nil)
+    let allowedAfterRepair = status.allowEdit()
+    #expect(allowedAfterRepair)
     status.configError = "Not saved"
     #expect(status.error == "Not saved")
   }

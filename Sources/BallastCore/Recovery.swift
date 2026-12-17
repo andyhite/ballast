@@ -68,6 +68,7 @@ public struct RecoveryState: Codable, Equatable, Sendable {
     public var attached: [WindowKey] = []
     var stackGroups: [SavedStack] = []
     var anchors: [SavedAnchor] = []
+    fileprivate var holdsWindows: Bool { !windows.isEmpty || !attached.isEmpty }
 
     public init(
       id: UInt64, windows: [WindowKey], floating: [WindowKey] = [], tiled: [WindowKey] = [],
@@ -224,13 +225,12 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   /// Spaces still holding saved windows that `config` does not list.
   public func missingSpaces(in config: Configuration) -> [UInt64] {
     let listed = Set(config.spaces.map(\.id))
-    return spaces.filter { ($0.windows.count + $0.attached.count > 0) && !listed.contains($0.id) }
-      .map(\.id)
+    return spaces.filter { $0.holdsWindows && !listed.contains($0.id) }.map(\.id)
   }
 
   /// True when a Space still holds a saved window or a hide is still recorded.
   public var holdsWindows: Bool {
-    !hidden.isEmpty || spaces.contains { !$0.windows.isEmpty }
+    !hidden.isEmpty || spaces.contains(where: \.holdsWindows)
   }
 
   /// A WindowServer gap cannot prove a hide is stale while Accessibility lists its host.
