@@ -309,14 +309,40 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
 public struct MinimizeReflow: Equatable, Sendable {
   /// The windows each shown Space's last arrangement included.
   private(set) var arranged: [SpaceID: Set<WindowID>] = [:]
+  private var omitted: [SpaceID: Set<WindowID>] = [:]
   /// Spaces waiting for the one scheduled reflow.
   public private(set) var pending: Set<SpaceID> = []
 
   public init() {}
 
   /// Call after every arrangement of `space` with the windows it included.
-  public mutating func arranged(_ space: SpaceID, _ windows: [WindowID]) {
+  public mutating func arranged(
+    _ space: SpaceID, _ windows: [WindowID], unresponsive: Set<WindowID> = []
+  ) {
     arranged[space] = Set(windows)
+    omitted[space] = unresponsive.isEmpty ? nil : unresponsive
+  }
+
+  mutating func forget(_ window: WindowID, in space: SpaceID) {
+    omitted[space]?.remove(window)
+    if omitted[space]?.isEmpty == true { omitted[space] = nil }
+  }
+
+  /// A completed listing, not just cooldown expiry, proves the owner answered again.
+  package mutating func ownerAnswered(
+    _ pid: Int32, shown: some Sequence<SpaceID>, settling: Bool
+  ) -> Bool {
+    guard !settling, !omitted.isEmpty else { return false }
+    let idle = pending.isEmpty
+    for space in shown {
+      guard let windows = omitted[space], windows.contains(where: { $0.pid == pid }) else {
+        continue
+      }
+      let remaining = windows.filter { $0.pid != pid }
+      omitted[space] = remaining.isEmpty ? nil : remaining
+      pending.insert(space)
+    }
+    return idle && !pending.isEmpty
   }
 
   package func included(_ window: WindowID, in space: SpaceID) -> Bool {

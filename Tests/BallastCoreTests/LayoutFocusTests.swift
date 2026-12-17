@@ -322,11 +322,15 @@ import Testing
     #expect(saved.hidden.contains { $0.window.id == front && $0.restore == frame })
   }
 
-  @Test func observedFocusRollsBackWithoutRequestingActivation() throws {
+  @Test func refusedLayoutKeepsObservedFocusWithoutRequestingActivation() throws {
     var scene = try Scene(.monocle)
     let old = scene.session.model
+    let visible = scene.session.setup.visible
     let target = scene.target
     let desk = scene.desktop
+    let frames = desk.client.frames
+    let overflowed = scene.session.overflowed
+    let file = try desk.store.load()
     for fail in [true, false] {
       let rollback = ActionRollback(model: scene.session.model, setup: scene.session.setup)
       #expect(scene.session.focus(target, desktop: desk) == .focused)
@@ -334,7 +338,21 @@ import Testing
       let result = scene.place(rollback)
       if fail {
         #expect(throws: TransitionRefusal.self) { try result.get() }
-        #expect(scene.session.model == old)
+        // The observed focus stays; visibility, frames, overflow and the saved file do not move.
+        #expect(scene.session.model.focusTarget == target && old.focusTarget != target)
+        #expect(scene.session.setup.visible == visible)
+        #expect(desk.client.frames == frames && scene.session.overflowed == overflowed)
+        #expect(try desk.store.load() == file)
+        // Targeted actions on a copy now address the observed window.
+        var copy = scene.session.model
+        let context = ActionContext(displays: [scene.key.space: scene.screen.frame])
+        let other = copy.spaceOrder[1]
+        #expect(
+          WindowActions.plan(.resize(.columns, by: 50), model: &copy, context: context)
+            == .resize(target, .columns, by: 50))
+        let sendStep = WindowActions.plan(
+          .send(to: other, follow: false), model: &copy, context: context)
+        #expect(sendStep == .send(target, from: scene.key.space, at: 0, to: other, follow: false))
       } else {
         #expect(try result.get().revealed == [target])
         #expect(scene.preview.last?.window == target)

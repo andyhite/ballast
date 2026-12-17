@@ -95,12 +95,32 @@ struct PendingAnchor: Equatable, Sendable {
   }
 }
 
+extension FrameReport {
+  /// A later eligibility check can time out even if the frame was readable or already parked.
+  package mutating func noteSkipped(
+    in space: Space, current: [WindowID: CGRect], client: some FrameClient
+  ) {
+    for id in space.windows
+    where current[id] == nil && outcomes[id] == nil && !client.isAvailable(id.pid) {
+      outcomes[id] = .failed(.unresponsive)
+    }
+  }
+
+  package func unresponsive(in space: Space) -> Set<WindowID> {
+    guard !outcomes.isEmpty else { return [] }
+    return Set(space.windows.filter { outcomes[$0] == .failed(.unresponsive) })
+  }
+}
+
 /// A proposed arrangement. Computing one never advances the live viewport or consumes a
 /// pending float restoration. SpaceSession installs it only after the visibility switch.
 public struct LayoutPass {
   let key: LayoutKey
   let state: SpaceLayoutState
   let members: [WindowID]
+  let unresponsive: Set<WindowID>
+  let rejectedRead: Bool
+  let unreadableHides: [WindowID]
   private let slideOrder: [WindowID]
   let overflow: [WindowID]
   let inactive: [WindowID]
@@ -113,7 +133,7 @@ public struct LayoutPass {
 
   public init(
     space: Space, screen: UInt32, layout: LayoutName, state: SpaceLayoutState, input: LayoutInput,
-    motion: FrameApplier? = nil,
+    motion: FrameApplier? = nil, reads: FrameReport = FrameReport(),
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) {
     key = LayoutKey(space: space.id, screen: screen)
@@ -122,6 +142,21 @@ public struct LayoutPass {
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
     var state = state
     state.select(layout)
+    let missing = reads.unresponsive(in: space)
+    unresponsive = missing
+    rejectedRead =
+      !reads.outcomes.isEmpty
+      && space.windows.contains(where: { reads.outcomes[$0] == .failed(.rejected) })
+    if !missing.isEmpty {
+      // Ask the layout which visible windows must park before dropping unreadable bystanders.
+      var projection = input
+      projection.windows = space.windows.filter { input.frames[$0] != nil || missing.contains($0) }
+      var projected = state
+      let full = projected.arrange(projection, in: space, focus: space.lastFocus)
+      unreadableHides = (inactive + full.overflow).filter(missing.contains)
+    } else {
+      unreadableHides = []
+    }
     var proposed = input
     if let motion, motion.isAnimating, !input.anchors.isEmpty, state.maximized == nil {
       for window in members {
@@ -203,6 +238,7 @@ extension SpaceSession {
 
   mutating func forgetLayout(_ window: WindowID, in space: SpaceID) {
     for key in layoutStates.keys where key.space == space { layoutStates[key]?.forget(window) }
+    reflows.forget(window, in: space)
     placedFrames[space]?.removeAll { $0.window == window }
   }
 
@@ -227,16 +263,30 @@ extension SpaceSession {
     model.remove(window)
   }
 
+  /// A click on a shown Space already happened. Only the layout can still be refused.
+  package func focusRollback(_ before: ActionRollback?, activate: Bool) -> ActionRollback? {
+    guard let before, activate || !before.visible.values.contains(model.focusedSpace) else {
+      return nil
+    }
+    return before
+  }
+
   /// A focus request supplies its pre-action snapshot. A normal reflow has no focus to
   /// roll back and may legitimately leave out a minimized or temporarily absent member.
   public mutating func place(
-    _ pass: LayoutPass, rollback: ActionRollback? = nil, activate: Bool = false,
+    _ pass: LayoutPass, rollback committed: ActionRollback? = nil, activate: Bool = false,
     desktop: some SpaceDesktop, resizeOutcome: () -> FrameOutcome? = { nil },
     apply: ([WindowID]) -> Void
   ) -> TransitionResult {
     let space = pass.key.space
     // Keep the entire home arrangement, including the borrowed tile and its neighbours.
     if reservesLayout(space) { return .success(SwitchReport()) }
+    let rollback = focusRollback(committed, activate: activate)
+    if committed != nil,
+      pass.rejectedRead || pass.unreadableHides.contains(where: concealer.needsHide)
+    {
+      return refuse(.notPrepared, rollback, desktop)
+    }
     if let resize = pass.resizedAnchor {
       guard isShown(space), setup.current?.display(of: space) == pass.key.screen,
         anchors[resize.window] == resize.original,
@@ -284,7 +334,7 @@ extension SpaceSession {
       return refuse(.failed(failure), rollback, desktop)
     }
     var groupTile: WindowFrame?
-    if let rollback {
+    if let committed {
       guard let focus = model.focusTarget,
         let tile = pass.placed.first(where: { $0.window == focus })
       else {
@@ -302,12 +352,12 @@ extension SpaceSession {
         guard let plan = plan(screens: desktop.screens) else {
           return refuse(.noScreens, rollback, desktop)
         }
-        if let failure = desktop.deferredHide(in: plan, rollback: rollback) {
+        if let failure = desktop.deferredHide(in: plan, rollback: committed) {
           return refuse(failure, rollback, desktop)
         }
         hide += plan.conceal.filter {
           guard let old = model.spaceID(containing: $0) else { return false }
-          return rollback.visible.values.contains(old)
+          return committed.visible.values.contains(old)
         }
       }
     }
@@ -337,7 +387,7 @@ extension SpaceSession {
     guard
       var switched = switchWindows(
         hiding: hide, showing: reveal, targets: targets, relocating: relocating,
-        exact: { $0 == groupTile?.window }, committed: rollback, desktop: desktop)
+        exact: { $0 == groupTile?.window }, committed: committed, desktop: desktop)
     else { return refuse(.notPrepared, rollback, desktop) }
     if let failure = switched.failure { return refuse(.failed(failure), rollback, desktop) }
     // A refused activation must undo the reveals before publishing the new history.
@@ -352,7 +402,7 @@ extension SpaceSession {
     }
     // Keep the pre-switch recovery record until the resize accepts the new visibility.
     if let moved = relocating.first { reveal.append(moved.window) }
-    let visibilityChanged = rollback != nil || !hide.isEmpty || !reveal.isEmpty
+    let visibilityChanged = committed != nil || !hide.isEmpty || !reveal.isEmpty
     let saved: Bool
     if let resize = pass.resizedAnchor {
       apply(reveal)
@@ -432,7 +482,7 @@ extension SpaceSession {
     layoutStates[pass.key] = pass.state
     placedFrames[space] = pass.placed.isEmpty ? nil : pass.placed
     anchorAreas[space] = pass.placed.isEmpty ? nil : pass.anchorArea
-    reflows.arranged(space, pass.members)
+    reflows.arranged(space, pass.members, unresponsive: pass.unresponsive)
     if pass.followsFocus { followsFocus.insert(space) } else { followsFocus.remove(space) }
   }
 }

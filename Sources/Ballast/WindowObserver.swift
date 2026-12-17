@@ -1662,6 +1662,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       app.pendingTargets.insert(id)
     }
     guard !paused else { return }
+    if answered, timer != nil,
+      session.reflows.ownerAnswered(app.info.pid, shown: setup.visible.values, settling: settling)
+    {
+      scheduleReflow()
+    }
     if !change.retargeted.isEmpty || !app.pendingTargets.isEmpty {
       targetsChanged(change.retargeted, in: app)
     } else if titleChanged, delta.isEmpty {
@@ -1951,8 +1956,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let display = setup.current?.display(of: space),
       let screen = screens.first(where: { $0.id == display })
     else {
-      session.model = rollback.model
-      return report("Kept focus: no screen to place the window on")
+      if let before = session.focusRollback(rollback, activate: activate) {
+        session.model = before.model
+        return report("Kept focus: no screen to place the window on")
+      }
+      return report("Could not arrange windows: no screen to place the window on")
     }
     var frames = FrameReport()
     var failures: [WindowMessage] = []
@@ -1960,7 +1968,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       space, on: screen, report: &frames, failures: &failures, rollback: rollback,
       activate: activate)
     if !failures.isEmpty {
-      return report { label in "Kept focus: " + failures.map { $0(label) }.joined(separator: "; ") }
+      let prefix = activate || !isShown(space) ? "Kept focus: " : "Could not arrange windows: "
+      return report { label in prefix + failures.map { $0(label) }.joined(separator: "; ") }
     }
     if !activate, let raised { restack([raised]) }
     publish()
@@ -1981,11 +1990,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
     else {
       if let rollback {
-        session.model = rollback.model
+        if let before = session.focusRollback(rollback, activate: activate) {
+          session.model = before.model
+        }
         failures.append { Self.describe(.notPrepared, label: $0) }
       } else {
         placedFrames[id] = nil
-        session.reflows.arranged(id, [])
+        session.reflows.arranged(id, [], unresponsive: report.unresponsive(in: space))
       }
       return nil
     }
@@ -2022,7 +2033,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         && !desk.hasCarriedPark($0)
     }
     var current = applier.read(candidates, client: client, report: &report)
-    if focusing, current.count != candidates.count { return nil }
     current = current.filter { id, _ in isTileable(id) }
     // A user restore can make a parked window eligible without changing the AX listing.
     for id in space.windows
@@ -2031,6 +2041,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     {
       current[id] = concealer.concealed[id]?.restore
     }
+    report.noteSkipped(in: space, current: current, client: client)
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty || focusing else { return nil }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
@@ -2050,7 +2061,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let state = layoutState(for: key)
     let pass = LayoutPass(
       space: space, screen: screen.id, layout: layout, state: state, input: input,
-      motion: applier, adjust: adjust)
+      motion: applier, reads: report, adjust: adjust)
     let slide: WindowSlide?
     if switching {
       slide = self.slide(to: space.id, from: setup.visible)

@@ -159,9 +159,16 @@ private struct Scene {
       let result = scene.place(rollback)
       if refuse {
         #expect(throws: TransitionRefusal.self) { try result.get() }
-        #expect(
-          scene.session.model == rollback.model && scene.session.setup.visible == rollback.visible)
-        #expect(try desk.store.load() == saved)
+        #expect(scene.session.setup.visible == rollback.visible)
+        if acrossSpaces {
+          #expect(try desk.store.load() == saved)
+          // A hidden Space's switch is transactional: the model goes back too.
+          #expect(scene.session.model == rollback.model)
+        } else {
+          // A shown Space keeps the observed focus; targeting follows it.
+          #expect(try desk.store.load().hidden == saved.hidden)
+          #expect(scene.session.model.focusTarget == target)
+        }
       } else {
         #expect(try result.get().revealed.contains(target))
         #expect(scene.session.model.focusTarget == target && desk.client.frames[target] == tile)

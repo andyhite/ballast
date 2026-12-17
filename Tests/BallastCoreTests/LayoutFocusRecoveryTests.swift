@@ -1,0 +1,177 @@
+import BallastCore
+import CoreGraphics
+import Testing
+
+extension LayoutFocusTests {
+  private struct Desktop {
+    var session: SpaceSession
+    let desk: TestDesktop<GatedClient<ScriptedClient>>
+    let a = WindowID(pid: 10, number: 1)
+    let b = WindowID(pid: 40, number: 1)
+    let editor = WindowID(pid: 20, number: 3)
+    let key: LayoutKey
+
+    init(clock: @escaping () -> Double = { 0 }) throws {
+      let fixture = SpaceTransitionTests()
+      let (start, original) = try fixture.start()
+      session = start
+      key = LayoutKey(space: fixture.one, screen: original.screens[0].id)
+      desk = TestDesktop(
+        GatedClient(original.client, gate: OwnerGate(clock: clock)), screens: original.screens)
+      session.remove(WindowID(pid: 10, number: 2))
+      add(b)
+      session.model.focus(a)
+    }
+
+    mutating func add(_ id: WindowID) {
+      session.model.adopt(id, into: key.space)
+      desk.client.base.frames[id] = CGRect(x: 60, y: 70, width: 500, height: 420)
+    }
+
+    mutating func place(_ layout: LayoutName, activate: Bool? = nil) -> TransitionResult {
+      let rollback = activate.map { _ in
+        ActionRollback(model: session.model, setup: session.setup)
+      }
+      if let activate {
+        if activate {
+          session.model.focus(b)
+        } else {
+          #expect(session.focus(b, desktop: desk) == .focused)
+        }
+      }
+      let space = session.model.space(key.space)!
+      let client = desk.client
+      var applier = FrameApplier()
+      var report = FrameReport()
+      let visible = space.windows.filter { session.concealer.concealed[$0] == nil }
+      var frames = applier.read(visible, client: client, report: &report)
+      for id in space.windows {
+        if let record = session.concealer.concealed[id], session.isRevealable(id, desktop: desk) {
+          frames[id] = record.restore
+        }
+      }
+      report.noteSkipped(in: space, current: frames, client: client)
+      var input = LayoutInput(
+        bounds: desk.screens[0].visible, windows: space.windows.filter { frames[$0] != nil },
+        floating: space.floating, frames: frames)
+      input.preferences.scrollingWidth = 45
+      let pass = LayoutPass(
+        space: space, screen: key.screen, layout: layout,
+        state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, reads: report)
+      return session.place(pass, rollback: rollback, activate: activate == true, desktop: desk) {
+        _ in
+        applier.apply(
+          pass.placed, current: client.base.frames, now: 0, client: client, report: &report)
+      }
+    }
+  }
+
+  @Test func alreadyParkedBystanderDoesNotBlockMonocleOrWakeItsHiddenSpace() throws {
+    var now = 0.0
+    var scene = try Desktop(clock: { now })
+    let editor = scene.editor
+    scene.add(editor)
+    scene.session.model.focus(scene.a)
+    _ = try scene.place(.monocle).get()
+    let client = scene.desk.client.base
+    let parked = try #require(scene.session.concealer.concealed[editor])
+    client.unreadable = [editor]
+    let result = try scene.place(.monocle, activate: true).get()
+    #expect(result.concealed == [scene.a] && result.revealed == [scene.b])
+    #expect(scene.desk.activated == [scene.b])
+    client.unreadable = []
+    now += OwnerGate.cooldown
+    let other = scene.session.model.spaceOrder[1]
+    _ = try scene.session.show(other, raise: false, desktop: scene.desk).get()
+    let scheduled = scene.session.reflows.ownerAnswered(
+      editor.pid, shown: scene.session.setup.visible.values, settling: false)
+    #expect(!scheduled && scene.session.reflows.pending.isEmpty)
+    #expect(scene.session.concealer.concealed[editor] == parked)
+  }
+
+  @Test(arguments: [true, false])
+  func scrollingSkipsOnlyTheHungBystander(activate: Bool) throws {
+    var scene = try Desktop()
+    scene.add(scene.editor)
+    scene.session.model.focus(scene.a)
+    _ = try scene.place(.scrolling).get()
+    let client = scene.desk.client.base
+    try #require(scene.session.concealer.concealed[scene.editor] == nil)
+    let before = client.moved.count
+    client.frameTimeouts = [scene.editor]
+    _ = try scene.place(.scrolling, activate: activate).get()
+    #expect(scene.session.model.focusTarget == scene.b)
+    #expect(scene.session.layoutStates[scene.key]?.scrollSizing.anchor == scene.b)
+    #expect(scene.session.placedFrames[scene.key.space]?.map(\.window) == [scene.a, scene.b])
+    #expect(!client.moved.dropFirst(before).contains(scene.editor))
+    #expect(scene.desk.activated == (activate ? [scene.b] : []))
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func unreadableTargetOrRequiredHideRefusesOnlyTheProposedLayout(
+    target: Bool, activate: Bool
+  ) throws {
+    var scene = try Desktop()
+    let layout: LayoutName = target ? .scrolling : .monocle
+    _ = try scene.place(layout).get()
+    let old = scene.session
+    let client = scene.desk.client.base
+    let frames = client.frames
+    client.frameTimeouts = [target ? scene.b : scene.a]
+    let result = scene.place(layout, activate: activate)
+    #expect(result == .failure(.notPrepared))
+    if activate {
+      #expect(scene.session.model == old.model)
+    } else {
+      #expect(scene.session.model.focusTarget == scene.b)
+    }
+    #expect(scene.session.layoutStates == old.layoutStates)
+    #expect(scene.session.placedFrames == old.placedFrames)
+    #expect(scene.session.overflowed == old.overflowed)
+    #expect(scene.session.reflows == old.reflows)
+    #expect(client.frames == frames && scene.desk.activated.isEmpty)
+  }
+
+  @Test func oneAnswerRetilesOnlyTheShownSpaceWithoutActivation() throws {
+    var now = 0.0
+    var scene = try Desktop(clock: { now })
+    let editor = scene.editor
+    let sibling = WindowID(pid: editor.pid, number: 4)
+    scene.add(editor)
+    scene.add(sibling)
+    scene.session.model.focus(scene.a)
+    let client = scene.desk.client
+    let hidden = scene.session.concealer.concealed
+    let original = scene.session.model
+    client.base.frameTimeouts = [editor]
+    _ = try scene.place(.stack).get()
+    let space = scene.key.space
+    #expect(scene.session.placedFrames[space]?.map(\.window) == [scene.a, scene.b])
+    let shown = scene.session.setup.visible.values
+    func reconcile() -> Bool {
+      guard client.gate.complete(editor.pid, { try? client.frame(of: editor).get() }) != nil else {
+        return false
+      }
+      return scene.session.reflows.ownerAnswered(editor.pid, shown: shown, settling: false)
+    }
+    #expect(!reconcile())
+    now += OwnerGate.cooldown
+    #expect(!reconcile())
+    client.base.frameTimeouts = []
+    now += OwnerGate.cooldown
+    #expect(scene.session.reflows.pending.isEmpty)
+    #expect(reconcile())
+    #expect(!reconcile())
+    let requested = scene.session.reflows.take(settling: false)
+    try #require(requested == [space])
+    let before = client.base.moved.count
+    _ = try scene.place(.stack).get()
+    let placed = try #require(scene.session.placedFrames[space])
+    #expect(placed.map(\.window) == [scene.a, scene.b, editor, sibling])
+    for tile in placed { #expect(client.base.frames[tile.window] == tile.frame) }
+    #expect(!reconcile() && scene.session.reflows.pending.isEmpty)
+    #expect(scene.session.model == original && scene.desk.activated.isEmpty)
+    #expect(scene.session.concealer.concealed == hidden)
+    for id in hidden.keys { #expect(!client.base.moved.dropFirst(before).contains(id)) }
+  }
+}

@@ -250,7 +250,7 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 
 **Ballast stopped tiling.** If the menu says **Tiling Paused**, choose **Resume Tiling**. If Accessibility is off, grant access again before restoring hidden windows or resuming.
 
-**Why does the menu say “Not responding”?** If an app times out or takes more than a quarter of a second to answer an Accessibility request, Ballast leaves it alone for five seconds so other apps can keep working. Ballast retries automatically, including when an app was still starting up and missed a request to report new windows or focus changes.
+**Why does the menu say “Not responding”?** If an app times out or takes more than a quarter of a second to answer an Accessibility request, Ballast leaves it alone for five seconds. You can still focus other windows unless Ballast needs to hide a window that won’t respond. When the app answers again, Ballast tiles its skipped windows on visible Spaces without taking focus. Ballast also retries requests to report new windows or focus changes if an app was still starting up.
 
 **Why can tabs appear as separate windows?** macOS can give each native tab its own window number. Once two windows have hosted the same Accessibility tab bar in the same app, Ballast keeps one tile and one App Bar item. Switching tabs updates the title and directs window actions to the selected tab without changing the tile’s Space, position, size, or float setting. App rules run when the tile first joins a Space, not on each switch.
 
