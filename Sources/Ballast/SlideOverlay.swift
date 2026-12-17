@@ -1,6 +1,7 @@
 import AppKit
 import BallastCore
 import QuartzCore
+import SwiftUI
 import Synchronization
 import os
 
@@ -8,15 +9,15 @@ import os
 /// server animates the strip while AX parks and restores the real windows underneath.
 @MainActor
 final class SlideOverlay {
-  static let duration = 0.2
+  nonisolated static let duration = 0.2
   var onSpaceSlide: ((SpaceID) -> Void)?
 
   private var panel: NSPanel?
   private var snapshots: WindowSnapshots?
   private var displayed = 0
-  /// Each proxy's layer and the area they sit in, to read back where they are drawn.
-  private(set) var plates: [(window: WindowID, layer: CALayer)] = []
-  private var plateArea = CGRect.zero
+  private(set) var plates: [CALayer] = []
+  private nonisolated let flight = Mutex<(proxies: [WindowSlide.Proxy], began: CFTimeInterval)?>(
+    nil)
   private var requested = 0
   private let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
   private nonisolated let capture = Atomic<Bool>(false)
@@ -27,7 +28,14 @@ final class SlideOverlay {
     if !enabled { cancel() }
   }
 
+  nonisolated func requestCancel() {
+    // The worker can start planning another slide before the panel is ordered out.
+    flight.withLock { $0 = nil }
+    DispatchQueue.main.async { self.cancel() }
+  }
+
   func cancel() {
+    flight.withLock { $0 = nil }
     if snapshots != nil {
       log.info("Slide used \(self.displayed) of \(self.requested) window snapshots")
     }
@@ -40,12 +48,19 @@ final class SlideOverlay {
 
   /// Where each proxy is drawn right now, in screen coordinates. A slide that interrupts this
   /// one starts from these, so the strip continues from where it is instead of jumping.
-  func presented() -> [WindowID: CGRect] {
-    var result: [WindowID: CGRect] = [:]
-    for (window, layer) in plates {
-      let f = (layer.presentation() ?? layer).frame
-      result[window] = CGRect(
-        x: f.minX + plateArea.minX, y: plateArea.maxY - f.maxY, width: f.width, height: f.height)
+  nonisolated func presented(at now: CFTimeInterval = CACurrentMediaTime()) -> [WindowID: CGRect] {
+    guard let slide = flight.withLock({ $0 }) else { return [:] }
+    let elapsed = (now - slide.began) / Self.duration
+    guard elapsed < 1 else { return [:] }
+    // Both CA animations use easeOut, so the screen-space origin and size follow it too.
+    let t = UnitCurve.easeOut.value(at: max(0, elapsed))
+    var result = [WindowID: CGRect](minimumCapacity: slide.proxies.count)
+    for proxy in slide.proxies {
+      let a = proxy.start.frame
+      let b = proxy.end
+      result[proxy.start.window] = CGRect(
+        x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t,
+        width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
     }
     return result
   }
@@ -76,7 +91,6 @@ final class SlideOverlay {
     guard let root = canvas.layer else { return }
     root.masksToBounds = true
     self.panel = panel
-    plateArea = area
     snapshots = captureEnabled ? images : nil
     displayed = 0
     requested = proxies.count
@@ -107,16 +121,21 @@ final class SlideOverlay {
         plate(layer, for: id)
       }
       root.addSublayer(layer)
-      plates.append((id, layer))
+      plates.append(layer)
+    }
+    let began = CACurrentMediaTime()
+    for (proxy, layer) in zip(proxies, plates) {
       let end = proxy.end
       let to = CGRect(
         x: end.minX - area.minX, y: area.maxY - end.maxY, width: end.width, height: end.height)
       let motion = CABasicAnimation(keyPath: "position")
+      motion.beginTime = began
       motion.fromValue = layer.position
       motion.toValue = CGPoint(x: to.midX, y: to.midY)
       motion.duration = Self.duration
       motion.timingFunction = timing
       let resize = CABasicAnimation(keyPath: "bounds.size")
+      resize.beginTime = began
       resize.fromValue = layer.bounds.size
       resize.toValue = to.size
       resize.duration = Self.duration
@@ -131,6 +150,7 @@ final class SlideOverlay {
     panel.displayIfNeeded()
     CATransaction.commit()
     CATransaction.flush()
+    flight.withLock { $0 = (proxies, began) }
     // A late dismissal must never take down the next switch's panel.
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self, weak panel] in
       if self?.panel === panel { self?.cancel() }

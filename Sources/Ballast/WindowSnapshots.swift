@@ -2,6 +2,7 @@ import BallastCore
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import Synchronization
 import os
 
 /// One slide owns one batch. Stop waiting after 50 ms, not accepting images: later
@@ -49,6 +50,7 @@ final class WindowSnapshots {
     let batch = WindowSnapshots()
     let group = DispatchGroup()
     group.enter()
+    releaseWhenFinished(group, available: available, deadline: .now() + 2)
     SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) {
       [weak batch, wanted] content, error in
       defer { group.leave() }
@@ -74,10 +76,25 @@ final class WindowSnapshots {
         }
       }
     }
-    // If a capture stalls, subsequent switches use plates instead of piling up requests.
-    group.notify(queue: .global()) { available.signal() }
     _ = group.wait(timeout: end)
     return batch
+  }
+
+  /// Discovery and individual screenshots can both stall. Late callbacks still balance
+  /// the group, but must not release a second permit while another batch is running.
+  nonisolated static func releaseWhenFinished(
+    _ group: DispatchGroup, available: DispatchSemaphore, deadline: DispatchTime,
+    queue: DispatchQueue = .global()
+  ) {
+    let released = Atomic(false)
+    group.notify(queue: queue) {
+      if !released.exchange(true, ordering: .relaxed) { available.signal() }
+    }
+    queue.asyncAfter(deadline: deadline) {
+      guard !released.exchange(true, ordering: .relaxed) else { return }
+      log.error("Window snapshot capture timed out; allowing another batch")
+      available.signal()
+    }
   }
 
   private nonisolated static func match(_ id: WindowID, in content: SCShareableContent) -> SCWindow?

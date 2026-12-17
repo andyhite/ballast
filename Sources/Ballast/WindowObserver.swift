@@ -794,6 +794,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return result
   }
 
+  /// After the startup handshake, main must never wait for this worker: it synchronously
+  /// installs the slide mask on main before writing AX frames.
   private func perform(_ block: @escaping () -> Void) {
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
     CFRunLoopWakeUp(runLoop)
@@ -2034,7 +2036,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   // MARK: Window motion
 
   private func cancelSlide() {
-    DispatchQueue.main.async { [slides] in slides.cancel() }
+    slides.requestCancel()
   }
 
   private var animate: Bool { !reduceMotion && drag == nil && !settling }
@@ -2095,7 +2097,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Writes nothing while the displays settle or have no screens, and stops when they change
   /// again mid-pass. `raising` brings each Space's front window forward on its display; a
   /// pass never activates an app.
-  private func tilePass(raising: Bool = true, only spaces: Set<SpaceID>? = nil) {
+  private func tilePass(
+    raising: Bool = true, only spaces: Set<SpaceID>? = nil, allowSlide: Bool = true
+  ) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
       return report("Displays are changing: nothing moved")
@@ -2109,7 +2113,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         failures.append { _ in "displays changed, stopped" }
         break
       }
-      if let id = tile(target.space, on: target.screen, report: &report, failures: &failures) {
+      if let id = tile(
+        target.space, on: target.screen, report: &report, failures: &failures,
+        allowSlide: allowSlide)
+      {
         raised.append(id)
       }
     }
@@ -2181,13 +2188,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func tile(
     _ id: SpaceID, on screen: ScreenArea, report: inout FrameReport,
     failures: inout [WindowMessage], rollback: ActionRollback? = nil, focus: LayoutFocus = .none,
+    allowSlide: Bool = true,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> WindowID? {
     guard !session.reservesLayout(id), let space = model.space(id) else { return nil }
     let start = epoch.issued
     guard
       let (pass, desk) = prepareTile(
-        space, on: screen, focusing: rollback != nil, report: &report, adjust: adjust)
+        space, on: screen, focusing: rollback != nil, report: &report, allowSlide: allowSlide,
+        adjust: adjust)
     else {
       if let rollback {
         if let before = session.focusRollback(rollback, focus: focus) {
@@ -2222,6 +2231,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func prepareTile(
     _ space: Space, on screen: ScreenArea, focusing: Bool, report: inout FrameReport,
+    allowSlide: Bool = true,
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> (LayoutPass, Desktop)? {
     let client = axClient
@@ -2265,7 +2275,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let slide: WindowSlide?
     if switching {
       slide = self.slide(to: space.id, from: setup.visible)
-    } else if animate {
+    } else if allowSlide && animate {
       slide = pass.slide(
         from: state, current: current, screen: screen, concealed: concealer.concealed)
     } else {
@@ -2383,7 +2393,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         "Showing \(audience.space(target)): \(result.concealed.count) hidden, "
           + "\(result.revealed.count) shown"
       }
-      tilePass()
+      // A changed scrolling anchor must not install another mask over the Space slide.
+      tilePass(allowSlide: false)
     }
   }
 
@@ -2631,7 +2642,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     func moveFailed() { observer.cancelSlide() }
     func setReservedSource(_ source: WindowFrame?) {
-      DispatchQueue.main.sync { [slides = observer.slides] in slides.setReservedSource(source) }
+      // The independent comparison plate is ordered before any subsequent slide install.
+      DispatchQueue.main.async { [slides = observer.slides] in slides.setReservedSource(source) }
     }
 
     var comparisonFocus: WindowID? {
@@ -2677,22 +2689,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         after = desktop.tiles
       }
       // An interrupted slide continues from where its proxies are drawn now.
-      let seen = DispatchQueue.main.sync { slides.presented() }
-      before = before.map { WindowFrame($0.window, seen[$0.window] ?? $0.frame) }
-      for (id, frame) in seen where !before.contains(where: { $0.window == id }) {
-        if after.contains(where: { $0.window == id }) { before.append(WindowFrame(id, frame)) }
-      }
-      let proxies = slide.proxies(from: before, to: after)
+      let seen = slides.presented()
+      let proxies = slide.proxies(from: before, to: after, continuing: seen)
       let images: WindowSnapshots? =
         config.windowSnapshots
         ? WindowSnapshots.capture(
           proxies.map(\.start), enabled: slides.captureEnabled, target: actionTarget)
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
-      DispatchQueue.main.sync { [slides, destination = desktop.showing] in
+      DispatchQueue.main.sync { [slides, before, after, destination = desktop.showing] in
+        // Capture and a busy main queue can consume a large part of the old slide.
+        let current =
+          seen.isEmpty
+          ? proxies : slide.proxies(from: before, to: after, continuing: slides.presented())
         slides.show(
           slide.screen, reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
-          proxies: proxies, images: images, destination: destination)
+          proxies: current, images: images, destination: destination)
       }
     }
     guard desktop.isCurrent() else {

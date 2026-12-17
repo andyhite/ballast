@@ -94,6 +94,19 @@ private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {
     #expect(proxies.map(\.end) == [laptop, laptop])
   }
 
+  @Test func reversingSlideContinuesBothVisibleProxies() throws {
+    let ids = windows(2)
+    let display = screen(1, laptop)
+    let reverse = try #require(WindowSlide(from: ids[1], to: ids[0], order: ids, screen: display))
+    let returning = laptop.offsetBy(dx: -300, dy: 0)
+    let leaving = laptop.offsetBy(dx: laptop.width - 300, dy: 0)
+    let proxies = reverse.proxies(
+      from: [WindowFrame(ids[1], laptop)], to: [WindowFrame(ids[0], laptop)],
+      continuing: [ids[0]: returning, ids[1]: leaving])
+    #expect(proxies.map(\.start.frame) == [leaving, returning])
+    #expect(proxies.map(\.end) == [laptop.offsetBy(dx: laptop.width, dy: 0), laptop])
+  }
+
   @Test func sharedColumnsMoveOnceAndKeepTheirSpacing() throws {
     let ids = windows(3)
     let display = screen(1, laptop)

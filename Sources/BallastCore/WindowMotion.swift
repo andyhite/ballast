@@ -49,12 +49,24 @@ public struct WindowSlide: Sendable {
 
   /// Shared columns move just once. Their displacement sets the stride for the rest
   /// of the strip; two distinct Spaces travel the full width of the display.
-  public func proxies(from before: [WindowFrame], to after: [WindowFrame]) -> [Proxy] {
+  public func proxies(
+    from before: [WindowFrame], to after: [WindowFrame], continuing seen: [WindowID: CGRect] = [:]
+  ) -> [Proxy] {
     func firstIndices(_ tiles: [WindowFrame]) -> [WindowID: Int] {
       Dictionary(tiles.indices.lazy.map { (tiles[$0].window, $0) }, uniquingKeysWith: min)
     }
-    let old = firstIndices(before)
+    var before = before
+    var old = firstIndices(before)
     let new = firstIndices(after)
+    for (id, frame) in seen {
+      if let index = old[id] {
+        before[index] = WindowFrame(id, frame)
+      } else if new[id] != nil {
+        // A reversing slide brings back a proxy whose real window is already parked.
+        old[id] = before.count
+        before.append(WindowFrame(id, frame))
+      }
+    }
     var dx = -direction * screen.frame.width
     for (index, tile) in after.enumerated() where new[tile.window] == index {
       if let start = old[tile.window] {

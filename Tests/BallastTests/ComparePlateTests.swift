@@ -45,7 +45,33 @@ private func alpha(_ px: [UInt8], _ x: Int, _ y: Int, width: Int) -> UInt8 {
     let proxies = slide.proxies(from: [f], to: [])
     o.show(
       area, reservedTop: 0, proxies: proxies, images: nil, destination: nil, reduceMotion: false)
-    return try #require(o.plates.first?.layer)
+    return try #require(o.plates.first)
+  }
+
+  @Test func interruptSamplesMovingAndResizingPlateFromWorker() async throws {
+    let (f, area) = try frame()
+    let o = SlideOverlay(ordersPanels: false)
+    defer { o.cancel() }
+    let slide = try #require(WindowSlide(from: 0, to: 1, order: [0, 1], screen: area))
+    let goal = CGRect(x: f.frame.minX - 100, y: f.frame.minY + 50, width: 340, height: 260)
+    let proxies = slide.proxies(from: [f], to: [WindowFrame(id, goal)])
+    o.show(
+      area, reservedTop: 20, proxies: proxies, images: nil, destination: nil, reduceMotion: false)
+    let layer = try #require(o.plates.first)
+    let began = try #require(layer.animation(forKey: "slide")?.beginTime)
+    #expect(layer.animation(forKey: "resize")?.beginTime == began)
+    #expect(o.presented(at: began)[id] == f.frame)
+    let halfway = began + SlideOverlay.duration / 2
+    let frames = await Task.detached { o.presented(at: halfway) }.value
+    let frame = try #require(frames[id])
+    // Core Animation's ease-out passes 68.46% of the distance at half time.
+    #expect(abs(frame.minX - (f.frame.minX - 68.46)) < 0.1)
+    #expect(abs(frame.minY - (f.frame.minY + 34.23)) < 0.1)
+    #expect(abs(frame.width - 308.46) < 0.1)
+    #expect(abs(frame.height - 228.46) < 0.1)
+    #expect(o.presented(at: began + 1).isEmpty)
+    o.requestCancel()
+    #expect(o.presented(at: halfway).isEmpty)
   }
 
   @Test func staticPlateMatchesTransitionPlate() throws {

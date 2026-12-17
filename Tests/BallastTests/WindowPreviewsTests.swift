@@ -246,6 +246,33 @@ private final class Picker {
     #expect(!WindowSnapshots.shareable(WindowID(pid: 23, number: 51), entry: entry))
   }
 
+  @Test nonisolated func stalledDiscoveryReleasesOnlyOnceEvenWhenItRepliesLate() throws {
+    let queue = DispatchQueue(label: "snapshot-test")
+    let available = DispatchSemaphore(value: 0)
+    let discovery = DispatchGroup()
+    discovery.enter()
+    WindowSnapshots.releaseWhenFinished(
+      discovery, available: available, deadline: .now(), queue: queue)
+    // Take the permit for the next batch while discovery still hasn't replied.
+    try #require(available.wait(timeout: .now() + 1) == .success)
+    discovery.leave()
+    queue.sync {}
+    #expect(available.wait(timeout: .now()) == .timedOut)
+  }
+
+  @Test nonisolated func completedDiscoveryReleasesBeforeWatchdog() throws {
+    let queue = DispatchQueue(label: "snapshot-test")
+    let available = DispatchSemaphore(value: 0)
+    let discovery = DispatchGroup()
+    discovery.enter()
+    WindowSnapshots.releaseWhenFinished(
+      discovery, available: available, deadline: .now() + 0.1, queue: queue)
+    discovery.leave()
+    queue.sync {}
+    try #require(available.wait(timeout: .now()) == .success)
+    #expect(available.wait(timeout: .now() + 0.2) == .timedOut)
+  }
+
   @Test func slideSelectionSkipsRejectedMiddleKeepsNeighboursAndLimits() {
     func frame(_ n: Int, _ side: CGFloat = 100) -> WindowFrame {
       WindowFrame(
