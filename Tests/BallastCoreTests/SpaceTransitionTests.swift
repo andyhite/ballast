@@ -913,7 +913,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
 
     var tracker = WindowTracker()
     let delta = tracker.reconcile(pid: a1.pid, listed: [a1], alive: [a1])
-    let decision = try #require(recovery.listingDecision(for: key) { .attach })
+    let decision = recovery.listingDecision(for: key) { .attach }
     try #require(
       session.apply(
         delta, decisions: [a1: decision], fixed: [], recovery: &recovery, key: desktop.key))

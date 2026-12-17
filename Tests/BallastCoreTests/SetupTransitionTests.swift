@@ -93,7 +93,7 @@ private func configuredMappings(_ model: SpaceModel) throws -> [DisplaySetup: Se
   #expect(read.spaceOrder == s)
   var saved: [DisplaySetup: SetupMapping] = [:]
   for shape in shapes {
-    saved[shape.setup] = try #require(read.mapping(for: shape.setup))
+    saved[shape.setup] = read.mapping(for: shape.setup)
     #expect(saved[shape.setup] == shape.saved(s), "\(shape.name)")
   }
   return saved

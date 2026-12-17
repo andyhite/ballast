@@ -57,7 +57,9 @@ struct SessionKeyStore {
   init(_ ops: Operations = .live()) { self.ops = ops }
 
   /// The app has no provisioning profile for the data-protection keychain. LAContext
-  /// cannot suppress legacy keychain prompts, so scope the legacy switch to one call.
+  /// cannot suppress legacy keychain prompts, so scope the legacy switch to one call. The
+  /// legacy switch has no replacement, so its deprecation is silenced here only.
+  @diagnose(DeprecatedDeclaration, as: ignored)
   private static func withoutUI(_ operation: () -> OSStatus) -> OSStatus {
     interactionLock.withLock {
       var allowed: DarwinBoolean = false

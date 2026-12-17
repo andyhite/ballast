@@ -376,7 +376,7 @@ final class LoopbackServer: Sendable {
 }
 
 @MainActor
-private final class Probe: NSObject, @preconcurrency SPUUpdaterDelegate {
+private final class Probe: NSObject, SPUUpdaterDelegate {
   let feed: URL
   var found: SUAppcastItem?
   var finished: CheckedContinuation<Outcome, Never>?

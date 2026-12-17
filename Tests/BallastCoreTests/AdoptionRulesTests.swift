@@ -392,10 +392,9 @@ struct AdoptionRulesTests {
     var model = SpaceModel(configuration: config)
     model.adopt(newcomer, into: s[3], floating: true)
     for id in [plain, fixedMail, calc, mail] {
-      let listing = recovery.listingDecision(for: key(id)) {
+      let decision = recovery.listingDecision(for: key(id)) {
         config.adoption(of: bundles[id.pid], resizable: id != fixedMail)
       }
-      let decision = try #require(listing)
       #expect(
         recovery.adopt(id, key: key(id), as: decision, resizable: id != fixedMail, in: &model))
     }
