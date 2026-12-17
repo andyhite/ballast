@@ -1,5 +1,9 @@
 import ApplicationServices
 
+extension FrameError {
+  package init(_ error: AXError) { self = error == .cannotComplete ? .unresponsive : .rejected }
+}
+
 /// Shared by discovery, focus, frames, hiding and recovery on the Accessibility worker.
 /// One slow or timed-out request puts that owner in cooldown. The first request after
 /// cooldown probes it again. A replacement process starts clean.
@@ -66,6 +70,44 @@ public final class OwnerGate {
 
   /// Drops what is known about `pid`, whose process ended.
   public func forget(_ pid: Int32) { stalled[pid] = nil }
+
+  /// Only an explicit empty answer means focus was lost. An unsupported attribute may
+  /// belong to a panel that still has keyboard focus.
+  package func focusedWindow<Element>(
+    systemWide: Element, frontmost: () -> Result<Element?, FrameError>,
+    owner: (Element) -> Int32, copy: (Element, String) -> (AXError, Element?)
+  ) -> Result<Element?, FrameError> {
+    func read(_ element: Element, _ name: String) -> Result<Element?, FrameError> {
+      ask(owner(element)) {
+        switch copy(element, name) {
+        case (.success, let value?): return .success(value)
+        case (.noValue, _): return .success(nil)
+        case (let error, _): return .failure(FrameError(error))
+        }
+      }
+    }
+
+    let application: Result<Element?, FrameError> = read(systemWide, kAXFocusedApplicationAttribute)
+      .flatMap { app in
+        if let app { return .success(app) }
+        return frontmost()
+      }
+    return application.flatMap { app in
+      guard let app else { return .success(nil) }
+      let direct = read(app, kAXFocusedWindowAttribute)
+      if case .success(_?) = direct { return direct }
+
+      // Some apps expose the window only through its focused descendant.
+      let descendant: Result<Element?, FrameError> = read(app, kAXFocusedUIElementAttribute)
+        .flatMap { element in
+          guard let element else { return .success(nil) }
+          return read(element, kAXWindowAttribute)
+        }
+      if case .success(_?) = descendant { return descendant }
+      if case .failure = direct { return direct }
+      return descendant
+    }
+  }
 
   /// For writes verified by readback and notifications with their own result handling.
   @discardableResult

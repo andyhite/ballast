@@ -1,3 +1,4 @@
+import ApplicationServices
 import BallastCore
 import CoreGraphics
 import Testing
@@ -257,6 +258,77 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
       FocusRestore.window(
         before: before, now: now, target: target, onScreen: [w(1, 1), w(2, 1)], model: model
       ) == raised)
+  }
+
+  @Test(arguments: [false, true])
+  func explicitLossOfAppOrWindowRestoresTheRecordedFocus(hasApp: Bool) throws {
+    let model = makeModel(makeConfig())
+    let before = try #require(model.focusTarget)
+    let gate = OwnerGate(clock: { 0 })
+    let focus = gate.focusedWindow(
+      systemWide: w(0, 0), frontmost: { .success(nil) }, owner: \.pid,
+      copy: { _, name in
+        if hasApp && name == kAXFocusedApplicationAttribute { return (.success, w(1, 0)) }
+        return (.noValue, nil)
+      })
+    let now = try focus.get()
+    #expect(
+      FocusRestore.window(
+        before: before, now: now, target: before, onScreen: [before], model: model) == before)
+  }
+
+  @Test(arguments: [AXError.attributeUnsupported, .failure, .cannotComplete])
+  func unreadableFocusIsNotAnEmptyDesktop(error: AXError) {
+    let expected: FrameError = error == .cannotComplete ? .unresponsive : .rejected
+    for failed in [
+      kAXFocusedApplicationAttribute, kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute,
+      kAXWindowAttribute,
+    ] {
+      let gate = OwnerGate(clock: { 0 })
+      let focus = gate.focusedWindow(
+        systemWide: 0, frontmost: { .success(nil) }, owner: { $0 },
+        copy: { _, name in
+          if name == failed { return (error, nil) }
+          if name == kAXFocusedApplicationAttribute { return (.success, 1) }
+          if failed == kAXWindowAttribute && name == kAXFocusedUIElementAttribute {
+            return (.success, 2)
+          }
+          return (.noValue, nil)
+        })
+      #expect(focus == .failure(expected), "\(failed)")
+    }
+  }
+
+  @Test func unsupportedPanelFocusCannotBeOverriddenByTheFrontmostApp() {
+    let gate = OwnerGate(clock: { 0 })
+    let focus = gate.focusedWindow(
+      systemWide: Int32(0), frontmost: { .success(1) }, owner: { $0 },
+      copy: { element, name in
+        if name == kAXFocusedApplicationAttribute { return (.success, 2) }
+        return element == 2 ? (.attributeUnsupported, nil) : (.success, 3)
+      })
+    #expect(focus == .failure(.rejected))
+  }
+
+  @Test(arguments: [false, true])
+  func aPanelCanReportFocusThroughItsDescendant(useFrontmost: Bool) throws {
+    let gate = OwnerGate(clock: { 0 })
+    let panel = w(8, 1)
+    let app = w(8, 0)
+    let focus = gate.focusedWindow(
+      systemWide: w(0, 0), frontmost: { .success(app) }, owner: \.pid,
+      copy: { _, name in
+        switch name {
+        case kAXFocusedApplicationAttribute: return useFrontmost ? (.noValue, nil) : (.success, app)
+        case kAXFocusedUIElementAttribute: return (.success, w(8, 2))
+        case kAXWindowAttribute: return (.success, panel)
+        default: return (.attributeUnsupported, nil)
+        }
+      })
+    let now = try focus.get()
+    #expect(now == panel)
+    let model = makeModel(makeConfig())
+    #expect(Arrangement.restack([w(10, 1)], focused: now, model: model).isEmpty)
   }
 
   @Test(arguments: [false, true])

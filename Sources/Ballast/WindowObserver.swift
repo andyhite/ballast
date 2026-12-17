@@ -2422,44 +2422,29 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// System-wide focus first, then the frontmost observed app's own answer.
   private func focusedElement() -> Result<(WindowID, AXUIElement)?, FrameError> {
-    let systemWide: AXUIElement? = attribute(
-      AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
-    let frontmost = NSWorkspace.shared.frontmostApplication.flatMap(observedPID)
-      .flatMap { apps[$0]?.element }
-    var result: Result<(WindowID, AXUIElement)?, FrameError> = .failure(.rejected)
-    for app in [systemWide, frontmost].compactMap({ $0 }) {
-      // Some apps answer only through the focused descendant's window.
-      let direct: Result<AXUIElement?, FrameError> = read(app, kAXFocusedWindowAttribute)
-      let window: AXUIElement
-      if case .success(let value?) = direct {
-        window = value
-      } else {
-        let focused: Result<AXUIElement?, FrameError> = read(app, kAXFocusedUIElementAttribute)
-        let descendant = focused.flatMap { element -> Result<AXUIElement?, FrameError> in
-          guard let element else { return .success(nil) }
-          return read(element, kAXWindowAttribute)
+    let result = gate.focusedWindow(
+      systemWide: AXUIElementCreateSystemWide(),
+      frontmost: {
+        guard let running = NSWorkspace.shared.frontmostApplication else { return .success(nil) }
+        guard let pid = observedPID(running), let app = apps[pid] else {
+          return .failure(.rejected)
         }
-        switch (direct, descendant) {
-        case (_, .success(let value?)): window = value
-        case (.failure(let error), _), (_, .failure(let error)):
-          result = .failure(error)
-          continue
-        case (.success, .success):
-          result = .success(nil)
-          continue
-        }
-      }
-      guard let id = windowID(window, pid: Self.owner(window)) else {
-        result = .failure(.rejected)
-        continue
-      }
-      guard
+        return .success(app.element)
+      }, owner: Self.owner,
+      copy: { element, name in
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return (error, nil) }
+        return (error, (value as! AXUIElement))
+      })
+    return result.flatMap { window in
+      guard let window else { return .success(nil) }
+      guard let id = windowID(window, pid: Self.owner(window)),
         let focused = NativeTabRouting.focusedWindow(
           id, in: apps.values.lazy.map(\.routes), verifiedTarget: verifiedTarget)
       else { return .failure(.rejected) }
       return .success((focused, window))
     }
-    return result
   }
 
   /// Reveals every window Ballast hid, taking over first any hide an earlier session left. One
@@ -3257,10 +3242,6 @@ extension OwnerGate {
       }
     }
   }
-}
-
-extension FrameError {
-  init(_ error: AXError) { self = error == .cannotComplete ? .unresponsive : .rejected }
 }
 
 private func axValue(
