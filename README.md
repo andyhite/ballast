@@ -251,7 +251,9 @@ If the file changes while you’re using Settings, Ballast asks whether to reloa
 
 `"version"` names the file format, not the Ballast release. This Ballast reads format `1` and older files with no `version` key, which it reads as format 1; it always writes format `1`. Keys added in later releases are optional and take their defaults when absent. A file from a newer Ballast (a higher `version`) is refused and left unchanged: update Ballast to use it.
 
-When Ballast loads a file in an older format, it upgrades it to the current format once. Before it replaces the file, it saves an exact copy of the original in `~/.config/ballast/backups/`, readable only by you, and the menu shows where. If the upgrade fails, the backup can’t be written, or the file changes while it upgrades, Ballast leaves `config.json` as it was and keeps the running configuration. To go back to the original, quit Ballast and copy the backup over `config.json`.
+Before upgrading an older `config.json`, Ballast saves an exact copy in `~/.config/ballast/backups/`, readable only by you. The menu shows where. To restore the original, quit Ballast and copy the backup over `config.json`.
+
+If Ballast can’t write the backup or replace the file, it uses the upgraded settings in memory and leaves the file unchanged. The menu and Settings explain why. Ballast retries on launch, **Reload Config** or a Settings save. It won’t overwrite a file that changed or disappeared during the upgrade.
 
 Upgrading Ballast keeps your configuration as you left it: customized and unbound shortcuts, Space IDs, names and order, each display setup’s Space assignments and layouts (including setups for displays not connected now), window rules, and gap, border, bar and layout preferences. Settings added in a new release take their defaults only where your file doesn’t set them. This holds for every release before 1.0 and after; a release that can’t keep it will say so in its release notes.
 

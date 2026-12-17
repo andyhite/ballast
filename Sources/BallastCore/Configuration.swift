@@ -715,7 +715,7 @@ public struct ConfigurationStore {
   }
   /// The bytes last read or written. A file that holds anything else was edited elsewhere.
   private var known: Data?
-  /// The last older file `accept` upgraded, if any.
+  /// The last older file Ballast upgraded, if any.
   public private(set) var migration: Migration?
   /// Where originals of upgraded files are kept: private to the user, never overwritten.
   public var backupDirectory: URL { url.deletingLastPathComponent().appending(path: "backups") }
@@ -762,10 +762,18 @@ public struct ConfigurationStore {
       return
     }
     let config = try Configuration.migrate(file.data, from: file.declaredVersion, steps: steps)
-    // A file deleted since it was read is a newer state too; never write over its absence.
-    guard hasFile else { throw StaleFile(found: Data()) }
-    let backup = try save(config, moving: [:], in: nil, over: file.data)
-    migration = backup.map { Migration(from: file.declaredVersion, backup: $0, file: url) }
+    do {
+      try save(config, moving: [:], in: nil, over: file.data, requireFile: true)
+    } catch {
+      // Only defer persistence of the same, successfully migrated file.
+      guard (try? Data(contentsOf: url)) == file.data else { throw error }
+      active = config
+      known = file.data
+      migration = nil
+      warning =
+        (error as? ConfigurationError)?.description
+        ?? "\(url.lastPathComponent) was not upgraded: \(error.localizedDescription)"
+    }
   }
 
   /// Validates and atomically writes `config`. Refuses to replace a file that is malformed,
@@ -802,19 +810,19 @@ public struct ConfigurationStore {
     {
       throw stranded
     }
-    try save(next, moving: edit.destinations, in: moveSaved ? recovery : nil, over: file.data)
+    try save(
+      next, moving: edit.destinations, in: moveSaved ? recovery : nil, over: file.data,
+      requireFile: true)
     return next
   }
 
-  /// Returns where an older file it replaced was backed up.
-  @discardableResult
   private mutating func save(
     _ config: Configuration, moving destinations: [SpaceID: SpaceID], in recovery: RecoveryStore?,
-    over expected: Data?
-  ) throws -> URL? {
+    over expected: Data?, requireFile: Bool = false
+  ) throws {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
-    var backup: URL?
+    var upgrade: Migration?
     // Use the same destination for the stale check, backup and atomic replacement.
     let target = url.resolvingSymlinksInPath()
     if hasFile {
@@ -824,8 +832,11 @@ public struct ConfigurationStore {
         throw ConfigurationError(issues: [ConfigurationIssue(path: "", message: warning)])
       }
       if file.declaredVersion != Configuration.currentVersion {
-        backup = try backUp(file.data, from: file.declaredVersion)
+        let backup = try backUp(file.data, from: file.declaredVersion)
+        upgrade = Migration(from: file.declaredVersion, backup: backup, file: url)
       }
+    } else if requireFile {
+      throw StaleFile(found: Data())
     }
     var before: RecoveryState?
     if let recovery, !destinations.isEmpty {
@@ -838,13 +849,17 @@ public struct ConfigurationStore {
       }
     }
     do {
+      if upgrade != nil {
+        let latest = try Data(contentsOf: target)
+        guard latest == expected else { throw StaleFile(found: latest) }
+      }
       try write(config, to: target)
     } catch {
       if let before { try? recovery?.save(before) }
       throw error
     }
     active = config
-    return backup
+    if let upgrade { migration = upgrade }
   }
 
   /// Copies `data` to a private file named for its format and content, durably, before the

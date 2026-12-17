@@ -173,7 +173,7 @@ private struct Folder {
     #expect(f.backupNames().count == 1)
   }
 
-  @Test func backupFailureLeavesTheOriginalAndTheRunningConfiguration() throws {
+  @Test func backupFailureDefersUpgradeUntilSettingsSave() throws {
     let f = try Folder()
     defer { f.remove() }
     var store = ConfigurationStore(url: f.config)
@@ -181,21 +181,26 @@ private struct Folder {
     try legacy.write(to: f.config)
     try Data("in the way".utf8).write(to: f.backups)  // The backup folder cannot be made.
 
-    #expect {
-      try store.accept(try store.read())
-    } throws: {
-      "\($0)".contains("cannot back up the original") && "\($0)".contains("left unchanged")
-    }
-    #expect(store.active == .defaults)
+    #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.active == (try Configuration.parse(legacy)))
+    #expect(store.warning?.contains("cannot back up the original") == true)
     #expect(store.migration == nil)
     #expect(try Data(contentsOf: f.config) == legacy)
 
     var cold = ConfigurationStore(url: f.config)
-    guard case .hold = SessionStart.launch(&cold, recovery: f.recovery) else {
-      Issue.record("launch managed windows without a backup")
-      return
-    }
+    #expect(SessionStart.launch(&cold, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(cold.active == store.active)
+    #expect(cold.warning?.contains("not upgraded") == true)
+    var edited = cold.active
+    edited.innerGap = 17
+    #expect(throws: ConfigurationError.self) { try cold.save(edited) }
     #expect(try Data(contentsOf: f.config) == legacy)
+    try FileManager.default.removeItem(at: f.backups)
+    try cold.save(edited)
+    #expect(cold.warning == nil)
+    let backup = try #require(cold.migration?.backup)
+    #expect(try Data(contentsOf: backup) == legacy)
+    #expect(try Data(contentsOf: f.config) == edited.encoded())
   }
 
   @Test func interruptedWriteKeepsTheOriginalAndTheNextLaunchFinishes() throws {
@@ -207,10 +212,10 @@ private struct Folder {
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: f.dir.path)
 
     var store = ConfigurationStore(url: f.config)
-    guard case .hold = SessionStart.launch(&store, recovery: f.recovery) else {
-      Issue.record("launch managed windows after a failed replace")
-      return
-    }
+    #expect(SessionStart.launch(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.active == (try Configuration.parse(legacy)))
+    #expect(store.warning?.contains("config.json was not upgraded:") == true)
+    #expect(store.migration == nil)
     #expect(try Data(contentsOf: f.config) == legacy)
     let names = f.backupNames()
     try #require(names.count == 1)
@@ -222,6 +227,36 @@ private struct Folder {
     #expect(next.migration?.backup.lastPathComponent == names[0])
     #expect(f.backupNames() == names)
     #expect(try Configuration.decode(Data(contentsOf: f.config)).declaredVersion == 1)
+  }
+
+  @Test func reloadRetriesUpgradeOfReadOnlySymlinkTarget() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let files = FileManager.default
+    let dir = f.dir.appending(path: "dotfiles")
+    let target = dir.appending(path: "config.json")
+    try files.createDirectory(at: dir, withIntermediateDirectories: false)
+    try legacy.write(to: target)
+    try files.createSymbolicLink(at: f.config, withDestinationURL: target)
+    try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+    var store = ConfigurationStore(url: f.config)
+    store.steps = [
+      {
+        $0["version"] = 1
+        $0["innerGap"] = 17
+      }
+    ]
+    #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.active.innerGap == 17)
+    #expect(store.warning?.contains("not upgraded") == true)
+    #expect(try Data(contentsOf: target) == legacy)
+    try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+    #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.warning == nil)
+    let backup = try #require(store.migration?.backup)
+    #expect(try Data(contentsOf: backup) == legacy)
+    #expect(try Configuration.decode(Data(contentsOf: target)).declaredVersion == 1)
   }
 
   @Test func invalidMigratedResultIsNeverWritten() throws {
@@ -244,6 +279,10 @@ private struct Folder {
     for steps in broken {
       store.steps = steps
       #expect(throws: ConfigurationError.self) { try store.accept(try store.read()) }
+      guard case .hold = SessionStart.launch(&store, recovery: f.recovery) else {
+        Issue.record("managed an invalid migration")
+        return
+      }
       #expect(store.active == .defaults)
       #expect(try Data(contentsOf: f.config) == legacy)
       #expect(f.backupNames().isEmpty)
@@ -277,6 +316,22 @@ private struct Folder {
     #expect(try Data(contentsOf: url) == handEdit)
   }
 
+  @Test func deletedFileIsNotRecreatedDuringMigration() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let url = f.config
+    try legacy.write(to: url)
+    var store = ConfigurationStore(url: url)
+    store.steps = [
+      {
+        $0["version"] = 1
+        try? FileManager.default.removeItem(at: url)
+      }
+    ]
+    #expect(throws: ConfigurationStore.StaleFile.self) { try store.load() }
+    #expect(!store.hasFile)
+  }
+
   @Test func keepingAChangeOverALegacyFileBacksItUpFirst() throws {
     let f = try Folder()
     defer { f.remove() }
@@ -289,7 +344,11 @@ private struct Folder {
     let kept = try store.keep(held, over: store.active, recovery: f.recovery, moveSaved: false)
     #expect(kept.innerGap == 4)
     let names = f.backupNames()
-    #expect(names.count == 1)
+    try #require(names.count == 1)
+    let notice = try #require(store.migration)
+    #expect(notice.backup == f.backups.appending(path: names[0]))
+    #expect(notice.description.contains(notice.backup.path))
+    #expect(notice.description.contains("quit Ballast and copy that file over \(f.config.path)"))
     #expect(try Data(contentsOf: f.backups.appending(path: names[0])) == legacy)
   }
 }
