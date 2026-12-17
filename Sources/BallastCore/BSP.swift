@@ -148,11 +148,11 @@ public enum BSPLayout {
         let fraction = { (a: WindowAnchor?) in columns ? a?.width : a?.height }
         let end = i + 3 == count ? count : i + 2
         let restAnchor = input.anchor(for: tiled[(i + 1)..<end])
-        let parts = LayoutGeometry.anchoredSplit(
+        let parts = LayoutGeometry.anchoredOrPlain(
           origin: origin, length: length, usableLength: along(area.size),
           minimums: [along(minimums[i]), along(subtree[i + 1])],
           weights: [ratio, 1 - ratio], gap: gap,
-          fractions: [fraction(input.anchors[tiled[i]]), fraction(restAnchor)])!
+          fractions: [fraction(input.anchors[tiled[i]]), fraction(restAnchor)])
         let (first, rest) = (parts[0], parts[1])
         nodes.append(
           Node(

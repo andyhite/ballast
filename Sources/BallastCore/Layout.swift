@@ -347,10 +347,10 @@ public enum StackLayout {
     let primaryRatio = primaryRatio ?? CGFloat(input.preferences.stackWidth) / 100
     let ratio = primaryRatio.isFinite ? min(max(primaryRatio, 0), 1) : 0.5
     // The minimum-only fit above guarantees both splits fit, regardless of requests.
-    let widths = LayoutGeometry.anchoredSplit(
+    let widths = LayoutGeometry.anchoredOrPlain(
       origin: area.minX, length: area.width, usableLength: area.width,
       minimums: [primaryMin.width, columnMinWidth], weights: [ratio, 1 - ratio], gap: gap,
-      fractions: [input.anchors[primary]?.width, input.anchor(for: column)?.width])!
+      fractions: [input.anchors[primary]?.width, input.anchor(for: column)?.width])
     let right = input.preferences.stackPrimaryRight
     let primaryX = right ? area.maxX - widths[0].length : area.minX
     let columnX = right ? area.minX : widths[1].origin
@@ -359,10 +359,10 @@ public enum StackLayout {
     result.tiles = [WindowFrame(primary, primaryFrame)]
     result.anchorOutcomes[primary] = input.anchors[primary]?.outcome(
       in: area.size, frame: primaryFrame, width: widths[0], height: nil)
-    let heights = LayoutGeometry.anchoredSplit(
+    let heights = LayoutGeometry.anchoredOrPlain(
       origin: area.minY, length: area.height, usableLength: area.height,
       minimums: column.map { input.minimum(of: $0).height }, gap: gap,
-      fractions: column.map { input.anchors[$0]?.height }, suspended: column.count == 1)!
+      fractions: column.map { input.anchors[$0]?.height }, suspended: column.count == 1)
     for (window, h) in zip(column, heights) {
       let frame = CGRect(x: columnX, y: h.origin, width: widths[1].length, height: h.length)
       result.tiles.append(WindowFrame(window, frame))

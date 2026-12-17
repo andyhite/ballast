@@ -5,19 +5,30 @@ public struct StackGroup: Equatable, Sendable {
   public internal(set) var members: [WindowID]
   public internal(set) var active: WindowID
 
-  package func member(_ direction: Direction) -> WindowID {
-    let index = members.firstIndex(of: active)!
+  package func member(_ direction: Direction) -> WindowID? {
+    guard members.count > 1, let index = members.firstIndex(of: active) else { return nil }
     let step = direction == .next ? 1 : members.count - 1
     return members[(index + step) % members.count]
   }
 
-  mutating func cycle(_ direction: Direction) -> WindowID {
-    active = member(direction)
+  mutating func cycle(_ direction: Direction) -> WindowID? {
+    guard let next = member(direction) else { return nil }
+    active = next
     return active
   }
 }
 
 extension Space {
+  func run(of group: StackGroup) -> Range<Int>? {
+    guard group.members.count > 1, group.members.contains(group.active),
+      let first = group.members.first, let start = windows.firstIndex(of: first),
+      windows[start...].starts(with: group.members)
+    else { return nil }
+    return start..<(start + group.members.count)
+  }
+
+  var validStacks: Bool { stackGroups.allSatisfy { run(of: $0) != nil } }
+
   func inactiveMembers(in layout: LayoutName) -> [WindowID] {
     guard layout != .floating else { return [] }
     return stackGroups.flatMap { group in group.members.filter { $0 != group.active } }
@@ -34,17 +45,17 @@ extension Space {
   /// Remove only the source. Resolve the target again after a possible dissolution.
   mutating func group(_ source: WindowID, with target: WindowID) -> Bool {
     guard source != target, !floating.contains(source), !floating.contains(target),
-      stackGroup(containing: target)?.members.contains(source) != true
+      validStacks, let old = windows.firstIndex(of: source),
+      stackGroup(containing: target)?.members.contains(source) != true,
+      let end = windows.firstIndex(of: stackGroup(containing: target)?.members.last ?? target)
     else { return false }
     leaveStack(source)
-    windows.removeAll { $0 == source }
+    windows.remove(at: old)
+    windows.insert(source, at: old < end ? end : end + 1)
     if let index = groupIndex(containing: target) {
-      let last = stackGroups[index].members.last!
-      windows.insert(source, at: windows.firstIndex(of: last)! + 1)
       stackGroups[index].members.append(source)
       stackGroups[index].active = source
     } else {
-      windows.insert(source, at: windows.firstIndex(of: target)! + 1)
       stackGroups.append(StackGroup(members: [target, source], active: source))
     }
     return true
@@ -54,12 +65,14 @@ extension Space {
   /// so a detach without a destination can place it immediately after the run.
   @discardableResult
   mutating func leaveStack(_ window: WindowID) -> WindowID? {
+    let index = groupIndex(containing: window)
+    if let index, run(of: stackGroups[index]) == nil { return nil }
     sessionStackMembers.remove(window)
     if let key = restoringStack.first(where: { $0.value == window })?.key {
       restoringStack[key] = nil
     }
-    guard let i = groupIndex(containing: window) else { return nil }
-    let position = stackGroups[i].members.firstIndex(of: window)!
+    guard let i = index, let position = stackGroups[i].members.firstIndex(of: window)
+    else { return nil }
     stackGroups[i].members.remove(at: position)
     let last = stackGroups[i].members.last
     if stackGroups[i].members.count == 1 {
@@ -77,8 +90,8 @@ extension Space {
     if slot > 0, slot < windows.count, let group = stackGroup(containing: windows[slot]),
       group.members.first != windows[slot]
     {
-      let start = windows.firstIndex(of: group.members[0])!
-      slot = movingLeft ? start : start + group.members.count
+      guard let range = run(of: group) else { return }
+      slot = movingLeft ? range.lowerBound : range.upperBound
     }
     windows.insert(window, at: slot)
   }

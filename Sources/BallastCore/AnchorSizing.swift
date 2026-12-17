@@ -20,9 +20,29 @@ extension LayoutGeometry {
     origin: CGFloat, length: CGFloat, minimums: [CGFloat], weights: [CGFloat]? = nil,
     gap: CGFloat, fractions: [CGFloat?]
   ) -> [AnchorSpan] {
-    anchoredSplit(
+    anchoredOrPlain(
       origin: origin, length: length, usableLength: length, minimums: minimums,
-      weights: weights, gap: gap, fractions: fractions, suspended: minimums.count == 1)!
+      weights: weights, gap: gap, fractions: fractions, suspended: minimums.count == 1)
+  }
+
+  /// `anchoredSplit`, or an unanchored split when it refuses (overflow, mismatched or
+  /// non-finite input). Never traps; mismatched weights are ignored.
+  static func anchoredOrPlain(
+    origin: CGFloat, length: CGFloat, usableLength: CGFloat, minimums: [CGFloat],
+    weights: [CGFloat]? = nil, gap: CGFloat, fractions: [CGFloat?], suspended: Bool = false
+  ) -> [AnchorSpan] {
+    if let spans = anchoredSplit(
+      origin: origin, length: length, usableLength: usableLength, minimums: minimums,
+      weights: weights, gap: gap, fractions: fractions, suspended: suspended)
+    {
+      return spans
+    }
+    let clean = { (v: CGFloat) in v.isFinite ? max(v, 0) : 0 }
+    let w = weights?.count == minimums.count ? weights?.map { $0.isFinite ? $0 : 1 } : nil
+    return split(
+      origin: origin.isFinite ? origin : 0, length: clean(length), minimums: minimums.map(clean),
+      weights: w, gap: clean(gap)
+    ).map { AnchorSpan(origin: $0.origin, length: $0.length, requested: nil, constraint: nil) }
   }
 
   /// `length` includes internal gaps; `usableLength` is the whole work area on this axis.
@@ -32,9 +52,12 @@ extension LayoutGeometry {
     origin: CGFloat, length: CGFloat, usableLength: CGFloat, minimums: [CGFloat],
     weights: [CGFloat]? = nil, gap: CGFloat, fractions: [CGFloat?], suspended: Bool = false
   ) -> [AnchorSpan]? {
-    precondition(fractions.count == minimums.count)
-    precondition(weights == nil || weights?.count == minimums.count)
-    guard fitCount(length, minimums: minimums, gap: gap) == minimums.count else { return nil }
+    guard fractions.count == minimums.count, weights == nil || weights?.count == minimums.count,
+      length.isFinite, usableLength.isFinite, gap.isFinite, origin.isFinite,
+      minimums.allSatisfy(\.isFinite), weights?.allSatisfy(\.isFinite) ?? true,
+      fractions.allSatisfy({ $0?.isFinite ?? true }),
+      fitCount(length, minimums: minimums, gap: gap) == minimums.count
+    else { return nil }
 
     if suspended || !fractions.contains(where: { $0 != nil }) {
       let parts = split(

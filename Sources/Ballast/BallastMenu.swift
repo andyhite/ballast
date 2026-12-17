@@ -455,14 +455,16 @@ struct StackAvailability {
 
   func canCycle(_ window: WindowSummary, _ direction: StackGroup.Direction) -> Bool {
     guard let stack = window.stack, ready.contains(window.id) else { return false }
-    return ready.contains(stack.member(direction))
+    guard let next = stack.member(direction) else { return false }
+    return ready.contains(next)
   }
 
   /// Leaving a stack only needs the member that will occupy its tile.
   func canSeparate(_ window: WindowSummary) -> Bool {
     guard ready.contains(window.id) else { return false }
     guard let stack = window.stack else { return true }
-    return ready.contains(stack.active == window.id ? stack.member(.next) : stack.active)
+    if stack.active == window.id { return canCycle(window, .next) }
+    return ready.contains(stack.active)
   }
 
   func offersCommands(for window: WindowSummary) -> Bool {

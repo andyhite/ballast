@@ -173,8 +173,11 @@ extension SpaceSession {
         // Joining appends one member. Don't block ordinary moves on a minimized sibling.
         let previous = rollback.model.space(id)
         for group in space.stackGroups {
-          let old = previous?.stackGroup(containing: group.members[0])
-          if old?.members.contains(group.members.last!) == true { continue }
+          guard space.run(of: group) != nil, let first = group.members.first,
+            let last = group.members.last
+          else { return refuse(.notPrepared, rollback, desktop) }
+          let old = previous?.stackGroup(containing: first)
+          if old?.members.contains(last) == true { continue }
           guard group.members.allSatisfy({ frames[$0] != nil }) else {
             return refuse(.notPrepared, rollback, desktop)
           }

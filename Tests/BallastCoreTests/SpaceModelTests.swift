@@ -1,4 +1,4 @@
-import BallastCore
+@testable import BallastCore
 import Testing
 
 private let finder1 = WindowID(pid: 10, number: 1)
@@ -19,6 +19,57 @@ private func expectEachWindowOnce(_ model: SpaceModel, _ expected: Set<WindowID>
 }
 
 @Suite struct SpaceModelTests {
+  @Test func emptyInputsUseDefaultSpaces() {
+    let defaults = SpaceModel(configuration: .defaults)
+    #expect(SpaceModel(names: []) == defaults)
+    #expect(SpaceModel(configuration: Configuration(spaces: [])) == defaults)
+  }
+
+  @Test func malformedStacksRefuseEditsWithoutChangingOrder() throws {
+    var model = SpaceModel(names: ["A"])
+    for window in [finder1, finder2, safari] { model.adopt(window) }
+    let original = model
+    #expect(model.restoreSessionStack([finder1, finder2], selected: safari) == false)
+    #expect(model.restoreSessionStack([finder1, finder1], selected: finder1) == false)
+    #expect(model == original)
+    var space = try #require(model.spaces.first)
+    for group in [
+      StackGroup(members: [finder1, finder2], active: safari),
+      StackGroup(members: [finder2, finder1], active: finder1),
+      StackGroup(members: [finder1, safari], active: safari),
+      StackGroup(members: [finder1, mail], active: finder1),
+    ] {
+      space.stackGroups = [group]
+      let before = space
+      #expect(space.group(safari, with: finder1) == false)
+      #expect(space.leaveStack(finder1) == nil)
+      #expect(space == before)
+    }
+    var invalid = StackGroup(members: [finder1, finder2], active: safari)
+    #expect(invalid.cycle(.next) == nil)
+    #expect(invalid.active == safari)
+  }
+
+  @Test(arguments: [false, true])
+  func chainedRemovalsReportTheSurvivor(reverse: Bool) {
+    var model = SpaceModel(names: ["A", "B", "C"])
+    let ids = model.spaceOrder
+    let (a, b, c) = (ids[0], ids[1], ids[2])
+    model.adopt(finder1, into: a)
+    model.adopt(finder2, into: b)
+    let config = Configuration(spaces: [.init(id: c.rawValue, name: "C")])
+    let links = [(a, b), (b, c)]
+    for downstreamFirst in [false, true] {
+      var copy = model
+      if downstreamFirst { copy.moveSpace(b, to: 0) }
+      var destinations: [SpaceID: SpaceID] = [:]
+      for (from, to) in reverse ? Array(links.reversed()) : links { destinations[from] = to }
+      let removed = copy.reconcile(with: config, destinations: destinations)
+      #expect(removed == [a: c, b: c])
+      #expect(copy.space(c)?.windows == [finder2, finder1])
+    }
+  }
+
   @Test func duplicateNotificationsAdoptOnce() {
     var model = SpaceModel(names: ["One", "Two"])
     let two = model.spaceOrder[1]

@@ -58,21 +58,27 @@ public struct SpaceModel: Equatable, Sendable {
   private var location: [WindowID: SpaceID] = [:]
   private var nextID: UInt64
 
-  /// Creates one Space per name, in order, focusing the first. Needs at least one name.
+  /// Creates one Space per name, focusing the first. Empty input uses the default Spaces.
   public init(names: [String]) {
-    precondition(!names.isEmpty, "SpaceModel needs at least one Space")
+    guard !names.isEmpty else {
+      self = SpaceModel(configuration: .defaults)
+      return
+    }
     spaces = names.enumerated().map {
       Space(id: SpaceID(rawValue: UInt64($0.offset)), name: $0.element)
     }
-    focusedSpace = spaces[0].id
+    focusedSpace = SpaceID(rawValue: 0)
     nextID = UInt64(names.count)
   }
 
   /// One Space per configured entry, with the configuration's IDs, focusing the first.
   public init(configuration: Configuration) {
-    precondition(!configuration.spaces.isEmpty, "SpaceModel needs at least one Space")
+    guard let first = configuration.spaces.first else {
+      self = SpaceModel(configuration: .defaults)
+      return
+    }
     spaces = configuration.spaces.map { Space(id: SpaceID(rawValue: $0.id), name: $0.name) }
-    focusedSpace = spaces[0].id
+    focusedSpace = SpaceID(rawValue: first.id)
     nextID = configuration.reservedSpaceID
   }
 
@@ -174,8 +180,15 @@ public struct SpaceModel: Equatable, Sendable {
     var removed: [SpaceID: SpaceID] = [:]
     for space in spaces where !listed.contains(space.id) {
       let empty = space.windows.isEmpty && space.attached.isEmpty
-      let into = destinations[space.id] ?? (empty ? order.first : nil)
-      if let into, removeSpace(space.id, into: into) { removed[space.id] = into }
+      guard var into = destinations[space.id] ?? (empty ? order.first : nil) else { continue }
+      // Only successful removals form links, so each hop leads to a later removal or a survivor.
+      while let next = removed[into] { into = next }
+      if removeSpace(space.id, into: into) { removed[space.id] = into }
+    }
+    for (id, destination) in removed {
+      var final = destination
+      while let next = removed[final] { final = next }
+      removed[id] = final
     }
     spaces = order.compactMap(space) + spaces.filter { !listed.contains($0.id) }
     nextID = max(
@@ -213,7 +226,7 @@ public struct SpaceModel: Equatable, Sendable {
   /// remaining window.
   @discardableResult
   public mutating func remove(_ window: WindowID) -> Bool {
-    guard let i = spaceIndex(containing: window) else { return false }
+    guard let i = spaceIndex(containing: window), spaces[i].validStacks else { return false }
     detach(window, from: i)
     location[window] = nil
     if focusedWindow == window { focusedWindow = nil }
@@ -236,6 +249,7 @@ public struct SpaceModel: Equatable, Sendable {
   @discardableResult
   public mutating func moveGroup(containing window: WindowID, to id: SpaceID) -> Bool {
     guard let from = spaceIndex(containing: window), let to = index(of: id), from != to,
+      spaces[from].validStacks, spaces[to].validStacks,
       let g = spaces[from].groupIndex(containing: window)
     else { return false }
     let group = spaces[from].stackGroups.remove(at: g)
@@ -265,6 +279,9 @@ public struct SpaceModel: Equatable, Sendable {
       return true
     }
     if from == to { return reorder(window, to: position ?? spaces[to].windows.count) }
+    guard spaces[from].validStacks, spaces[to].validStacks,
+      spaces[from].windows.contains(window)
+    else { return false }
     let wasFloating = spaces[from].floating.contains(window)
     detach(window, from: from)
     spaces[to].insert(window, at: position ?? spaces[to].windows.count)
@@ -278,7 +295,8 @@ public struct SpaceModel: Equatable, Sendable {
   /// Moves a window to `position` (clamped) within its own Space.
   @discardableResult
   public mutating func reorder(_ window: WindowID, to position: Int) -> Bool {
-    guard let i = spaceIndex(containing: window), let old = spaces[i].windows.firstIndex(of: window)
+    guard let i = spaceIndex(containing: window), spaces[i].validStacks,
+      let old = spaces[i].windows.firstIndex(of: window)
     else { return false }
     let slot = clamp(position, spaces[i].windows.count - 1)
     if old == slot { return true }
@@ -297,7 +315,8 @@ public struct SpaceModel: Equatable, Sendable {
     guard let anchor else { return reorder(window, to: 0) }
     let last = spaces[i].stackGroup(containing: anchor)?.members.last ?? anchor
     guard let index = spaces[i].windows.firstIndex(of: last) else { return reorder(window, to: 0) }
-    let old = spaces[i].windows.firstIndex(of: window)!
+    guard let old = spaces[i].windows.firstIndex(of: window), spaces[i].validStacks
+    else { return false }
     if old == index { return true }
     return reorder(window, to: old < index ? index : index + 1)
   }
@@ -311,8 +330,8 @@ public struct SpaceModel: Equatable, Sendable {
       return
     }
     if let anchor, group.members.contains(anchor) { return }
-    let start = spaces[i].windows.firstIndex(of: group.members[0])!
-    spaces[i].windows.removeSubrange(start..<(start + group.members.count))
+    guard spaces[i].validStacks, let range = spaces[i].run(of: group) else { return }
+    spaces[i].windows.removeSubrange(range)
     let last = anchor.map { spaces[i].stackGroup(containing: $0)?.members.last ?? $0 }
     let position = last.flatMap { spaces[i].windows.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
     spaces[i].windows.insert(contentsOf: group.members, at: position)
@@ -323,12 +342,13 @@ public struct SpaceModel: Equatable, Sendable {
   public mutating func swap(_ a: WindowID, _ b: WindowID) -> Bool {
     guard a != b, let i = spaceIndex(containing: a), location[b] == spaces[i].id,
       !isAttached(a), !isAttached(b),
+      spaces[i].validStacks, spaces[i].windows.contains(a), spaces[i].windows.contains(b),
       spaces[i].stackGroup(containing: a)?.members.contains(b) != true
     else { return false }
     detachFromGroup(a)
     detachFromGroup(b)
-    let x = spaces[i].windows.firstIndex(of: a)!
-    let y = spaces[i].windows.firstIndex(of: b)!
+    guard let x = spaces[i].windows.firstIndex(of: a), let y = spaces[i].windows.firstIndex(of: b)
+    else { return false }
     spaces[i].windows.swapAt(x, y)
     return true
   }
@@ -355,7 +375,8 @@ public struct SpaceModel: Equatable, Sendable {
 
   @discardableResult
   public mutating func setFloating(_ window: WindowID, _ floating: Bool) -> Bool {
-    guard let i = spaceIndex(containing: window), !isAttached(window) else { return false }
+    guard let i = spaceIndex(containing: window), !isAttached(window), spaces[i].validStacks
+    else { return false }
     if floating {
       detachFromGroup(window)
       spaces[i].floating.insert(window)
@@ -388,7 +409,9 @@ public struct SpaceModel: Equatable, Sendable {
 
   /// Exact recovery and late matches can form separate runs of the same saved stack.
   mutating func restoreSessionStack(_ members: [WindowID], selected: WindowID?) -> Bool {
-    guard members.count > 1, let i = spaceIndex(containing: members[0]) else { return false }
+    guard members.count > 1, let first = members.first, let i = spaceIndex(containing: first),
+      spaces[i].validStacks, selected.map(members.contains) ?? true
+    else { return false }
     let space = spaces[i]
     let existing = members.lazy.compactMap { space.stackGroup(containing: $0) }.first
     guard existing?.members != members,
@@ -398,16 +421,18 @@ public struct SpaceModel: Equatable, Sendable {
       })
     else { return false }
     let claimed = Set(members)
+    guard claimed.count == members.count, claimed.isSubset(of: space.windows) else { return false }
     for group in space.stackGroups where !claimed.isDisjoint(with: group.members) {
       // Never absorb an unclaimed sibling or undo a change to a run's order.
       guard members.filter(group.members.contains) == group.members else { return false }
     }
-    let anchor = existing?.members[0] ?? members[0]
-    spaces[i].windows.removeAll { $0 != anchor && claimed.contains($0) }
-    let start = spaces[i].windows.firstIndex(of: anchor)!
-    spaces[i].windows.replaceSubrange(start...start, with: members)
-    spaces[i].stackGroups.removeAll { claimed.contains($0.members[0]) }
-    spaces[i].stackGroups.append(StackGroup(members: members, active: selected ?? members[0]))
+    let anchor = existing?.members.first ?? first
+    guard let index = space.windows.firstIndex(of: anchor) else { return false }
+    let start = space.windows[..<index].count { !claimed.contains($0) }
+    spaces[i].windows.removeAll(where: claimed.contains)
+    spaces[i].windows.insert(contentsOf: members, at: start)
+    spaces[i].stackGroups.removeAll { !claimed.isDisjoint(with: $0.members) }
+    spaces[i].stackGroups.append(StackGroup(members: members, active: selected ?? first))
     return true
   }
 
@@ -436,17 +461,25 @@ public struct SpaceModel: Equatable, Sendable {
     -> WindowID?
   {
     guard let i = spaceIndex(containing: window),
-      let group = spaces[i].groupIndex(containing: window)
+      let group = spaces[i].groupIndex(containing: window), spaces[i].validStacks
     else { return nil }
     return spaces[i].stackGroups[group].cycle(direction)
   }
 
   @discardableResult
   public mutating func detachFromGroup(_ window: WindowID) -> Bool {
-    guard let i = spaceIndex(containing: window), let last = spaces[i].leaveStack(window)
+    guard let i = spaceIndex(containing: window),
+      let old = spaces[i].windows.firstIndex(of: window)
     else { return false }
-    spaces[i].windows.removeAll { $0 == window }
-    spaces[i].windows.insert(window, at: spaces[i].windows.firstIndex(of: last)! + 1)
+    guard let group = spaces[i].stackGroup(containing: window) else {
+      // A lone recovered member can still be waiting for its siblings.
+      spaces[i].leaveStack(window)
+      return false
+    }
+    guard let range = spaces[i].run(of: group) else { return false }
+    spaces[i].leaveStack(window)
+    spaces[i].windows.remove(at: old)
+    spaces[i].windows.insert(window, at: range.upperBound - 1)
     return true
   }
 
