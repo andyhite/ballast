@@ -6,6 +6,13 @@ struct BarPlacement: Sendable {
   let window: WindowSummary
   let space: SpaceSummary
   let state: ObserverState
+  /// The target Space's windows in order, numbered once for the anchors and every caption.
+  private let members: [BarWindow]
+
+  init(window: WindowSummary, space: SpaceSummary, state: ObserverState) {
+    (self.window, self.space, self.state) = (window, space, state)
+    members = SpaceBar.labeled(state.windows.filter { $0.space == space.id })
+  }
 
   var canSwap: Bool {
     state.spaces.first { $0.id == window.space }?.layout != .floating
@@ -14,7 +21,7 @@ struct BarPlacement: Sendable {
   var anchors: [BarWindow] {
     guard !window.floating, space.layout != .floating else { return [] }
     let visible = Set(space.preview.map(\.window))
-    return SpaceBar.labeled(state.windows.filter { $0.space == space.id }).filter {
+    return members.filter {
       visible.contains($0.id) && !$0.window.floating && $0.window.listed && $0.window.name != nil
     }
   }
@@ -44,9 +51,10 @@ struct BarPlacement: Sendable {
     case .after(let id): (verb, anchor) = ("Insert After", id)
     case .exchange(let id): (verb, anchor) = ("Swap with", id)
     }
-    let members = state.windows.filter { $0.space == space.id }
-    guard let index = members.firstIndex(where: { $0.id == anchor }) else { return verb }
-    return "\(verb) \(index + 1) · \(members[index].label)"
+    guard let item = members.first(where: { $0.id == anchor }),
+      let index = members.firstIndex(of: item)
+    else { return verb }
+    return "\(verb) \(index + 1) · \(item.label)"
   }
 }
 

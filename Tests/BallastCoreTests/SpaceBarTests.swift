@@ -58,6 +58,34 @@ private let windows = [
     #expect(suffixes == entries[1].apps[0].windows.map { $0.label.suffix(3) })
   }
 
+  @Test func mixedAppsKeepSpaceOrderNumbersInEveryMenu() {
+    let docs = [
+      window(10, 1, "Preview", "Doc", in: 0),
+      window(20, 1, "TextEdit", "Doc", in: 0),
+      window(10, 2, "Preview", "Doc", in: 0),
+    ]
+    let labels = AppBar.labels(docs)
+    #expect(labels == ["Doc (1)", "Doc (2)", "Doc (3)"])
+    let details = zip(docs, labels).map { AppBar.detail($0, label: $1) }
+    #expect(details == ["Preview: Doc (1)", "TextEdit: Doc (2)", "Preview: Doc (3)"])
+    let groups = SpaceBar.entries(spaces: [space(0, on: laptop)], windows: docs)[0].apps
+    #expect(groups[0].windows.map(\.label) == ["Preview — Doc (1)", "Preview — Doc (3)"])
+    #expect(groups[1].windows.map(\.label) == ["TextEdit — Doc (2)"])
+  }
+
+  @Test func reservesLiteralNumbersEvenWhenOnlyOneSurfaceCollides() {
+    let docs = [
+      window(10, 1, "Preview", "Doc", in: 0),
+      window(20, 1, "TextEdit", "Doc", in: 0),
+      window(30, 1, "Preview — Doc (1)", in: 0),
+      window(40, 1, "Notes", "Doc (3)", in: 0),
+    ]
+    #expect(AppBar.labels(docs) == ["Doc (2)", "Doc (4)", "Preview — Doc (1)", "Doc (3)"])
+    #expect(
+      SpaceBar.labeled(docs).map(\.label)
+        == ["Preview — Doc (2)", "TextEdit — Doc (4)", "Preview — Doc (1)", "Notes — Doc (3)"])
+  }
+
   @Test func everyWindowOfEveryDisplayAppearsExactlyOnce() {
     let spaces = [
       space(0, on: laptop), space(1, on: external), space(2, on: laptop), space(3, on: external),

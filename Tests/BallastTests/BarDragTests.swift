@@ -103,6 +103,20 @@ private struct Fixture {
 }
 
 @Suite @MainActor struct BarDragTests {
+  @Test func menuAnchorsAndCaptionsShareTheSpacesRepeatNumbering() {
+    let f = Fixture()
+    var state = f.state
+    let hidden = WindowID(pid: 21, number: 1)
+    state.windows.insert(
+      WindowSummary(id: hidden, app: "Notes", title: "Build", space: f.destination), at: 0)
+    let placement = BarPlacement(window: f.placement.window, space: f.placement.space, state: state)
+    // Only the Terminal window is in the preview, but Notes still takes the first number.
+    #expect(placement.anchors.map(\.label) == ["Terminal — Build (2)"])
+    #expect(placement.caption(.before(anchor)) == "Insert Before 2 · Terminal — Build (2)")
+    #expect(placement.caption(.exchange(anchor)) == "Swap with 2 · Terminal — Build (2)")
+    #expect(placement.caption(.after(WindowID(pid: 99, number: 9))) == "Insert After")
+  }
+
   @Test func cancellingAGroupedHoverDoesNotReleaseTheInactiveMember() async throws {
     let f = Fixture(grouped: true)
     let gesture = await f.held()

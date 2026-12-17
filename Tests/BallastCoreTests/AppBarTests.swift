@@ -39,11 +39,37 @@ private func isSubsequence(_ part: [WindowID], of whole: [WindowID]) -> Bool {
       })
     #expect(labels == ["Apple (1)", "Apple (2)", "Safari (1)", "Safari (2)", "Apple (3)"])
     // A title that already reads like a number is never handed out twice.
+    func numbered(_ titles: [String]) -> [String] {
+      AppBar.labels(
+        zip(ids, titles).map { WindowSummary(id: $0, app: "Preview", title: $1, space: one) })
+    }
     #expect(
-      SpaceBar.numbered(["Doc", "Doc", "Doc (2)", "Doc"])
-        == ["Doc (1)", "Doc (3)", "Doc (2)", "Doc (4)"])
-    let nested = SpaceBar.numbered(["Doc", "Doc (1)", "Doc", "Doc (1)"])
+      numbered(["Doc", "Doc", "Doc (2)", "Doc"]) == ["Doc (1)", "Doc (3)", "Doc (2)", "Doc (4)"])
+    let nested = numbered(["Doc", "Doc (1)", "Doc", "Doc (1)"])
     #expect(nested == ["Doc (2)", "Doc (1) (1)", "Doc (3)", "Doc (1) (2)"])
+  }
+
+  @Test func windowsMenuKeepsNumbersAfterStatusNotes() {
+    let (_, ids, one, _) = space(2)
+    let windows = ids.map {
+      WindowSummary(id: $0, app: "Preview", title: "Doc", space: one, overflowed: true)
+    }
+    let labels = AppBar.labels(windows)
+    #expect(AppBar.detail(windows[1], label: labels[1]) == "Preview: Doc — Off screen (2)")
+  }
+
+  @Test func middleTruncationCannotMergeDifferentNumberedTitles() {
+    let (_, ids, one, _) = space(4)
+    let start = String(repeating: "a", count: 50)
+    let end = String(repeating: "z", count: 17)
+    let windows = zip(ids, ["A", "A", "B", "B"]).map { id, middle in
+      WindowSummary(id: id, app: "Preview", title: start + middle + end, space: one)
+    }
+    let labels = AppBar.labels(windows)
+    #expect(labels.map { $0.suffix(3) } == ["(1)", "(2)", "(3)", "(4)"])
+    let details = zip(windows, labels).map { AppBar.detail($0, label: $1) }
+    #expect(Set(details.map(WindowSummary.menuText)).count == 4)
+    #expect(Set(SpaceBar.labeled(windows).map { WindowSummary.menuText($0.label) }).count == 4)
   }
 
   @Test func aDropLandsWhereItsCentreReaches() {

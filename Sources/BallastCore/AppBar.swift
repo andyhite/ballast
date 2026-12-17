@@ -32,23 +32,27 @@ public enum AppBar {
 
   /// Nickname, then title, then app name. Repeats are numbered as in the Space menus.
   public static func labels(_ windows: [WindowSummary]) -> [String] {
-    SpaceBar.numbered(
-      windows.map { window in
-        let title =
-          window.name?.nickname ?? window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? window.app : title
-      })
+    WindowLabels.numbered(windows) { _, labels, suffix in labels.bar + suffix }
+  }
+
+  fileprivate static func base(_ window: WindowSummary) -> String {
+    let title =
+      window.name?.nickname ?? window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return title.isEmpty ? window.app : title
   }
 
   /// Full text for help, VoiceOver and the compact Windows menu.
   public static func detail(_ window: WindowSummary, label: String) -> String {
+    let base = Self.base(window)
+    // Keep the number after status notes so middle truncation can't hide it.
+    return detailBase(window, base: base) + label.dropFirst(base.count)
+  }
+
+  fileprivate static func detailBase(_ window: WindowSummary, base: String) -> String {
     let note =
       (overflowNote(window).map { " — \($0)" } ?? "")
       + (window.stackDescription.map { " — \($0)" } ?? "")
-    guard let nickname = window.name?.nickname else { return "\(window.app): \(label)\(note)" }
-    // Keep the repeat number at the end so middle truncation can't hide it.
-    let suffix = label == nickname ? "" : label.dropFirst(nickname.count)
-    return "\(window.label)\(note)\(suffix)"
+    return (window.name?.nickname == nil ? "\(window.app): \(base)" : window.label) + note
   }
 
   /// The note an App Bar item carries for a window the layout pushed off screen: nil when
@@ -61,5 +65,64 @@ public enum AppBar {
   /// with its centre at `x`: how many other items' centres lie before it.
   public static func dropPosition(of index: Int, at x: CGFloat, centers: [CGFloat]) -> Int {
     centers.indices.filter { $0 != index && centers[$0] < x }.count
+  }
+}
+
+/// Assign one suffix per window in Space order, before grouping or filtering.
+struct WindowLabels {
+  let bar: String
+  let space: String
+
+  private init(_ window: WindowSummary) {
+    bar = AppBar.base(window)
+    space = window.label
+  }
+
+  private enum Surface { case bar, space, detail }
+
+  private struct Key: Hashable {
+    let surface: Surface
+    let text: String
+
+    init(_ surface: Surface, _ text: String) {
+      self.surface = surface
+      self.text = WindowSummary.menuText(text)
+    }
+  }
+
+  static func numbered<Result>(
+    _ windows: [WindowSummary], render: (WindowSummary, WindowLabels, String) -> Result
+  ) -> [Result] {
+    if windows.count == 1 {
+      return [render(windows[0], WindowLabels(windows[0]), "")]
+    }
+    // Reserve literal labels (including titles like "Doc (2)") on each surface.
+    // Zero means unique; a repeat starts at one.
+    var next: [Key: Int] = [:]
+    let rows = windows.map { window in
+      let labels = WindowLabels(window)
+      let keys = [
+        Key(.bar, labels.bar), Key(.space, labels.space),
+        Key(.detail, AppBar.detailBase(window, base: labels.bar)),
+      ]
+      for key in keys { next[key] = next[key] == nil ? 0 : 1 }
+      return (labels, keys)
+    }
+    return zip(windows, rows).map { window, row in
+      let (labels, keys) = row
+      var number = keys.reduce(0) { max($0, next[$1]!) }
+      guard number > 0 else { return render(window, labels, "") }
+      while true {
+        let suffix = " (\(number))"
+        let candidates = keys.map { Key($0.surface, $0.text + suffix) }
+        if candidates.allSatisfy({ next[$0] == nil }) {
+          for key in keys { next[key] = number + 1 }
+          // Different long labels can converge after the menu shortens them.
+          for key in candidates { next[key] = 0 }
+          return render(window, labels, suffix)
+        }
+        number += 1
+      }
+    }
   }
 }

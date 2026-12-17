@@ -211,23 +211,8 @@ public enum SpaceBar {
 
   /// Include the app and original title even when the window has a nickname.
   package static func labeled(_ windows: [WindowSummary]) -> [BarWindow] {
-    zip(windows, numbered(windows.map(\.label))).map { BarWindow(window: $0, label: $1) }
-  }
-
-  /// The one repeat numbering every bar and menu uses: each label that repeats gets
-  /// " (n)" counting from 1 in the given order, skipping a number that would spell another
-  /// window's own label. Labels that appear once stay bare, so the result has no duplicates.
-  public static func numbered(_ bases: [String]) -> [String] {
-    let counts = bases.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
-    var seen: [String: Int] = [:]
-    return bases.map { base in
-      guard counts[base] != 1 else { return base }
-      var label: String
-      repeat {
-        seen[base, default: 0] += 1
-        label = "\(base) (\(seen[base]!))"
-      } while counts[label] != nil
-      return label
+    WindowLabels.numbered(windows) { window, labels, suffix in
+      BarWindow(window: window, label: labels.space + suffix)
     }
   }
 }
