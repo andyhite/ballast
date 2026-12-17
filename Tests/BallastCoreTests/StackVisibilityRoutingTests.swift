@@ -45,7 +45,7 @@ private final class Rig {
 
   func place() throws {
     let pass = LayoutPass(
-      space: space, screen: 1, layout: .stack, state: SpaceLayoutState(),
+      space: space, screen: 1, role: .builtIn, layout: .stack, state: SpaceLayoutState(),
       input: LayoutInput(
         bounds: area, windows: space.windows.filter { routes.name(of: $0)?.target != nil }))
     let desk = desktop

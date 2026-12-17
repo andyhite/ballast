@@ -67,13 +67,6 @@ extension SpaceSession {
     return nil
   }
 
-  func moveState(_ key: LayoutKey, config: Configuration) -> SpaceLayoutState {
-    if let state = layoutStates[key] { return state }
-    var state = SpaceLayoutState()
-    state.applyPreferences(config.layouts, replacing: LayoutPreferences())
-    return state
-  }
-
   /// Prepare both layouts before moving anything: a smaller screen can add overflow, and a
   /// larger one can reveal it. Publish the new roles only after the whole switch succeeds.
   public mutating func moveSpace(
@@ -124,10 +117,9 @@ extension SpaceSession {
             dy: screen.visible.minY - oldScreen.visible.minY)
         }
       }
-      let key = LayoutKey(space: id, screen: screen.id)
       let pass = LayoutPass(
-        space: space, screen: screen.id, layout: layout, state: moveState(key, config: config),
-        input: input)
+        space: space, screen: screen.id, role: resolved.role, layout: layout,
+        state: layoutState(for: id, resolved: resolved, config: config), input: input)
       move.add(pass, frames: frames, concealer: concealer)
     }
     guard

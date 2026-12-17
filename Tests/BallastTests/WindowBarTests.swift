@@ -311,7 +311,8 @@ private struct Bar {
       input.anchors = session.anchors
       session.commit(
         LayoutPass(
-          space: home, screen: display, layout: .stack,
+          space: home, screen: display, role: display == 1 ? .builtIn : .external(1),
+          layout: .stack,
           state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
       bar.state.windows = home.windows.map { id in
         WindowSummary(

@@ -187,7 +187,8 @@ import Testing
     let saved = input.anchors
     for (width, actual) in [(1800, 901), (1200, 500), (1800, 901)] {
       input.bounds.size.width = CGFloat(width)
-      let pass = LayoutPass(space: space, screen: 1, layout: layout, state: state, input: input)
+      let pass = LayoutPass(
+        space: space, screen: 1, role: .builtIn, layout: layout, state: state, input: input)
       session.commit(pass)
       let outcome = try #require(session.anchorOutcome(for: first)?.width)
       #expect(outcome.length == CGFloat(actual))

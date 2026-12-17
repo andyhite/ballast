@@ -19,7 +19,7 @@ import Testing
   @Test func sameAppAndSpaceKeepOrderFloatFramesAndSizing() throws {
     var (spaces, input) = try desktop()
     spaces.model.setFloating(sibling, true)
-    let key = LayoutKey(space: fixture.one, screen: 1)
+    let key = LayoutKey(space: fixture.one, role: .builtIn)
     spaces.layoutStates[key] = SpaceLayoutState(layout: .stack, primaryRatio: 0.71)
     let before = spaces
     let frames = input.frames

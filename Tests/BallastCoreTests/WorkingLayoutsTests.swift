@@ -182,7 +182,7 @@ private struct Fixture {
     var f = Fixture()
     f.displays([panel, monitor])
     let resolution = SpaceMapper.resolve(
-      setup: docked, spaceOrder: f.model.spaceOrder, focused: nil,
+      setup: docked, spaceOrder: f.model.spaceOrder,
       saved: SetupMapping(assignments: [:]))
     let resolved = resolution.spaces[f.code]!
     #expect(resolved.isFallback)

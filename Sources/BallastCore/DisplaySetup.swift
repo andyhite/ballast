@@ -50,7 +50,7 @@ public struct DisplaySetup: Hashable, Sendable {
 
   public init(hasBuiltIn: Bool, externalCount: Int) {
     self.hasBuiltIn = hasBuiltIn
-    self.externalCount = externalCount
+    self.externalCount = max(0, externalCount)
   }
 
   /// Stable text form for persistence.

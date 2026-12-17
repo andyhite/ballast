@@ -218,7 +218,8 @@ final class Desktop: CompareDesktop, ConcealClient {
 
     func layoutPass(_ space: Space, _ screen: ScreenArea) -> LayoutPass {
       LayoutPass(
-        space: space, screen: screen.id, layout: layout, state: SpaceLayoutState(),
+        space: space, screen: screen.id, role: screen.id == 1 ? .builtIn : .external(1),
+        layout: layout, state: SpaceLayoutState(),
         input: LayoutInput(bounds: screen.visible, windows: space.windows, frames: desk.frames))
     }
 

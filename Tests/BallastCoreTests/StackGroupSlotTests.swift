@@ -16,6 +16,9 @@ private func model(grouped: Bool = true) -> SpaceModel {
   return model
 }
 
+/// The fixture desktop's first screen is the built-in display; any other is the first external.
+private func role(of screen: UInt32) -> ScreenRole { screen == 1 ? .builtIn : .external(1) }
+
 private func input(_ space: Space) -> LayoutInput {
   var input = LayoutInput(bounds: area, windows: space.windows, floating: space.floating)
   input.preferences.trackGroupSize = 2
@@ -29,7 +32,8 @@ private func pass(
 ) -> LayoutPass {
   let space = model.spaces[0]
   return LayoutPass(
-    space: space, screen: 1, layout: layout, state: state, input: input(space), adjust: adjust)
+    space: space, screen: 1, role: .builtIn, layout: layout, state: state, input: input(space),
+    adjust: adjust)
 }
 
 private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowFrame] {
@@ -151,11 +155,13 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     for id in members.dropFirst() { session.model.group(id, with: head) }
     session.model.focus(leaving)
     let bounds = CGRect(x: 0, y: 0, width: 1600, height: 900)
-    let keys = desktop.screens.map { LayoutKey(space: home, screen: $0.id) }
+    let screens = desktop.screens.map(\.id)
+    let keys = screens.map { LayoutKey(space: home, role: role(of: $0)) }
     let space = try #require(session.model.space(home))
-    for key in keys {
+    for (key, screen) in zip(keys, screens) {
       session.layoutStates[key] = sizedState(
-        space, key, layout, bounds, head: head, joining: peer, by: key == keys[0] ? 300 : 100)
+        space, key, screen, layout, bounds, head: head, joining: peer,
+        by: key == keys[0] ? 300 : 100)
     }
     let before = session.layoutStates
     switch departure {
@@ -184,10 +190,11 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     let extra = inserted || departure == .float ? [leaving] : []
     #expect(current.windows == run + extra + [peer, side])
     let input = LayoutInput(bounds: bounds, windows: current.windows, floating: current.floating)
-    for key in keys {
+    for (key, screen) in zip(keys, screens) {
       let state = try #require(session.layoutStates[key])
       let pass = LayoutPass(
-        space: current, screen: key.screen, layout: layout, state: state, input: input)
+        space: current, screen: screen, role: key.role, layout: layout, state: state,
+        input: input)
       if layout == .track {
         let old = try #require(before[key]?.trackSizing.tracks.first)
         let lane = try #require(pass.state.trackSizing.tracks.first)
@@ -215,12 +222,12 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
   }
 
   private func sizedState(
-    _ space: Space, _ key: LayoutKey, _ layout: LayoutName, _ bounds: CGRect,
+    _ space: Space, _ key: LayoutKey, _ screen: UInt32, _ layout: LayoutName, _ bounds: CGRect,
     head: WindowID, joining: WindowID, by delta: CGFloat
   ) -> SpaceLayoutState {
     let input = LayoutInput(bounds: bounds, windows: space.windows)
     let pass = LayoutPass(
-      space: space, screen: key.screen, layout: layout, state: .init(), input: input
+      space: space, screen: screen, role: key.role, layout: layout, state: .init(), input: input
     ) { state, input in
       if layout == .track {
         let change = TrackLayout.group(.init(), input, window: joining, toward: .previous)
@@ -237,7 +244,8 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     let fixture = SpaceTransitionTests()
     var (session, desktop) = try fixture.start()
     let home = fixture.one
-    let keys = desktop.screens.map { LayoutKey(space: home, screen: $0.id) }
+    let screens = desktop.screens.map(\.id)
+    let keys = screens.map { LayoutKey(space: home, role: role(of: $0)) }
     let ids = (1...4).map { WindowID(pid: 10, number: $0) }
     let (peer, head, other, side) = (ids[0], ids[1], ids[2], ids[3])
     let dragged = ids[member]
@@ -250,9 +258,10 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     session.model.focus(dragged)
     let bounds = CGRect(x: 0, y: 0, width: 1600, height: 900)
     let space = try #require(session.model.space(home))
-    for key in keys {
+    for (key, screen) in zip(keys, screens) {
       session.layoutStates[key] = sizedState(
-        space, key, layout, bounds, head: head, joining: head, by: key == keys[0] ? 300 : 100)
+        space, key, screen, layout, bounds, head: head, joining: head,
+        by: key == keys[0] ? 300 : 100)
     }
     let drop = AppBar.drop(of: member, from: home, over: nil, at: -10, centers: [10, 30, 50, 70])
     guard case .reorder(let index) = drop else {
@@ -282,11 +291,11 @@ private func selecting(_ window: WindowID, in frames: [WindowFrame]) -> [WindowF
     let current = try #require(session.model.space(home))
     try #require(current.windows == [dragged, peer, survivor, side])
     try #require(current.stackGroups.isEmpty)
-    for key in keys {
+    for (key, screen) in zip(keys, screens) {
       let before = try #require(states[key])
       let state = try #require(session.layoutStates[key])
       let after = LayoutPass(
-        space: current, screen: key.screen, layout: layout, state: state,
+        space: current, screen: screen, role: key.role, layout: layout, state: state,
         input: LayoutInput(bounds: bounds, windows: current.windows))
       if layout == .track {
         let sizing = after.state.trackSizing

@@ -332,7 +332,7 @@ private struct Fixture {
   func trackOrderAndSizingCommitTogether(split: Bool) throws {
     let fixture = SpaceTransitionTests()
     var (session, desktop) = try fixture.start()
-    let key = LayoutKey(space: fixture.one, screen: desktop.screens[0].id)
+    let key = LayoutKey(space: fixture.one, role: .builtIn)
     session.model.adopt(WindowID(pid: 10, number: 3), into: key.space)
     let space = try #require(session.model.space(key.space))
     let w = space.windows
@@ -347,7 +347,8 @@ private struct Fixture {
     session.layoutStates[key] = state
     let tile = split ? w[1] : w[2]
     let pass = LayoutPass(
-      space: space, screen: key.screen, layout: .track, state: state, input: input
+      space: space, screen: desktop.screens[0].id, role: .builtIn, layout: .track, state: state,
+      input: input
     ) { state, input in
       let change =
         split
@@ -463,7 +464,7 @@ private struct Fixture {
     state.resize(f.w[1], axis: .columns, by: 90, in: &live)
     state.select(.track)
     var session = SpaceSession(model: f.model)
-    let key = LayoutKey(space: f.id, screen: 1)
+    let key = LayoutKey(space: f.id, role: .builtIn)
     session.layoutStates[key] = state
     session.remove(f.w[1])
     session.model.adopt(f.w[1], into: f.id)
@@ -489,7 +490,7 @@ private struct Fixture {
     ]
     func resolved(_ setup: DisplaySetup, _ model: SpaceModel) -> ResolvedSpace {
       SpaceMapper.resolve(
-        setup: setup, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
+        setup: setup, spaceOrder: model.spaceOrder,
         saved: saved[setup]
       ).spaces[id]!
     }

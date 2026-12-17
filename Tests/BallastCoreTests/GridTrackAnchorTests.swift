@@ -215,7 +215,8 @@ import Testing
     var state = SpaceLayoutState(layout: layout)
     for (width, actual) in [(1800, 901), (1200, 490), (1800, 901)] {
       input.bounds.size.width = CGFloat(width)
-      let pass = LayoutPass(space: space, screen: 1, layout: layout, state: state, input: input)
+      let pass = LayoutPass(
+        space: space, screen: 1, role: .builtIn, layout: layout, state: state, input: input)
       session.commit(pass)
       state = pass.state
       let outcome = try #require(session.anchorOutcome(for: first))

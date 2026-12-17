@@ -38,7 +38,8 @@ import Testing
     let displaySize = input.bounds.size
     session.commit(
       LayoutPass(
-        space: session.model.spaces[0], screen: 20, layout: .grid, state: .init(), input: input))
+        space: session.model.spaces[0], screen: 20, role: .external(1), layout: .grid,
+        state: .init(), input: input))
     var tracker = WindowTracker()
     tracker.reconcile(pid: a.pid, listed: windows, alive: nil)
     for (id, axis) in [(b, WindowAnchor.Axes.width), (c, .height)] {
@@ -66,7 +67,8 @@ import Testing
         let space = session.model.spaces[0]
         #expect(space.windows == windows)
         let pass = LayoutPass(
-          space: space, screen: compact ? 1 : 20, layout: layout, state: state, input: input)
+          space: space, screen: compact ? 1 : 20, role: .external(1), layout: layout,
+          state: state, input: input)
         session.commit(pass)
         state = pass.state
         let frame =

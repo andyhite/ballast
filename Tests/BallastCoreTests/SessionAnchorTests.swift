@@ -146,7 +146,8 @@ import Testing
         frames: desktop.client.frames, anchors: session.anchors)
       var state = SpaceLayoutState()
       if let maximize { state.toggleMaximize(maximize) }
-      let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: state, input: input)
+      let pass = LayoutPass(
+        space: space, screen: 1, role: .builtIn, layout: .stack, state: state, input: input)
       session.commit(pass)
       for tile in pass.placed { desktop.client.frames[tile.window] = tile.frame }
     }

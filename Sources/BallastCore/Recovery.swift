@@ -627,13 +627,14 @@ public struct Recovery: Sendable {
 
   /// Append whole Spaces as a save just before removal would, including windows still missing
   /// on either side. Only the merged Spaces need new anchors for later saves and arrivals.
+  @discardableResult
   public mutating func reconcile(
     _ model: inout SpaceModel, with configuration: Configuration, destinations: [SpaceID: SpaceID],
     key: (WindowID) -> WindowKey?
-  ) {
+  ) -> [SpaceID: SpaceID] {
     let before = model.spaces
     let removed = model.reconcile(with: configuration, destinations: destinations)
-    guard !removed.isEmpty else { return }
+    guard !removed.isEmpty else { return removed }
 
     var retargeted: [WindowKey: WindowID] = [:]
     var merged = RecoveryState(spaces: before, carried: self) { tile in
@@ -655,6 +656,7 @@ public struct Recovery: Sendable {
         placed[retargeted[key] ?? key.id] = key
       }
     }
+    return removed
   }
 
   /// Seconds before the next takeover try after `failures` failed ones: 4, doubling to 64.

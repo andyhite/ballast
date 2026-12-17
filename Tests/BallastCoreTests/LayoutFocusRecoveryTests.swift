@@ -10,12 +10,14 @@ extension LayoutFocusTests {
     let b = WindowID(pid: 40, number: 1)
     let editor = WindowID(pid: 20, number: 3)
     let key: LayoutKey
+    let screen: UInt32
 
     init(clock: @escaping () -> Double = { 0 }) throws {
       let fixture = SpaceTransitionTests()
       let (start, original) = try fixture.start()
       session = start
-      key = LayoutKey(space: fixture.one, screen: original.screens[0].id)
+      key = LayoutKey(space: fixture.one, role: .builtIn)
+      screen = original.screens[0].id
       desk = TestDesktop(
         GatedClient(original.client, gate: OwnerGate(clock: clock)), screens: original.screens)
       session.remove(WindowID(pid: 10, number: 2))
@@ -53,7 +55,7 @@ extension LayoutFocusTests {
         floating: space.floating, frames: frames)
       input.preferences.scrollingWidth = 45
       let pass = LayoutPass(
-        space: space, screen: key.screen, layout: layout,
+        space: space, screen: screen, role: key.role, layout: layout,
         state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, reads: report)
       return session.place(pass, rollback: rollback, focus: focus, desktop: desk) { _ in
         applier.apply(

@@ -31,7 +31,7 @@ import Testing
       self.session = session
       self.desktop = desktop
       self.layout = layout
-      key = LayoutKey(space: space, screen: desktop.screens[0].id)
+      key = LayoutKey(space: space, role: .builtIn)
       _ = try place().get()
     }
 
@@ -56,7 +56,7 @@ import Testing
       input.preferences.scrollingWidth = 90
       input.displayRight = true
       let pass = LayoutPass(
-        space: space, screen: key.screen, layout: layout,
+        space: space, screen: screen.id, role: key.role, layout: layout,
         state: session.layoutStates[key] ?? SpaceLayoutState(), input: input, adjust: adjust)
       let client = desktop.client
       return session.place(pass, rollback: rollback, focus: focus, desktop: desktop) { _ in

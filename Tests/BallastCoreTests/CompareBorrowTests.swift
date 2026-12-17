@@ -69,7 +69,8 @@ private struct ClampClient: ConcealClient {
     ] {
       let space = try #require(spaces.model.space(key))
       let pass = LayoutPass(
-        space: space, screen: area.id, layout: .stack, state: SpaceLayoutState(),
+        space: space, screen: area.id, role: area.id == 1 ? .builtIn : .external(1),
+        layout: .stack, state: SpaceLayoutState(),
         input: LayoutInput(bounds: area.visible, windows: windows))
       _ = spaces.place(pass, desktop: desktop) { _ in
         Issue.record("A comparison Space must not be retiled")

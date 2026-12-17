@@ -26,7 +26,8 @@ private func stack(_ model: SpaceModel, _ bounds: CGRect, state: SpaceLayoutStat
       primary: CGSize(width: 200, height: 100), neighbor: CGSize(width: 100, height: 400),
       wide: CGSize(width: 800, height: 100), tall: CGSize(width: 100, height: 420),
     ])
-  return LayoutPass(space: space, screen: 1, layout: .stack, state: state, input: input)
+  return LayoutPass(
+    space: space, screen: 1, role: .builtIn, layout: .stack, state: state, input: input)
 }
 
 @Suite struct StackGroupFitTests {
@@ -103,16 +104,19 @@ private func stack(_ model: SpaceModel, _ bounds: CGRect, state: SpaceLayoutStat
       input.frames[id] = CGRect(x: index * 80, y: index * 50, width: 400, height: 300)
     }
     let tiled = LayoutPass(
-      space: space, screen: 1, layout: .track, state: SpaceLayoutState(), input: input
+      space: space, screen: 1, role: .builtIn, layout: .track, state: SpaceLayoutState(),
+      input: input
     ) { state, input in
       state.resize(tall, axis: .columns, by: 80, in: &input)
     }
     let floating = LayoutPass(
-      space: space, screen: 1, layout: .floating, state: tiled.state, input: input)
+      space: space, screen: 1, role: .builtIn, layout: .floating, state: tiled.state,
+      input: input)
     #expect(floating.placed == space.windows.map { WindowFrame($0, input.frames[$0]!) })
     #expect(floating.overflow.isEmpty)
     let back = LayoutPass(
-      space: space, screen: 1, layout: .track, state: floating.state, input: input)
+      space: space, screen: 1, role: .builtIn, layout: .track, state: floating.state,
+      input: input)
     #expect(back.placed == tiled.placed)
     #expect(back.state == tiled.state)
     model.setFloating(tall, true)
@@ -120,7 +124,8 @@ private func stack(_ model: SpaceModel, _ bounds: CGRect, state: SpaceLayoutStat
     input.windows = detached.windows
     input.floating = detached.floating
     let result = LayoutPass(
-      space: detached, screen: 1, layout: .track, state: back.state, input: input)
+      space: detached, screen: 1, role: .builtIn, layout: .track, state: back.state,
+      input: input)
     #expect(detached.stackGroups.first?.members == [wide, neighbor])
     #expect(result.placed.map(\.window) == [primary, neighbor, tall])
     #expect(result.placed.last?.frame == input.frames[tall])

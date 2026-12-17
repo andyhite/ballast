@@ -81,7 +81,7 @@ extension Configuration {
   /// that was never saved. Reads only; works for setups that are not connected.
   public func resolution(for setup: DisplaySetup) -> SpaceResolution {
     SpaceMapper.resolve(
-      setup: setup, spaceOrder: spaceOrder, focused: nil, saved: mapping(for: setup))
+      setup: setup, spaceOrder: spaceOrder, saved: mapping(for: setup))
   }
 
   /// Saves `assignment` for `space` in `setup` only. A setup that was never saved first gets

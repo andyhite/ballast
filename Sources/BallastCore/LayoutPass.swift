@@ -2,11 +2,11 @@ import CoreGraphics
 
 public struct LayoutKey: Hashable, Sendable {
   public let space: SpaceID
-  public let screen: UInt32
+  public let role: ScreenRole
 
-  public init(space: SpaceID, screen: UInt32) {
+  public init(space: SpaceID, role: ScreenRole) {
     self.space = space
-    self.screen = screen
+    self.role = role
   }
 }
 
@@ -80,6 +80,8 @@ extension Arrangement {
 struct PendingAnchor: Equatable, Sendable {
   let window: WindowID
   let key: LayoutKey
+  /// A resize in flight must still finish on the original display handle.
+  let screen: UInt32
   let layout: LayoutName
   let area: CGSize
   let original, anchor: WindowAnchor
@@ -136,11 +138,12 @@ public struct LayoutPass {
   public let raised: WindowID?
 
   public init(
-    space: Space, screen: UInt32, layout: LayoutName, state: SpaceLayoutState, input: LayoutInput,
+    space: Space, screen: UInt32, role: ScreenRole, layout: LayoutName, state: SpaceLayoutState,
+    input: LayoutInput,
     motion: FrameApplier? = nil, reads: FrameReport = FrameReport(),
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) {
-    key = LayoutKey(space: space.id, screen: screen)
+    key = LayoutKey(space: space.id, role: role)
     members = input.windows
     inactive = space.inactiveMembers(in: layout)
     slideOrder = space.stackGroups.isEmpty ? members : space.windows
@@ -165,7 +168,8 @@ public struct LayoutPass {
     if let motion, motion.isAnimating, !input.anchors.isEmpty, state.maximized == nil {
       for window in members {
         guard let pending = motion.pendingResize(window), pending.key == key,
-          pending.layout == layout, pending.original == input.anchors[window],
+          pending.screen == screen, pending.layout == layout,
+          pending.original == input.anchors[window],
           !input.floating.contains(window),
           pending.area
             == LayoutGeometry.workArea(
@@ -189,7 +193,7 @@ public struct LayoutPass {
     trackMove = move
     if let (window, anchor, axis, before) = resize, let original = input.anchors[window] {
       resizedAnchor = PendingAnchor(
-        window: window, key: key, layout: layout, area: arrangement.workArea.size,
+        window: window, key: key, screen: screen, layout: layout, area: arrangement.workArea.size,
         original: original, anchor: anchor, axis: axis, before: before)
     } else {
       resizedAnchor = nil
@@ -313,14 +317,15 @@ extension SpaceSession {
       return refuse(.notPrepared, rollback, desktop)
     }
     if let resize = pass.resizedAnchor {
-      guard isShown(space), setup.current?.display(of: space) == pass.key.screen,
+      guard isShown(space), setup.current?.resolution.spaces[space]?.role == pass.key.role,
+        setup.current?.display(of: space) == resize.screen,
         anchors[resize.window] == resize.original,
         model.spaceID(containing: resize.window) == space, !isComparing(resize.window),
         !pass.anchorArea.suspended, pass.anchorArea.revealedOverflow != resize.window,
         let tile = pass.placed.first(where: { $0.window == resize.window })
       else { return .failure(.notPrepared) }
       if let area = anchorAreas[space],
-        area.layout != pass.state.layout || area.screen != pass.key.screen
+        area.layout != pass.state.layout || area.screen != resize.screen
           || area.size != pass.anchorArea.size || area.suspended
       {
         return .failure(.notPrepared)
@@ -472,10 +477,11 @@ extension SpaceSession {
       let space = resize.key.space
       let window = resize.window
       guard anchors[window] == resize.original, model.spaceID(containing: window) == space,
-        isShown(space), setup.current?.display(of: space) == resize.key.screen,
+        isShown(space), setup.current?.resolution.spaces[space]?.role == resize.key.role,
+        setup.current?.display(of: space) == resize.screen,
         !reservesLayout(space), !isComparing(window), concealer.concealed[window] == nil,
         model.space(space)?.floating.contains(window) == false,
-        let area = anchorAreas[space], area.screen == resize.key.screen,
+        let area = anchorAreas[space], area.screen == resize.screen,
         area.layout == resize.layout, area.size == resize.area, !area.suspended,
         area.revealedOverflow != window, let outcome = area.outcomes[window],
         resize.anchor.matches(outcome, in: area.size)

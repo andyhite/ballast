@@ -154,7 +154,7 @@ public struct Tutorial: Equatable, Sendable {
                 isFallback: false)
             )
           }),
-        visible: [.builtIn: model.focusedSpace], order: order),
+        order: order),
       layout: layout)
   }
 

@@ -25,7 +25,8 @@ import Testing
       var input = LayoutInput(bounds: bounds, windows: space.windows)
       input.preferences.gridColumns = columns
       session.commit(
-        LayoutPass(space: space, screen: 1, layout: .grid, state: .init(), input: input))
+        LayoutPass(
+          space: space, screen: 1, role: .builtIn, layout: .grid, state: .init(), input: input))
       let name = try #require(tracker.name(of: window))
       let saved = session.updateAnchor(
         of: name, preserving: [.width, .height], tracker: tracker)

@@ -222,8 +222,8 @@ struct DropRig {
 
   @Test func anExchangePreservesBothSplitsAndUnrelatedFloatOwnership() throws {
     var rig = try DropRig()
-    let laptop = LayoutKey(space: rig.one, screen: 1)
-    let monitor = LayoutKey(space: rig.three, screen: 20)
+    let laptop = LayoutKey(space: rig.one, role: .builtIn)
+    let monitor = LayoutKey(space: rig.three, role: .external(1))
     rig.session.layoutStates[laptop] = SpaceLayoutState(primaryRatio: 0.62)
     rig.session.layoutStates[monitor] = SpaceLayoutState(primaryRatio: 0.39)
     rig.session.model.setFloating(a2, true)
@@ -242,8 +242,8 @@ struct DropRig {
 
   @Test func anExchangeKeepsTrackGroupsInShownAndHiddenSlots() throws {
     var rig = try DropRig()
-    let laptop = LayoutKey(space: rig.one, screen: 1)
-    let hiddenKey = LayoutKey(space: rig.two, screen: 1)
+    let laptop = LayoutKey(space: rig.one, role: .builtIn)
+    let hiddenKey = LayoutKey(space: rig.two, role: .builtIn)
     func grouped(_ members: [WindowID]) -> SpaceLayoutState {
       var state = SpaceLayoutState(layout: .track)
       let input = LayoutInput(

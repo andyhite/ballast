@@ -176,7 +176,9 @@ import Testing
     for target in plan.targets {
       let space = try #require(spaces.model.space(target.space))
       let pass = LayoutPass(
-        space: space, screen: target.screen.id, layout: .grid, state: SpaceLayoutState(),
+        space: space, screen: target.screen.id,
+        role: target.screen.id == 1 ? .builtIn : .external(1), layout: .grid,
+        state: SpaceLayoutState(),
         input: LayoutInput(bounds: target.screen.visible, windows: space.windows))
       _ = try spaces.place(pass, desktop: desktop) { _ in
         var applier = FrameApplier()
@@ -185,7 +187,7 @@ import Testing
           pass.placed, current: desktop.client.frames, now: 0, client: desktop.client,
           report: &report)
       }.get()
-      let key = LayoutKey(space: space.id, screen: target.screen.id)
+      let key = LayoutKey(space: space.id, role: target.screen.id == 1 ? .builtIn : .external(1))
       #expect(spaces.layoutStates[key]?.layout == .grid)
     }
     #expect(spaces.placedFrames[fixture.one]?.contains { $0.window == opened } == true)

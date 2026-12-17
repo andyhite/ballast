@@ -151,12 +151,12 @@ private func expectArranged(
   }
 
   // One Space shown per display; the focused Space is shown; the rest stay inactive.
-  #expect(Set(resolution.visible.keys) == Set(shape.setup.roles))
-  for (role, id) in resolution.visible { #expect(resolution.spaces[id]?.role == role) }
-  #expect(Set(resolution.visible.values).count == resolution.visible.count)
+  #expect(Set(tracker.visible.keys) == Set(shape.setup.roles))
+  for (role, id) in tracker.visible { #expect(resolution.spaces[id]?.role == role) }
+  #expect(Set(tracker.visible.values).count == tracker.visible.count)
   let focusedIndex = s.firstIndex(of: model.focusedSpace)!
-  #expect(resolution.visible[shape.roles[focusedIndex]] == model.focusedSpace)
-  #expect(resolution.visible.count < s.count)
+  #expect(tracker.visible[shape.roles[focusedIndex]] == model.focusedSpace)
+  #expect(tracker.visible.count < s.count)
 }
 
 @Suite struct SetupTransitionTests {

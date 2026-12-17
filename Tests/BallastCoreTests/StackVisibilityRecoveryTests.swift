@@ -97,7 +97,7 @@ private func start() throws -> (SpaceSession, ScriptedDesktop) {
     let members = work.windows.filter { !desk.hasCarriedPark($0) }
     #expect(members == [left, first, active])
     let pass = LayoutPass(
-      space: work, screen: 1, layout: .stack, state: SpaceLayoutState(),
+      space: work, screen: 1, role: .builtIn, layout: .stack, state: SpaceLayoutState(),
       input: LayoutInput(bounds: screen, windows: members))
     _ = try session.place(pass, desktop: desk) { _ in }.get()
     #expect(session.placedFrames[work.id]?.map(\.window) == [left, active])

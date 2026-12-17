@@ -1,6 +1,7 @@
-import BallastCore
 import Foundation
 import Testing
+
+@testable import BallastCore
 
 @Suite struct SpaceMoveSessionTests {
   private let fixture = SpaceTransitionTests()
@@ -16,7 +17,7 @@ import Testing
     let original = session.setup.visible
     let hidden = Set(session.concealer.concealed.keys)
     _ = try session.moveSpace(toDisplayOf: fixture.three, desktop: desktop).get()
-    let key = LayoutKey(space: fixture.three, screen: monitor.id)
+    let key = LayoutKey(space: fixture.three, role: .external(1))
     let window = try #require(model.space(fixture.three)?.windows.first)
     let frame = try #require(desktop.client.frames[window])
     var state = SpaceLayoutState(layout: .grid, primaryRatio: 0.8)
@@ -37,6 +38,90 @@ import Testing
     #expect(restored.hasRestoreFrame(window))
     #expect(restored.primaryRatio == 0.6)
     #expect(restored.trackSizing.orientation == .rows)
+  }
+
+  @Test func aReplacementHandleKeepsTheSplitAndViewportOnlyOnTheirRole() throws {
+    var (session, desktop) = try fixture.start()
+    let id = fixture.three
+    let second = WindowID(pid: 30, number: 2)
+    session.model.adopt(second, into: id)
+    session.model.focus(second)
+    let space = try #require(session.model.space(id))
+    let resolved = try #require(session.setup.current?.resolution.spaces[id])
+    var working = WorkingLayouts()
+    working.sync(setup: docked)
+    working.set(.scrolling, for: id, resolved: resolved)
+    var input = LayoutInput(bounds: desktop.screens[1].visible, windows: space.windows)
+    var state = SpaceLayoutState(layout: .bsp)
+    state.resize(second, axis: .columns, by: 100, in: &input)
+    state.select(.scrolling)
+    state.resize(second, axis: .columns, by: 150, in: &input)
+    let pass = LayoutPass(
+      space: space, screen: monitor.id, role: resolved.role, layout: .scrolling,
+      state: state, input: input)
+    session.commit(pass)
+    try #require(!pass.state.bspSizing.ratios.isEmpty)
+    try #require(pass.state.scrollSizing.widths[second] != nil)
+    try #require(pass.state.scrollSizing.anchor == second)
+
+    var replacement = monitor
+    replacement.id = 900
+    func refresh(_ displays: [DisplayDescriptor]) throws -> ResolvedSpace {
+      session.setup.displaysChanged(displays, model: session.model, saved: fixture.config.mappings)
+      let current = try #require(session.setup.current)
+      working.sync(setup: current.placement.setup)
+      return try #require(current.resolution.spaces[id])
+    }
+    let returned = try refresh([replacement, panel])
+    #expect(session.setup.current?.display(of: id) == replacement.id)
+    #expect(working.layout(of: id, resolved: returned) == .scrolling)
+    let restored = session.layoutState(for: id, resolved: returned, config: fixture.config)
+    #expect(restored == pass.state)
+    let replay = LayoutPass(
+      space: space, screen: replacement.id, role: returned.role, layout: restored.layout,
+      state: restored, input: input)
+    #expect(replay.placed == pass.placed)
+
+    let laptop = try refresh([panel])
+    let home = session.layoutState(for: id, resolved: laptop, config: fixture.config)
+    #expect(home.bspSizing.ratios.isEmpty)
+    #expect(home.scrollSizing == .init())
+    session.commit(
+      LayoutPass(
+        space: space, screen: panel.id, role: laptop.role, layout: .stack, state: home,
+        input: LayoutInput(bounds: desktop.screens[0].visible, windows: space.windows)))
+    _ = try refresh([panel, monitor])
+    #expect(session.layoutState(for: id) == pass.state)
+  }
+
+  @Test func removingASpaceDropsEveryRoleAndItsPlacementCaches() throws {
+    var (session, desktop) = try fixture.start()
+    let id = fixture.one
+    let space = try #require(session.model.space(id))
+    let kept = fixture.three
+    let survivor = LayoutKey(space: kept, role: .external(1))
+    let sizing = SpaceLayoutState(primaryRatio: 0.7)
+    session.layoutStates[survivor] = sizing
+    session.layoutStates[LayoutKey(space: id, role: .external(1))] = sizing
+    session.commit(
+      LayoutPass(
+        space: space, screen: panel.id, role: .builtIn, layout: .scrolling, state: .init(),
+        input: LayoutInput(bounds: desktop.screens[0].visible, windows: space.windows)))
+    _ = session.reflows.enqueue(id)
+    var config = fixture.config
+    _ = try config.removeSpace(id, into: kept)
+    var recovery = Recovery()
+    // Without a destination the model retains a populated Space, even on a file reload.
+    session.reconcile(with: config, destinations: [:], recovery: &recovery, key: desktop.key)
+    #expect(session.placedFrames[id] != nil && session.anchorAreas[id] != nil)
+    #expect(session.followsFocus.contains(id))
+    #expect(session.layoutStates.count == 3)
+    session.reconcile(with: config, destinations: [id: kept], recovery: &recovery, key: desktop.key)
+    #expect(session.layoutStates == [survivor: sizing])
+    #expect(session.placedFrames[id] == nil && session.anchorAreas[id] == nil)
+    #expect(!session.followsFocus.contains(id))
+    #expect(session.reflows.arranged[id] == nil && !session.reflows.pending.contains(id))
+    #expect(session.model.space(kept)?.windows.suffix(space.windows.count) == space.windows[...])
   }
 
   @Test(arguments: [false, true])
@@ -156,7 +241,7 @@ import Testing
 
   @Test func floatingOnAnotherDisplayForgetsOnlyTheCommittedTilesSizing() throws {
     var (session, desktop) = try fixture.start()
-    let home = LayoutKey(space: fixture.one, screen: panel.id)
+    let home = LayoutKey(space: fixture.one, role: .builtIn)
     let windows = try #require(session.model.space(fixture.one)?.windows)
     let (a, b) = (windows[0], windows[1])
     session.model.focus(b)
@@ -169,7 +254,7 @@ import Testing
     state.toggleMaximize(b, frame: desktop.client.frames[b])
     session.layoutStates[home] = state
     _ = try session.moveSpace(toDisplayOf: fixture.three, desktop: desktop).get()
-    let away = LayoutKey(space: fixture.one, screen: monitor.id)
+    let away = LayoutKey(space: fixture.one, role: .external(1))
 
     func toggle() throws -> TransitionResult {
       let (step, rollback) = session.beginAction(
@@ -177,7 +262,7 @@ import Testing
       try #require(step == .arrange)
       let space = try #require(session.model.space(fixture.one))
       let pass = LayoutPass(
-        space: space, screen: away.screen, layout: .grid,
+        space: space, screen: monitor.id, role: away.role, layout: .grid,
         state: try #require(session.layoutStates[away]),
         input: LayoutInput(
           bounds: desktop.screens[1].visible, windows: windows, floating: space.floating,

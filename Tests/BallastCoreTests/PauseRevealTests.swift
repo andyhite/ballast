@@ -118,7 +118,7 @@ private func pause(
     func tile() throws {
       var input = LayoutInput(bounds: laptop.visible, gap: 8, outerGap: 0, windows: space.windows)
       input.preferences.scrollingWidth = min(98, width)
-      let key = LayoutKey(space: space.id, screen: 1)
+      let key = LayoutKey(space: space.id, role: .builtIn)
       var state = session.layoutStates[key] ?? SpaceLayoutState(layout: .scrolling)
       if width == 1494, session.layoutStates[key] == nil {
         let row = ScrollingLayout.arrange(input, focus: b)
@@ -126,7 +126,7 @@ private func pause(
         state.resize(b, axis: .columns, by: 1494 - middle.frame.width, in: &input)
       }
       let pass = LayoutPass(
-        space: space, screen: 1, layout: .scrolling, state: state, input: input)
+        space: space, screen: 1, role: .builtIn, layout: .scrolling, state: state, input: input)
       var report = FrameReport()
       _ = try session.place(pass, desktop: desktop) { _ in
         motion.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
@@ -176,7 +176,8 @@ private func pause(
     let input = LayoutInput(
       bounds: laptop.visible, gap: 8, outerGap: 8, windows: space.windows, frames: current)
     let pass = LayoutPass(
-      space: space, screen: 1, layout: .scrolling, state: .init(layout: .scrolling), input: input)
+      space: space, screen: 1, role: .builtIn, layout: .scrolling,
+      state: .init(layout: .scrolling), input: input)
     _ = try session.place(pass, desktop: desktop) { _ in
       _ = motion.apply(
         pass, current: current, now: now, client: client, report: &report, animated: false)
@@ -235,9 +236,9 @@ private func pause(
         bounds: laptop.visible, gap: 8, outerGap: 0,
         windows: space.windows.filter { current[$0] != nil }, frames: current)
       input.preferences.scrollingWidth = 70
-      let key = LayoutKey(space: space.id, screen: 1)
+      let key = LayoutKey(space: space.id, role: .builtIn)
       let pass = LayoutPass(
-        space: space, screen: 1, layout: .scrolling,
+        space: space, screen: 1, role: .builtIn, layout: .scrolling,
         state: session.layoutStates[key] ?? .init(layout: .scrolling), input: input,
         motion: motion, reads: report)
       _ = try session.place(pass, desktop: desktop) { revealed in

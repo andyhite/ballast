@@ -15,7 +15,6 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
   let roles = Set(r.spaces.values.map(\.role))
   let listed = roles.flatMap { r.spaces(on: $0) }
   #expect(listed.sorted { $0.rawValue < $1.rawValue } == order.sorted { $0.rawValue < $1.rawValue })
-  for (role, id) in r.visible { #expect(r.spaces[id]?.role == role) }
 }
 
 @Suite struct SpaceMappingTests {
@@ -27,51 +26,56 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
       s[2]: SpaceAssignment(role: .builtIn),
     ])
 
-    let dock = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: s[1], saved: saved)
+    let dock = SpaceMapper.resolve(setup: docked, spaceOrder: s, saved: saved)
     #expect(
       dock.spaces[s[1]]
         == ResolvedSpace(role: .external(1), layout: LayoutName("columns"), isFallback: false))
-    #expect(dock.visible[.external(1)] == s[1])
-    #expect(dock.visible[.builtIn] == s[0])
+    let docks = SpaceMapper.shown(in: dock, roles: docked.roles, focused: s[1], prior: [:])
+    #expect(docks[.external(1)] == s[1])
+    #expect(docks[.builtIn] == s[0])
 
     // Collapse: the external role is gone; the focused Space lands on primary and wins there.
     let collapsed = SpaceMapper.resolve(
-      setup: laptop, spaceOrder: s, focused: s[1], saved: saved, priorVisible: dock.visible)
+      setup: laptop, spaceOrder: s, saved: saved)
     #expect(collapsed.spaces[s[1]]?.role == .builtIn)
     #expect(collapsed.spaces[s[1]]?.isFallback == true)
     #expect(collapsed.spaces[s[1]]?.layout == LayoutName("columns"))
-    #expect(collapsed.visible[.builtIn] == s[1])
+    #expect(
+      SpaceMapper.shown(in: collapsed, roles: laptop.roles, focused: s[1], prior: docks)[.builtIn]
+        == s[1])
     assertEachSpaceOnce(collapsed, s)
   }
 
   @Test func unsavedSetupDerivesDisplayFromStableSpaceID() {
     let s = Configuration.defaults.spaceOrder
     #expect(s.count == 4)
-    let r = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: nil, saved: nil)
+    let r = SpaceMapper.resolve(setup: docked, spaceOrder: s, saved: nil)
     #expect(r.spaces(on: .builtIn) == [s[0], s[2]])
     #expect(r.spaces(on: .external(1)) == [s[1], s[3]])
     #expect(r.spaces.values.allSatisfy { $0.layout == .stack && !$0.isFallback })
-    #expect(r.visible == [.builtIn: s[0], .external(1): s[1]])
+    #expect(
+      SpaceMapper.shown(in: r, roles: docked.roles, focused: nil, prior: [:])
+        == [.builtIn: s[0], .external(1): s[1]])
     assertEachSpaceOnce(r, s)
   }
 
   @Test func unsavedSetupKeepsDisplaysWhenSpaceRemovedOrReordered() {
     let s = Configuration.defaults.spaceOrder
-    let base = SpaceMapper.resolve(setup: docked, spaceOrder: s, focused: nil, saved: nil)
+    let base = SpaceMapper.resolve(setup: docked, spaceOrder: s, saved: nil)
 
     let removed = Array(s.dropFirst())
-    let r1 = SpaceMapper.resolve(setup: docked, spaceOrder: removed, focused: nil, saved: nil)
+    let r1 = SpaceMapper.resolve(setup: docked, spaceOrder: removed, saved: nil)
     for id in removed { #expect(r1.spaces[id]?.role == base.spaces[id]?.role) }
     assertEachSpaceOnce(r1, removed)
 
     var swapped = s
     swapped.swapAt(0, 3)
-    let r2 = SpaceMapper.resolve(setup: docked, spaceOrder: swapped, focused: nil, saved: nil)
+    let r2 = SpaceMapper.resolve(setup: docked, spaceOrder: swapped, saved: nil)
     for id in s { #expect(r2.spaces[id]?.role == base.spaces[id]?.role) }
     #expect(r2.spaces(on: .builtIn) == [s[2], s[0]])
     #expect(r2.spaces(on: .external(1)) == [s[3], s[1]])
     assertEachSpaceOnce(r2, swapped)
-    #expect(r2 == SpaceMapper.resolve(setup: docked, spaceOrder: swapped, focused: nil, saved: nil))
+    #expect(r2 == SpaceMapper.resolve(setup: docked, spaceOrder: swapped, saved: nil))
   }
 
   @Test func missingRoleAndUnmappedSpaceFallBackToPrimary() {
@@ -80,7 +84,7 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
       s[0]: SpaceAssignment(role: .external(2)),
       s[1]: SpaceAssignment(role: .external(1)),
     ])
-    let r = SpaceMapper.resolve(setup: desk, spaceOrder: s, focused: nil, saved: saved)
+    let r = SpaceMapper.resolve(setup: desk, spaceOrder: s, saved: saved)
     #expect(r.spaces[s[0]]?.role == .external(1))
     #expect(r.spaces[s[0]]?.isFallback == true)
     #expect(r.spaces[s[1]]?.isFallback == false)
@@ -90,9 +94,11 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
 
   @Test func fewerSpacesThanDisplaysLeavesExtrasUnassigned() {
     let s = ids(1)
-    let r = SpaceMapper.resolve(setup: twoExternals, spaceOrder: s, focused: s[0], saved: nil)
+    let r = SpaceMapper.resolve(setup: twoExternals, spaceOrder: s, saved: nil)
     // This model starts at ID zero, which wraps to the last slot on two displays.
-    #expect(r.visible == [.external(2): s[0]])
+    #expect(
+      SpaceMapper.shown(in: r, roles: twoExternals.roles, focused: s[0], prior: [:])
+        == [.external(2): s[0]])
     #expect(r.spaces(on: .external(1)).isEmpty)
     assertEachSpaceOnce(r, s)
   }
@@ -105,9 +111,9 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
           ($0, SpaceAssignment(role: .builtIn))
         }))
     func visible(focused: SpaceID?, prior: [ScreenRole: SpaceID]) -> SpaceID? {
-      SpaceMapper.resolve(
-        setup: laptop, spaceOrder: s, focused: focused, saved: saved, priorVisible: prior
-      ).visible[.builtIn]
+      SpaceMapper.shown(
+        in: SpaceMapper.resolve(setup: laptop, spaceOrder: s, saved: saved),
+        roles: laptop.roles, focused: focused, prior: prior)[.builtIn]
     }
     #expect(visible(focused: s[2], prior: [.builtIn: s[1]]) == s[2])
     #expect(visible(focused: nil, prior: [.builtIn: s[1]]) == s[1])
@@ -121,8 +127,8 @@ private func assertEachSpaceOnce(_ r: SpaceResolution, _ order: [SpaceID]) {
     let s = ids(4)
     let saved = SetupMapping(assignments: [s[0]: SpaceAssignment(role: .external(1))])
     let before = saved
-    let a = SpaceMapper.resolve(setup: laptop, spaceOrder: s, focused: s[3], saved: saved)
-    let b = SpaceMapper.resolve(setup: laptop, spaceOrder: s, focused: s[3], saved: saved)
+    let a = SpaceMapper.resolve(setup: laptop, spaceOrder: s, saved: saved)
+    let b = SpaceMapper.resolve(setup: laptop, spaceOrder: s, saved: saved)
     #expect(a == b)
     #expect(saved == before)
     #expect(a.spaces.count == s.count)

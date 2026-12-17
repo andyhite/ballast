@@ -441,7 +441,8 @@ extension SpaceSession {
     var state = SpaceLayoutState(layout: .stack)
     let resized = state.resize(a, axis: .columns, by: 60, in: &input)
     #expect(resized)
-    let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: state, input: input)
+    let pass = LayoutPass(
+      space: space, screen: 1, role: .builtIn, layout: .stack, state: state, input: input)
     let tile = try #require(pass.placed.first { $0.window == a })
     let name = try #require(desk.routes.name(of: a))
     let renamed = desk.routes.rename(name, to: "Work")

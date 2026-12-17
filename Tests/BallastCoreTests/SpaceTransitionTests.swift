@@ -279,7 +279,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(pending == [three])
     let space = try #require(session.model.space(three))
     let pass = LayoutPass(
-      space: space, screen: screens[1].id, layout: .stack, state: SpaceLayoutState(),
+      space: space, screen: screens[1].id, role: .external(1), layout: .stack,
+      state: SpaceLayoutState(),
       input: LayoutInput(bounds: screens[1].visible, windows: space.windows))
     let restored = try session.place(pass, desktop: desktop) { _ in }.get()
     #expect(restored.revealed == [b1])
@@ -381,7 +382,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
       let members = space.windows.filter { session.isRevealable($0, desktop: desktop) }
       guard !members.isEmpty else { return }
       let pass = LayoutPass(
-        space: space, screen: screens[0].id, layout: .monocle, state: SpaceLayoutState(),
+        space: space, screen: screens[0].id, role: .builtIn, layout: .monocle,
+        state: SpaceLayoutState(),
         input: LayoutInput(bounds: screens[0].visible, windows: members))
       _ = try session.place(pass, desktop: desktop) { _ in }.get()
     }
@@ -1108,7 +1110,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     let first = watchFirstWrites(desktop)
     desktop.client.minimizedAnswers[a2] = [true, false]
     let pass = LayoutPass(
-      space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
+      space: try #require(session.model.space(one)), screen: screens[0].id, role: .builtIn,
+      layout: .monocle,
       state: SpaceLayoutState(),
       input: LayoutInput(bounds: screens[0].visible, windows: [a1, a2], frames: home))
     let refusal = session.place(pass, desktop: desktop) { _ in Issue.record("applied on refusal") }
@@ -1236,7 +1239,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
         let space = try #require(session.model.space(overflow ? one : two))
         let omit = retry == .omittedOverflow && answer != .success(true)
         let pass = LayoutPass(
-          space: space, screen: screens[0].id, layout: .monocle, state: SpaceLayoutState(),
+          space: space, screen: screens[0].id, role: .builtIn, layout: .monocle,
+          state: SpaceLayoutState(),
           input: LayoutInput(
             bounds: screens[0].visible, windows: omit ? [b1] : space.windows, frames: home))
         return session.place(pass, rollback: rollback, focus: .activate, desktop: desktop) { _ in }
@@ -1380,7 +1384,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     input.preferences.scrollingWidth = 90
     input.displayRight = true
     let pass = LayoutPass(
-      space: try #require(session.model.space(one)), screen: screens[0].id, layout: .scrolling,
+      space: try #require(session.model.space(one)), screen: screens[0].id, role: .builtIn,
+      layout: .scrolling,
       state: SpaceLayoutState(), input: input)
     _ = try session.place(pass, desktop: desktop) { _ in
       var report = FrameReport()
@@ -1661,7 +1666,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     }
     let space = try #require(session.model.space(three))
     let pass = LayoutPass(
-      space: space, screen: screens[1].id, layout: .stack, state: SpaceLayoutState(),
+      space: space, screen: screens[1].id, role: .external(1), layout: .stack,
+      state: SpaceLayoutState(),
       input: LayoutInput(bounds: screens[1].visible, windows: space.windows))
     _ = try session.place(pass, desktop: desktop) { _ in }.get()
     #expect(session.placedFrames[three]?.map(\.window) == [c1, shown])
@@ -1696,7 +1702,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     _ = try session.showShown(desktop: desktop).get()
     let space = try #require(session.model.space(one))
     let pass = LayoutPass(
-      space: space, screen: screens[0].id, layout: .stack, state: SpaceLayoutState(),
+      space: space, screen: screens[0].id, role: .builtIn, layout: .stack,
+      state: SpaceLayoutState(),
       input: LayoutInput(bounds: screens[0].visible, windows: space.windows))
     _ = try session.place(pass, desktop: desktop) { _ in
       var applier = FrameApplier()
@@ -1799,7 +1806,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     for members in [[a1, a2], [a2]] {
       let (_, rollback) = begin(.focusWindow(a2), &session)
       let pass = LayoutPass(
-        space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
+        space: try #require(session.model.space(one)), screen: screens[0].id, role: .builtIn,
+        layout: .monocle,
         state: SpaceLayoutState(),
         input: LayoutInput(bounds: screens[0].visible, windows: members, frames: home))
       let result = session.place(pass, rollback: rollback, focus: .activate, desktop: desktop) {
@@ -2037,7 +2045,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
   @Test func aRefusedDisplayMoveReparksPreviouslyOverflowedWindows() throws {
     var (session, desktop) = try start()
     let pass = LayoutPass(
-      space: try #require(session.model.space(one)), screen: screens[0].id, layout: .monocle,
+      space: try #require(session.model.space(one)), screen: screens[0].id, role: .builtIn,
+      layout: .monocle,
       state: SpaceLayoutState(),
       input: LayoutInput(bounds: screens[0].visible, windows: [a1, a2], frames: home))
     _ = try session.place(pass, desktop: desktop) { _ in }.get()

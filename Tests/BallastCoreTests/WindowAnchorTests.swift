@@ -39,7 +39,8 @@ import Testing
       var state = SpaceLayoutState(layout: layout, primaryRatio: ratio)
       if maximize { state.toggleMaximize(window) }
       session.commit(
-        LayoutPass(space: space, screen: 1, layout: layout, state: state, input: input))
+        LayoutPass(
+          space: space, screen: 1, role: .builtIn, layout: layout, state: state, input: input))
     }
 
     mutating func reconcile(_ listed: [WindowID]?, alive: Set<WindowID>?, replace: Bool = false) {
@@ -86,7 +87,8 @@ import Testing
     let input = LayoutInput(
       screen: large, screens: rig.desktop.screens, config: config, windows: space.windows,
       floating: [], minimums: [:], frames: rig.desktop.client.frames)
-    let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: .init(), input: input)
+    let pass = LayoutPass(
+      space: space, screen: 1, role: .builtIn, layout: .stack, state: .init(), input: input)
     rig.session.commit(pass)
     #expect(pass.placed.first?.frame.size == CGSize(width: 900, height: 800))
     #expect(rig.update([.width, .height]) == true)
@@ -207,13 +209,13 @@ import Testing
 
     working.toggleMonocle(id, resolved: resolved)
     let space = try #require(rig.session.model.space(id))
-    let state = try #require(rig.session.layoutStates[LayoutKey(space: id, screen: screen.id)])
+    let state = try #require(rig.session.layoutStates[LayoutKey(space: id, role: .external(1))])
     let input = LayoutInput(
       screen: screen, screens: rig.desktop.screens, config: config, windows: space.windows,
       floating: [], minimums: [:], frames: rig.desktop.client.frames, anchors: rig.session.anchors)
     let pass = LayoutPass(
-      space: space, screen: screen.id, layout: working.layout(of: id, resolved: resolved),
-      state: state, input: input)
+      space: space, screen: screen.id, role: .external(1),
+      layout: working.layout(of: id, resolved: resolved), state: state, input: input)
     rig.session.commit(pass)
     #expect(pass.placed.first?.frame.width == 750)
     #expect(rig.session.anchorOutcome(for: rig.window)?.width?.requested == 750)
@@ -269,7 +271,8 @@ import Testing
     input.anchors = rig.session.anchors
     input.preferences.gridColumns = 1
     rig.session.commit(
-      LayoutPass(space: space, screen: 1, layout: .grid, state: .init(), input: input))
+      LayoutPass(
+        space: space, screen: 1, role: .builtIn, layout: .grid, state: .init(), input: input))
     #expect(rig.update([.width, .height]) == true)
     let saved = WindowAnchor(width: 0.5, height: 393 / 800)
     #expect(rig.saved == saved)

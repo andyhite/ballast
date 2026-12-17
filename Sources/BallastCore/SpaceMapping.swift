@@ -51,8 +51,6 @@ public struct ResolvedSpace: Equatable, Sendable {
 public struct SpaceResolution: Equatable, Sendable {
   /// Every Space exactly once.
   public let spaces: [SpaceID: ResolvedSpace]
-  /// The one Space each display shows. Displays with no assigned Space are absent.
-  public let visible: [ScreenRole: SpaceID]
   let order: [SpaceID]
 
   /// Spaces on a display, in Space order.
@@ -66,14 +64,12 @@ public enum SpaceMapper {
   /// always gives the same result, and no Space, membership or saved mapping is created or changed.
   /// - Parameters:
   ///   - saved: the saved mapping for this setup, or nil for an unsaved one.
-  ///   - priorVisible: what each display showed before, kept while it is still assigned there.
   public static func resolve(
-    setup: DisplaySetup, spaceOrder: [SpaceID], focused: SpaceID?,
-    saved: SetupMapping?, priorVisible: [ScreenRole: SpaceID] = [:]
+    setup: DisplaySetup, spaceOrder: [SpaceID], saved: SetupMapping?
   ) -> SpaceResolution {
     let roles = setup.roles
     guard let primary = roles.first else {
-      return SpaceResolution(spaces: [:], visible: [:], order: spaceOrder)
+      return SpaceResolution(spaces: [:], order: spaceOrder)
     }
 
     var resolved: [SpaceID: ResolvedSpace] = [:]
@@ -92,26 +88,26 @@ public enum SpaceMapper {
         isFallback: !present)
     }
 
-    return resolution(
-      spaces: resolved, roles: roles, spaceOrder: spaceOrder, focused: focused,
-      priorVisible: priorVisible)
+    return SpaceResolution(spaces: resolved, order: spaceOrder)
   }
 
-  static func resolution(
-    spaces resolved: [SpaceID: ResolvedSpace], roles: [ScreenRole], spaceOrder: [SpaceID],
-    focused: SpaceID?, priorVisible: [ScreenRole: SpaceID]
-  ) -> SpaceResolution {
+  /// The one Space each display shows: the focused Space where it is assigned, else `prior`
+  /// while still assigned there, else the first. Displays with no assigned Space are absent.
+  public static func shown(
+    in resolution: SpaceResolution, roles: [ScreenRole], focused: SpaceID?,
+    prior: [ScreenRole: SpaceID]
+  ) -> [ScreenRole: SpaceID] {
     var visible: [ScreenRole: SpaceID] = [:]
     for role in roles {
-      let assigned = spaceOrder.filter { resolved[$0]?.role == role }
+      let assigned = resolution.spaces(on: role)
       if let focused, assigned.contains(focused) {
         visible[role] = focused
-      } else if let prior = priorVisible[role], assigned.contains(prior) {
+      } else if let prior = prior[role], assigned.contains(prior) {
         visible[role] = prior
       } else if let first = assigned.first {
         visible[role] = first
       }
     }
-    return SpaceResolution(spaces: resolved, visible: visible, order: spaceOrder)
+    return visible
   }
 }

@@ -168,7 +168,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     _modify { yield &session.placedFrames }
   }
   private var reflowTimer: CFRunLoopTimer?
-  /// Sizing and viewport per Space and display, so two displays never share a strip or tree.
+  /// Sizing and viewport per Space and screen role, independent of display handles.
   private var layoutStates: [LayoutKey: SpaceLayoutState] {
     get { session.layoutStates }
     _modify { yield &session.layoutStates }
@@ -481,7 +481,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     self.working = working
     restart.changed()
     guard timer != nil || paused else { return }
-    recovery.reconcile(&model, with: config, destinations: destinations, key: key)
+    session.reconcile(with: config, destinations: destinations, recovery: &recovery, key: key)
     if paused || settling {
       setup.forgetRemovedSpaces(in: model.spaceOrder)
     }
@@ -1566,6 +1566,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Project the actual destination layout once on entry, without touching its live state.
   private func landingFrame(for drag: WindowDrag, to id: SpaceID) -> CGRect? {
     guard let space = model.space(id),
+      let resolved = setup.current?.resolution.spaces[id],
       let screen = plan()?.targets.first(where: { $0.space == id })?.screen
     else { return nil }
     var frames: [WindowID: CGRect] = [:]
@@ -1577,8 +1578,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     members.append(drag.window)
     frames[drag.window] = drag.end
     let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
-    var state = layoutState(for: LayoutKey(space: id, screen: screen.id))
-    state.select(layout(of: id))
+    var state = session.layoutState(for: id, resolved: resolved, config: config)
+    state.select(working.layout(of: id, resolved: resolved))
     return state.arrange(input, in: space, focus: drag.window).frame(revealing: drag.window)
   }
 
@@ -2172,13 +2173,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       minimums: applier.learnedMinimums, frames: frames, anchors: session.anchors)
   }
 
-  private func layoutState(for key: LayoutKey) -> SpaceLayoutState {
-    if let state = layoutStates[key] { return state }
-    var state = SpaceLayoutState()
-    state.applyPreferences(config.layouts, replacing: LayoutPreferences())
-    return state
-  }
-
   /// The model has already selected `id`. Arrange just its display and publish once, after
   /// either the visibility change or the rollback. Observed focus never activates an app.
   private func focusLayout(_ id: WindowID, rollback: ActionRollback, focus: LayoutFocus) {
@@ -2270,7 +2264,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     adjust: (inout SpaceLayoutState, inout LayoutInput) -> Void = { _, _ in }
   ) -> (LayoutPass, Desktop)? {
     let client = axClient
-    let layout = layout(of: space.id)
+    guard let resolved = setup.current?.resolution.spaces[space.id] else { return nil }
+    let layout = working.layout(of: space.id, resolved: resolved)
     let switching = !isShown(space.id)
     let desk = desktop()
     let candidates = space.windows.filter {
@@ -2302,10 +2297,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         if let goal = applier.destination(id) { input.frames[id] = goal }
       }
     }
-    let key = LayoutKey(space: space.id, screen: screen.id)
-    let state = layoutState(for: key)
+    let state = session.layoutState(for: space.id, resolved: resolved, config: config)
     let pass = LayoutPass(
-      space: space, screen: screen.id, layout: layout, state: state, input: input,
+      space: space, screen: screen.id, role: resolved.role, layout: layout, state: state,
+      input: input,
       motion: applier, reads: report, adjust: adjust)
     let slide: WindowSlide?
     if switching {
@@ -2517,7 +2512,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func noteFloatReturn(_ id: WindowID) {
     guard let space = model.spaceID(containing: id),
       placedFrames[space]?.contains(where: { $0.window == id }) != true,
-      layoutStates.contains(where: { $0.key.space == space && $0.value.hasRestoreFrame(id) })
+      session.layoutState(for: space)?.hasRestoreFrame(id) == true
     else { return }
     noteMinimize(id)
   }
@@ -3279,6 +3274,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func snapshot() -> ObserverState {
     let windows = model.spaces.flatMap { space in
       let layout = layout(of: space.id)
+      let maximized = session.layoutState(for: space.id)?.maximized
       let marksOverflow = isShown(space.id) && layout != .monocle && layout != .scrolling
       return space.windows.map { id in
         WindowSummary(
@@ -3287,7 +3283,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           name: apps[id.pid]?.routes.name(of: id),
           space: space.id, active: id == space.lastFocus, listed: isPresent(id),
           concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
-          maximized: layoutStates.contains { $0.key.space == space.id && $0.value.maximized == id },
+          maximized: maximized == id,
           overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil
             && apps[id.pid]?.info.running?.isHidden != true,
           inLayout: session.reflows.included(id, in: space.id),
@@ -3317,7 +3313,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Reuse the tile pass for shown Spaces. Project hidden ones from their restore frames
   /// so sending a window or changing layouts updates the miniature without any AX reads.
   private func preview(of space: Space) -> [WindowFrame] {
-    guard !space.windows.isEmpty, let display = setup.current?.display(of: space.id),
+    guard !space.windows.isEmpty, let resolved = setup.current?.resolution.spaces[space.id],
+      let display = setup.current?.placement.displays[resolved.role],
       let screen = screens.first(where: { $0.id == display })
     else { return [] }
     if isShown(space.id) {
@@ -3339,8 +3336,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     guard !members.isEmpty else { return [] }
     let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
-    var state = layoutState(for: LayoutKey(space: space.id, screen: screen.id))
-    state.select(layout(of: space.id))
+    var state = session.layoutState(for: space.id, resolved: resolved, config: config)
+    state.select(working.layout(of: space.id, resolved: resolved))
     return state.preview(of: space, input: input)
   }
 

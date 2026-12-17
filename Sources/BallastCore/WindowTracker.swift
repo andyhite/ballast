@@ -399,6 +399,12 @@ public struct MinimizeReflow: Equatable, Sendable {
     omitted[space] = unresponsive.isEmpty ? nil : unresponsive
   }
 
+  mutating func forget(_ space: SpaceID) {
+    arranged[space] = nil
+    omitted[space] = nil
+    pending.remove(space)
+  }
+
   mutating func forget(_ window: WindowID, in space: SpaceID) {
     retried[space]?.remove(window)
     omitted[space]?.remove(window)

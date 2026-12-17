@@ -140,7 +140,7 @@ private func focus(_ w: WindowID, _ model: inout SpaceModel, _ state: inout Spac
     let savedBefore = saved
     func resolved(_ setup: DisplaySetup) -> ResolvedSpace {
       SpaceMapper.resolve(
-        setup: setup, spaceOrder: m.spaceOrder, focused: m.focusedSpace, saved: saved[setup]
+        setup: setup, spaceOrder: m.spaceOrder, saved: saved[setup]
       ).spaces[id]!
     }
 

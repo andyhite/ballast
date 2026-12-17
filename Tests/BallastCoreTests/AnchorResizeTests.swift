@@ -38,7 +38,7 @@ import Testing
 
     mutating func prepare(_ step: ActionStep = .none) throws -> LayoutPass {
       let space = try #require(session.model.space(fixture.one))
-      let key = LayoutKey(space: space.id, screen: 1)
+      let key = LayoutKey(space: space.id, role: .builtIn)
       input.windows = space.windows
       input.floating = space.floating
       input.frames = desktop.client.frames
@@ -49,7 +49,8 @@ import Testing
       }
       input.anchors = session.anchors
       return LayoutPass(
-        space: space, screen: 1, layout: layout, state: session.layoutStates[key] ?? .init(),
+        space: space, screen: 1, role: .builtIn, layout: layout,
+        state: session.layoutStates[key] ?? .init(),
         input: input, motion: applier
       ) { state, input in
         if case .resize(let window, let axis, let delta, let edge) = step {
@@ -757,7 +758,7 @@ import Testing
       #expect(rig.session.anchors == saved)
     }
     rig.layout = .stack
-    let key = LayoutKey(space: rig.fixture.one, screen: 1)
+    let key = LayoutKey(space: rig.fixture.one, role: .builtIn)
     var state = SpaceLayoutState()
     state.toggleMaximize(rig.first)
     rig.session.layoutStates[key] = state

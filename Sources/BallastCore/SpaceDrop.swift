@@ -27,7 +27,7 @@ extension SpaceSession {
       moveFrames([window], desktop: desktop, into: &frames) == nil, frames[window] != nil,
       moveFrames(space.windows, desktop: desktop, into: &frames) == nil
     else { return nil }
-    var state = moveState(LayoutKey(space: id, screen: screen.id), config: config)
+    var state = layoutState(for: id, resolved: resolved, config: config)
     state.select(working.layout(of: id, resolved: resolved))
     let input = LayoutInput(
       screen: screen, screens: desktop.screens, config: config,
@@ -186,8 +186,7 @@ extension SpaceSession {
       if snapshot != nil, transfers.count == 2, layout == .floating {
         return refuse(.notPrepared, rollback, desktop)
       }
-      let key = LayoutKey(space: id, screen: screen.id)
-      var state = moveState(key, config: config)
+      var state = layoutState(for: id, resolved: resolved, config: config)
       for window in rollback.detached { state.detach(window) }
       for old in transfers where rollback.model.spaceID(containing: old) == id {
         if let incoming = replacements[old] {
@@ -204,7 +203,7 @@ extension SpaceSession {
         if let goal = desktop.destination(of: member) { input.frames[member] = goal }
       }
       let pass = LayoutPass(
-        space: space, screen: screen.id, layout: layout, state: state,
+        space: space, screen: screen.id, role: resolved.role, layout: layout, state: state,
         input: input)
       move.add(pass, frames: frames, concealer: concealer)
     }

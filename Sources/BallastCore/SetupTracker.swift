@@ -68,26 +68,28 @@ public struct SetupTracker: Equatable, Sendable {
       moves.removeAll()
     }
     let savedSpaces = SpaceMapper.resolve(
-      setup: placement.setup, spaceOrder: order, focused: model.focusedSpace,
-      saved: saved[placement.setup], priorVisible: visible)
+      setup: placement.setup, spaceOrder: order, saved: saved[placement.setup])
     baseline = savedSpaces.spaces
-    let resolution = moves.isEmpty ? savedSpaces : resolve(placement.setup, model, visible)
+    let resolution = moves.isEmpty ? savedSpaces : resolve(placement.setup, model)
+    let shown = SpaceMapper.shown(
+      in: resolution, roles: placement.setup.roles, focused: model.focusedSpace, prior: visible)
     guard
       placement != current?.placement || resolution.spaces != current?.resolution.spaces
         || resolution.order != current?.resolution.order
-        || visible.count != resolution.visible.count
+        || visible.count != shown.count
     else { return false }
     current = ScreenArrangement(placement: placement, resolution: resolution)
-    visible = resolution.visible
+    visible = shown
     return true
   }
 
   mutating func discardMoves(model: SpaceModel) {
     guard !moves.isEmpty, let placement = current?.placement else { return }
     moves.removeAll()
-    let resolution = resolve(placement.setup, model, visible)
+    let resolution = resolve(placement.setup, model)
+    visible = SpaceMapper.shown(
+      in: resolution, roles: placement.setup.roles, focused: model.focusedSpace, prior: visible)
     current = ScreenArrangement(placement: placement, resolution: resolution)
-    visible = resolution.visible
   }
 
   /// Propose the new assignment and both visible Spaces before touching the desktop.
@@ -115,14 +117,14 @@ public struct SetupTracker: Equatable, Sendable {
     }
     let setup = arrangement.placement.setup
     moves.append(DisplayMove(setup: setup, roles: roles))
-    let resolution = resolve(setup, model, visible)
+    let resolution = resolve(setup, model)
     current = ScreenArrangement(placement: arrangement.placement, resolution: resolution)
     return true
   }
 
   /// A saved role, a move back home or a removed Space no longer needs an override.
   private mutating func resolve(
-    _ setup: DisplaySetup, _ model: SpaceModel, _ prior: [ScreenRole: SpaceID]
+    _ setup: DisplaySetup, _ model: SpaceModel
   ) -> SpaceResolution {
     var spaces = baseline
     moves = moves.compactMap { move in
@@ -133,9 +135,7 @@ public struct SetupTracker: Equatable, Sendable {
       }
       return roles.isEmpty ? nil : DisplayMove(setup: setup, roles: roles)
     }
-    return SpaceMapper.resolution(
-      spaces: spaces, roles: setup.roles, spaceOrder: model.spaceOrder, focused: model.focusedSpace,
-      priorVisible: prior)
+    return SpaceResolution(spaces: spaces, order: model.spaceOrder)
   }
 
   /// Shows `space` on the display it is assigned to. False without an arrangement or for a

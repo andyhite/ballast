@@ -23,7 +23,8 @@ import Testing
       screen: desktop.screens[0], screens: desktop.screens, config: .defaults,
       windows: space.windows, floating: [], minimums: [:], frames: desktop.client.frames,
       anchors: saved)
-    let pass = LayoutPass(space: space, screen: 1, layout: .stack, state: .init(), input: input)
+    let pass = LayoutPass(
+      space: space, screen: 1, role: .builtIn, layout: .stack, state: .init(), input: input)
     spaces.commit(pass)
     for tile in pass.placed { desktop.client.frames[tile.window] = tile.frame }
     let ordinary = desktop.client.frames

@@ -45,8 +45,8 @@ private struct Scene {
     for (id, hide) in session.concealer.concealed { frames[id] = hide.restore }
     let members = space.windows.filter { session.isRevealable($0, desktop: desk) }
     let pass = LayoutPass(
-      space: space, screen: 1, layout: layout,
-      state: session.layoutStates[LayoutKey(space: work, screen: 1)] ?? .init(),
+      space: space, screen: 1, role: .builtIn, layout: layout,
+      state: session.layoutStates[LayoutKey(space: work, role: .builtIn)] ?? .init(),
       input: LayoutInput(bounds: bounds, windows: members, frames: frames))
     return session.place(pass, rollback: rollback, focus: focus, desktop: desk) { _ in
       var applier = FrameApplier()

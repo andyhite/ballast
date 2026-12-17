@@ -127,7 +127,7 @@ public struct SpaceSession: Sendable {
   public var concealer = Concealer()
   /// Shown-Space windows the layout had no room for, hidden until they fit again.
   public var overflowed: Set<WindowID> = []
-  /// Sizing and viewport belong to a Space on one display. Only a successful pass replaces
+  /// Sizing and viewport belong to a Space on one screen role. Only a successful pass replaces
   /// the frames used for navigation, miniatures and minimize notifications.
   public var layoutStates: [LayoutKey: SpaceLayoutState] = [:]
   public var placedFrames: [SpaceID: [WindowFrame]] = [:]
@@ -147,6 +147,35 @@ public struct SpaceSession: Sendable {
   var borrowed: [BorrowedPane] = []
 
   public init(model: SpaceModel) { self.model = model }
+
+  package func layoutState(for space: SpaceID) -> SpaceLayoutState? {
+    guard let role = setup.current?.resolution.spaces[space]?.role else { return nil }
+    return layoutStates[LayoutKey(space: space, role: role)]
+  }
+
+  package func layoutState(for space: SpaceID, resolved: ResolvedSpace, config: Configuration)
+    -> SpaceLayoutState
+  {
+    if let state = layoutStates[LayoutKey(space: space, role: resolved.role)] { return state }
+    var state = SpaceLayoutState()
+    state.applyPreferences(config.layouts, replacing: LayoutPreferences())
+    return state
+  }
+
+  package mutating func reconcile(
+    with config: Configuration, destinations: [SpaceID: SpaceID], recovery: inout Recovery,
+    key: (WindowID) -> WindowKey?
+  ) {
+    let removed = recovery.reconcile(&model, with: config, destinations: destinations, key: key)
+    guard !removed.isEmpty else { return }
+    for key in layoutStates.keys where removed[key.space] != nil { layoutStates[key] = nil }
+    for space in removed.keys {
+      placedFrames[space] = nil
+      anchorAreas[space] = nil
+      followsFocus.remove(space)
+      reflows.forget(space)
+    }
+  }
 
   public mutating func resetLayoutOverrides(preferences: LayoutPreferences) {
     setup.discardMoves(model: model)
@@ -256,16 +285,11 @@ public struct SpaceSession: Sendable {
   }
 
   private func layout(of space: SpaceID, on desktop: some SpaceDesktop) -> LayoutName {
-    let resolved = setup.current?.resolution.spaces[space]
-    if let working = desktop.workingLayouts, let resolved {
+    guard let resolved = setup.current?.resolution.spaces[space] else { return .stack }
+    if let working = desktop.workingLayouts {
       return working.layout(of: space, resolved: resolved)
     }
-    if let display = setup.current?.display(of: space),
-      let state = layoutStates[LayoutKey(space: space, screen: display)]
-    {
-      return state.layout
-    }
-    return resolved?.layout ?? .stack
+    return layoutStates[LayoutKey(space: space, role: resolved.role)]?.layout ?? resolved.layout
   }
 
   package func isInactiveMember(
@@ -506,8 +530,9 @@ public struct SpaceSession: Sendable {
         // A retry can finish restoring a Scrolling strip without a new layout pass.
         // Only trust the committed tile while it still shows on its own display.
         if targets[id] == nil, model.spaceID(containing: id) == space,
-          let display = setup.current?.display(of: space),
-          layoutStates[LayoutKey(space: space, screen: display)]?.layout == .scrolling,
+          let role = setup.current?.resolution.spaces[space]?.role,
+          let display = setup.current?.placement.displays[role],
+          layoutStates[LayoutKey(space: space, role: role)]?.layout == .scrolling,
           let tile = placedFrames[space]?.first(where: { $0.window == id }),
           FrameApplier.same(tile.frame.integral, record.restore),
           let screen = desktop.screens.first(where: { $0.id == display }),

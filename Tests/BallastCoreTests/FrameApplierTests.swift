@@ -370,9 +370,9 @@ private func pass(
       let input = LayoutInput(
         bounds: screen.visible, gap: 8, outerGap: 8, windows: space.windows,
         minimums: applier.learnedMinimums, frames: client.frames)
-      let key = LayoutKey(space: space.id, screen: screen.id)
+      let key = LayoutKey(space: space.id, role: .builtIn)
       let pass = LayoutPass(
-        space: space, screen: screen.id, layout: .stack,
+        space: space, screen: screen.id, role: .builtIn, layout: .stack,
         state: session.layoutStates[key] ?? .init(), input: input, motion: applier)
       var report = FrameReport()
       _ = try session.place(pass, desktop: desktop) { _ in

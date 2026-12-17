@@ -64,7 +64,7 @@ private struct Lab {
   @Test func resizedTileAndBarItemSurviveDetachingAndRejoiningTheOriginalHost() throws {
     var lab = Lab(focusSource: true)
     lab.displays([one])
-    let key = LayoutKey(space: lab.work, screen: one.id)
+    let key = LayoutKey(space: lab.work, role: .builtIn)
     var input = LayoutInput(
       bounds: .init(x: 0, y: 0, width: 1200, height: 800), windows: lab.windows(lab.work))
     var state = SpaceLayoutState(layout: .stack)
@@ -75,10 +75,11 @@ private struct Lab {
     func tiles() throws -> [WindowFrame] {
       let space = try #require(lab.model.space(lab.work))
       let screen = try #require(lab.session.setup.current?.display(of: lab.work))
-      let saved = try #require(lab.session.layoutStates[LayoutKey(space: space.id, screen: screen)])
+      let saved = try #require(lab.session.layoutStates[LayoutKey(space: space.id, role: .builtIn)])
       let current = LayoutInput(bounds: input.bounds, windows: space.windows)
-      return LayoutPass(space: space, screen: screen, layout: .stack, state: saved, input: current)
-        .placed
+      return LayoutPass(
+        space: space, screen: screen, role: .builtIn, layout: .stack, state: saved, input: current
+      ).placed
     }
 
     func checkBar(_ labels: [String], hosts: [WindowID]) {

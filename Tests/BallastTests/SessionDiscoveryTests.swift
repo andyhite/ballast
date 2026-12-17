@@ -173,7 +173,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     let input = LayoutInput(bounds: first.desk.screens[1].frame, windows: space.windows)
     first.session.commit(
       LayoutPass(
-        space: space, screen: 2, layout: .stack,
+        space: space, screen: 2, role: .external(1), layout: .stack,
         state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
     let name = try #require(first.desk.tracker.name(of: b))
     let captured = try WindowObserver.commitAnchor(
@@ -1745,7 +1745,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     let input = LayoutInput(bounds: run.desk.screens[0].frame, windows: space.windows)
     run.session.commit(
       LayoutPass(
-        space: space, screen: 1, layout: .stack,
+        space: space, screen: 1, role: .builtIn, layout: .stack,
         state: SpaceLayoutState(layout: .stack, primaryRatio: 0.5), input: input))
     let name = try #require(run.desk.tracker.name(of: a))
     do {

@@ -132,6 +132,11 @@ private struct Unrecognized: Error {}
     #expect(DisplaySetup(hasBuiltIn: false, externalCount: 1).roles == [.external(1)])
   }
 
+  @Test func negativeCountsHaveNoExternalRoles() {
+    #expect(DisplaySetup(hasBuiltIn: true, externalCount: -1).roles == [.builtIn])
+    #expect(DisplaySetup(hasBuiltIn: false, externalCount: .min).roles.isEmpty)
+  }
+
   @Test func emptySnapshotSuspendsPlacement() throws {
     #expect(SetupRecognizer.recognize([]) == .suspended)
   }

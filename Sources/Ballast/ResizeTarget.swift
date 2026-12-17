@@ -12,13 +12,12 @@ struct ResizeTarget: Sendable {
     _ session: SpaceSession, dragging: WindowID?, layout: LayoutName, tracker: some WindowTracking
   ) -> Bool {
     let id = name.window
-    let key = LayoutKey(space: space, screen: screen)
     return id == (dragging ?? session.model.focusTarget) && layout == self.layout
       && session.comparison.id == nil && session.isShown(space)
       && session.setup.current?.display(of: space) == screen
       && session.model.spaceID(containing: id) == space
       && session.model.space(space)?.floating.contains(id) == floating
-      && session.layoutStates[key]?.maximized == nil && session.concealer.concealed[id] == nil
+      && session.layoutState(for: space)?.maximized == nil && session.concealer.concealed[id] == nil
       && tracker.isPresent(id) && tracker.name(of: id)?.lifetime == name.lifetime
   }
 }
