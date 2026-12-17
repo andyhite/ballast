@@ -96,7 +96,7 @@ struct AdoptionRulesTests {
       let draft = rule(pattern)
       #expect(config.wouldApply(draft, title: title, identifier: nil) == matches)
       config.setRule(draft)
-      #expect(config.ignores("app", title: title) == matches)
+      #expect(config.attaches("app", title: title) == matches)
       #expect((draft.id == rule(title).id) == matches)
       #expect(config.wouldApply(rule(title), title: pattern, identifier: nil) == matches)
     }
@@ -115,8 +115,8 @@ struct AdoptionRulesTests {
     config.appRules = [rule("STRASSE")]
     let prefix = comparison == .startsWith || comparison == .contains
     let suffix = comparison == .endsWith || comparison == .contains
-    #expect(config.ignores("app", identifier: "Straße 1") == prefix)
-    #expect(config.ignores("app", identifier: "1 Straße") == suffix)
+    #expect(config.attaches("app", identifier: "Straße 1") == prefix)
+    #expect(config.attaches("app", identifier: "1 Straße") == suffix)
     config.appRules.append(rule("Straße"))
     #expect(config.validate().map(\.path) == ["appRules[1].bundleID"])
   }

@@ -35,10 +35,14 @@ private let editorB = WindowID(pid: 20, number: 202)
       #expect(
         WindowClassifier.classify(candidate(editorA, nil, subrole), ownPID: 1) == .unresolved)
     }
-    for subrole in ["AXSystemDialog", "AXSystemFloatingWindow", "AXUnknown"] {
+    for subrole in ["AXSystemDialog", "AXSystemFloatingWindow"] {
       #expect(
         WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 1) == .excluded)
     }
+    // AXUnknown can precede the real type.
+    #expect(
+      WindowClassifier.classify(candidate(editorA, "AXWindow", "AXUnknown"), ownPID: 1)
+        == .unresolved)
     #expect(WindowClassifier.classify(candidate(editorA, "AXSheet", nil), ownPID: 1) == .excluded)
   }
 
@@ -70,7 +74,7 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([]).isEmpty)
     #expect(discover([], direct: 4, role: "AXSheet", subrole: nil).isEmpty)
     #expect(discover([]).isEmpty)
-    #expect(discover([], direct: 5, role: "AXUnknown", subrole: "AXDialog").isEmpty)
+    #expect(discover([], direct: 5, role: "AXUnknown", subrole: "AXSystemDialog").isEmpty)
     #expect(discover([]).isEmpty)
     #expect(discover([], direct: 6, role: "AXSheet", subrole: "AXUnknown").isEmpty)
     #expect(discover([]).isEmpty)
