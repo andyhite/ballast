@@ -66,7 +66,18 @@ public struct WindowDrag: Equatable, Sendable {
   private enum Motion { case unknown, resize, move }
   private var history = Motion.unknown
   /// The pointer at the current sample.
-  public var pointer: CGPoint
+  public var pointer: CGPoint {
+    willSet {
+      guard history == .unknown, pointer != newValue, !movedBothEdges else { return }
+      // A size limit can stop the edge before the first sample while the pointer travels on.
+      let tolerance = FrameApplier.tolerance
+      if (pointer.x != newValue.x && abs(end.width - start.width) > tolerance)
+        || (pointer.y != newValue.y && abs(end.height - start.height) > tolerance)
+      {
+        history = .resize
+      }
+    }
+  }
 
   public init(window: WindowID, start: CGRect, end: CGRect, pointer: CGPoint) {
     self.window = window

@@ -411,6 +411,53 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(target == nil)
   }
 
+  @Test func pointerTravelPastAnAlreadyStoppedEdgeNeedsNoSampleAtTheGrip() {
+    let displays = [
+      (one, CGRect(x: 0, y: 0, width: 1200, height: 800)),
+      (two, CGRect(x: 1200, y: 0, width: 1200, height: 800)),
+    ]
+    let left = WindowFrame(primary, CGRect(x: 0, y: 0, width: 600, height: 800))
+    let cases: [(WindowID, CGFloat, CGFloat, [CGFloat], DragOutcome)] = [
+      (top, 600, 500, [535, 525, 480], .run([.resize(.columns, by: 100, edge: .leading)])),
+      (top, 600, 500, [535, 525, 520], .run([.resize(.columns, by: 100, edge: .leading)])),
+      (top, 600, 650, [665, 700, 750], .run([.resize(.columns, by: -50, edge: .leading)])),
+      (float, 500, 600, [1180, 1185, 1220], .keep),
+    ]
+    for (window, width, x, samples, expected) in cases {
+      let start = CGRect(x: 600, y: 0, width: width, height: 800)
+      let end = CGRect(x: x, y: 0, width: 1200 - x, height: 800)
+      let frames = [left, WindowFrame(window, start)]
+      var drag = WindowDrag(
+        window: window, start: start, end: end, pointer: CGPoint(x: samples[0], y: 400))
+      for x in samples.dropFirst() {
+        drag.end = end
+        drag.pointer = CGPoint(x: x, y: 400)
+        #expect(
+          drag.dropTarget(
+            space: one, frames: frames, floats: [float], floating: window == float,
+            displays: displays, spaceBar: bar) == nil)
+      }
+      drag.end = end
+      drag.pointer = CGPoint(x: samples.last!, y: 400)
+      #expect(
+        drag.resolve(
+          space: one, frames: frames, floats: [float], floating: window == float,
+          displays: displays, spaceBar: bar) == expected)
+    }
+  }
+
+  @Test func onlyPointerTravelAlongTheChangedAxisIdentifiesAStoppedResize() {
+    let end = CGRect(x: 500, y: 0, width: 500, height: 500)
+    var drag = sampled(
+      top, [(end, CGPoint(x: 700, y: 470)), (end, CGPoint(x: 710, y: 470))])
+    #expect(land(drag).1 == .tile(bottom))
+    drag.end = end
+    drag.pointer = CGPoint(x: 710, y: 520)
+    let (outcome, target) = land(drag)
+    #expect(target == nil)
+    #expect(outcome == .run([.resize(.rows, by: 100, edge: .trailing)]))
+  }
+
   @Test func repeatedTitleBarSamplesPreserveThePreviewAndDrop() {
     let cases: [(CGRect, CGPoint, DropTarget?, DragOutcome)] = [
       (
