@@ -59,6 +59,14 @@ package struct SessionRestoration {
     waiting[pid] = nil
   }
 
+  private func isClosing(_ id: UUID, in key: WindowKey) -> Bool {
+    func contains(_ closes: Closes?) -> Bool {
+      guard let closes else { return false }
+      return closes.started == key.started && closes.hints.contains(id)
+    }
+    return contains(recent[key.pid]) || contains(waiting[key.pid])
+  }
+
   /// Destroy notifications can arrive in a burst just before a quit. Require a full
   /// interval between two timer sweeps, not merely another notification from that burst.
   package mutating func tick(runningStart: (Int32) -> Double?) {
@@ -105,6 +113,7 @@ package struct SessionRestoration {
       for arrival in arrivals where arrival.identity.app == record.identity.app {
         let id = arrival.key.id
         guard waiting(arrival) else { continue }
+        if isClosing(hint.id, in: arrival.key) { return true }
         if case .ordinary = arrival.placement,
           arrival.key.started > hint.lastSeen.timeIntervalSince1970
         {
@@ -224,7 +233,7 @@ package struct SessionRestoration {
     var restored = false
     for hint in hints where !retired.contains(hint.id) {
       if anchors[hint.id] == nil, let key = plan.claims[hint.id], let arrival = byKey[key],
-        live[key.id] == nil,
+        live[key.id] == nil, !isClosing(hint.id, in: key),
         model.spaceID(containing: key.id) != nil,
         case .restore(_, let placement) = plan.decisions[key]
       {
@@ -279,6 +288,8 @@ package struct SessionRestoration {
               || (saved.durableWindow != nil && saved.durableWindow == identity.durableWindow))
         }
         if !conflicts.isEmpty && unresolved.contains(identity.app) { continue }
+        // A quick reopen gets a fresh entry only after the old close survives a tick.
+        if conflicts.contains(where: { isClosing($0.id, in: arrival.key) }) { continue }
         retired.formUnion(conflicts.map(\.id))
         returned.remove(id)
         if let old { retired.insert(old.id) }

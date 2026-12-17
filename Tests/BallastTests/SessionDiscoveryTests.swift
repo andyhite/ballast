@@ -1537,6 +1537,58 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.desk.moves.isEmpty)
   }
 
+  @Test(arguments: [0, 1, 2], [false, true])
+  func sameProcessReopenDoesNotClaimAClosingDocument(ticks: Int, unresolved: Bool) throws {
+    let saved = hint(a)
+    let store = try launch([saved])
+    let run = Run(store: store)
+    let peers = unresolved ? [d] : []
+    run.list([a] + peers)
+    try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
+    #expect(run.order == (unresolved ? [] : [a]))
+    run.list(peers, alive: Set(peers))
+    run.list(peers, alive: Set(peers))
+    try run.pass(evidence: { _ in .init(app: app) })
+    for _ in 0..<ticks { run.tick() }
+
+    run.list([b] + peers)
+    func reopened(_ id: WindowID) -> SessionMatcher.Identity {
+      id == b ? identity(a) : identity(id)
+    }
+    try run.pass(evidence: reopened)
+    #expect(run.session.model.spaceID(containing: b) == ordinary)
+    if ticks < 2 {
+      #expect(store.load(try #require(store.generation)).contains { $0.id == saved.id })
+    }
+    for _ in ticks..<2 { run.tick() }
+    try run.pass(evidence: reopened)
+    #expect(run.session.model.spaceID(containing: b) == ordinary)
+    let records = store.load(try #require(store.generation))
+    #expect(!records.contains { $0.id == saved.id })
+    #expect(records.filter { $0.record.identity == identity(a) }.map(\.space) == [ordinary])
+  }
+
+  @Test(arguments: [true, false])
+  func reopenBeforeConfirmationOfANewlyObservedClose(quit: Bool) throws {
+    let store = try launch()
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    let token = try #require(store.generation)
+    let saved = try #require(store.load(token).first)
+    run.list([], alive: [])
+    run.list([], alive: [])
+    run.list([b])
+    try run.pass(evidence: { _ in identity(a) })
+    run.tick()
+    if quit { run.quitApps() }
+    run.tick()
+    try run.pass(evidence: { _ in identity(a) })
+    let records = store.load(try #require(store.generation))
+    #expect(records.map(\.record.identity) == [identity(a)])
+    #expect((records.first?.id == saved.id) == quit)
+  }
+
   @Test(arguments: [true, false])
   @MainActor func optOutDuringCollectionCannotMoveOrResave(clear: Bool) throws {
     let store = try launch([hint(a)])
