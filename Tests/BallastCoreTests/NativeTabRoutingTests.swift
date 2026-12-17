@@ -292,6 +292,59 @@ extension SpaceSession {
     #expect(!desk.physical.moved.contains(c))
   }
 
+  @Test(arguments: [false, true])
+  func failedWindowListPreservesTilesUntilAnExplicitAnswer(focused: Bool) {
+    let desk = TabDesktop()
+    var session = makeSession()
+    let space = session.model.focusedSpace
+    var discovery = WindowDiscovery<WindowID>()
+    func observe(_ listed: [WindowID]?, direct: WindowID? = nil, visible: Bool = true)
+      -> NativeTabRouting<String>.Change
+    {
+      let found = discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { $0 },
+        candidate: { id, _ in
+          WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+        }, confirmed: { id, _ in visible && id == direct })
+      let change = desk.routes.reconcile(
+        listed: found.map(\.0), alive: listed == nil ? [] : [a, b, c, other], afterPause: true,
+        listing: discovery.listing
+      ) { $0 == a ? "bar" : nil }
+      session.apply(change.delta, desk: desk)
+      let scheduled = session.reflows.recover(
+        from: discovery.listing, listed: desk.routes.listed, shown: [space], settling: false)
+      #expect(!scheduled)
+      return change
+    }
+    func tiles() -> [WindowFrame] {
+      let windows = session.model.spaces[0].windows.filter { desk.target($0) != nil }
+      return StackLayout.arrange(LayoutInput(bounds: bounds, windows: windows)).tiles
+    }
+
+    _ = observe([c, a, other])
+    _ = observe([c, a])  // The other window is on another macOS Space.
+    let original = tiles()
+    #expect(original.map(\.window) == [c, a])
+    let names = [c, a, other].map(desk.routes.name)
+    for answer: [WindowID]? in [nil, [c, a]] {
+      let change = observe(answer, direct: focused ? c : nil)
+      #expect(change.delta.isEmpty && change.closed.isEmpty && change.retargeted.isEmpty)
+      #expect([c, a, other].map(desk.routes.name) == names)
+      #expect(tiles() == original && session.reflows.pending.isEmpty)
+    }
+
+    let unconfirmed = observe(nil, direct: b, visible: false)
+    #expect(unconfirmed.delta.isEmpty && desk.routes.name(of: b) == nil)
+    let arrival = observe(nil, direct: b)
+    #expect(arrival.delta.added == [b] && arrival.closed.isEmpty)
+    #expect(session.model.spaces[0].windows == [c, a, other, b])
+    #expect([c, a, other, b].compactMap(desk.target) == [c, a, b])
+    let empty = observe([])
+    #expect(empty.delta.listingChanged && empty.closed.isEmpty)
+    #expect(tiles().isEmpty)
+    #expect([c, a, other, b].allSatisfy { desk.routes.name(of: $0) != nil })
+  }
+
   @Test func relistingAfterASwitchCompletesTheSkippedHide() throws {
     let desk = TabDesktop()
     var session = makeSession()

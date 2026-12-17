@@ -45,8 +45,8 @@ public enum WindowClassifier {
   }
 }
 
-/// Missing metadata prevents a complete restoration snapshot, not use of other known tiles.
-package enum WindowListing {
+/// A failed AXWindows read supplies only direct evidence. Partial lists lack some metadata.
+public enum WindowListing {
   case failed, partial, complete
 }
 
@@ -328,11 +328,10 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
   @discardableResult
   public mutating func reconcile(
     pid: Int32, listed now: [WindowID]?, alive: Set<WindowID>?, replaced: Set<WindowID> = [],
-    afterPause: Bool = false
+    afterPause: Bool = false, listing: WindowListing = .complete
   ) -> WindowDelta {
     guard let now else { return WindowDelta() }
     var delta = WindowDelta()
-    let present = Set(now)
     for window in now {
       if listed.insert(window).inserted { delta.listingChanged = true }
       if tracked[window] == nil {
@@ -345,6 +344,8 @@ public struct WindowTracker: WindowTracking, Equatable, Sendable {
       }
       tracked[window] = Tracked(name: WindowName(window: window))
     }
+    guard listing != .failed else { return delta }
+    let present = Set(now)
     for window in tracked.keys.sorted(by: order)
     where window.pid == pid && !present.contains(window) {
       if listed.remove(window) != nil { delta.listingChanged = true }

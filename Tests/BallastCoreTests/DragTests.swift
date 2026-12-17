@@ -82,6 +82,40 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(after.space(one)?.windows == [top, primary, bottom, float])
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func unreadableDropRetilesOnlyItsSpaceAndReportsTheWindow(resize: Bool, timeout: Bool) {
+    let start = frames[0].frame
+    var live = start
+    if resize { live.size.width += 100 } else { live.origin.x += 600 }
+    var drag = WindowDrag(window: primary, start: start, end: live, pointer: .zero)
+    let client = ScriptedClient([:])
+    if timeout { client.frameTimeouts.insert(primary) }
+    var passes: [SpaceID] = []
+    var reports: [WindowID] = []
+    let resolved = drag.finish(
+      frame: client.frame(of: primary), pointer: CGPoint(x: resize ? live.maxX : 700, y: 50),
+      space: one, tilePass: { passes.append($0) }, report: { reports.append($0) })
+    #expect(!resolved)
+    #expect(passes == [one])
+    #expect(reports == [primary])
+  }
+
+  @Test func dropUsesTheFinalFrameAndPointer() {
+    let start = frames[0].frame
+    var drag = WindowDrag(window: primary, start: start, end: start, pointer: .zero)
+    let moved = start.offsetBy(dx: 600, dy: 0)
+    let resolved = drag.finish(
+      frame: .success(moved), pointer: CGPoint(x: 700, y: 50), space: one,
+      tilePass: { _ in Issue.record("Unexpected recovery pass") },
+      report: { _ in Issue.record("Unexpected failure report") })
+    #expect(resolved)
+    #expect(drag.kept(in: frames).first?.frame == moved)
+    #expect(
+      drag.resolve(
+        space: one, frames: frames, floats: [float], floating: false, displays: displays,
+        spaceBar: bar) == .run([catalog("swap-right")]))
+  }
+
   @Test func dropOnATileNoSwapKeyReachesExchangesWithIt() {
     // From the primary, Swap Right reaches `top`; `bottom` is reachable by no heading.
     #expect(

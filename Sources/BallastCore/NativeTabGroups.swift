@@ -54,7 +54,8 @@ public struct NativeTabGroups<Bar: Hashable> {
   /// Use the same listing just reconciled by the tracker. A nil listing leaves its last
   /// `listed` set intact, but that set cannot tell us which tab is actionable now.
   public mutating func reconcile(
-    listed: [WindowID]?, tracker: WindowTracker, bar: (WindowID) -> Bar?
+    listed: [WindowID]?, tracker: WindowTracker, listing: WindowListing = .complete,
+    bar: (WindowID) -> Bar?
   ) {
     var hosts: [Bar: WindowID] = [:]
     var ambiguous: Set<Bar> = []
@@ -71,8 +72,16 @@ public struct NativeTabGroups<Bar: Hashable> {
     for token in ambiguous { hosts[token] = nil }
 
     for token in groups.keys {
-      groups[token]?.active = nil
       guard let members = groups[token]?.lifetimes else { continue }
+      // Direct evidence for another window says nothing about this bar's selection.
+      if listing == .failed, hosts[token] == nil,
+        members.allSatisfy({ window, lifetime in
+          bars[window] == nil && tracker.name(of: window)?.lifetime == lifetime
+        })
+      {
+        continue
+      }
+      groups[token]?.active = nil
       // If the final two tabs split and both lose the bar, keep the last host in its slot.
       // A lone listed member with unlisted siblings is still only a candidate.
       var unconfirmed: WindowID?

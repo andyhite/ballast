@@ -44,6 +44,21 @@ public struct WindowDrag: Equatable, Sendable {
     self.pointer = pointer
   }
 
+  /// An unreadable drop cannot safely infer a swap or resize from an earlier frame.
+  package mutating func finish(
+    frame: Result<CGRect, FrameError>, pointer: CGPoint, space: SpaceID,
+    tilePass: (SpaceID) -> Void, report: (WindowID) -> Void
+  ) -> Bool {
+    guard case .success(let frame) = frame else {
+      tilePass(space)
+      report(window)
+      return false
+    }
+    end = frame
+    self.pointer = pointer
+    return true
+  }
+
   /// A size change with one edge held in place and the pointer on the opposite, moved edge
   /// resizes (floats keep theirs). A title-bar move shifts both edges or leaves the pointer
   /// inside the window, so a size macOS changed on the way is not a resize. Otherwise the

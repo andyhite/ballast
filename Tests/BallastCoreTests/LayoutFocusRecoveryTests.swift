@@ -160,7 +160,9 @@ extension LayoutFocusTests {
           }, confirmed: { _, _ in true })
       }
       guard let windows else { return false }
-      let change = routes.reconcile(listed: windows.map(\.0), alive: nil) { _ in nil }
+      let change = routes.reconcile(
+        listed: windows.map(\.0), alive: nil, listing: discovery.listing
+      ) { _ in nil }
       #expect(change.delta.isEmpty && change.retargeted.isEmpty)
       if failed {
         #expect(discovery.listing == .failed)
@@ -177,7 +179,7 @@ extension LayoutFocusTests {
     #expect(!reconcile())
     client.base.frameTimeouts = []
     now += OwnerGate.cooldown
-    if withSheet { #expect(!reconcile(failed: true)) }
+    #expect(!reconcile(failed: true))
     #expect(scene.session.reflows.pending.isEmpty)
     #expect(reconcile())
     #expect(!reconcile())

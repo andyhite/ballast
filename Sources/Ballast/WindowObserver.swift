@@ -1528,10 +1528,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let id = drag.window
     guard isPresent(id), concealer.concealed[id] == nil,
       let space = model.spaceID(containing: id).flatMap(model.space), isShown(space.id),
-      case .success(let end) = axClient.frame(of: id)
+      drag.finish(
+        frame: axClient.frame(of: id), pointer: pointer, space: space.id,
+        tilePass: { tilePass(raising: false, only: [$0]) },
+        report: { window in report { "Could not read the final frame of \($0(window))" } })
     else { return }
-    drag.end = end
-    drag.pointer = pointer
     let outcome = drag.resolve(
       space: space.id, frames: placedFrames[space.id] ?? [], floats: space.floating,
       floating: space.floating.contains(id) || layout(of: space.id) == .floating,
@@ -1705,7 +1706,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         })
       let bars = discovery.tabBars(for: windows) { self.attribute($0, $1) }
       let change = routes.reconcile(
-        listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused
+        listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused,
+        listing: discovery.listing
       ) { bars[$0] }
       for (host, element) in windows {
         guard let id = routes.tile(for: host) else { continue }
@@ -1763,8 +1765,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       app.complete = false
       if wasComplete { restart.changed() }
-      let gap = app.routes.reconcile(listed: nil, alive: nil) { _ in nil }
-      if !gap.retargeted.isEmpty { targetsChanged(gap.retargeted, in: app) }
       return
     }
     recovery.retarget(change.retargeted, from: key) { id in
@@ -2990,7 +2990,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// `gate.complete`, a window left out because its role read timed out voids the listing.
   private func standardWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
     var discovery = WindowDiscovery<AXUIElement>()
-    return standardWindows(app, discovery: &discovery, direct: nil, isPoll: false)
+    let windows = standardWindows(app, discovery: &discovery, direct: nil, isPoll: false)
+    return discovery.listing == .failed ? nil : windows
   }
 
   private func standardWindows(
@@ -3000,8 +3001,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let result = gate.askAX(app.info.pid) {
       AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
     }
-    guard result != .cannotComplete, result != .notImplemented else { return nil }
     let elements = result == .success ? value as? [AXUIElement] : nil
+    if elements == nil {
+      windowLog.info("pid \(app.info.pid): AXWindows failed (AXError \(result.rawValue))")
+    }
+    guard result != .cannotComplete else { return nil }
     let windows = discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
       known: app.windows,
