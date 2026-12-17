@@ -1,5 +1,6 @@
-@testable import BallastCore
 import Testing
+
+@testable import BallastCore
 
 private let finder1 = WindowID(pid: 10, number: 1)
 private let finder2 = WindowID(pid: 10, number: 2)
