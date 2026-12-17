@@ -43,7 +43,7 @@ struct BallastMenu: View {
     SettingsButton(title: "Settings…")
     Divider()
     Button {
-      NSApp.terminate(nil)
+      controller.quit()
     } label: {
       Label("Quit Ballast", systemImage: "power")
     }

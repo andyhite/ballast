@@ -14,6 +14,38 @@ package enum QuitRestoration {
   }
 }
 
+package enum ExitPhase {
+  case idle, menuRestore, systemRestore, ready
+
+  package mutating func finish(hidden: [String]?, mayHaveRecords: @autoclosure () -> Bool)
+    -> QuitDecision
+  {
+    defer { self = .ready }
+    if self == .systemRestore { return .reply }
+    if let hidden {
+      guard !hidden.isEmpty else { return .exit }
+      return .notify(
+        "Ballast couldn’t restore these windows:\n\n" + hidden.joined(separator: "\n")
+          + "\n\nReopen Ballast with Accessibility access to try again.")
+    }
+    guard mayHaveRecords() else { return .exit }
+    return .confirm(
+      "Some windows may stay hidden. Turn Accessibility access back on for Ballast before "
+        + "quitting, or reopen Ballast with access to restore them.")
+  }
+
+  package mutating func confirm(quitAnyway: Bool) -> Bool {
+    if !quitAnyway { self = .idle }
+    return quitAnyway
+  }
+}
+
+package enum QuitDecision: Equatable {
+  case exit, reply
+  case confirm(String)
+  case notify(String)
+}
+
 extension SpaceSession {
   /// Finish on the original display generation, before the worker invalidates queued work.
   /// A display change or sleep still cancels the remaining moves and their pending anchors.

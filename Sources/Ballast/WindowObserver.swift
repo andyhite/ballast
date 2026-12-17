@@ -662,23 +662,23 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   /// The worker may have finished pausing or refused startup since macOS asked to quit.
-  func restoreAndStop(screens: [ScreenArea], then done: @escaping @Sendable () -> Void) {
+  func restoreAndStop(screens: [ScreenArea], then done: @escaping @Sendable ([String]?) -> Void) {
     perform {
       self.screens = screens
       switch QuitRestoration(
         access: AXIsProcessTrusted(), observing: self.timer != nil, paused: self.paused)
       {
-      case .immediate: break
+      case .immediate: done(nil)
       case .recorded:
-        return self.restoreRecorded(screens: screens) { _ in done() }
+        self.restoreRecorded(screens: screens) { _, kept in done(kept) }
       case .paused:
-        _ = self.restorePaused(leaving: true)
+        done(self.restorePaused(leaving: true))
       case .active:
         self.prepareForRestore()
-        self.revealAll()
+        let labels = self.revealAll()
         self.end()
+        done(labels)
       }
-      done()
     }
   }
 
@@ -713,31 +713,38 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
   /// Emergency restore while nothing is observed. Forget closed and restored hides without
   /// adopting windows or changing Space order. `done` gets a report on the worker thread.
-  func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String) -> Void) {
+  func restoreRecorded(screens: [ScreenArea], done: @escaping @Sendable (String, [String]?) -> Void)
+  {
     perform {
       guard self.timer == nil, !self.paused else {
-        return done("Ballast is already managing windows")
+        return done("Ballast is already managing windows", nil)
       }
       guard systemIdentity.isAvailable else {
-        return done("Not restored: windows cannot be identified; their records are kept")
+        return done("Not restored: windows cannot be identified; their records are kept", nil)
       }
       do {
+        var kept: [String] = []
         let report = try self.store.restoreRecorded { state in
           let apps = self.restoreApps(for: state.hidden)
           let alive = state.includingHiddenHosts(in: Self.aliveWindows()) {
             apps[$0.pid]?.windows[$0] != nil
           }
-          return state.restoreHidden(
+          let restored = state.restoreHidden(
             screens: screens, started: { apps[$0]?.started ?? Self.processStart($0) }, alive: alive,
             client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch),
             unminimizable: { !self.hiddenForRestore(apps[$0.pid]) })
+          kept = state.hidden.map {
+            let id = $0.window.id
+            return ReportAudience.user.window(id, app: apps[id.pid]?.info.name)
+          }
+          return restored
         } onSaveError: { error in
           windowLog.error(
             "recovery state not saved: \(error.localizedDescription, privacy: .public)")
         }
-        done(report)
+        done(report, kept)
       } catch {
-        return done("Not restored: \(error)")
+        return done("Not restored: \(error)", nil)
       }
     }
   }
@@ -2541,7 +2548,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Ballast minimized in an app the user hid stays minimized, since showing it would unhide
   /// the app; its record is kept, as is every record of a window that did not verifiably
   /// come back.
-  private func revealAll() {
+  private func revealAll() -> [String] {
     session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
@@ -2549,11 +2556,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       client: axClient)
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
-    report { label in
-      kept.isEmpty
-        ? "Showing all windows"
-        : "Showing all windows except " + kept.map(label).joined(separator: ", ")
-    }
+    return (kept + session.pendingComparisonReturns).map(displayLabel)
   }
 
   /// The desktop a Space transition drives from this thread. `slide` plays when the switch

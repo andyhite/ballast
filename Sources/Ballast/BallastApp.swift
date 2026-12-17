@@ -863,7 +863,7 @@ final class Controller {
   /// and keeping every Space's saved membership and order.
   func restoreHidden() {
     guard settingsStatus.holdReason != nil, gate.isObserving else { return }
-    makeObserver().restoreRecorded(screens: Self.screens()) { report in
+    makeObserver().restoreRecorded(screens: Self.screens()) { report, _ in
       DispatchQueue.main.async { self.report = report }
     }
   }
@@ -956,15 +956,65 @@ final class Controller {
       })
   }
 
-  /// Shows every hidden window before exiting. Anything that would not come back keeps its
-  /// recovery record for the next launch.
+  @ObservationIgnored private var exitPhase = ExitPhase.idle
+
+  func quit() {
+    guard exitPhase == .idle else { return }
+    if AXIsProcessTrusted() {
+      restoreForExit(.menuRestore)
+    } else {
+      finishQuit(nil)
+    }
+  }
+
+  // Only the menu can ask a question, before starting AppKit termination. A system
+  // request during restoration takes over the pending reply without showing an alert.
   func prepareForExit() -> NSApplication.TerminateReply {
-    guard AXIsProcessTrusted() else { return .terminateNow }
-    stopWatching()
-    makeObserver().restoreAndStop(screens: Self.screens()) {
-      DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+    switch exitPhase {
+    case .ready: return .terminateNow
+    case .idle:
+      guard AXIsProcessTrusted() else { return .terminateNow }
+      restoreForExit(.systemRestore)
+    case .menuRestore, .systemRestore: exitPhase = .systemRestore
     }
     return .terminateLater
+  }
+
+  private func restoreForExit(_ phase: ExitPhase) {
+    exitPhase = phase
+    stopWatching()
+    makeObserver().restoreAndStop(screens: Self.screens()) { kept in
+      DispatchQueue.main.async { self.finishQuit(kept) }
+    }
+  }
+
+  private func finishQuit(_ kept: [String]?) {
+    let wasRestoring = exitPhase == .menuRestore
+    switch exitPhase.finish(hidden: kept, mayHaveRecords: unmanagedRestoration() != .shown) {
+    case .reply:
+      NSApp.reply(toApplicationShouldTerminate: true)
+      return
+    case .exit: break
+    case .confirm(let text):
+      let alert = NSAlert()
+      alert.messageText = "Quit Ballast anyway?"
+      alert.informativeText = text
+      alert.addButton(withTitle: "Quit Anyway")
+      alert.addButton(withTitle: "Cancel")
+      NSApp.activate()
+      guard exitPhase.confirm(quitAnyway: alert.runModal() == .alertFirstButtonReturn) else {
+        if wasRestoring { refreshTrust() }
+        return
+      }
+    case .notify(let text):
+      let alert = NSAlert()
+      alert.messageText = "Some windows are still hidden"
+      alert.informativeText = text
+      alert.addButton(withTitle: "Quit Ballast")
+      NSApp.activate()
+      alert.runModal()
+    }
+    NSApp.terminate(nil)
   }
 
   /// An update ready to replace and relaunch Ballast, and why it waits, if it does.

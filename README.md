@@ -314,6 +314,7 @@ You can still update by hand: choose **Quit Ballast**, download the [latest rele
 macOS keeps Ballast’s Accessibility access across an update when both copies have the same code requirement. To check before replacing, open the new DMG and compare `codesign --display --requirements - /Applications/Ballast.app` with `codesign --display --requirements - /Volumes/Ballast/Ballast.app`. Matching `designated =>` lines keep access. Different lines mean you’ll grant access again.
 
 **Uninstall:** Turn off **Settings → General → Launch at Login**, then choose **Quit Ballast** to restore hidden windows.
+If Ballast warns that windows may stay hidden, cancel and turn Accessibility access back on before quitting. If it lists windows it couldn’t restore, reopen Ballast with access to retry before uninstalling.
 
 - **Homebrew:** Run `brew uninstall --cask ballast` to keep your settings, or `brew uninstall --zap --cask ballast` to erase settings, recovery data, update preferences and cached downloads too.
 - **DMG:** Delete `/Applications/Ballast.app`. To erase saved data too, delete `~/.config/ballast`, `~/Library/Application Support/Ballast` and `~/Library/Caches/io.github.andyhite.ballast`, then run `defaults delete io.github.andyhite.ballast`.
