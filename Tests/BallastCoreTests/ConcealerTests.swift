@@ -106,6 +106,40 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
 @Suite struct ConcealerTests {
   let window = CGRect(x: 100, y: 100, width: 800, height: 600)
 
+  @Test(arguments: [true, false])
+  func heldQuitRestoresOnlyWithAccessAndKeepsUnverifiedRecords(access: Bool) throws {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var state = crashedSession([notes1, notes2, terminal], screens: [laptop], client: client)
+    let legacy = RecoveryRecord(window: key(clamper), restore: window, minimized: true)
+    state.hidden.append(legacy)
+    client.frames[clamper] = window
+    client.minimized = [clamper]
+    let original = state
+    let parked = client.frames
+    client.stateReads = []
+    client.unresponsive = [notes1.pid]
+    let gated = GatedClient(client, gate: OwnerGate(clock: { 0 }))
+    switch QuitRestoration(access: access, observing: false, paused: false) {
+    case .immediate: break
+    case .recorded:
+      let back = state.restoreHidden(
+        screens: [laptop], started: { _ in 1000 }, client: gated,
+        unminimizable: { $0 != clamper })
+      #expect(back == [key(terminal)])
+    case .paused, .active: Issue.record("A held session has no live windows to manage")
+    }
+    if access {
+      #expect(client.frames[terminal] == window)
+      #expect(client.stateReads.filter { $0.pid == notes1.pid }.count == 1)
+      #expect(state.hidden == original.hidden.filter { $0.window.id != terminal })
+      #expect(state.spaces == original.spaces)
+    } else {
+      #expect(state == original && client.frames == parked)
+      #expect(client.stateReads.isEmpty)
+    }
+    #expect(client.minimizeCalls.isEmpty)
+  }
+
   @Test func laptopPrefersCompletelyOffscreen() {
     let spot = Concealer.parkingSpots(for: window, on: [laptop]).first
     #expect(spot == CGRect(x: 1512, y: 981, width: 800, height: 600))

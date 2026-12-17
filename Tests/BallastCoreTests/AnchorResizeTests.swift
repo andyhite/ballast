@@ -144,6 +144,34 @@ import Testing
     #expect(rig.session.anchors[window] == saved)
   }
 
+  @Test(arguments: [true, false])
+  func shutdownFinishesBeforeInvalidationUnlessDisplaysAlreadyChanged(current: Bool) throws {
+    var rig = try Rig(.stack)
+    try rig.run()
+    #expect(rig.session.save(to: rig.desktop))
+    rig.animated = true
+    try rig.run(.resize(rig.first, .columns, by: 50))
+    try rig.advance(at: 1.04)
+    let intermediate = rig.desktop.client.frames
+    let first = try rig.frame(rig.first)
+    let second = try rig.frame(rig.second)
+    try #require(intermediate[rig.first] != first && intermediate[rig.second] != second)
+    var valid = current
+    #expect(
+      rig.session.prepareForRestore(
+        motion: &rig.applier, dragging: nil, desktop: rig.desktop,
+        motionIsCurrent: { valid }, invalidate: { valid = false }))
+    #expect(!valid && !rig.applier.isAnimating)
+    if current {
+      #expect(rig.desktop.client.frames[rig.first] == first)
+      #expect(rig.desktop.client.frames[rig.second] == second)
+      #expect(try rig.savedAnchor() == WindowAnchor(width: 0.45, height: 0.25))
+    } else {
+      #expect(rig.desktop.client.frames == intermediate)
+      #expect(try rig.savedAnchor() == WindowAnchor(width: 0.4, height: 0.25))
+    }
+  }
+
   @Test(arguments: [false, true])
   func rejectedOrCancelledMotionDiscardsOnlyThePendingResize(cancel: Bool) throws {
     var rig = try Rig(.stack)

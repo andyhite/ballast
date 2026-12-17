@@ -254,12 +254,15 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   /// it (`started`), or whose window did not verifiably come back, is kept. Returns the
   /// windows restored.
   public mutating func restoreHidden(
-    screens: [ScreenArea], started: (Int32) -> Double?, client: some ConcealClient
+    screens: [ScreenArea], started: (Int32) -> Double?, client: some ConcealClient,
+    unminimizable: (WindowID) -> Bool = { _ in true }
   ) -> [WindowKey] {
     var concealer = Concealer()
     var restored: [WindowKey] = []
     hidden.removeAll { record in
-      guard started(record.window.pid) == record.window.started else { return false }
+      guard started(record.window.pid) == record.window.started,
+        client.isAvailable(record.window.pid), !record.minimized || unminimizable(record.window.id)
+      else { return false }
       let back =
         switch concealer.adopt(record, screens: screens, client: client) {
         case .failure: false
@@ -708,15 +711,18 @@ public struct Recovery: Sendable {
 
   /// Pause Tiling: gives back only what Ballast hid, leaving the user's own hides alone. A
   /// window of a hidden app, or one minimized by the user (any minimize but a confirmed
-  /// legacy Ballast one), is neither read further nor moved. The caller prunes closed
-  /// windows and saves the remaining records for retry or the next launch.
+  /// legacy Ballast one), is neither read further nor moved. When leaving a paused session,
+  /// move parked windows even in hidden apps, but never unhide an app by unminimizing.
   public mutating func revealForPause(
     live: (WindowKey) -> Bool, concealer: inout Concealer,
-    appHidden: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient
+    appHidden: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient,
+    leaving: Bool = false
   ) -> [WindowID] {
     // Recheck user intent on retry; the window may have changed since Ballast parked it.
     func ours(_ id: WindowID, legacyMinimize: Bool) -> Bool {
-      guard !screens.isEmpty, client.isAvailable(id.pid), !appHidden(id),
+      guard !screens.isEmpty, client.isAvailable(id.pid) else { return false }
+      if leaving && !legacyMinimize { return true }
+      guard !appHidden(id),
         case .success(let minimized) = client.isMinimized(id)
       else {
         return false

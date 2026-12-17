@@ -1,0 +1,58 @@
+import CoreGraphics
+
+package enum QuitRestoration {
+  case immediate, recorded, paused, active
+
+  package init(access: Bool, observing: Bool, paused: Bool) {
+    if !access {
+      self = .immediate
+    } else if paused {
+      self = .paused
+    } else {
+      self = observing ? .active : .recorded
+    }
+  }
+}
+
+extension SpaceSession {
+  /// Finish on the original display generation, before the worker invalidates queued work.
+  /// A display change or sleep still cancels the remaining moves and their pending anchors.
+  package mutating func prepareForRestore(
+    motion: inout FrameApplier, dragging: WindowID?, desktop: some SpaceDesktop,
+    motionIsCurrent: () -> Bool, invalidate: () -> Void
+  ) -> Bool {
+    var saved = true
+    if motion.isAnimating {
+      var report = FrameReport()
+      motion.advance(now: 0, client: desktop.client, report: &report, finish: true) { id in
+        motionIsCurrent() && id != dragging && concealer.concealed[id] == nil
+          && isShown(model.spaceID(containing: id)) && desktop.client.isAvailable(id.pid)
+          && desktop.isConcealable(id) && desktop.client.isMinimized(id) == .success(false)
+          && motionIsCurrent()
+      }
+      if report.hasCompletedResizes, motionIsCurrent() {
+        saved = finishResizes(report, desktop: desktop)
+      }
+    }
+    invalidate()
+
+    // Strips are ordinary tiles until management stops. A failed readback can leave only
+    // the committed target; a later pass can omit a previously positioned hidden app.
+    for space in model.spaces where isShown(space.id) {
+      for id in space.windows {
+        if let frame = motion.applied(id) { recordStrip(id, frame, desktop) }
+      }
+      for tile in placedFrames[space.id] ?? [] {
+        recordStrip(tile.window, tile.frame, desktop)
+      }
+    }
+    return saved
+  }
+
+  private mutating func recordStrip(_ id: WindowID, _ frame: CGRect, _ desktop: some SpaceDesktop) {
+    guard concealer.concealed[id] == nil, !Concealer.isReachable(frame, on: desktop.screens),
+      !isComparing(id), desktop.canRecordHide(id)
+    else { return }
+    concealer.insert(id, Concealment(method: .unverified, restore: frame, strip: true))
+  }
+}

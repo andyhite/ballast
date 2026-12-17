@@ -37,7 +37,7 @@ Ballast is signed with a Developer ID and notarized by Apple, so it opens withou
 
 ### Pause tiling
 
-Choose **Pause Tiling** in the menu bar to move windows freely without quitting. Ballast brings back windows it moved offscreen, but leaves hidden apps and minimized windows alone. If any window stays offscreen, the menu names it and Ballast keeps its recovery record. Unhide its app or restore it from the Dock if needed, then choose **Retry Restore**.
+Choose **Pause Tiling** in the menu bar to move windows freely without quitting. Ballast brings back windows it moved offscreen, including Scrolling columns that are less than half visible. It leaves hidden apps and minimized windows alone. If any window stays offscreen, the menu names it and Ballast keeps its recovery record. Unhide its app or restore it from the Dock if needed, then choose **Retry Restore**.
 
 While paused, **Help → Diagnostic Report** shows how many windows Ballast couldn’t restore, without naming them. It omits the window and Space lists from before the pause. Open a new report after **Retry Restore** to see the updated count.
 
@@ -245,6 +245,8 @@ Upgrading Ballast keeps your configuration as you left it: customized and unboun
 ## Troubleshooting
 
 **Where did my windows go?** Ballast moves windows from inactive Spaces and unselected Stack Group members offscreen rather than minimizing them. Focus a group member to show it in the same tile. The Floating layout shows all members until you switch back to a tiled layout. Choose **Quit Ballast** to restore windows and stop tiling, then reopen it to resume. If Ballast crashed, reopen it first. It reads `~/Library/Application Support/Ballast/recovery.json` to find hidden windows.
+
+Quitting also brings back Scrolling columns that are less than half visible. If you paused tiling, Ballast moves parked windows back without unhiding their apps. If Ballast is on hold, it uses its recovery records before quitting. Without Accessibility access, it leaves the records for the next launch.
 
 **Do Stack Groups survive a restart?** Reopening or updating Ballast restores each group’s Space, window order and selection while those same windows are still open. With [Session Restoration](#session-restoration) on, uniquely identified members can also rejoin as their apps reopen. You can use a partial group without waiting for the others.
 

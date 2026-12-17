@@ -965,15 +965,10 @@ final class Controller {
   /// Shows every hidden window before exiting. Anything that would not come back keeps its
   /// recovery record for the next launch.
   func prepareForExit() -> NSApplication.TerminateReply {
-    guard gate.isObserving, let observer else { return .terminateNow }
+    guard AXIsProcessTrusted() else { return .terminateNow }
     stopWatching()
-    let quit: @Sendable () -> Void = {
+    makeObserver().restoreAndStop(screens: Self.screens()) {
       DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
-    }
-    if tiling == .active {
-      observer.restoreAndStop(then: quit)
-    } else {
-      observer.pause(screens: Self.screens()) { _ in quit() }
     }
     return .terminateLater
   }
@@ -999,7 +994,7 @@ final class Controller {
     }
     stopWatching()
     if tiling != .active {
-      observer.pause(screens: Self.screens()) { kept in
+      observer.pause(screens: Self.screens(), leaving: true) { kept in
         DispatchQueue.main.async {
           self.tiling = .paused(kept)
           self.handle(self.update.restored(kept.isEmpty ? .shown : .hidden(kept)))

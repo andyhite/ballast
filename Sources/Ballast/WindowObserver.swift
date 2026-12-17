@@ -233,17 +233,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  /// Pause, retry, quit and update all use the same verified restore while paused.
-  func pause(screens: [ScreenArea], then done: @escaping @Sendable ([String]) -> Void) {
-    let generation = epoch.issue()
+  func pause(
+    screens: [ScreenArea], leaving: Bool = false, then done: @escaping @Sendable ([String]) -> Void
+  ) {
     perform {
-      self.screens = screens
-      self.epoch.apply(generation)
       guard self.timer != nil || self.paused else { return done([]) }
+      self.screens = screens
+      self.prepareForRestore()
       self.interruptComparison()
       self.paused = true
       self.suspend()
-      done(self.restorePaused())
+      done(self.restorePaused(leaving: leaving))
     }
   }
 
@@ -630,29 +630,46 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  /// Shows every window Ballast hid, then stops observing. `done` runs afterwards on the
-  /// worker thread, also when nothing was being observed.
-  func restoreAndStop(then done: @escaping @Sendable () -> Void) {
-    let generation = epoch.issue()
+  /// The worker may have finished pausing or refused startup since macOS asked to quit.
+  func restoreAndStop(screens: [ScreenArea], then done: @escaping @Sendable () -> Void) {
     perform {
-      self.epoch.apply(generation)
-      if self.timer != nil {
+      self.screens = screens
+      switch QuitRestoration(
+        access: AXIsProcessTrusted(), observing: self.timer != nil, paused: self.paused)
+      {
+      case .immediate: break
+      case .recorded:
+        return self.restoreRecorded(screens: screens) { _ in done() }
+      case .paused:
+        _ = self.restorePaused(leaving: true)
+      case .active:
+        self.prepareForRestore()
         self.revealAll()
         self.end()
       }
       done()
     }
   }
+
+  private func prepareForRestore() {
+    cancelSlide()
+    if timer != nil,
+      !session.prepareForRestore(
+        motion: &applier, dragging: drag?.window, desktop: desktop(),
+        motionIsCurrent: { !self.settling && !self.stale(since: self.motionEpoch) },
+        invalidate: { self.epoch.apply(self.epoch.issue()) })
+    {
+      onReport("Could not save the resized window’s anchor")
+    }
+  }
+
   /// Before an update replaces Ballast: shows every window Ballast hid and stops observing,
   /// as quitting does. `done` gets, on the worker thread, the windows still hidden that hold
   /// the update back, or nil when nothing was being observed.
   func restoreForUpdate(then done: @escaping @Sendable ([String]?) -> Void) {
-    let generation = epoch.issue()
     perform {
-      self.epoch.apply(generation)
       guard self.timer != nil else { return done(nil) }
-      self.cancelSlide()
-      self.advanceMotion(finish: true)
+      self.prepareForRestore()
       self.session.endComparison(.interrupted, desktop: self.desktop(), revealingAll: true)
       let held = self.recovery.revealForUpdate(
         live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
@@ -684,7 +701,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let apps = self.restoreApps(for: state.hidden)
       let restored = state.restoreHidden(
         screens: screens, started: { apps[$0]?.started },
-        client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch))
+        client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch),
+        unminimizable: { !self.hiddenForRestore(apps[$0.pid]) })
       let kept = state.hidden.count
       if !restored.isEmpty {
         do {
@@ -1016,7 +1034,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  private func restorePaused() -> [String] {
+  private func hiddenForRestore(_ app: App?) -> Bool {
+    guard let app, app.info.running?.isHidden != true else { return true }
+    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
+    return hidden != false
+  }
+
+  private func restorePaused(leaving: Bool) -> [String] {
     session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let alive = Self.aliveWindows()
     let pending = recovery.pruneForPause(started: Self.processStart, alive: alive) { tile, old in
@@ -1046,11 +1070,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let kept = recovery.revealForPause(
       live: { owners[$0.pid]?.started == $0.started && !liveTiles.contains($0.id) },
       concealer: &concealer,
-      appHidden: { id in
-        guard let app = owners[id.pid], app.info.running?.isHidden != true else { return true }
-        let hidden: Bool? = self.attribute(app.element, kAXHiddenAttribute)
-        return hidden != false
-      }, screens: screens, client: client)
+      appHidden: { self.hiddenForRestore(owners[$0.pid]) }, screens: screens, client: client,
+      leaving: leaving)
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
     return (kept + session.pendingComparisonReturns).map(displayLabel)
@@ -2452,8 +2473,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// the app; its record is kept, as is every record of a window that did not verifiably
   /// come back.
   private func revealAll() {
-    cancelSlide()
-    advanceMotion(finish: true)
     session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,

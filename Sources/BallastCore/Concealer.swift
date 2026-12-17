@@ -21,6 +21,8 @@ public struct Concealment: Equatable, Sendable {
 
   public let method: Method
   public let restore: CGRect
+  /// A shown tile needs visibility, not an exact rollback to its previous origin.
+  var strip = false
 }
 
 public enum ConcealError: Error, Equatable, Sendable {
@@ -228,7 +230,7 @@ public struct Concealer: Sendable {
     client: some ConcealClient, isCurrent: () -> Bool = { true }
   ) -> Result<Void, ConcealError> {
     guard let record = concealed[window] else { return .success(()) }
-    let target = start ?? Self.reachable(record.restore, on: screens)
+    let strip = start == nil && record.strip
     var current: CGRect
     switch record.method {
     case .parked(let parked):
@@ -247,6 +249,9 @@ public struct Concealer: Sendable {
       case .success(let frame): current = frame
       }
     }
+    // A strip owes visibility, not a particular origin. Respect a move since the last pass.
+    var target = start ?? Self.reachable(strip ? current : record.restore, on: screens)
+    if strip { target.size = current.size }
     if !FrameApplier.same(current, target) {
       guard client.isAvailable(window.pid) else { return .failure(.frame(.unresponsive)) }
       guard isCurrent() else {
@@ -259,6 +264,7 @@ public struct Concealer: Sendable {
       let write = client.setFrame(target, current: current, of: window)
       switch write.flatMap({ client.frame(of: window) }) {
       case .failure(let error):
+        if strip { return .failure(.frame(error)) }
         // A timeout can follow a partial move. Only a fresh read can prove a refused
         // reveal left the window parked.
         if case .failure(.rejected) = write, case .success(let frame) = client.frame(of: window),
@@ -273,10 +279,11 @@ public struct Concealer: Sendable {
       }
     }
     // A group selection, rollback or repair needs its tile, not just a visible frame.
-    let mustMatch = exact || (start == nil && record.method == .unverified)
+    let mustMatch = exact || (start == nil && record.method == .unverified && !strip)
     guard Self.restored(current, at: start, on: screens),
       !mustMatch || FrameApplier.same(current, target)
     else {
+      if strip { return .failure(.notRestored(current)) }
       let method: Concealment.Method =
         Self.isParked(current, on: screens) ? .parked(current) : .unverified
       concealed[window] = Concealment(method: method, restore: record.restore)

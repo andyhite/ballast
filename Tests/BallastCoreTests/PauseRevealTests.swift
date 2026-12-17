@@ -69,6 +69,146 @@ private func pause(
 }
 
 @Suite struct PauseRevealTests {
+  private let display = DisplayDescriptor(
+    id: 1, isBuiltIn: true, frame: DisplayFrame(x: 0, y: 0, width: 1512, height: 982))
+
+  private func shownSession() -> SpaceSession {
+    var model = SpaceModel(names: ["One"])
+    for id in [a, b, c] { model.adopt(id) }
+    model.focus(b)
+    var session = SpaceSession(model: model)
+    session.setup.displaysChanged([display], model: model, saved: [:])
+    return session
+  }
+
+  enum Stop: CaseIterable { case pause, quit, update }
+
+  @Test(arguments: Stop.allCases, [70, 98, 1494])
+  func stoppingBringsBothStripsBackAtColumnSize(stop: Stop, width: Int) throws {
+    var session = shownSession()
+    let space = try #require(session.model.spaces.first)
+    let client = ScriptedClient([a: home, b: home, c: home])
+    let desktop = ScriptedDesktop(client, screens: [laptop])
+    var motion = FrameApplier()
+    var recovery = Recovery()
+    func tile() throws {
+      var input = LayoutInput(bounds: laptop.visible, gap: 8, outerGap: 0, windows: space.windows)
+      input.preferences.scrollingWidth = min(98, width)
+      let key = LayoutKey(space: space.id, screen: 1)
+      var state = session.layoutStates[key] ?? SpaceLayoutState(layout: .scrolling)
+      if width == 1494, session.layoutStates[key] == nil {
+        let row = ScrollingLayout.arrange(input, focus: b)
+        let middle = try #require(row.tiles.first { $0.window == b })
+        state.resize(b, axis: .columns, by: 1494 - middle.frame.width, in: &input)
+      }
+      let pass = LayoutPass(
+        space: space, screen: 1, layout: .scrolling, state: state, input: input)
+      var report = FrameReport()
+      _ = try session.place(pass, desktop: desktop) { _ in
+        motion.apply(pass.placed, current: client.frames, now: 0, client: client, report: &report)
+      }.get()
+    }
+    try tile()
+    let before = client.frames
+    for id in [a, c] {
+      let frame = try #require(before[id])
+      #expect(!Concealer.isReachable(frame, on: [laptop]))
+      let strip = frame.intersection(laptop.frame).width
+      #expect(strip > 0)
+      if width == 1494 { #expect(strip == 1) }
+    }
+    #expect(session.concealer.concealed.isEmpty)
+    #expect(
+      session.prepareForRestore(
+        motion: &motion, dragging: nil, desktop: desktop, motionIsCurrent: { true },
+        invalidate: {}))
+    let kept: [WindowID]
+    switch stop {
+    case .pause:
+      kept = recovery.revealForPause(
+        live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+        screens: [laptop], client: client)
+    case .quit:
+      kept = recovery.revealAll(
+        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+        screens: [laptop], client: client)
+    case .update:
+      kept = recovery.revealForUpdate(
+        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+        screens: [laptop], client: client)
+    }
+    #expect(kept.isEmpty)
+    for id in [a, b, c] {
+      let frame = try #require(client.frames[id])
+      #expect(Concealer.isReachable(frame, on: [laptop]))
+      #expect(frame.size == before[id]?.size)
+    }
+    #expect(client.frames[b] == before[b])
+    if stop == .pause {
+      #expect(session.resume(focused: b, displays: [display], saved: [:], desktop: desktop) == [])
+      try tile()
+      #expect(client.frames == before)
+      #expect(session.model.spaces == [space])
+    }
+  }
+
+  @Test func refusedAndUnverifiedStripsStayNamedAndRecordedUntilRetry() throws {
+    var session = shownSession()
+    let strip = home.offsetBy(dx: -899, dy: 0)
+    let client = ScriptedClient([a: strip, b: home, c: strip])
+    let desktop = ScriptedDesktop(client, screens: [laptop])
+    var motion = FrameApplier()
+    var report = FrameReport()
+    motion.apply(
+      [WindowFrame(a, strip)], current: client.frames, now: 0, client: client, report: &report)
+    // A was omitted from a later pass. C was revealed directly at its committed strip.
+    session.placedFrames[session.model.focusedSpace] = [WindowFrame(c, strip)]
+    client.ignoresMoves = [a]
+    client.blindAfterMove = [c]
+    #expect(
+      session.prepareForRestore(
+        motion: &motion, dragging: nil, desktop: desktop, motionIsCurrent: { true },
+        invalidate: {}))
+    var recovery = Recovery()
+    func restore() -> [WindowID] {
+      recovery.revealForPause(
+        live: { _ in true }, concealer: &session.concealer, appHidden: { _ in false },
+        screens: [laptop], client: client)
+    }
+    #expect(restore() == [a, c])
+    #expect(session.save(to: desktop))
+    #expect(try desktop.store.load().hidden.map(\.window.id) == [a, c])
+    client.ignoresMoves = []
+    client.frameTimeouts = []
+    client.frames[c] = home
+    #expect(restore().isEmpty)
+    #expect(client.frames[c] == home)
+    let restored = try #require(client.frames[a])
+    #expect(Concealer.isReachable(restored, on: [laptop]))
+    #expect(session.save(to: desktop))
+    #expect(try desktop.store.load().hidden.isEmpty)
+  }
+
+  @Test func quittingAfterPauseRestoresHiddenAppParksButNeverUnminimizes() throws {
+    let client = Client([a: home, b: home])
+    var concealer = parked([a], client: client)
+    client.minimized = [b]
+    client.touched = []
+    let legacy = RecoveryRecord(window: key(b), restore: home, minimized: true)
+    var recovery = Recovery(saved([legacy]))
+    #expect(pause(&recovery, &concealer, client: client, hiddenApps: [20]) == [a, b])
+    #expect(client.touched.isEmpty)
+    let quit = QuitRestoration(access: true, observing: false, paused: true)
+    try #require(quit == .paused)
+    let kept = recovery.revealForPause(
+      live: { _ in true }, concealer: &concealer, appHidden: { _ in true },
+      screens: [laptop], client: client, leaving: true)
+    #expect(kept == [b])
+    #expect(client.frames[a] == home && client.touched == [a])
+    #expect(client.minimized == [b])
+    #expect(recovery.leftover.hidden == [legacy])
+  }
+
   @Test func revealsBallastHidesAndReturnsNothing() {
     let client = Client([a: home, b: home])
     var concealer = parked([a, b], client: client)
