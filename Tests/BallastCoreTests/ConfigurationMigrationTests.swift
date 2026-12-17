@@ -132,6 +132,35 @@ private struct Folder {
     #expect(f.backupNames() == [migration.backup.lastPathComponent])
   }
 
+  @Test(arguments: [false, true])
+  func upgradeCannotReplaceItsOwnBackup(linkToBackup: Bool) throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let files = FileManager.default
+    try legacy.write(to: f.config)
+    var first = ConfigurationStore(url: f.config)
+    try first.load()
+    let backup = try #require(first.migration?.backup)
+    if linkToBackup {
+      try files.removeItem(at: f.config)
+      try files.createSymbolicLink(at: f.config, withDestinationURL: backup)
+    } else {
+      try legacy.write(to: f.config)
+      try files.removeItem(at: backup)
+      try files.createSymbolicLink(at: backup, withDestinationURL: f.config)
+    }
+
+    var store = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.warning?.contains("cannot back up the original") == true)
+    #expect(store.migration == nil)
+    var edited = store.active
+    edited.innerGap = 17
+    #expect(throws: ConfigurationError.self) { try store.save(edited) }
+    #expect(try Data(contentsOf: f.config) == legacy)
+    #expect(try Data(contentsOf: backup) == legacy)
+  }
+
   @Test func occupiedSpaceBlocksLegacyUpgradeBeforeAcceptance() throws {
     let f = try Folder()
     defer { f.remove() }
@@ -200,6 +229,35 @@ private struct Folder {
     #expect(cold.warning == nil)
     let backup = try #require(cold.migration?.backup)
     #expect(try Data(contentsOf: backup) == legacy)
+    #expect(try Data(contentsOf: f.config) == edited.encoded())
+  }
+
+  @Test func deferredSettingsUpgradeRequiresTheOriginalUntilReload() throws {
+    let f = try Folder()
+    defer { f.remove() }
+    let files = FileManager.default
+    try legacy.write(to: f.config)
+    try Data("blocked".utf8).write(to: f.backups)
+    var store = ConfigurationStore(url: f.config)
+    try store.load()
+    try files.removeItem(at: f.backups)
+    var edited = store.active
+    edited.innerGap = 17
+
+    try files.removeItem(at: f.config)
+    #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(edited) }
+    #expect(!store.hasFile)
+    let external = try Configuration.defaults.encoded()
+    try external.write(to: f.config)
+    #expect(throws: ConfigurationStore.StaleFile.self) { try store.save(edited) }
+    #expect(try Data(contentsOf: f.config) == external)
+    #expect(store.active == (try Configuration.parse(legacy)))
+    #expect(f.backupNames().isEmpty)
+
+    // Accepting a current file restores the usual Settings behavior for a missing file.
+    try store.accept(try store.read())
+    try files.removeItem(at: f.config)
+    try store.save(edited)
     #expect(try Data(contentsOf: f.config) == edited.encoded())
   }
 

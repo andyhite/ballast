@@ -714,8 +714,8 @@ public struct ConfigurationStore {
     var info = stat()
     return lstat(url.path, &info) == 0 || errno != ENOENT
   }
-  /// The bytes last read or written. A file that holds anything else was edited elsewhere.
-  private var known: Data?
+  /// Settings must still find the original on disk when retrying a deferred upgrade.
+  private var known: (data: Data, upgradePending: Bool)?
   /// The last older file Ballast upgraded, if any.
   public private(set) var migration: Migration?
   /// Where originals of upgraded files are kept: private to the user, never overwritten.
@@ -771,7 +771,7 @@ public struct ConfigurationStore {
     guard file.declaredVersion != Configuration.currentVersion, file.unknownKeys.isEmpty else {
       warning = file.warning
       active = file.configuration
-      known = file.data
+      known = (file.data, false)
       return
     }
     let config = try Configuration.migrate(file.data, from: file.declaredVersion, steps: steps)
@@ -781,7 +781,7 @@ public struct ConfigurationStore {
       // Only defer persistence of the same, successfully migrated file.
       guard (try? Data(contentsOf: url)) == file.data else { throw error }
       active = config
-      known = file.data
+      known = (file.data, true)
       migration = nil
       warning =
         (error as? ConfigurationError)?.description
@@ -799,7 +799,9 @@ public struct ConfigurationStore {
     _ config: Configuration, moving destinations: [SpaceID: SpaceID] = [:],
     in recovery: RecoveryStore? = nil
   ) throws {
-    try save(config, moving: destinations, in: recovery, over: known)
+    try save(
+      config, moving: destinations, in: recovery, over: known?.data,
+      requireFile: known?.upgradePending == true)
   }
 
   /// Keep My Change: applies `edit` on top of the file it was held against, as one save. The
@@ -831,7 +833,7 @@ public struct ConfigurationStore {
 
   private mutating func save(
     _ config: Configuration, moving destinations: [SpaceID: SpaceID], in recovery: RecoveryStore?,
-    over expected: Data?, requireFile: Bool = false
+    over expected: Data?, requireFile: Bool
   ) throws {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
@@ -845,7 +847,7 @@ public struct ConfigurationStore {
         throw ConfigurationError(issues: [ConfigurationIssue(path: "", message: warning)])
       }
       if file.declaredVersion != Configuration.currentVersion {
-        let backup = try backUp(file.data, from: file.declaredVersion)
+        let backup = try backUp(file.data, from: file.declaredVersion, replacing: target)
         upgrade = Migration(from: file.declaredVersion, backup: backup, file: url)
       }
     } else if requireFile {
@@ -874,7 +876,7 @@ public struct ConfigurationStore {
   /// Copies `data` to a private file named for its format and content, durably, before the
   /// original is replaced. A backup already holding these bytes is reused; one holding other
   /// bytes is never overwritten.
-  private func backUp(_ data: Data, from version: Int?) throws -> URL {
+  private func backUp(_ data: Data, from version: Int?, replacing original: URL) throws -> URL {
     let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
     let name =
       "\(url.deletingPathExtension().lastPathComponent)."
@@ -886,7 +888,14 @@ public struct ConfigurationStore {
         at: backupDirectory, withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
       if files.fileExists(atPath: target.path) {
-        guard try Data(contentsOf: target) == data else {
+        // A link can make the upgrade overwrite its own backup.
+        var source = stat()
+        var backup = stat()
+        guard stat(original.path, &source) == 0, lstat(target.path, &backup) == 0,
+          backup.st_mode & S_IFMT == S_IFREG,
+          source.st_dev != backup.st_dev || source.st_ino != backup.st_ino,
+          try Data(contentsOf: target) == data
+        else {
           throw CocoaError(.fileWriteFileExists)
         }
         return target
@@ -924,7 +933,7 @@ public struct ConfigurationStore {
       try data.write(to: target, options: .atomic)
     }
     warning = nil
-    known = data
+    known = (data, false)
   }
 
   private func writeUpgrade(_ data: Data, to target: URL, replacing original: Data) throws {
