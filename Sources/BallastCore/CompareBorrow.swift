@@ -140,10 +140,8 @@ extension SpaceSession {
     let id = home.window
     guard let key = desktop.key(id) else { throw .unavailable(id) }
     var parked: CGRect?
-    let method = concealer.concealed[id]?.method
-    if case .parked(let frame) = method { parked = frame }
-    var record = RecoveryRecord(
-      window: key, restore: home.frame, parked: parked, minimized: method == .minimized)
+    if case .parked(let frame) = concealer.concealed[id]?.method { parked = frame }
+    var record = RecoveryRecord(window: key, restore: home.frame, parked: parked)
     record.compareVisible = home.visible
     borrowed.append(BorrowedPane(tile: id, record: record))
     guard save(to: desktop) else {
@@ -208,13 +206,6 @@ extension SpaceSession {
     let actual: CGRect
     if concealer.concealed[id] != nil {
       let revealed = concealer.reveal(id, at: target, screens: desktop.screens, client: client)
-      // Once shown, a later minimize belongs to the user, even if the split write failed.
-      if borrowed[index].record.minimized,
-        concealer.concealed[id] == nil || client.isMinimized(id) == .success(false)
-      {
-        borrowed[index].record.minimized = false
-        guard save(to: desktop) else { throw .unavailable(id) }
-      }
       guard case .success = revealed, case .success(let frame) = client.frame(of: id) else {
         throw .unavailable(id)
       }

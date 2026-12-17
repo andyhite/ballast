@@ -62,7 +62,7 @@ extension SpaceDesktop {
   /// Recovery owns the original until takeover. Don't probe the window again during
   /// backoff or count a window excluded for that reason as already parked.
   func deferredHide(where required: (WindowID) -> Bool) -> TransitionRefusal? {
-    for record in carried.leftover.hidden where record.parked == nil && !record.minimized {
+    for record in carried.leftover.hidden where record.parked == nil {
       let id = carried.owner(of: record.window)
       guard required(id), key(id) == record.window, desktopPlacement(id) != .success(false)
       else { continue }
@@ -314,7 +314,7 @@ public struct SpaceSession: Sendable {
   /// An unreadable minimize state blocks a move, but isn't evidence of a user hide.
   func minimizedByUser(_ window: WindowID, desktop: some SpaceDesktop) -> Bool? {
     guard case .success(let minimized) = desktop.client.isMinimized(window) else { return nil }
-    return minimized && concealer.concealed[window]?.method != .minimized
+    return minimized
   }
 
   public func isRevealable(_ window: WindowID, desktop: some SpaceDesktop) -> Bool {

@@ -107,7 +107,8 @@ import Testing
     state.hidden = [
       RecoveryRecord(
         window: WindowKey(pid: 10, started: 15, number: 1),
-        restore: CGRect(x: 20, y: 30, width: 500, height: 400), parked: nil, minimized: true)
+        restore: CGRect(x: 20, y: 30, width: 500, height: 400),
+        parked: CGRect(x: 1500, y: 0, width: 500, height: 400))
     ]
     try recovery.save(state)
     let before = try Data(contentsOf: recovery.url)

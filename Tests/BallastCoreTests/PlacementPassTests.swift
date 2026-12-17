@@ -684,12 +684,6 @@ private final class Server: ConcealClient {
     if unresponsive { return .failure(.unresponsive) }
     return .success(false)
   }
-
-  /// Old recovery only: there is no way to minimize.
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    Issue.record("Space switches must not change minimization")
-    return .failure(.rejected)
-  }
 }
 
 private func notify(

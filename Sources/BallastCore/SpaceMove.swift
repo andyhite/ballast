@@ -52,7 +52,7 @@ extension SpaceSession {
         }
         guard hidden != nil else { return .notPrepared }
         continue
-      case .success(true) where hidden?.method != .minimized: continue
+      case .success(true): continue
       case .success: break
       }
       if let hidden {

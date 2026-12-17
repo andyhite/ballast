@@ -117,19 +117,3 @@ public struct UpdateRelaunch: Equatable, Sendable {
     return .held(held ?? "the recovery state cannot be read")
   }
 }
-
-extension Recovery {
-  /// Before an update replaces Ballast: shows every window as quitting does (`revealAll`)
-  /// and returns the windows still hidden that hold the update back, sorted. One Ballast
-  /// minimized in an app the user hid stays minimized and does not hold it back: the Dock
-  /// reaches it, and its record carries to the relaunched session like every other.
-  public mutating func revealForUpdate(
-    live: (WindowKey) -> Bool, now: Double, concealer: inout Concealer,
-    unminimizable: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient
-  ) -> [WindowID] {
-    let kept = revealAll(
-      live: live, now: now, concealer: &concealer, unminimizable: unminimizable,
-      screens: screens, client: client)
-    return kept.filter { concealer.concealed[$0]?.method != .minimized || unminimizable($0) }
-  }
-}

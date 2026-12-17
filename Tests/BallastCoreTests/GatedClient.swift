@@ -27,8 +27,4 @@ extension GatedClient: ConcealClient where Base: ConcealClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     gate.ask(window.pid) { base.isMinimized(window) }
   }
-
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    gate.ask(window.pid) { base.unminimize(window) }
-  }
 }

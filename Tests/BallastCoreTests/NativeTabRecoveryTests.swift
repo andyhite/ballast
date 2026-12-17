@@ -67,8 +67,7 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(routes.tile(for: b) == a && live(key(b)))
 
     let held = recovery.revealAll(
-      live: live, now: 100, concealer: &session.concealer, unminimizable: { _ in true },
-      screens: screens, client: client)
+      live: live, now: 100, concealer: &session.concealer, screens: screens, client: client)
     #expect(held.isEmpty && recovery.leftover.hidden.isEmpty)
     #expect(physical.frames[b] == home)
   }
@@ -118,8 +117,8 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(session.model.spaceID(containing: a) == nil && routes.tile(for: b) == c)
     #expect(snapshot().hidden.map(\.window) == [key(b)])
     let held = recovery.revealAll(
-      live: { $0 == key(b) }, now: 10, concealer: &session.concealer, unminimizable: { _ in true },
-      screens: screens, client: client)
+      live: { $0 == key(b) }, now: 10, concealer: &session.concealer, screens: screens,
+      client: client)
     #expect(held.isEmpty && physical.frames[b] == home)
   }
 
@@ -195,7 +194,7 @@ private func key(_ id: WindowID) -> WindowKey {
     #expect(early.isEmpty)
     let held = recovery.revealAll(
       live: { routes.tile(for: $0.id) != nil }, now: 10, concealer: &session.concealer,
-      unminimizable: { _ in true }, screens: screens, client: client)
+      screens: screens, client: client)
     #expect(held.isEmpty && recovery.leftover.hidden.isEmpty)
     #expect(physical.frames[selected] == home && physical.frames[b] == other)
   }

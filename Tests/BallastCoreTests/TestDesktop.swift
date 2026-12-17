@@ -16,7 +16,6 @@ final class ScriptedClient: ConcealClient {
   /// Reads of just AXMinimized fail with `.rejected`; frames stay readable.
   var minimizedRejected: Set<WindowID> = []
   var minimized: Set<WindowID> = []
-  var allowUnminimize = false
   var ignoresMoves: Set<WindowID> = []
   var clamped: [WindowID: CGRect] = [:]
   var blindAfterMove: Set<WindowID> = []
@@ -61,12 +60,6 @@ final class ScriptedClient: ConcealClient {
       minimizedAnswers[window] = answers
     }
     return .success(answer)
-  }
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    beforeWrite?(window)
-    guard allowUnminimize else { return .failure(.rejected) }
-    minimized.remove(window)
-    return .success(())
   }
 }
 

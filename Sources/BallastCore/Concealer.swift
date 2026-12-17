@@ -3,8 +3,6 @@ import CoreGraphics
 /// Frames plus a window's minimized state: what concealing needs.
 public protocol ConcealClient: FrameClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError>
-  /// Only for recovering windows minimized by earlier builds.
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError>
 }
 
 /// What Ballast did to hide one window, and the frame to give back.
@@ -12,8 +10,6 @@ public struct Concealment: Equatable, Sendable {
   public enum Method: Equatable, Sendable {
     /// Moved so at most a corner sliver remains on any screen; the verified parked frame.
     case parked(CGRect)
-    /// An earlier build recorded this window as minimized by Ballast.
-    case minimized
     /// A hide or reveal could not be verified. Keep the restore frame until a verified
     /// reveal or the window closing clears it.
     case unverified
@@ -254,14 +250,6 @@ public struct Concealer: Sendable {
     switch record.method {
     case .parked(let parked):
       current = parked
-    case .minimized:
-      guard isCurrent() else { return .failure(.cancelled) }
-      let shown = client.unminimize(window).flatMap { client.isMinimized(window) }
-        .flatMap { minimized in minimized ? .failure(.rejected) : client.frame(of: window) }
-      switch shown {
-      case .failure(let error): return .failure(.frame(error))
-      case .success(let frame): current = frame
-      }
     case .unverified:
       switch client.frame(of: window) {
       case .failure(let error): return .failure(.frame(error))
@@ -273,13 +261,7 @@ public struct Concealer: Sendable {
     if strip { target.size = current.size }
     if !FrameApplier.same(current, target) {
       guard client.isAvailable(window.pid) else { return .failure(.frame(.unresponsive)) }
-      guard isCurrent() else {
-        // A legacy unminimize already changed visibility. Allow rollback to repark it.
-        if record.method == .minimized {
-          concealed[window] = Concealment(method: .unverified, restore: record.restore)
-        }
-        return .failure(.cancelled)
-      }
+      guard isCurrent() else { return .failure(.cancelled) }
       let write = client.setFrame(target, current: current, of: window)
       switch write.flatMap({ client.frame(of: window) }) {
       case .failure(let error):
@@ -361,8 +343,8 @@ public struct Concealer: Sendable {
         client: client, isCurrent: isCurrent
       ) {
         var failure = SwitchFailure(window: window, step: .reveal, error: error)
-        // A targeted reveal or legacy unminimize may already have exposed the window.
-        if target != nil || record.method == .minimized, !repairs.contains(window),
+        // A targeted reveal may already have exposed the window.
+        if target != nil, !repairs.contains(window),
           case .failure = repark(window, previous: record.method, screens: screens, client: client)
         {
           failure.stranded.append(window)
@@ -413,7 +395,7 @@ public struct Concealer: Sendable {
     _ window: WindowID, previous: Concealment.Method? = nil, screens: [ScreenArea],
     client: some ConcealClient
   ) -> Result<Void, ConcealError> {
-    guard let record = concealed[window], record.method != .minimized else { return .success(()) }
+    guard let record = concealed[window] else { return .success(()) }
     concealed[window] = Concealment(method: .unverified, restore: record.restore)
     // A still-parked window needs no move, even when its minimize state is unreadable.
     switch client.frame(of: window) {

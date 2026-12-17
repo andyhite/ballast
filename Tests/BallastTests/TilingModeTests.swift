@@ -25,8 +25,6 @@ private final class PauseClient: ConcealClient {
     probes += 1
     return responsive ? .success(false) : .failure(.unresponsive)
   }
-
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> { .failure(.rejected) }
 }
 
 @Suite struct TilingModeTests {

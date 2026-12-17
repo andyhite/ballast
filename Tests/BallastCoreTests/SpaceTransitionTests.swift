@@ -895,8 +895,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     var (session, desktop) = try start()
     var recovery = Recovery()
     let kept = recovery.revealAll(
-      live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-      screens: screens, client: desktop.client)
+      live: { _ in true }, now: 0, concealer: &session.concealer, screens: screens,
+      client: desktop.client)
     try #require(kept.isEmpty && session.save(to: desktop))
     let clean = try desktop.store.load()
     try #require(clean.hidden.isEmpty && desktop.client.frames == home)
@@ -1674,8 +1674,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     client.unreadable = [b1]
     var recovery = Recovery()
     let kept = recovery.revealAll(
-      live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-      screens: screens, client: client)
+      live: { _ in true }, now: 0, concealer: &session.concealer, screens: screens,
+      client: client)
     try #require(kept == [b1] && session.save(to: desktop))
     recovery = Recovery(try desktop.store.load())
     let original = RecoveryRecord(window: desktop.key(b1)!, restore: home[b1]!)

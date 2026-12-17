@@ -142,20 +142,10 @@ private enum Exclusion: CaseIterable {
     #expect(rig.desktop.activated.isEmpty)
   }
 
-  @Test(arguments: [false, true])
-  func cancellationDuringRevealKeepsTheOriginalHides(legacy: Bool) throws {
+  @Test func cancellationDuringRevealKeepsTheOriginalHides() throws {
     var rig = try rig()
     let client = rig.desktop.client
     for id in [r1, r2] { rig.session.model.move(id, to: two) }
-    if legacy {
-      client.minimized.insert(r1)
-      client.allowUnminimize = true
-      let record = RecoveryRecord(
-        window: try #require(rig.desktop.key(r1)), restore: try #require(home[r1]), minimized: true)
-      _ = try rig.session.concealer.adopt(record, screens: rig.desktop.screens, client: client)
-        .get()
-      client.frames[r1] = home[r1]?.offsetBy(dx: 100, dy: 0)
-    }
     _ = try rig.session.showShown(desktop: rig.desktop).get()
     let before = rig.session.model
     let hints = rig.arrivals.dropFirst().map {

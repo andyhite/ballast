@@ -33,7 +33,7 @@ private func start() throws -> (SpaceSession, ScriptedDesktop) {
 }
 
 @Suite struct StackVisibilityRecoveryTests {
-  enum Exit: CaseIterable { case showAllOrQuit, update, pause }
+  enum Exit: CaseIterable { case showAllOrQuit, pause }
 
   @Test(arguments: Exit.allCases)
   func deniedRestoreRetainsOnlyTheUnresolvedMemberUntilRetry(_ exit: Exit) throws {
@@ -44,11 +44,7 @@ private func start() throws -> (SpaceSession, ScriptedDesktop) {
       switch exit {
       case .showAllOrQuit:
         return recovery.revealAll(
-          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-          screens: desk.screens, client: desk.client)
-      case .update:
-        return recovery.revealForUpdate(
-          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+          live: { _ in true }, now: 0, concealer: &session.concealer,
           screens: desk.screens, client: desk.client)
       case .pause:
         return recovery.revealForPause(
@@ -158,7 +154,7 @@ private func start() throws -> (SpaceSession, ScriptedDesktop) {
     #expect(desk.client.moved == moves && desk.activated.isEmpty)
     #expect(session.stranded(desktop: desk).isEmpty)
     let kept = recovery.revealAll(
-      live: { _ in true }, now: 2, concealer: &session.concealer, unminimizable: { _ in true },
+      live: { _ in true }, now: 2, concealer: &session.concealer,
       screens: desk.screens, client: desk.client)
     #expect(kept.isEmpty && desk.client.frames.values.allSatisfy { $0 == home })
   }

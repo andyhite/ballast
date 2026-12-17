@@ -726,10 +726,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard self.timer != nil else { return done(nil) }
       self.prepareForRestore()
       self.session.endComparison(.interrupted, desktop: self.desktop(), revealingAll: true)
-      let held = self.recovery.revealForUpdate(
+      let held = self.recovery.revealAll(
         live: self.isLive, now: ProcessInfo.processInfo.systemUptime,
-        concealer: &self.concealer, unminimizable: { !self.isAppHidden($0.pid) },
-        screens: self.screens, client: self.axClient)
+        concealer: &self.concealer, screens: self.screens, client: self.axClient)
       let labels = (held + self.session.pendingComparisonReturns).map(self.displayLabel)
       self.end()
       done(labels)
@@ -755,8 +754,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           }
           let restored = state.restoreHidden(
             screens: screens, started: { apps[$0]?.started ?? Self.processStart($0) }, alive: alive,
-            client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch),
-            unminimizable: { !self.hiddenForRestore(apps[$0.pid]) })
+            client: AXFrameClient(apps: apps, gate: self.gate, epoch: self.epoch))
           kept = state.hidden.map {
             let id = $0.window.id
             return ReportAudience.user.window(id, app: apps[id.pid]?.info.name)
@@ -2588,16 +2586,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
-  /// Reveals every window Ballast hid, taking over first any hide an earlier session left. One
-  /// Ballast minimized in an app the user hid stays minimized, since showing it would unhide
-  /// the app; its record is kept, as is every record of a window that did not verifiably
-  /// come back.
+  /// Reveals every window Ballast hid, taking over first any hide an earlier session left.
+  /// A record is kept for a window that did not verifiably come back.
   private func revealAll() -> [String] {
     session.endComparison(.interrupted, desktop: desktop(), revealingAll: true)
     let kept = recovery.revealAll(
       live: isLive, now: ProcessInfo.processInfo.systemUptime, concealer: &concealer,
-      unminimizable: { !self.isAppHidden($0.pid) }, screens: screens,
-      client: axClient)
+      screens: screens, client: axClient)
     session.overflowed = overflowed.filter { concealer.concealed[$0] != nil }
     save()
     return (kept + session.pendingComparisonReturns).map(displayLabel)
@@ -3309,13 +3304,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }.flatMap { value in
         guard let minimized = value as? Bool else { return .failure(.rejected) }
         return .success(minimized)
-      }
-    }
-
-    func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-      guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      return gate.send(window.pid) {
-        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
       }
     }
 

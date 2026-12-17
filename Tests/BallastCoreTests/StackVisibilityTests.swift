@@ -111,7 +111,7 @@ private struct Scene {
     var recovery = Recovery()
     let held = recovery.revealAll(
       live: { _ in true }, now: 0, concealer: &scene.session.concealer,
-      unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+      screens: desk.screens, client: desk.client)
     #expect(held.isEmpty && desk.client.frames.values.allSatisfy { bounds.intersects($0) })
     try #require(scene.session.save(to: desk))
     let saved = try desk.store.load()
@@ -235,7 +235,7 @@ private struct Scene {
       var recovery = Recovery()
       let kept = recovery.revealAll(
         live: { _ in true }, now: 0, concealer: &scene.session.concealer,
-        unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+        screens: desk.screens, client: desk.client)
       try #require(kept.isEmpty && scene.session.save(to: desk))
       desk.client.ignoresMoves = [target]
     }

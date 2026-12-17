@@ -80,10 +80,6 @@ private final class CountingAX: ConcealClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     answer(window.pid) { .success(false) }
   }
-
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    answer(window.pid) { .success(()) }
-  }
 }
 
 /// One Stack pass per screen, as the app runs it.

@@ -49,9 +49,6 @@ private final class Server: ConcealClient {
     return .success(())
   }
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> { .success(false) }
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    .success(())
-  }
 }
 
 private func screen(_ id: UInt32, _ r: CGRect) -> ScreenArea {

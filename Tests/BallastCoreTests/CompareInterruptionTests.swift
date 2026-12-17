@@ -310,7 +310,7 @@ import Testing
     #expect(try !desktop.store.load().hidden.contains { $0.window.id == hidden })
   }
 
-  enum Path: CaseIterable { case pause, quit, update, retry }
+  enum Path: CaseIterable { case pause, quit, retry }
 
   @Test(arguments: Path.allCases, [false, true])
   func ownedReturnSurvivesPauseQuitUpdateAndRetry(path: Path, unplug: Bool) throws {
@@ -345,11 +345,7 @@ import Testing
           screens: desktop.screens, client: desktop.client)
       case .quit:
         return recovery.revealAll(
-          live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },
-          screens: desktop.screens, client: desktop.client)
-      case .update:
-        return recovery.revealForUpdate(
-          live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },
+          live: { _ in true }, now: 0, concealer: &concealer,
           screens: desktop.screens, client: desktop.client)
       case .retry:
         _ = recovery.retry(

@@ -51,12 +51,6 @@ private final class Client: ConcealClient {
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     failing.contains(window) ? .failure(.unresponsive) : .success(minimized.contains(window))
   }
-
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    touched.append(window)
-    minimized.remove(window)
-    return .success(())
-  }
 }
 
 private func parked(_ ids: [WindowID], client: Client) -> Concealer {
@@ -88,7 +82,7 @@ private func pause(
   }
 
   enum Stop: CaseIterable {
-    case pause, quit, update
+    case pause, quit
 
     func restore(
       _ session: inout SpaceSession, motion: inout FrameApplier, desktop: some SpaceDesktop
@@ -108,11 +102,7 @@ private func pause(
           screens: desktop.screens, client: desktop.client)
       case .quit:
         return recovery.revealAll(
-          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-          screens: desktop.screens, client: desktop.client)
-      case .update:
-        return recovery.revealForUpdate(
-          live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
+          live: { _ in true }, now: 0, concealer: &session.concealer,
           screens: desktop.screens, client: desktop.client)
       }
     }
@@ -359,13 +349,12 @@ private func pause(
     #expect(try desktop.store.load().hidden.isEmpty)
   }
 
-  @Test func quittingAfterPauseRestoresHiddenAppParksButNeverUnminimizes() throws {
+  @Test func quittingAfterPauseRestoresHiddenAppParksButLeavesUserMinimized() throws {
     let client = Client([a: home, b: home])
-    var concealer = parked([a], client: client)
+    var concealer = parked([a, b], client: client)
     client.minimized = [b]
     client.touched = []
-    let legacy = RecoveryRecord(window: key(b), restore: home, minimized: true)
-    var recovery = Recovery(saved([legacy]))
+    var recovery = Recovery()
     #expect(pause(&recovery, &concealer, client: client, hiddenApps: [20]) == [a, b])
     #expect(client.touched.isEmpty)
     let quit = QuitRestoration(access: true, observing: false, paused: true)
@@ -373,10 +362,9 @@ private func pause(
     let kept = recovery.revealForPause(
       live: { _ in true }, concealer: &concealer, appHidden: { _ in true },
       screens: [laptop], client: client, leaving: true)
-    #expect(kept == [b])
-    #expect(client.frames[a] == home && client.touched == [a])
+    #expect(kept.isEmpty && concealer.concealed.isEmpty)
+    #expect(client.frames == [a: home, b: home] && Set(client.touched) == [a, b])
     #expect(client.minimized == [b])
-    #expect(recovery.leftover.hidden == [legacy])
   }
 
   @Test func revealsBallastHidesAndReturnsNothing() {
@@ -403,20 +391,6 @@ private func pause(
     #expect(pause(&recovery, &concealer, client: client, hiddenApps: [20]) == [a, b])
     #expect(client.touched == [c])
     #expect(concealer.concealed[a] != nil && concealer.concealed[b] != nil)
-  }
-
-  @Test func legacyMinimizeComesBackOnlyWhenItsAppIsVisible() {
-    let client = Client([a: home])
-    client.minimized.insert(a)
-    let record = RecoveryRecord(window: key(a), restore: home, minimized: true)
-    let state = saved([record])
-    var recovery = Recovery(state)
-    var concealer = Concealer()
-    #expect(pause(&recovery, &concealer, client: client, hiddenApps: [20]) == [a])
-    #expect(client.minimized == [a] && client.touched.isEmpty)
-    #expect(pause(&recovery, &concealer, client: client).isEmpty)
-    #expect(client.minimized.isEmpty)
-    #expect(recovery.leftover.hidden.isEmpty)
   }
 
   @Test func readErrorsFailClosedAndRetrySucceeds() {

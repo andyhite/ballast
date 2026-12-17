@@ -35,7 +35,6 @@ private final class FakeClient: ConcealClient {
   var unresponsive: Set<Int32> = []
   var rejectedState: WindowID?
   var rejectedFrame: WindowID?
-  var minimizeCalls: [WindowID] = []
   /// Every window whose state was asked for: each takeover try starts with one.
   var stateReads: [WindowID] = []
   var frameWrites: [WindowID] = []
@@ -87,13 +86,6 @@ private final class FakeClient: ConcealClient {
     if window == rejectedState { return .failure(.rejected) }
     return .success(minimized.contains(window))
   }
-
-  func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
-    minimizeCalls.append(window)
-    minimized.remove(window)
-    return .success(())
-  }
 }
 
 private func ok(_ result: Result<Void, ConcealError>) -> Bool {
@@ -115,10 +107,6 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
   func heldQuitRestoresOnlyWithAccessAndKeepsUnverifiedRecords(access: Bool) throws {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var state = crashedSession([notes1, notes2, terminal], screens: [laptop], client: client)
-    let legacy = RecoveryRecord(window: key(clamper), restore: window, minimized: true)
-    state.hidden.append(legacy)
-    client.frames[clamper] = window
-    client.minimized = [clamper]
     let original = state
     let parked = client.frames
     client.stateReads = []
@@ -127,9 +115,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     switch QuitRestoration(access: access, observing: false, paused: false) {
     case .immediate: break
     case .recorded:
-      let back = state.restoreHidden(
-        screens: [laptop], started: { _ in 1000 }, client: gated,
-        unminimizable: { $0 != clamper })
+      let back = state.restoreHidden(screens: [laptop], started: { _ in 1000 }, client: gated)
       #expect(back == [key(terminal)])
     case .paused, .active: Issue.record("A held session has no live windows to manage")
     }
@@ -142,7 +128,6 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
       #expect(state == original && client.frames == parked)
       #expect(client.stateReads.isEmpty)
     }
-    #expect(client.minimizeCalls.isEmpty)
   }
 
   @Test func laptopPrefersCompletelyOffscreen() {
@@ -188,7 +173,6 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     var concealer = Concealer()
     #expect(concealer.conceal(notes1, screens: [laptop], client: client) == .success(true))
     #expect(hidden(client.frames[notes1]!, [laptop]))
-    #expect(client.minimizeCalls.isEmpty)
     #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
     #expect(client.frames[notes1] == window)
     #expect(concealer.concealed.isEmpty)
@@ -211,7 +195,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     #expect(client.frameWrites.isEmpty)
     try concealer.reveal(notes1, screens: [screen, right], client: client).get()
     #expect(client.frames[notes1] == window)
-    #expect(client.minimized.isEmpty && client.minimizeCalls.isEmpty)
+    #expect(client.minimized.isEmpty)
   }
 
   @Test func twoWindowsOfOneAppSwitchIndependently() {
@@ -235,7 +219,6 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     }
     #expect(client.frames[notes2] == other)
     #expect(concealer.concealed[notes1]?.restore == window)
-    #expect(client.minimizeCalls.isEmpty)
   }
 
   @Test func userMinimizedWindowIsNeitherConcealedNorRestored() {
@@ -249,7 +232,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
       conceal: [], reveal: [notes1, terminal], screens: [laptop], client: client)
     #expect(back.revealed == [terminal])
     #expect(client.minimized == [notes1])
-    #expect(client.minimizeCalls.isEmpty)
+    #expect(!client.frameWrites.contains(notes1))
   }
 
   @Test func concealFailureRollsBackAndNamesTheWindow() {
@@ -268,7 +251,7 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     // Prior state: the outgoing Space is back where it was, the incoming one still hidden.
     #expect(client.frames[terminal] == window)
     #expect(client.frames[clamper] == window)
-    #expect(client.minimized == before && client.minimizeCalls.isEmpty)
+    #expect(client.minimized == before)
     #expect(hidden(client.frames[notes2]!, [laptop]))
     #expect(Set(concealer.concealed.keys) == [notes2])
   }
@@ -471,7 +454,6 @@ private func hidden(_ frame: CGRect, _ screens: [ScreenArea]) -> Bool {
     try concealer.reveal(notes1, screens: [laptop], client: client).get()
     #expect(client.frames[notes1] == goal)
     #expect(concealer.concealed.keys.sorted { $0.number < $1.number } == [notes2])
-    #expect(client.minimizeCalls.isEmpty)
   }
 
   @Test func rejectedRollbackLeavesTheWindowUnresolved() {
@@ -539,6 +521,9 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let store = RecoveryStore(url: dir.appending(path: "recovery.json"))
     #expect(try store.load() == RecoveryState())
     try store.save(state)
+    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: store.url))
+    let records = try #require((json as? [String: Any])?["hidden"] as? [[String: Any]])
+    #expect(records.map { $0["minimized"] as? Bool } == [false, false])
     let loaded = try store.load()
     #expect(loaded == state)
     #expect(
@@ -750,18 +735,38 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let record = RecoveryRecord(window: key(notes1), restore: window)
     var concealer = Concealer()
     #expect(concealer.adopt(record, screens: [laptop], client: client) == .success(false))
-    #expect(client.frameWrites.isEmpty && client.minimizeCalls.isEmpty)
+    #expect(client.frameWrites.isEmpty)
     #expect(concealer.concealed.isEmpty)
   }
 
-  @Test func earlierBuildsConfirmedMinimizeIsRecovered() {
-    let client = FakeClient([clamper: window])
-    client.minimized = [clamper]
-    let record = RecoveryRecord(window: key(clamper), restore: window, minimized: true)
+  @Test(arguments: [false, true])
+  func savedMinimizeFlagOnlyDiscardsOldDockHides(minimized: Bool) throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let entry = #"{"number":201,"pid":20,"started":1000}"#
+    let json = """
+      {"spaces":[{"id":1,"windows":[\(entry)],"floating":[],"tiled":[\(entry)],\
+      "attached":[],"anchors":[],"stackGroups":[]}],"shown":1,\
+      "hidden":[{"window":\(entry),"restore":[[100,100],[800,600]],"minimized":\(minimized)}]}
+      """
+    try Data(json.utf8).write(to: url)
+    let state = try RecoveryStore(url: url).load()
+    #expect(state.spaces.first?.windows == [key(notes1)] && state.shown == 1)
+    let record = RecoveryRecord(window: key(notes1), restore: window)
+    #expect(state.hidden == (minimized ? [] : [record]))
+    guard minimized else { return }
+
+    let client = FakeClient([notes1: window.offsetBy(dx: 2000, dy: 0)])
+    var recovery = Recovery(state)
     var concealer = Concealer()
-    #expect(concealer.adopt(record, screens: [laptop], client: client) == .success(true))
-    #expect(ok(concealer.reveal(clamper, screens: [laptop], client: client)))
-    #expect(client.minimized.isEmpty)
+    let paused = recovery.revealForPause(
+      live: { _ in true }, concealer: &concealer, appHidden: { _ in false },
+      screens: [laptop], client: client)
+    let quit = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &concealer, screens: [laptop], client: client)
+    #expect(paused.isEmpty && quit.isEmpty)
+    #expect(UpdateRelaunch.unmanaged(access: false, held: nil, recorded: state) == .shown)
+    #expect(client.stateReads.isEmpty && client.frameWrites.isEmpty)
   }
 
   @Test func pendingMoveDoesNotClaimAUserMinimize() throws {
@@ -771,7 +776,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     var concealer = Concealer()
     #expect(try concealer.adopt(record, screens: [laptop], client: client).get())
     try concealer.reveal(notes1, screens: [laptop], client: client).get()
-    #expect(client.minimized == [notes1] && client.minimizeCalls.isEmpty)
+    #expect(client.minimized == [notes1])
   }
 
   @Test func windowTheUserMinimizedAfterParkingStaysMinimized() {
@@ -781,7 +786,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     var concealer = Concealer()
     #expect(concealer.adopt(state.hidden[0], screens: [laptop], client: client) == .success(true))
     #expect(ok(concealer.reveal(notes1, screens: [laptop], client: client)))
-    #expect(client.minimized == [notes1] && client.minimizeCalls.isEmpty)
+    #expect(client.minimized == [notes1])
     #expect(client.frames[notes1] == window)
   }
 
@@ -865,7 +870,6 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     try relaunched.reveal(notes1, screens: [small], client: client).get()
     #expect(Concealer.isReachable(client.frames[notes1]!, on: [small]))
     #expect(relaunched.concealed.isEmpty)
-    #expect(client.minimizeCalls.isEmpty)
   }
 
   @Test func unreadableRecoveryIsNeverTakenForAnEmptySession() throws {
@@ -991,6 +995,40 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
       key: { key($0) })
   }
 
+  @Test func retryProbesOnlyDueWindowsWithAvailableOwners() {
+    let client = FakeClient([notes1: window, notes2: window, terminal: window])
+    var (recovery, _) = relaunch(client)
+    var concealer = Concealer()
+    var now = 0.0
+    let gated = GatedClient(client, gate: OwnerGate(clock: { now }))
+    var probes: [WindowID] = []
+    func retry(force: Bool = false) -> [WindowID: Bool] {
+      probes.removeAll()
+      return recovery.retry(
+        live: { key in
+          probes.append(key.id)
+          return true
+        }, now: now, force: force, concealer: &concealer, screens: [laptop], client: gated)
+    }
+
+    client.rejectedState = notes1
+    client.unresponsive = [terminal.pid]
+    #expect(retry() == [notes2: true])
+    #expect(probes == [notes1, notes2, terminal])
+    now = 2
+    #expect(retry().isEmpty && probes.isEmpty)
+    now = 4
+    #expect(retry().isEmpty && probes == [notes1])
+    #expect(recovery.leftover.hidden.map(\.window.id) == [notes1, terminal])
+    client.rejectedState = nil
+    client.unresponsive = []
+    #expect(retry(force: true) == [notes1: true])
+    #expect(probes == [notes1])
+    now = OwnerGate.cooldown
+    #expect(retry() == [terminal: true])
+    #expect(probes == [terminal] && recovery.leftover.hidden.isEmpty)
+  }
+
   @Test func failedFirstReadIsRetriedWithoutANewListing() {
     let client = FakeClient([notes1: window, notes2: window, terminal: window])
     var (recovery, model) = relaunch(client)
@@ -1085,7 +1123,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     for now in [0.0, 1] {
       let kept = recovery.revealAll(
         live: live([notes1, notes2]), now: now, concealer: &concealer,
-        unminimizable: { _ in true }, screens: [laptop], client: gated)
+        screens: [laptop], client: gated)
       #expect(kept == [notes1])
       #expect(client.frameWrites == [notes2] && client.frames[notes2] == other)
       #expect(concealer.concealed.isEmpty)
@@ -1126,7 +1164,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
       live: listed, now: 0, concealer: &concealer, screens: [laptop], client: client)
     // Before the retry is due, Show All tries again and reports what stayed hidden.
     var kept = recovery.revealAll(
-      live: listed, now: 1, concealer: &concealer, unminimizable: { _ in true },
+      live: listed, now: 1, concealer: &concealer,
       screens: [laptop], client: client)
     #expect(kept == [notes1, notes2])
     #expect(client.frames[terminal] == window && concealer.concealed.isEmpty)
@@ -1134,7 +1172,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(client.stateReads.filter { $0.pid == notes1.pid }.count == 2)
     client.unresponsive = []
     kept = recovery.revealAll(
-      live: listed, now: 2, concealer: &concealer, unminimizable: { _ in true },
+      live: listed, now: 2, concealer: &concealer,
       screens: [laptop], client: client)
     #expect(kept.isEmpty && recovery.leftover.hidden.isEmpty && concealer.concealed.isEmpty)
     #expect(client.frames[notes1] == window && client.frames[notes2] == window)
@@ -1222,7 +1260,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     let gated = GatedClient(client, gate: gate)
     func reveal() -> [WindowID] {
       recovery.revealAll(
-        live: listed, now: now, concealer: &concealer, unminimizable: { _ in true },
+        live: listed, now: now, concealer: &concealer,
         screens: [laptop], client: gated)
     }
 
@@ -1258,7 +1296,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     // Show All while it cools down: nothing reaches Notes and its windows are reported.
     now = 1
     let kept = recovery.revealAll(
-      live: listed, now: now, concealer: &concealer, unminimizable: { _ in true },
+      live: listed, now: now, concealer: &concealer,
       screens: [laptop], client: gated)
     #expect(kept == [notes1, notes2])
     #expect(client.stateReads == [terminal] && client.frames[terminal] == window)
@@ -1288,7 +1326,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     client.unresponsive = [notes1.pid]
     let kept = recovery.revealAll(
       live: live([notes1, notes2, terminal]), now: 0, concealer: &concealer,
-      unminimizable: { _ in true }, screens: [laptop], client: client)
+      screens: [laptop], client: client)
     #expect(kept == [notes1, notes2])
     let dir = FileManager.default.temporaryDirectory.appending(path: "ballast-\(UUID())")
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1313,7 +1351,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     recovery.prune(started: { $0 == notes1.pid ? 2000 : nil }, alive: [notes1, notes2])
     #expect(recovery.leftover.hidden.isEmpty)
     let kept = recovery.revealAll(
-      live: { _ in true }, now: 0, concealer: &concealer, unminimizable: { _ in true },
+      live: { _ in true }, now: 0, concealer: &concealer,
       screens: [laptop], client: client)
     #expect(kept.isEmpty && client.stateReads.isEmpty)
     taken = recovery.retry(
@@ -1329,7 +1367,7 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     client.unresponsive = [notes1.pid]
     let kept = recovery.revealAll(
       live: live([notes1, notes2, terminal]), now: 0, concealer: &concealer,
-      unminimizable: { _ in true }, screens: [laptop], client: client)
+      screens: [laptop], client: client)
     #expect(kept == [notes1, notes2])
     #expect(Concealer.isReachable(client.frames[terminal]!, on: [laptop]))
     client.unresponsive = []
@@ -1373,20 +1411,16 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(saved.hidden[0].restore == window)
   }
 
-  @Test func showAllKeepsUserMinimizesAndHiddenApps() {
-    let client = FakeClient([notes1: window, clamper: window])
-    var state = crashedSession([notes1], screens: [laptop], client: client)
-    // The user minimized notes1 after it was parked; an earlier build minimized clamper.
-    client.minimized = [notes1, clamper]
-    state.hidden.append(RecoveryRecord(window: key(clamper), restore: window, minimized: true))
+  @Test func showAllRestoresTheParkedFrameButKeepsTheUserMinimize() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    client.minimized = [notes1]
     var recovery = Recovery(state)
     var concealer = Concealer()
     let kept = recovery.revealAll(
-      live: live([notes1, clamper]), now: 0, concealer: &concealer,
-      unminimizable: { $0.pid != clamper.pid }, screens: [laptop], client: client)
-    #expect(kept == [clamper])
-    #expect(client.minimized == [notes1, clamper] && client.minimizeCalls.isEmpty)
-    #expect(concealer.concealed[clamper]?.method == .minimized)
+      live: live([notes1]), now: 0, concealer: &concealer, screens: [laptop], client: client)
+    #expect(kept.isEmpty && client.frames[notes1] == window)
+    #expect(client.minimized == [notes1])
   }
 
   @Test func floatStateIsCarriedThroughSavesSpaceRemovalAndALaterRetryTick() throws {
@@ -1517,14 +1551,10 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
   /// recovery state ending observation saves.
   private func restore(
     _ lifecycle: inout UpdateRelaunch, _ model: SpaceModel, _ concealer: inout Concealer,
-    _ recovery: inout Recovery, client: some ConcealClient,
-    unminimizable: (WindowID) -> Bool = {
-      _ in true
-    }
+    _ recovery: inout Recovery, client: some ConcealClient
   ) -> (UpdateRelaunch.Step, RecoveryState) {
-    let held = recovery.revealForUpdate(
-      live: { _ in true }, now: 0, concealer: &concealer, unminimizable: unminimizable,
-      screens: [laptop], client: client)
+    let held = recovery.revealAll(
+      live: { _ in true }, now: 0, concealer: &concealer, screens: [laptop], client: client)
     let saved = RecoveryState(
       model: model, shown: model.spaceOrder[0], concealer: concealer,
       carried: recovery, key: { key($0) })
@@ -1750,26 +1780,18 @@ private func crashedSession(_ windows: [WindowID], screens: [ScreenArea], client
     #expect(lifecycle.cancelled() == .wait && lifecycle.deferral == nil)
   }
 
-  @Test func userMinimizesAndHiddenAppsStayAsTheyAreAndDoNotHoldTheUpdate() {
-    let client = FakeClient([notes1: window, clamper: window])
-    var state = crashedSession([notes1], screens: [laptop], client: client)
-    // The user minimized notes1 after it was parked; an earlier build minimized clamper,
-    // whose app the user has hidden.
-    client.minimized = [notes1, clamper]
-    state.hidden.append(RecoveryRecord(window: key(clamper), restore: window, minimized: true))
+  @Test func userMinimizeAfterParkingDoesNotHoldTheUpdate() {
+    let client = FakeClient([notes1: window])
+    let state = crashedSession([notes1], screens: [laptop], client: client)
+    client.minimized = [notes1]
     var recovery = Recovery(state)
     var model = SpaceModel(names: ["One", "Two"])
-    for id in [notes1, clamper] { _ = recovery.place(id, key: key(id), in: &model) }
+    _ = recovery.place(notes1, key: key(notes1), in: &model)
     var concealer = Concealer()
     var lifecycle = UpdateRelaunch()
     _ = lifecycle.requested()
-    let (step, saved) = restore(
-      &lifecycle, model, &concealer, &recovery, client: client,
-      unminimizable: { $0.pid != clamper.pid })
+    let (step, saved) = restore(&lifecycle, model, &concealer, &recovery, client: client)
     #expect(step == .install)
-    #expect(client.minimized == [notes1, clamper] && client.minimizeCalls.isEmpty)
-    // clamper's record carries to the relaunched session.
-    #expect(
-      saved.hidden == [RecoveryRecord(window: key(clamper), restore: window, minimized: true)])
+    #expect(client.minimized == [notes1] && saved.hidden.isEmpty)
   }
 }

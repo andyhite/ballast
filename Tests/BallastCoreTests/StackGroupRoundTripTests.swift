@@ -18,7 +18,7 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
 }
 
 @Suite struct StackGroupRoundTripTests {
-  enum Exit: CaseIterable { case clean, update, crash }
+  enum Exit: CaseIterable { case clean, crash }
 
   /// A stack in the Space nobody is looking at: every member is parked, the selection is not
   /// the last member, and the next launch lists the windows in reverse.
@@ -62,14 +62,8 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
     switch exit {
     case .clean:
       let held = quit.revealAll(
-        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-        screens: screens, client: client)
-      #expect(held.isEmpty)
-      #expect(save())
-    case .update:
-      let held = quit.revealForUpdate(
-        live: { _ in true }, now: 0, concealer: &session.concealer, unminimizable: { _ in true },
-        screens: screens, client: client)
+        live: { _ in true }, now: 0, concealer: &session.concealer, screens: screens,
+        client: client)
       #expect(held.isEmpty)
       #expect(save())
     case .crash:
@@ -99,8 +93,7 @@ private func adopting(_ delta: WindowDelta) -> [WindowID: Adoption] {
 
     var fresh = Concealer()
     let held = recovery.revealAll(
-      live: { _ in true }, now: 1, concealer: &fresh, unminimizable: { _ in true },
-      screens: screens, client: client)
+      live: { _ in true }, now: 1, concealer: &fresh, screens: screens, client: client)
     #expect(held.isEmpty)
     #expect(client.frames == home)
   }

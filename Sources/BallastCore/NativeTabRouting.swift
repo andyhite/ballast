@@ -278,8 +278,4 @@ public struct RoutedClient<Base: ConcealClient>: ConcealClient {
   public func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
     target(window).map(base.isMinimized) ?? .failure(.rejected)
   }
-
-  public func unminimize(_ window: WindowID) -> Result<Void, FrameError> {
-    target(window).map(base.unminimize) ?? .failure(.rejected)
-  }
 }

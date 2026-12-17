@@ -917,7 +917,7 @@ extension SpaceSession {
     #expect(desk.saved.hidden.isEmpty && session.model.focusTarget == a)
     let held = recovery.revealAll(
       live: { desk.routes.tile(for: $0.id) != nil }, now: 2, concealer: &session.concealer,
-      unminimizable: { _ in true }, screens: desk.screens, client: desk.client)
+      screens: desk.screens, client: desk.client)
     #expect(held.isEmpty && session.concealer.concealed.isEmpty)
     #expect(desk.physical.frames[selected] == home)
   }

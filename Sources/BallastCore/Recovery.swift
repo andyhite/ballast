@@ -30,18 +30,18 @@ public struct WindowKey: Codable, Hashable, Sendable {
 public struct RecoveryRecord: Codable, Equatable, Sendable {
   public fileprivate(set) var window: WindowKey
   public let restore: CGRect
-  /// The verified park; nil for a pending or unverified move, or a legacy minimize.
+  /// The verified park; nil for a pending or unverified move.
   public let parked: CGRect?
-  /// True only for a confirmed minimize by an earlier build.
-  public internal(set) var minimized: Bool
+  /// Older readers require this key. Discard old Dock hides when decoding the state.
+  fileprivate let minimized: Bool
   /// Non-nil for Compare: a reachable pane still owes its original geometry and visibility.
   var compareVisible: Bool?
 
-  public init(window: WindowKey, restore: CGRect, parked: CGRect? = nil, minimized: Bool = false) {
+  public init(window: WindowKey, restore: CGRect, parked: CGRect? = nil) {
     self.window = window
     self.restore = restore
     self.parked = parked
-    self.minimized = minimized
+    minimized = false
   }
 
   func retargeted(to host: WindowKey?) -> Self? {
@@ -135,6 +135,14 @@ public struct RecoveryState: Codable, Equatable, Sendable {
 
   public init() {}
 
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    spaces = try c.decode([SavedSpace].self, forKey: .spaces)
+    shown = try c.decodeIfPresent(UInt64.self, forKey: .shown)
+    hidden = try c.decode([RecoveryRecord].self, forKey: .hidden)
+    hidden.removeAll(where: \.minimized)
+  }
+
   /// A snapshot of the running session. `pending` are windows about to be hidden, with the
   /// frames to restore; `carried` holds what an earlier session left that is not matched yet.
   /// An unmatched window keeps its saved slot among the live ones (`Recovery.interleave`), so
@@ -155,7 +163,6 @@ public struct RecoveryState: Codable, Equatable, Sendable {
       guard let key = key(id), let record = concealer.concealed[id] else { return nil }
       return switch record.method {
       case .parked(let frame): RecoveryRecord(window: key, restore: record.restore, parked: frame)
-      case .minimized: RecoveryRecord(window: key, restore: record.restore, minimized: true)
       // Where it is is unknown: carried like a pending hide, adopted from its live frame.
       case .unverified: RecoveryRecord(window: key, restore: record.restore)
       }
@@ -264,17 +271,16 @@ public struct RecoveryState: Codable, Equatable, Sendable {
   /// them as restores. Keep unverified hides and leave all Space membership and order intact.
   public mutating func restoreHidden(
     screens: [ScreenArea], started: (Int32) -> Double?, alive: Set<WindowID>? = nil,
-    client: some ConcealClient,
-    unminimizable: (WindowID) -> Bool = { _ in true }
+    client: some ConcealClient
   ) -> [WindowKey] {
     var concealer = Concealer()
     var restored: [WindowKey] = []
     hidden.removeAll { record in
       let start = started(record.window.pid)
       if record.window.isClosed(started: { _ in start }, alive: alive) { return true }
-      guard start == record.window.started,
-        client.isAvailable(record.window.pid), !record.minimized || unminimizable(record.window.id)
-      else { return false }
+      guard start == record.window.started, client.isAvailable(record.window.pid) else {
+        return false
+      }
       let back =
         switch concealer.adopt(record, screens: screens, client: client) {
         case .failure: false
@@ -669,16 +675,14 @@ public struct Recovery: Sendable {
     for record in leftover.hidden {
       let key = record.window
       let tile = owner(of: key)
-      guard liveTile(key, tile) else {
+      guard force || (schedule[key]?.due ?? now) <= now, client.isAvailable(key.pid),
+        liveTile(key, tile)
+      else {
         kept.append(record)
         continue
       }
       if let due = stalled[key.pid] {
         schedule[key] = (schedule[key]?.failures ?? 0, max(due, schedule[key]?.due ?? due))
-        kept.append(record)
-        continue
-      }
-      guard force || (schedule[key]?.due ?? now) <= now, client.isAvailable(key.pid) else {
         kept.append(record)
         continue
       }
@@ -700,53 +704,41 @@ public struct Recovery: Sendable {
     return taken
   }
 
-  /// Show All and quit: takes over every live hide left here, then reveals every window
-  /// `concealer` holds. One Ballast minimized stays when `unminimizable` says no (its app is
-  /// hidden, and showing it would unhide the app). Returns the windows still hidden, sorted,
-  /// including every record not taken over; those stay recorded for the next try or session.
+  /// Show All, quit and updates: reveal every live hide. Return the windows still hidden,
+  /// including records not taken over, for the next try or session.
   public mutating func revealAll(
     live: (WindowKey) -> Bool, now: Double, concealer: inout Concealer,
-    unminimizable: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient
+    screens: [ScreenArea], client: some ConcealClient
   ) -> [WindowID] {
     _ = retry(
       live: live, now: now, force: true, concealer: &concealer, screens: screens, client: client)
     var kept = leftover.hidden.map(\.window.id)
-    for (id, record) in concealer.concealed {
-      if record.method == .minimized, !unminimizable(id) {
-        kept.append(id)
-      } else if case .failure = concealer.reveal(id, screens: screens, client: client) {
+    for id in concealer.concealed.keys {
+      if case .failure = concealer.reveal(id, screens: screens, client: client) {
         kept.append(id)
       }
     }
     return kept.sorted { ($0.pid, $0.number) < ($1.pid, $1.number) }
   }
 
-  /// Pause Tiling: gives back only what Ballast hid, leaving the user's own hides alone. A
-  /// window of a hidden app, or one minimized by the user (any minimize but a confirmed
-  /// legacy Ballast one), is neither read further nor moved. When leaving a paused session,
-  /// move parked windows even in hidden apps, but never unhide an app by unminimizing.
+  /// Pause leaves hidden apps and user-minimized windows alone. When leaving a paused
+  /// session, restore parked frames even in hidden apps without changing visibility.
   public mutating func revealForPause(
     live: (WindowKey) -> Bool, concealer: inout Concealer,
     appHidden: (WindowID) -> Bool, screens: [ScreenArea], client: some ConcealClient,
     leaving: Bool = false
   ) -> [WindowID] {
     // Recheck user intent on retry; the window may have changed since Ballast parked it.
-    func ours(_ id: WindowID, legacyMinimize: Bool) -> Bool {
+    func ours(_ id: WindowID) -> Bool {
       guard !screens.isEmpty, client.isAvailable(id.pid) else { return false }
-      if leaving && !legacyMinimize { return true }
-      guard !appHidden(id),
-        case .success(let minimized) = client.isMinimized(id)
-      else {
-        return false
-      }
-      return !minimized || legacyMinimize
+      return leaving || (!appHidden(id) && client.isMinimized(id) == .success(false))
     }
     // A carried window need not have joined the live model. Keep its process key until
     // it is back, rather than transferring a failed restore to the live concealer.
     var carried = Concealer()
     leftover.hidden.removeAll { record in
       let key = record.window
-      guard live(key), ours(key.id, legacyMinimize: record.minimized),
+      guard live(key), ours(key.id),
         case .success(let hidden) = carried.adopt(record, screens: screens, client: client)
       else { return false }
       if hidden, case .failure = carried.reveal(key.id, screens: screens, client: client) {
@@ -757,9 +749,8 @@ public struct Recovery: Sendable {
       return true
     }
     var unresolved = Set(leftover.hidden.map(\.window.id))
-    for (id, record) in concealer.concealed {
-      guard ours(id, legacyMinimize: record.method == .minimized),
-        case .success = concealer.reveal(id, screens: screens, client: client)
+    for id in concealer.concealed.keys {
+      guard ours(id), case .success = concealer.reveal(id, screens: screens, client: client)
       else {
         unresolved.insert(id)
         continue
@@ -862,7 +853,8 @@ public struct Recovery: Sendable {
       let tile = owners[old] ?? old.id
       guard let host = tabHost(tile, old), host.pid == old.pid, host.started == old.started
       else { continue }
-      retarget(tile, from: old, to: host)
+      // Checking for closure can promote a surviving tab to host.
+      if host != old { retarget(tile, from: old, to: host) }
       tiles[host.id] = tile
       // A missing WindowServer entry alone cannot prove the group closed.
       if alive?.contains(host.id) == false { retained?.insert(host.id) }
@@ -970,10 +962,6 @@ extension Concealer {
     case .failure(let error): return .failure(.frame(error))
     case .success(let state): (minimized, frame) = state
     }
-    if minimized && record.minimized {
-      insert(window, Concealment(method: .minimized, restore: record.restore))
-      return .success(true)
-    }
     if let visible = record.compareVisible {
       // A new minimize belongs to the user. Defer the comparison return until restored.
       guard !minimized, !screens.isEmpty else { return .failure(.frame(.rejected)) }
@@ -1000,7 +988,7 @@ extension Concealer {
     // A pending move may have been clamped somewhere reachable. Let placement decide
     // whether to restore or re-hide it. A user minimize proves neither.
     if screens.isEmpty || minimized
-      || (record.parked == nil && !record.minimized && !FrameApplier.same(frame, record.restore))
+      || (record.parked == nil && !FrameApplier.same(frame, record.restore))
     {
       insert(window, Concealment(method: .unverified, restore: record.restore))
       return .success(true)
