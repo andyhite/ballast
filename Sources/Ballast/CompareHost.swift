@@ -28,6 +28,7 @@ enum CompareRequest: Sendable {
     var fixed: Set<WindowID> = []
     switch self {
     case .toggle:
+      if let owed = session.pendingComparisonReturns.first { throw .returning(owed) }
       guard let active = session.comparison.id else {
         guard let window = focused() else { throw .wrongPhase }
         try session.startComparison(

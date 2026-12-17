@@ -1,7 +1,9 @@
 import CoreGraphics
+import Foundation
 
 public protocol CompareDesktop: SpaceDesktop {
   func setReservedSource(_ source: WindowFrame?)
+  func learnComparisonMinimum(_ window: WindowID, size: CGSize)
   /// Live foreground standard window, never a notification's possibly stale sender.
   var comparisonFocus: WindowID? { get }
   func isCurrent() -> Bool
@@ -100,6 +102,9 @@ extension SpaceSession {
     minimums: [WindowID: CGSize] = [:], fixed: Set<WindowID> = [],
     pickerMinimum: CGSize = LayoutGeometry.minimumTile
   ) throws(CompareRefusal) -> CompareSplit {
+    if case .returning = comparison.phase, let pane = borrowed.first {
+      throw .returning(pane.tile)
+    }
     guard case .idle = comparison.phase else { throw .wrongPhase }
     let input = try comparisonInput([focused], desktop: desktop, config: config, minimums: minimums)
     var next = comparison
@@ -140,7 +145,7 @@ extension SpaceSession {
     var record = RecoveryRecord(
       window: key, restore: home.frame, parked: parked, minimized: method == .minimized)
     record.compareVisible = home.visible
-    borrowed.append((id, record, nil))
+    borrowed.append(BorrowedPane(tile: id, record: record))
     guard save(to: desktop) else {
       borrowed.removeLast()
       throw .unavailable(id)
@@ -225,6 +230,14 @@ extension SpaceSession {
     guard actual.origin == target.origin, actual.size.width > 0, actual.size.height > 0,
       actual.width.isFinite, actual.height.isFinite
     else { throw .unavailable(id) }
+    // Compare has no rounding tolerance across the divider. Learn only the axes that clamped.
+    if actual.width > target.width || actual.height > target.height {
+      desktop.learnComparisonMinimum(
+        id,
+        size: CGSize(
+          width: actual.width > target.width ? actual.width : 0,
+          height: actual.height > target.height ? actual.height : 0))
+    }
     // Clients can round down to character cells. Only the readback identifies a write echo.
     borrowed[index].placed = actual
     return actual
@@ -272,9 +285,11 @@ extension SpaceSession {
 
   /// Release the plate immediately. Each side independently leaves the recovery file only
   /// after a verified return or confirmed close. Retries never replay an activation.
+  /// Only background polls wait for backoff; explicit retries and lifecycle exits try now.
   @discardableResult
   public mutating func endComparison(
-    _ exit: CompareSession.Exit, desktop: some CompareDesktop, revealingAll: Bool = false
+    _ exit: CompareSession.Exit, desktop: some CompareDesktop, revealingAll: Bool = false,
+    pollAt: Double? = nil
   ) -> Bool {
     let panes = comparison.panes
     let reserved = comparison.reservedSource
@@ -282,9 +297,12 @@ extension SpaceSession {
     guard case .returning = comparison.phase else { return comparison.phase == .idle }
     if reserved != nil { desktop.setReservedSource(nil) }
     for index in borrowed.indices.reversed() {
-      let (id, original, _) = borrowed[index]
+      let pane = borrowed[index]
+      if let pollAt, pollAt < pane.retryAt { continue }
+      let id = pane.tile
       guard desktop.isCurrent(), let host = desktop.key(id),
-        var record = original.retargeted(to: host), desktop.desktopPlacement(id) == .success(true)
+        var record = pane.record.retargeted(to: host),
+        desktop.desktopPlacement(id) == .success(true)
       else { continue }
       var screens = desktop.screens
       if let space = model.spaceID(containing: id) {
@@ -306,7 +324,13 @@ extension SpaceSession {
       guard
         case .success = concealer.adopt(
           record, as: id, screens: screens, client: desktop.client)
-      else { continue }
+      else {
+        borrowed[index].failures += 1
+        borrowed[index].retryAt =
+          (pollAt ?? ProcessInfo.processInfo.systemUptime)
+          + Recovery.retryDelay(after: borrowed[index].failures)
+        continue
+      }
       borrowed.remove(at: index)
     }
     if borrowed.isEmpty { comparison.returned() }

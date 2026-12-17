@@ -71,6 +71,80 @@ import Testing
     try settled(spaces, desktop, home: home)
   }
 
+  @Test func failedReturnsBackOffIndependentlyUntilVerified() throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    var times: [WindowID: [Int]] = [:]
+    var now = 0
+    desktop.client.beforeWrite = { [weak desktop] id in
+      times[id, default: []].append(now)
+      if times[id]?.count == (id == first ? 2 : 5) {
+        desktop?.client.ignoresMoves.remove(id)
+      }
+    }
+    desktop.client.ignoresMoves = [first, remote]
+    for tick in stride(from: 0, through: 60, by: 2) {
+      now = tick
+      let ended = spaces.endComparison(.interrupted, desktop: desktop, pollAt: Double(tick))
+      #expect(ended == (tick == 60))
+      let saved = try desktop.store.load()
+      for pane in [first, remote] {
+        let pending = tick < (pane == first ? 4 : 60)
+        #expect(spaces.isComparing(pane) == pending)
+        let record = saved.hidden.first { $0.window.id == pane }
+        #expect(record?.restore == (pending ? home[pane] : nil))
+      }
+    }
+    #expect(times[first] == [0, 4])
+    #expect(times[remote] == [0, 4, 12, 28, 60])
+    #expect(spaces.comparison.phase == .idle && desktop.activated == [remote])
+    try settled(spaces, desktop, home: home)
+    try spaces.startComparison(focused: first, desktop: desktop)
+  }
+
+  @Test(arguments: [false, true])
+  func excludedReturnsSkipWritesUntilTheFirstEligiblePoll(fullscreen: Bool) throws {
+    var (spaces, desktop) = try fixture.start()
+    let home = desktop.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    if fullscreen { desktop.fullscreen = [remote] } else { desktop.hiddenApps = [remote.pid] }
+    var writes: [WindowID] = []
+    desktop.client.beforeWrite = { writes.append($0) }
+    for now in [0.0, 2, 4, 6] {
+      spaces.endComparison(.interrupted, desktop: desktop, pollAt: now)
+      #expect(writes == [first] && spaces.pendingComparisonReturns == [remote])
+    }
+    #expect(throws: CompareRefusal.returning(remote)) {
+      try spaces.startComparison(focused: first, desktop: desktop)
+    }
+    desktop.fullscreen = []
+    desktop.hiddenApps = []
+    let ended = spaces.endComparison(.interrupted, desktop: desktop, pollAt: 8)
+    #expect(ended && writes == [first, remote])
+    try settled(spaces, desktop, home: home)
+  }
+
+  @Test func closeDuringBackoffReleasesOnlyTheClosedWindow() throws {
+    var (spaces, desktop) = try fixture.start()
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(remote, desktop: desktop)
+    desktop.client.writes = [first: 0, remote: 0]
+    spaces.endComparison(.dismiss, desktop: desktop, pollAt: 0)
+    desktop.client.beforeWrite = { _ in Issue.record("Unexpected write during backoff") }
+    spaces.remove(remote)
+    spaces.endComparison(.interrupted, desktop: desktop, pollAt: 2)
+    let saved = try desktop.store.load()
+    #expect(!saved.hidden.contains { $0.window.id == remote })
+    #expect(saved.hidden.contains { $0.window.id == first })
+    spaces.remove(first)
+    spaces.endComparison(.interrupted, desktop: desktop, pollAt: 2)
+    #expect(spaces.comparison.phase == .idle)
+    #expect(try !desktop.store.load().hidden.contains { $0.window.id == first })
+  }
+
   @Test func sweepCatchesAMissedChangeWithoutTreatingFailedReadsAsMoves() throws {
     var (spaces, desktop) = try fixture.start()
     try spaces.startComparison(focused: first, desktop: desktop)

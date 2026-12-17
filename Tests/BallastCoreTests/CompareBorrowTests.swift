@@ -489,6 +489,14 @@ private struct ClampClient: ConcealClient {
       try spaces.selectComparison(remote, desktop: desktop)
     }
     #expect(spaces.comparison.phase == .idle && desktop.client.frames == homes)
+    let minimums = desktop.applier.learnedMinimums
+    #expect(minimums[remote] == CGSize(width: 0, height: tall.height))
+    try spaces.startComparison(focused: first, desktop: desktop, minimums: minimums)
+    let moves = desktop.client.moved
+    #expect(throws: CompareRefusal.tooShort) {
+      try spaces.selectComparison(remote, desktop: desktop, minimums: minimums)
+    }
+    #expect(desktop.client.moved == moves && spaces.comparison.handlesEscape)
   }
 
   @Test(arguments: [-300, 300])
@@ -552,6 +560,29 @@ private struct ClampClient: ConcealClient {
     }
     #expect(spaces.comparison.phase == .idle && scripted.client.frames == homes)
     #expect(desktop.reserved.last == .some(nil) && desktop.activated.isEmpty)
+  }
+
+  @Test func aRefusedWidePartnerCannotMoveEitherWindowOnTheSecondChoice() throws {
+    var (spaces, scripted) = try fixture.start()
+    let desktop = clamping(scripted, [first: 600, remote: 500])
+    let homes = scripted.client.frames
+    try spaces.startComparison(focused: first, desktop: desktop)
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try spaces.selectComparison(remote, desktop: desktop)
+    }
+    #expect(scripted.client.frames == homes && spaces.comparison.phase == .idle)
+
+    let minimums = desktop.applier.learnedMinimums
+    try spaces.startComparison(focused: first, desktop: desktop, minimums: minimums)
+    let row = WindowSummary(id: remote, app: "Editor", space: fixture.three)
+    let refusals = spaces.comparisonRefusals(
+      for: [row], desktop: desktop, config: .defaults, minimums: minimums, isFixed: { _ in false })
+    #expect(refusals[remote] == .tooNarrow)
+    scripted.client.beforeWrite = { _ in Issue.record("A refused choice moved a window") }
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try spaces.selectComparison(remote, desktop: desktop, minimums: minimums)
+    }
+    #expect(spaces.comparison.handlesEscape)
   }
 
   @Test func onePointPositionErrorCannotCrossTheDivider() throws {

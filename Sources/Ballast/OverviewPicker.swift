@@ -83,6 +83,7 @@ extension CompareRefusal {
   var explanation: String {
     switch self {
     case .wrongPhase: "Compare is not ready"
+    case .returning: "A window is still being returned"
     case .unavailable: "Window is no longer available"
     case .notOnDesktop: "Window is minimized, hidden or in full screen"
     case .duplicate: "Already one of the windows"
@@ -90,5 +91,10 @@ extension CompareRefusal {
     case .tooNarrow: "Too narrow to fit side by side"
     case .tooShort: "Too short to fit side by side"
     }
+  }
+
+  func message(label: (WindowID) -> String) -> String {
+    guard case .returning(let window) = self else { return explanation }
+    return "\(explanation): \(label(window))"
   }
 }

@@ -78,6 +78,10 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   let client: Client
   var screens: [ScreenArea]
   var carried = Recovery()
+  var applier = FrameApplier()
+  func learnComparisonMinimum(_ window: WindowID, size: CGSize) {
+    applier.raiseMinimum(for: window, to: size)
+  }
   var hiddenApps: Set<Int32> = []
   let store: RecoveryStore
   private let directory: URL

@@ -22,6 +22,7 @@ private final class TabDesktop: SpaceDesktop {
   var listedWithoutBar: WindowID?
   let screens = [screen]
   let carried = Recovery()
+  var applier = FrameApplier()
   var saved = RecoveryState()
   var savedKeys: [WindowID: WindowKey] = [:]
   var missingKeys: [WindowID] = []
@@ -1073,6 +1074,9 @@ extension SpaceSession {
 }
 
 extension TabDesktop: CompareDesktop {
+  func learnComparisonMinimum(_ window: WindowID, size: CGSize) {
+    applier.raiseMinimum(for: window, to: size)
+  }
   func setReservedSource(_ source: WindowFrame?) {}
   var comparisonFocus: WindowID? { owner.flatMap { routes.tile(for: $0) } }
   func isCurrent() -> Bool { true }

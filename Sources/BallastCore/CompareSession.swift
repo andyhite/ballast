@@ -4,6 +4,7 @@ import Foundation
 /// The picker can distinguish a window that went away from one that cannot fit.
 public enum CompareRefusal: Error, Equatable, Sendable {
   case wrongPhase
+  case returning(WindowID)
   case unavailable(WindowID)
   case notOnDesktop(WindowID)
   case duplicate

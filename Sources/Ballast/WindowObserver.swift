@@ -630,7 +630,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           DispatchQueue.main.async { done(split) }
         }
       } catch {
-        self.onReport("Compare: \(error.explanation)")
+        self.onReport("Compare: \(error.message(label: self.displayLabel))")
       }
     }
   }
@@ -1691,7 +1691,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         return publish()
       case .none:
         if plan != nil, case .returning = session.comparison.phase {
-          returned = session.endComparison(.interrupted, desktop: desktop())
+          returned = session.endComparison(
+            .interrupted, desktop: desktop(), pollAt: ProcessInfo.processInfo.systemUptime)
         }
       }
     }
@@ -2641,6 +2642,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       observer.willMove(hiding: outgoing, showing: incoming, from: before, to: after, self)
     }
     func moveFailed() { observer.cancelSlide() }
+    func learnComparisonMinimum(_ window: WindowID, size: CGSize) {
+      observer.applier.raiseMinimum(for: window, to: size)
+    }
     func setReservedSource(_ source: WindowFrame?) {
       // The independent comparison plate is ordered before any subsequent slide install.
       DispatchQueue.main.async { [slides = observer.slides] in slides.setReservedSource(source) }

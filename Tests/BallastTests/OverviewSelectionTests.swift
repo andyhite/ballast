@@ -91,6 +91,10 @@ final class Desktop: CompareDesktop, ConcealClient {
   var reserved: WindowFrame?
   func setReservedSource(_ source: WindowFrame?) { reserved = source }
   var comparisonFocus: WindowID? { focused }
+  var applier = FrameApplier()
+  func learnComparisonMinimum(_ window: WindowID, size: CGSize) {
+    applier.raiseMinimum(for: window, to: size)
+  }
   func isCurrent() -> Bool { current }
   func activate(_ window: WindowID, confirming current: @escaping () -> Bool) -> Bool {
     current() && activate(window)
@@ -547,6 +551,50 @@ final class Desktop: CompareDesktop, ConcealClient {
     scene.desk.focused = nil
     #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(.toggle) }
     #expect(scene.session.comparison.id == nil)
+  }
+
+  @Test func toggleWhileAPaneIsStillReturningNamesItBeforeMissingFocus() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    try scene.compare(.choose(id, #require(desk.tracker.name(of: draft))))
+    desk.refused = draft
+    let ended = scene.session.endComparison(.dismiss, desktop: desk)
+    #expect(!ended)
+    #expect(scene.session.pendingComparisonReturns == [draft])
+    desk.focused = nil
+    #expect(throws: CompareRefusal.returning(draft)) { try scene.compare(.toggle) }
+    #expect(
+      CompareRefusal.returning(draft).message { "Notes \($0.number)" }
+        == "A window is still being returned: Notes \(draft.number)")
+  }
+
+  @Test func refusedPairIsDimmedWhenThePickerReopens() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    desk.minimumWidths = [local: 600, remote: 500]
+    let name = try #require(desk.tracker.name(of: remote))
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    #expect(throws: CompareRefusal.tooNarrow) { try scene.compare(.choose(id, name)) }
+
+    let minimums = desk.applier.learnedMinimums
+    try scene.compare(.toggle, minimums: minimums)
+    var state = scene.state
+    state.comparisonRefusals = scene.session.comparisonRefusals(
+      for: state.windows, desktop: desk, config: .defaults, minimums: minimums,
+      isFixed: { _ in false })
+    let picker = OverviewPicker(state: state, excluding: local)
+    let row = try #require(picker.rows.first { $0.id == remote })
+    #expect(row.reason == "Too narrow to fit side by side")
+    #expect(picker.choosable(row) == nil)
+    let next = try #require(scene.session.comparison.id)
+    let moves = desk.moves
+    #expect(throws: CompareRefusal.tooNarrow) {
+      try scene.compare(.choose(next, name), minimums: minimums)
+    }
+    #expect(desk.moves == moves && scene.session.comparison.id == next)
   }
 
   @Test func menuResizeMovesThePaneOneStepPerPress() throws {

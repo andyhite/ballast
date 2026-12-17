@@ -437,14 +437,20 @@ public struct FrameApplier: Sendable {
     _ window: WindowID, goal: CGRect, actual: CGRect, _ report: inout FrameReport
   ) {
     settled[window] = Settled(target: goal, actual: actual)
-    let known = learnedMinimums[window] ?? .zero
     let width = actual.width > goal.width + Self.tolerance ? actual.width : 0
     let height = actual.height > goal.height + Self.tolerance ? actual.height : 0
-    if width > known.width || height > known.height {
-      learnedMinimums[window] = CGSize(
-        width: max(known.width, width), height: max(known.height, height))
+    if raiseMinimum(for: window, to: CGSize(width: width, height: height)) {
       report.raisedMinimums.insert(window)
     }
     settle(window, at: actual, &report, .clamped(actual))
+  }
+
+  @discardableResult
+  package mutating func raiseMinimum(for window: WindowID, to size: CGSize) -> Bool {
+    let known = learnedMinimums[window] ?? .zero
+    guard size.width > known.width || size.height > known.height else { return false }
+    learnedMinimums[window] = CGSize(
+      width: max(known.width, size.width), height: max(known.height, size.height))
+    return true
   }
 }
