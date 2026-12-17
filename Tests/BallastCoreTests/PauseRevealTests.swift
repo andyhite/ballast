@@ -27,6 +27,7 @@ private final class Client: ConcealClient {
   var frames: [WindowID: CGRect]
   var minimized: Set<WindowID> = []
   var failing: Set<WindowID> = []
+  var interruptResize: WindowID?
   var touched: [WindowID] = []
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
@@ -38,6 +39,11 @@ private final class Client: ConcealClient {
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
     touched.append(window)
+    if window == interruptResize, target.size != current.size {
+      frames[window] = CGRect(origin: target.origin, size: current.size)
+      interruptResize = nil
+      return .failure(.unresponsive)
+    }
     frames[window] = target
     return .success(())
   }
@@ -159,6 +165,51 @@ private func pause(
       try tile()
       #expect(client.frames == before)
       #expect(session.model.spaces == [space])
+    }
+  }
+
+  @Test(arguments: Stop.allCases, [false, true])
+  func interruptedResizeCanLeaveOnlyTheIntermediateFrameOffscreen(
+    stop: Stop, recovered: Bool
+  ) throws {
+    var session = shownSession()
+    let space = try #require(session.model.spaces.first)
+    let start = CGRect(x: 100, y: 100, width: 500, height: 600)
+    let base = Client([a: start, b: home, c: home])
+    base.interruptResize = a
+    var now = 0.0
+    let client = GatedClient(base, gate: OwnerGate(clock: { now }))
+    let desktop = TestDesktop(client, screens: [laptop])
+    var motion = FrameApplier()
+    var report = FrameReport()
+    let current = motion.read(space.windows, client: client, report: &report)
+    let input = LayoutInput(
+      bounds: laptop.visible, gap: 8, outerGap: 8, windows: space.windows, frames: current)
+    let pass = LayoutPass(
+      space: space, screen: 1, layout: .scrolling, state: .init(layout: .scrolling), input: input)
+    _ = try session.place(pass, desktop: desktop) { _ in
+      _ = motion.apply(
+        pass, current: current, now: now, client: client, report: &report, animated: false)
+    }.get()
+    let target = try #require(pass.placed.first { $0.window == a })
+    let partial = try #require(base.frames[a])
+    try #require(report.outcomes[a] == .failed(.unresponsive))
+    #expect(motion.applied(a) == nil)
+    #expect(Concealer.isReachable(start, on: [laptop]))
+    #expect(Concealer.isReachable(target.frame, on: [laptop]))
+    #expect(!Concealer.isReachable(partial, on: [laptop]))
+
+    if recovered { now = OwnerGate.cooldown + 0.01 }
+    let kept = try stop.restore(&session, motion: &motion, desktop: desktop)
+    #expect(session.save(to: desktop))
+    let saved = try desktop.store.load().hidden.map(\.window.id)
+    if recovered {
+      let restored = try #require(base.frames[a])
+      #expect(Concealer.isReachable(restored, on: [laptop]) && restored.size == start.size)
+      #expect(kept.isEmpty && saved.isEmpty)
+    } else {
+      #expect(kept == [a] && saved == [a])
+      #expect(base.frames[a] == partial)
     }
   }
 

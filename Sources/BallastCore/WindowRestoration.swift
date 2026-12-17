@@ -40,7 +40,13 @@ extension SpaceSession {
     for space in model.spaces where isShown(space.id) {
       for id in space.windows {
         if let attempt = motion.uncertain[id] {
-          if let target = attempt.target { recordStrip(id, target, desktop) }
+          if let target = attempt.target {
+            recordStrip(id, target, desktop)
+            // AX writes position first. A failed resize can leave only the origin changed.
+            if target.origin != attempt.before.origin, target.size != attempt.before.size {
+              recordStrip(id, CGRect(origin: target.origin, size: attempt.before.size), desktop)
+            }
+          }
           recordStrip(id, attempt.before, desktop)
         } else if let frame = motion.applied(id) {
           recordStrip(id, frame, desktop)
