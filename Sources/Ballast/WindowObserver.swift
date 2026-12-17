@@ -1147,7 +1147,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       bundleID: running.bundleIdentifier)
     var created: AXObserver?
     guard AXObserverCreate(info.pid, axCallback, &created) == .success, let observer = created
-    else { return }
+    else {
+      awaitingOwner.insert(running)
+      windowLog.info("pid \(pid): awaiting AX observer")
+      return
+    }
     let element = AXUIElementCreateApplication(info.pid)
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     let app = App(info: info, started: started, element: element, observer: observer)
@@ -1486,10 +1490,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if app.info.running?.isTerminated == true {
         terminated(app.info.pid)
       } else {
-        reconcile(app, alive: alive)
+        reconcile(app, alive: alive, isPoll: true)
       }
     }
-    for app in awaitingOwner { observe(app, alive: alive) }
+    // A launch can be missed or arrive before an app switches to regular activation policy.
+    awaitingOwner.removeAll(keepingCapacity: true)
+    for running in NSWorkspace.shared.runningApplications
+    where running.activationPolicy == .regular && observedPID(running) == nil {
+      observe(running, alive: alive)
+    }
     batchingDiscovery = false
     // A takeover that failed is retried here, also when the listing did not change.
     pruneRecovery(alive)
@@ -1519,7 +1528,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
-  private func reconcile(_ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil) {
+  private func reconcile(
+    _ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil, isPoll: Bool = false
+  ) {
     var discovery = app.discovery
     let wasComplete = app.complete
     var routes = app.routes
@@ -1536,7 +1547,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if direct == nil, app.info.running?.isActive == true {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
       }
-      guard let listing = standardWindows(app, discovery: &discovery, direct: direct) else {
+      guard
+        let listing = standardWindows(
+          app, discovery: &discovery, direct: direct, isPoll: isPoll)
+      else {
         return nil
       }
       windows = Dictionary(listing, uniquingKeysWith: { a, _ in a })
@@ -2809,11 +2823,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// `gate.complete`, a window left out because its role read timed out voids the listing.
   private func standardWindows(_ app: App) -> [(WindowID, AXUIElement)]? {
     var discovery = WindowDiscovery<AXUIElement>()
-    return standardWindows(app, discovery: &discovery, direct: nil)
+    return standardWindows(app, discovery: &discovery, direct: nil, isPoll: false)
   }
 
   private func standardWindows(
-    _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?
+    _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?, isPoll: Bool
   ) -> [(WindowID, AXUIElement)]? {
     let list = gate.ask(app.info.pid) { () -> Result<[AXUIElement]?, FrameError> in
       var value: CFTypeRef?
@@ -2829,7 +2843,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     guard case .success(let elements?) = list else { return nil }
     return discovery.windows(
-      listed: elements, direct: direct, ownPID: ownPID,
+      listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
       identify: { element in
         let id = self.windowID(element, pid: app.info.pid)
         if id == nil { app.complete = false }
@@ -2842,9 +2856,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let candidate = WindowCandidate(
           id: id, role: self.attribute(element, kAXRoleAttribute),
           subrole: self.attribute(element, kAXSubroleAttribute))
-        if candidate.role == nil || candidate.subrole == nil { app.complete = false }
+        let decision = WindowClassifier.classify(candidate, ownPID: self.ownPID)
+        if decision == .unresolved || candidate.role == nil || candidate.subrole == nil {
+          app.complete = false
+        }
         if element == direct {
-          switch WindowClassifier.classify(candidate, ownPID: self.ownPID) {
+          switch decision {
           case .standard: break
           case .unresolved:
             windowLog.info("\(self.label(id), privacy: .public): awaiting AX role or subrole")

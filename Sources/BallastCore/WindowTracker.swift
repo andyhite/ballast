@@ -28,9 +28,13 @@ public enum WindowClassifier {
 
   package static func classify(_ window: WindowCandidate, ownPID: Int32) -> Decision {
     if window.id.pid == ownPID { return .excluded }
-    if let role = window.role, role != "AXWindow" { return .excluded }
-    if let subrole = window.subrole, subrole != "AXStandardWindow" { return .excluded }
-    return window.role == nil || window.subrole == nil ? .unresolved : .standard
+    // AXUnknown can precede the real type. A definite exclusion still wins over an unknown.
+    if let role = window.role, role != "AXWindow", role != "AXUnknown" { return .excluded }
+    if let subrole = window.subrole, subrole != "AXStandardWindow", subrole != "AXUnknown" {
+      return .excluded
+    }
+    return window.role == "AXWindow" && window.subrole == "AXStandardWindow"
+      ? .standard : .unresolved
   }
 }
 
@@ -68,7 +72,7 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   package mutating func windows(
-    listed: [Element], direct: Element?, ownPID: Int32,
+    listed: [Element], direct: Element?, ownPID: Int32, isPoll: Bool = true,
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
@@ -104,8 +108,8 @@ package struct WindowDiscovery<Element: Hashable> {
       }
       switch listing ?? observe(element) {
       case .missingNumber:
-        // Retry once on the next complete poll, never twice in the same snapshot.
-        if reference.missedNumber {
+        // A burst of notifications must not exhaust the retry before the next complete poll.
+        if reference.missedNumber && isPoll {
           references.remove(at: index)
         } else {
           references[index].missedNumber = true

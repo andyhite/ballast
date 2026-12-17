@@ -45,6 +45,48 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(discover([]).isEmpty)
     #expect(discover([], direct: 4, role: "AXSheet", subrole: nil).isEmpty)
     #expect(discover([]).isEmpty)
+    #expect(discover([], direct: 5, role: "AXUnknown", subrole: "AXDialog").isEmpty)
+    #expect(discover([]).isEmpty)
+    #expect(discover([], direct: 6, role: "AXSheet", subrole: "AXUnknown").isEmpty)
+    #expect(discover([]).isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func earlyWindowTypeResolvesWithoutAnotherEvent(unknownRole: Bool) throws {
+    var discovery = WindowDiscovery<Int>()
+    var tracker = WindowTracker()
+    var model = SpaceModel(names: ["One", "Two"])
+    model.focusSpace(model.spaceOrder[1])
+    model.adopt(editorA)
+    func observe(direct: Int? = nil, numbered: Bool = true, ready: Bool = false, poll: Bool) {
+      let windows = discovery.windows(
+        listed: [1], direct: direct, ownPID: 1, isPoll: poll,
+        identify: { $0 == 1 ? editorA : numbered ? editorB : nil },
+        candidate: { id, _ in
+          let pending = id == editorB && !ready
+          return candidate(
+            id, pending && unknownRole ? "AXUnknown" : "AXWindow",
+            pending && !unknownRole ? "AXUnknown" : "AXStandardWindow")
+        }, confirmed: { _, _ in true })
+      let delta = tracker.reconcile(
+        pid: editorA.pid, listed: windows.map(\.0), alive: [editorA, editorB])
+      model.apply(delta)
+    }
+
+    observe(direct: 2, numbered: false, poll: false)
+    observe(numbered: false, poll: false)
+    observe(poll: true)
+    #expect(model.spaceID(containing: editorB) == nil)
+    observe(ready: true, poll: true)
+    observe(ready: true, poll: true)
+    let space = try #require(model.space(model.focusedSpace))
+    #expect(space.windows == [editorA, editorB])
+    let input = LayoutInput(
+      bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), windows: space.windows,
+      floating: space.floating)
+    let tiles = StackLayout.arrange(input).tiles
+    try #require(tiles.map(\.window) == [editorA, editorB])
+    #expect(!tiles[0].frame.intersects(tiles[1].frame))
   }
 
   @Test func missingNumbersDoNotAuthorizeOrReviveStaleReferences() {
