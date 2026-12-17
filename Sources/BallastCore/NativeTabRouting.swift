@@ -58,6 +58,19 @@ public struct NativeTabRouting<Bar: Hashable> {
   /// Only current hosts may deliver focus, geometry or title events to a tile.
   public func tile(for host: WindowID) -> WindowID? { selected[host] }
 
+  /// AX can report the wrong PID. Keep an unknown window, but reject a stale tab selection.
+  package static func focusedWindow(
+    _ reported: WindowID, in routes: some Sequence<Self>, verifiedTarget: (WindowID) -> WindowID?
+  ) -> WindowID? {
+    for route in routes {
+      let host = WindowID(pid: route.pid, number: reported.number)
+      if let tile = route.tile(for: host) {
+        return verifiedTarget(tile) == host ? tile : nil
+      }
+    }
+    return reported
+  }
+
   /// A missing AX role drops selection, not ownership of a standalone window's hide.
   package func isParkedStandalone(_ host: WindowID, in concealer: Concealer) -> Bool {
     if let tile = selected[host] {

@@ -8,6 +8,39 @@ private let frame = CGRect(x: 100, y: 60, width: 800, height: 600)
   #expect(FocusOutline.frame(of: .init(managed: true, frame: frame)) == frame)
 }
 
+@Test func focusedWindowWithAMismatchedPidResolvesToTheTrackedWindow() throws {
+  let discord = WindowID(pid: 123, number: 77)
+  let messages = WindowID(pid: 50, number: 76)
+  var model = SpaceModel(names: ["One", "Two"])
+  var apps: [Int32: NativeTabRouting<String>] = [:]
+  for window in [messages, discord] {
+    var routes = NativeTabRouting<String>(pid: window.pid)
+    model.apply(routes.reconcile(listed: [window], alive: [messages, discord]) { _ in nil }.delta)
+    apps[window.pid] = routes
+  }
+  func resolve(_ reported: WindowID) -> WindowID? {
+    NativeTabRouting.focusedWindow(reported, in: apps.values) { tile in
+      apps[tile.pid]?.target(of: tile) { _, _ in false }
+    }
+  }
+
+  let onDisplay2 = CGRect(x: 5040, y: 58, width: 1680, height: 1832)
+  for pid: Int32 in [-1, 0, 999] {
+    let id = try #require(resolve(WindowID(pid: pid, number: discord.number)))
+    #expect(id == discord)
+    let focused = FocusOutline.Focused(
+      managed: model.spaceID(containing: id) != nil, frame: onDisplay2)
+    #expect(FocusOutline.frame(of: focused) == onDisplay2)
+  }
+  #expect(resolve(messages) == messages)
+  let panel = WindowID(pid: -1, number: 90)
+  let untracked = try #require(resolve(panel))
+  #expect(untracked == panel)
+  let focused = FocusOutline.Focused(
+    managed: model.spaceID(containing: untracked) != nil, frame: onDisplay2)
+  #expect(FocusOutline.frame(of: focused) == nil)
+}
+
 @Test(arguments: [
   FocusOutline.Focused?.none,
   .init(managed: false, frame: frame),

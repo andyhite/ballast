@@ -68,6 +68,17 @@ private final class TabDesktop: SpaceDesktop {
 }
 
 @Suite struct NativeTabRoutingTests {
+  @Test func focusFollowsTheSelectedHostOnlyWhileItStillOwnsTheBar() {
+    let desk = TabDesktop()
+    desk.select(a)
+    desk.select(b)
+    let focused = NativeTabRouting.focusedWindow(b, in: [desk.routes], verifiedTarget: desk.target)
+    #expect(focused == a)
+    desk.owner = c
+    let stale = NativeTabRouting.focusedWindow(b, in: [desk.routes], verifiedTarget: desk.target)
+    #expect(stale == nil)
+  }
+
   @Test func optionalSessionPropertiesBelongToTheLogicalTile() throws {
     let desk = TabDesktop()
     var session = makeSession()

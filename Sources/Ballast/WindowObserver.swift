@@ -2399,8 +2399,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// The window that has keyboard focus, in any app.
   private func focusedWindow() -> WindowID? { try? focusedElement().get()?.0 }
 
-  /// System-wide focus first, then the frontmost observed app's own answer. The window is
-  /// matched to a tracked one by number: an app's reported pid can differ from its owner's.
+  /// System-wide focus first, then the frontmost observed app's own answer.
   private func focusedElement() -> Result<(WindowID, AXUIElement)?, FrameError> {
     let systemWide: AXUIElement? = attribute(
       AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
@@ -2433,14 +2432,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         result = .failure(.rejected)
         continue
       }
-      for owner in apps.values {
-        let host = WindowID(pid: owner.info.pid, number: id.number)
-        if let tile = owner.routes.tile(for: host) {
-          guard verifiedTarget(tile) == host else { return .failure(.rejected) }
-          return .success((tile, window))
-        }
-      }
-      return .success((id, window))
+      guard
+        let focused = NativeTabRouting.focusedWindow(
+          id, in: apps.values.lazy.map(\.routes), verifiedTarget: verifiedTarget)
+      else { return .failure(.rejected) }
+      return .success((focused, window))
     }
     return result
   }
