@@ -403,6 +403,8 @@ public struct MinimizeReflow: Equatable, Sendable {
     arranged[space] = nil
     omitted[space] = nil
     pending.remove(space)
+    retried[space] = nil
+    correcting.remove(space)
   }
 
   mutating func forget(_ window: WindowID, in space: SpaceID) {

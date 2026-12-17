@@ -107,6 +107,11 @@ import Testing
       LayoutPass(
         space: space, screen: panel.id, role: .builtIn, layout: .scrolling, state: .init(),
         input: LayoutInput(bounds: desktop.screens[0].visible, windows: space.windows)))
+    let window = try #require(space.windows.first)
+    _ = session.reflows.interrupted(window, in: id, unresponsive: false)
+    _ = session.reflows.take(settling: false)
+    session.reflows.arranged(id, space.windows)
+    session.reflows.finishReflow()
     _ = session.reflows.enqueue(id)
     var config = fixture.config
     _ = try config.removeSpace(id, into: kept)
@@ -116,12 +121,19 @@ import Testing
     #expect(session.placedFrames[id] != nil && session.anchorAreas[id] != nil)
     #expect(session.followsFocus.contains(id))
     #expect(session.layoutStates.count == 3)
+    #expect(session.reflows.retrying.contains(window))
     session.reconcile(with: config, destinations: [id: kept], recovery: &recovery, key: desktop.key)
     #expect(session.layoutStates == [survivor: sizing])
     #expect(session.placedFrames[id] == nil && session.anchorAreas[id] == nil)
     #expect(!session.followsFocus.contains(id))
     #expect(session.reflows.arranged[id] == nil && !session.reflows.pending.contains(id))
     #expect(session.model.space(kept)?.windows.suffix(space.windows.count) == space.windows[...])
+
+    session.reconcile(
+      with: fixture.config, destinations: [:], recovery: &recovery, key: desktop.key)
+    #expect(session.model.space(id)?.windows.isEmpty == true)
+    _ = session.reflows.enqueue(id)
+    #expect(session.reflows.retrying.isEmpty)
   }
 
   @Test(arguments: [false, true])
