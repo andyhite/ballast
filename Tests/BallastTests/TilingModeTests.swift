@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import Ballast
@@ -199,5 +200,31 @@ private final class PauseClient: ConcealClient {
     #expect(paused.toggled(access: access, update: update) == nil)
     #expect(update.cancelled() == .resume)
     #expect(paused.toggled(access: access, update: update) == .active)
+  }
+
+  @Test func settingsShowsTheHoldReasonForAHeldLaunch() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appending(path: "config.json")
+    try Configuration.defaults.encoded().write(to: url)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    var state = RecoveryState()
+    state.spaces = [.init(id: 9, windows: [WindowKey(pid: 987_654, started: 5, number: 17)])]
+    try recovery.save(state)
+
+    var store = ConfigurationStore(url: url)
+    var status = Controller.SettingsStatus(SessionStart.launch(&store, recovery: recovery))
+    let reason = try #require(status.holdReason)
+    #expect(reason.contains("id 9"))
+    #expect(status.error == reason)
+    status.configError = "Not saved"
+    #expect(status.error == reason)
+
+    try FileManager.default.removeItem(at: recovery.url)
+    status = Controller.SettingsStatus(SessionStart.launch(&store, recovery: recovery))
+    #expect(status.error == nil)
+    status.configError = "Not saved"
+    #expect(status.error == "Not saved")
   }
 }

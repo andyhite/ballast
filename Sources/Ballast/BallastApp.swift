@@ -144,7 +144,9 @@ enum TilingMode: Equatable {
 final class Controller {
   private(set) var gate = AccessGate()
   private(set) var tiling = TilingMode.active
-  var canToggle: Bool { holdReason == nil && tiling.toggled(access: gate, update: update) != nil }
+  var canToggle: Bool {
+    settingsStatus.holdReason == nil && tiling.toggled(access: gate, update: update) != nil
+  }
   var managing: Bool { tiling == .active && canToggle }
   private(set) var state = ObserverState()
   /// Move the highlight with the overlay, before AX finishes moving the real windows.
@@ -175,14 +177,23 @@ final class Controller {
   /// Preview a custom tint colour on every display while the colour panel is open.
   var barTintColorPreview: String?
   var barTintColor: String? { barTintColorPreview ?? config.barTintColor }
-  /// Why the last reload or Settings save was refused, if it was.
-  private(set) var configError: String?
+
+  struct SettingsStatus {
+    var holdReason: String?
+    var configError: String?
+
+    init(_ start: SessionStart) {
+      if case .hold(let why) = start { holdReason = why }
+    }
+
+    /// A refused edit must not obscure why Ballast isn't managing windows.
+    var error: String? { holdReason ?? configError }
+  }
+
+  private(set) var settingsStatus: SettingsStatus
   /// Where an upgraded older config.json was backed up, and how to restore it.
   var configNotice: String? { store.migration?.description }
   var configWarning: String? { store.warning }
-  /// Why Ballast manages no windows at all: an existing configuration never loaded, or the
-  /// recovery state could not be read. Cleared only by a Reload Config that succeeds.
-  private(set) var holdReason: String?
   /// A Settings change held back because the file changed since Ballast read it. Settings and
   /// the menu ask whether to reload the file (dropping it) or keep it (applying it on top of
   /// the file). No other save runs until that is answered.
@@ -232,12 +243,10 @@ final class Controller {
     let existingInstall =
       store.hasFile || FileManager.default.fileExists(atPath: RecoveryStore.defaultURL.path)
     isNewInstall = Introduction().shouldShowOnLaunch(existingInstall: existingInstall)
-    if case .hold(let why) = SessionStart.launch(
-      &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
-      alive: WindowObserver.aliveWindows())
-    {
-      holdReason = why
-    }
+    settingsStatus = SettingsStatus(
+      SessionStart.launch(
+        &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
+        alive: WindowObserver.aliveWindows()))
     config = store.active
     self.store = store
     ring.configure(config)
@@ -335,12 +344,13 @@ final class Controller {
     _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID],
     saved: @escaping () -> Void = {}
   ) {
-    guard holdReason == nil else {
-      configError = "Not saved: Ballast is not managing windows until Reload Config succeeds."
+    guard settingsStatus.holdReason == nil else {
+      settingsStatus.configError =
+        "Not saved: Ballast is not managing windows until Reload Config succeeds."
       return
     }
     guard heldEdit == nil else {
-      configError =
+      settingsStatus.configError =
         "Not saved: config.json changed. Choose Keep My Change or Reload File for the "
         + "change waiting first."
       return
@@ -358,10 +368,10 @@ final class Controller {
       heldSaved = saved
       return
     } catch {
-      configError = "\(error)"
+      settingsStatus.configError = "\(error)"
       return
     }
-    configError = nil
+    settingsStatus.configError = nil
     apply(store.active, destinations: destinations)
     saved()
   }
@@ -372,17 +382,17 @@ final class Controller {
   /// every Space holding windows starts management once.
   @discardableResult
   func reload() -> Bool {
-    if holdReason != nil {
+    if settingsStatus.holdReason != nil {
       switch SessionStart.reload(
         &store, recovery: RecoveryStore(), started: WindowObserver.processStart,
         alive: WindowObserver.aliveWindows())
       {
       case .hold(let why):
-        holdReason = why
+        settingsStatus.holdReason = why
         return false
       case .manage:
-        holdReason = nil
-        configError = nil
+        settingsStatus.holdReason = nil
+        settingsStatus.configError = nil
         apply(store.active, destinations: [:])
         if gate.isObserving { startObserving() }
         return true
@@ -392,11 +402,11 @@ final class Controller {
       let file = try store.read()
       if let stranded = try RecoveryStore().load().stranded(by: file, running: config) {
         self.stranded = stranded
-        configError = "Not reloaded: \(stranded)"
+        settingsStatus.configError = "Not reloaded: \(stranded)"
         return false
       }
       try store.accept(file)
-      configError = nil
+      settingsStatus.configError = nil
       stranded = nil
       // An unchanged file retries keys another app held at the last registration.
       if store.active != config {
@@ -406,7 +416,7 @@ final class Controller {
       }
       return true
     } catch {
-      configError = "Not reloaded: \(error)"
+      settingsStatus.configError = "Not reloaded: \(error)"
       return false
     }
   }
@@ -423,21 +433,22 @@ final class Controller {
       reload()
       return
     }
-    guard holdReason == nil else {
-      configError = "Not saved: Ballast is not managing windows until Reload Config succeeds."
+    guard settingsStatus.holdReason == nil else {
+      settingsStatus.configError =
+        "Not saved: Ballast is not managing windows until Reload Config succeeds."
       return
     }
     do {
       let next = try store.keep(
         held, over: config, recovery: RecoveryStore(), moveSaved: !tracksLive)
-      configError = nil
+      settingsStatus.configError = nil
       stranded = nil
       apply(next, destinations: held.destinations)
       saved()
     } catch let stale as ConfigurationStore.StaleFile {
       if !held.destinations.isEmpty {
         stranded = nil
-        configError =
+        settingsStatus.configError =
           "Not saved: config.json changed again. Reload Config and choose destinations again."
         return
       }
@@ -445,13 +456,13 @@ final class Controller {
       heldSaved = saved
     } catch let refused as StrandedSpaces {
       stranded = refused
-      configError = "Not saved: \(refused)"
+      settingsStatus.configError = "Not saved: \(refused)"
     } catch Configuration.AssignmentError.noDisplay {
-      configError =
+      settingsStatus.configError =
         "Not saved: the display assignment changed. Reload Config, then use Choose display "
         + "in Settings › Spaces."
     } catch {
-      configError = "Not saved: \(error)"
+      settingsStatus.configError = "Not saved: \(error)"
     }
   }
 
@@ -652,8 +663,9 @@ final class Controller {
       overview.panel?.dismiss(restore: false)
       observer?.compare(.toggle)
     case .toggleOverview:
-      guard comparison.picker == nil else { return }
-      guard gate.state == .running, holdReason == nil, NSApp.modalWindow == nil else { return }
+      guard comparison.picker == nil, gate.state == .running, settingsStatus.holdReason == nil,
+        NSApp.modalWindow == nil
+      else { return }
       held.stop()
       overview.toggle(
         state: state, screens: Self.screens(), previews: windowPreviews,
@@ -766,12 +778,13 @@ final class Controller {
     if working.saveCheck(space, resolution: resolution, setup: liveSetup) == .needsAssignment
       || move?.roles.keys.contains(where: { resolution.spaces[$0]?.isFallback == true }) == true
     {
-      configError =
+      settingsStatus.configError =
         "Not saved: choose a display for each affected Space in Settings › Spaces first."
       return
     }
     guard move != nil || layout != nil else {
-      configError = "Nothing to save: \(name) already uses its saved display and layout."
+      settingsStatus.configError =
+        "Nothing to save: \(name) already uses its saved display and layout."
       return
     }
     write(
@@ -811,7 +824,7 @@ final class Controller {
 
   private func toggleTiling() {
     refreshTrust()
-    guard holdReason == nil, let observer,
+    guard settingsStatus.holdReason == nil, let observer,
       let next = tiling.toggled(access: gate, update: update)
     else { return }
     if next == .active { state = tiling.stateOnResume }
@@ -855,7 +868,7 @@ final class Controller {
   /// Held with permission: puts back every window an earlier session hid, adopting nothing
   /// and keeping every Space's saved membership and order.
   func restoreHidden() {
-    guard holdReason != nil, gate.isObserving else { return }
+    guard settingsStatus.holdReason != nil, gate.isObserving else { return }
     makeObserver().restoreRecorded(screens: Self.screens()) { report in
       DispatchQueue.main.async { self.report = report }
     }
@@ -893,7 +906,7 @@ final class Controller {
   }
 
   private func startObserving() {
-    guard holdReason == nil else { return }
+    guard settingsStatus.holdReason == nil else { return }
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer = makeObserver()
     watchWorkspace(observer)
@@ -909,7 +922,7 @@ final class Controller {
 
   /// The recovery state could not be read as observation started: nothing was observed.
   private func hold(_ why: String) {
-    holdReason = why
+    settingsStatus.holdReason = why
     tiling = .active
     stopWatching()
     refreshBars()
@@ -981,7 +994,7 @@ final class Controller {
   /// Tries the waiting update again.
   func installUpdate() {
     guard installUpdateNow != nil, update.requested() == .restore else { return }
-    guard gate.isObserving, holdReason == nil, let observer else {
+    guard gate.isObserving, settingsStatus.holdReason == nil, let observer else {
       return handle(update.restored(unmanagedRestoration()))
     }
     stopWatching()
@@ -1007,7 +1020,8 @@ final class Controller {
 
   private func unmanagedRestoration() -> UpdateRelaunch.Restoration {
     UpdateRelaunch.unmanaged(
-      access: gate.isObserving, held: holdReason, recorded: try? RecoveryStore().load())
+      access: gate.isObserving, held: settingsStatus.holdReason,
+      recorded: try? RecoveryStore().load())
   }
 
   private func handle(_ step: UpdateRelaunch.Step) {

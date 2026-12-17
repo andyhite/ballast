@@ -79,6 +79,48 @@ struct AdoptionRulesTests {
     #expect(config.rule(for: "other", title: "preview") == nil)
   }
 
+  @Test(arguments: Configuration.AppRule.Match.Comparison.allCases)
+  func matchingIdentityAndPreviewShareCaseFolding(
+    comparison: Configuration.AppRule.Match.Comparison
+  ) {
+    func rule(_ value: String) -> Configuration.AppRule {
+      .init(
+        bundleID: "app", policy: .ignore,
+        match: .init(field: .title, comparison: comparison, value: value))
+    }
+    for (title, pattern, matches) in [
+      ("Inbox", "inbox", true), ("İstanbul", "i\u{307}stanbul", true),
+      ("İstanbul", "istanbul", false), ("Straße", "STRASSE", true),
+    ] {
+      var config = Configuration.defaults
+      let draft = rule(pattern)
+      #expect(config.wouldApply(draft, title: title, identifier: nil) == matches)
+      config.setRule(draft)
+      #expect(config.ignores("app", title: title) == matches)
+      #expect((draft.id == rule(title).id) == matches)
+      #expect(config.wouldApply(rule(title), title: pattern, identifier: nil) == matches)
+    }
+  }
+
+  @Test(arguments: Configuration.AppRule.Match.Comparison.allCases)
+  func caseExpansionRespectsMatchBoundariesAndDuplicateRules(
+    comparison: Configuration.AppRule.Match.Comparison
+  ) {
+    func rule(_ value: String) -> Configuration.AppRule {
+      .init(
+        bundleID: "app", policy: .ignore,
+        match: .init(field: .identifier, comparison: comparison, value: value))
+    }
+    var config = Configuration.defaults
+    config.appRules = [rule("STRASSE")]
+    let prefix = comparison == .startsWith || comparison == .contains
+    let suffix = comparison == .endsWith || comparison == .contains
+    #expect(config.ignores("app", identifier: "Straße 1") == prefix)
+    #expect(config.ignores("app", identifier: "1 Straße") == suffix)
+    config.appRules.append(rule("Straße"))
+    #expect(config.validate().map(\.path) == ["appRules[1].bundleID"])
+  }
+
   @Test func rulesAreKeyedByBundleAndMatchAndOldConfigsDecode() throws {
     var config = Configuration.defaults
     let m = Configuration.AppRule.Match(field: .title, comparison: .contains, value: "Log")

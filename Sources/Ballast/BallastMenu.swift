@@ -106,8 +106,8 @@ private struct Problems: View {
   let controller: Controller
 
   private var hasProblems: Bool {
-    controller.heldEdit != nil || controller.holdReason != nil
-      || controller.gate.state != .running || controller.configError != nil
+    controller.heldEdit != nil || controller.settingsStatus.holdReason != nil
+      || controller.gate.state != .running || controller.settingsStatus.configError != nil
       || controller.configWarning != nil
       || controller.configNotice != nil || controller.update.deferral != nil
       || !controller.shortcutConflicts.isEmpty || !controller.troubles.isEmpty
@@ -132,7 +132,7 @@ private struct Problems: View {
     if controller.gate.state != .running, let action = controller.gate.guidance.action {
       Command(action, "lock.shield") { controller.grant() }
     }
-    if let reason = controller.holdReason {
+    if let reason = controller.settingsStatus.holdReason {
       Note("Ballast is not managing windows: \(reason)")
       if controller.gate.isObserving {
         Command("Restore Hidden Windows", "eye") { controller.restoreHidden() }
@@ -147,8 +147,10 @@ private struct Problems: View {
     if controller.managing, !controller.state.trouble.unresolved.isEmpty {
       Command("Retry Restore", "arrow.clockwise") { controller.retryRestore() }
     }
-    if let error = controller.configError { Note(error) }
-    if let warning = controller.configWarning, warning != controller.configError { Note(warning) }
+    if let error = controller.settingsStatus.configError { Note(error) }
+    if let warning = controller.configWarning, warning != controller.settingsStatus.configError {
+      Note(warning)
+    }
     if let notice = controller.configNotice { Note(notice, "info.circle") }
     ForEach(controller.shortcutConflicts, id: \.action) { conflict in
       Note("\(controller.title(of: conflict.action)): \(conflict.detail)")

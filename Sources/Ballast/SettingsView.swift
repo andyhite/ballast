@@ -38,7 +38,7 @@ struct SettingsView: View {
     .background(SettingsChrome())
     .frame(minWidth: 700, idealWidth: 740, maxWidth: 760, minHeight: 510, idealHeight: 540)
     .safeAreaInset(edge: .bottom) {
-      if let error = controller.configError {
+      if let error = controller.settingsStatus.error {
         Label(error, systemImage: "exclamationmark.triangle")
           .foregroundStyle(.red)
           .padding()

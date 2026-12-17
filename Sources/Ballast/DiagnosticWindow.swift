@@ -17,8 +17,8 @@ extension Controller {
   /// The report's inputs. Free-text errors are reduced to the closed `DiagnosticIssue` set here.
   func diagnosticSnapshot() -> DiagnosticSnapshot {
     var issues: [DiagnosticIssue] = []
-    if holdReason != nil { issues.append(.managementHeld) }
-    if configError != nil { issues.append(.configurationRejected) }
+    if settingsStatus.holdReason != nil { issues.append(.managementHeld) }
+    if settingsStatus.configError != nil { issues.append(.configurationRejected) }
     if heldEdit != nil { issues.append(.editHeld) }
     if stranded != nil { issues.append(.spacesStranded) }
     if !shortcutConflicts.isEmpty { issues.append(.shortcutConflicts) }

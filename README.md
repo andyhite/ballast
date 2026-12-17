@@ -206,7 +206,7 @@ Choose a running or installed app. Select **All Windows** for an app-wide defaul
 
 **Preview** shows which known windows the rule would match if they opened now, accounting for earlier exceptions. Choose **Refresh Windows** to include newly opened windows. Saving won’t move existing windows.
 
-Ballast checks window rules in order, ignoring case. The first match wins; otherwise the app default applies. Rules run when Ballast first sees a standard window. Renaming or moving it later won’t send it back.
+Ballast checks window rules in order, ignoring case regardless of your Mac’s language. For example, `STRASSE` matches `Straße`. The first match wins; otherwise the app default applies. Rules run when Ballast first sees a standard window. Renaming or moving it later won’t send it back.
 
 </details>
 
@@ -228,7 +228,7 @@ If `config.json` is a symbolic link, Ballast saves changes to its target and kee
 
 If Ballast doesn’t recognize a top-level key or a key under `layouts`, the menu and Settings list it. Ballast uses the settings it knows but won’t save changes or upgrade the file while those keys remain. Check the spelling or update Ballast, then choose **Reload Config**.
 
-The same check runs when Ballast opens. If the file is invalid, lacks a Space that still contains open windows from the last session, or is missing while such windows remain, Ballast manages no windows until you fix the file and choose **Reload Config**; the menu says what is wrong, and **Restore Hidden Windows** shows any window Ballast had hidden. Windows that have since closed don’t count.
+The same check runs when Ballast opens. If the file is invalid, lacks a Space that still contains open windows from the last session, or is missing while such windows remain, Ballast manages no windows until you fix the file and choose **Reload Config**. The menu and Settings explain why. Settings may show defaults while the file is on hold. **Restore Hidden Windows** shows any window Ballast had hidden. Windows that have since closed don’t count.
 
 If the file changes while you’re using Settings, Ballast asks whether to reload it or apply your changes on top. For an App Rules row, **Keep My Change** updates only the field you edited. If the rule is gone, Ballast tells you and leaves the file alone.
 

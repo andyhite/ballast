@@ -165,19 +165,27 @@ public struct Configuration: Codable, Equatable, Sendable {
         self.value = value
       }
 
+      private static let rootLocale = Locale(identifier: "und")
+
+      fileprivate static func folded(_ text: String) -> String {
+        text.folding(options: .caseInsensitive, locale: rootLocale)
+      }
+
       /// Case-insensitive; an empty value or a missing text never matches.
       func matches(title: String?, identifier: String?) -> Bool {
         guard !value.isEmpty, let text = field == .title ? title : identifier else { return false }
+        let candidate = Self.folded(text)
+        let pattern = Self.folded(value)
         switch comparison {
-        case .equals: return text.caseInsensitiveCompare(value) == .orderedSame
-        case .contains: return text.localizedCaseInsensitiveContains(value)
-        case .startsWith: return text.lowercased().hasPrefix(value.lowercased())
-        case .endsWith: return text.lowercased().hasSuffix(value.lowercased())
+        case .equals: return candidate == pattern
+        case .contains: return candidate.contains(pattern)
+        case .startsWith: return candidate.hasPrefix(pattern)
+        case .endsWith: return candidate.hasSuffix(pattern)
         }
       }
     }
 
-    /// A rule's identity: bundle plus match, with the match value folded to lower case.
+    /// A rule's identity uses the same case folding as window matching.
     public struct ID: Hashable, Sendable {
       public var bundleID: String
       public var field: Match.Field?
@@ -203,7 +211,7 @@ public struct Configuration: Codable, Equatable, Sendable {
     static func id(bundleID: String, match: Match?) -> ID {
       ID(
         bundleID: bundleID, field: match?.field, comparison: match?.comparison,
-        value: match?.value.lowercased())
+        value: match.map { Match.folded($0.value) })
     }
   }
 

@@ -126,7 +126,8 @@ struct RuleSettings: View {
   }
 
   private var windowMenu: some View {
-    HStack {
+    let windowValue = RuleLabels.window(example: example?.label, hasMatch: draft.match != nil)
+    return HStack {
       Menu {
         Button("All Windows") {
           example = nil
@@ -152,14 +153,14 @@ struct RuleSettings: View {
           }
         }
       } label: {
-        Text(example?.label ?? (draft.match == nil ? "All Windows" : "Custom Match"))
+        Text(windowValue)
           .lineLimit(1).truncationMode(.middle)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       .menuStyle(.button)
       .menuIndicator(.visible)
       .accessibilityLabel("Windows")
-      .accessibilityValue(example?.label ?? "")
+      .accessibilityValue(windowValue)
       Button("Refresh Windows", systemImage: "arrow.clockwise") { refresh += 1 }
         .labelStyle(.iconOnly)
         .help("Refresh known windows")
@@ -260,6 +261,17 @@ private struct RuleAppIcon: View {
   }
 }
 
+/// Visible text of the rule pickers, shared with their VoiceOver values.
+enum RuleLabels {
+  static func application(_ app: RuleApplication?, selection: String) -> String {
+    app?.name ?? (selection.isEmpty ? "None" : selection)
+  }
+
+  static func window(example: String?, hasMatch: Bool) -> String {
+    example ?? (hasMatch ? "Custom Match" : "All Windows")
+  }
+}
+
 private struct ApplicationPicker: View {
   let apps: [RuleApplication]
   let selection: String
@@ -270,17 +282,17 @@ private struct ApplicationPicker: View {
   @State private var hoveredID: String?
 
   var body: some View {
+    let app = apps.first { $0.id == selection }
+    let value = RuleLabels.application(app, selection: selection)
     Button {
       search = ""
       hoveredID = nil
       showing = true
     } label: {
       HStack {
-        if let app = apps.first(where: { $0.id == selection }) {
-          RuleAppIcon(path: app.path)
-          Text(app.name).lineLimit(1)
-        } else if !selection.isEmpty {
-          Text(selection).lineLimit(1)
+        if !selection.isEmpty {
+          if let app { RuleAppIcon(path: app.path) }
+          Text(value).lineLimit(1)
         } else {
           Text("Choose Application…")
         }
@@ -289,6 +301,7 @@ private struct ApplicationPicker: View {
       }
     }
     .accessibilityLabel("Application")
+    .accessibilityValue(value)
     .popover(isPresented: $showing) {
       VStack {
         HStack {
