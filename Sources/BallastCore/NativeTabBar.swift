@@ -24,7 +24,7 @@ extension WindowDiscovery where Element == AXUIElement {
 enum NativeTabBar {
   /// Only a single direct, window-owned tab bar is evidence. Never walk into app content.
   static func find<Element: Hashable>(
-    in window: Element, skipping nonTabs: [Element]? = nil,
+    in window: Element, cachedBar: Element? = nil, skipping nonTabs: [Element]? = nil,
     updateNonTabs: ([Element]?) -> Void = { _ in }, elements: (Element, String) -> [Element]?,
     string: (Element, String) -> String?, belongs: (Element) -> Bool
   ) -> Element? {
@@ -32,6 +32,13 @@ enum NativeTabBar {
     guard controls != nonTabs else { return nil }
     if nonTabs != nil { updateNonTabs(nil) }
     guard let controls else { return nil }
+    // Reuse the button and owner checks only while the bar is still a direct tab group.
+    if let cachedBar, controls.contains(cachedBar) {
+      guard let role = string(cachedBar, kAXRoleAttribute), role != kAXUnknownRole else {
+        return nil
+      }
+      if role == kAXTabGroupRole { return cachedBar }
+    }
     var bar: Element?
     for control in controls {
       guard let role = string(control, kAXRoleAttribute), role != kAXUnknownRole else { return nil }

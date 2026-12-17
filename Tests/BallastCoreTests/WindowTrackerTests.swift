@@ -53,6 +53,7 @@ private let editorB = WindowID(pid: 20, number: 202)
     var known: [WindowID: Int] = [:]
     var requests = 0
     var hasTabs = false
+    var buttons = [20, 21]
     func list(_ elements: [Int]) -> [Int] {
       requests += 1
       return elements
@@ -73,7 +74,7 @@ private let editorB = WindowID(pid: 20, number: 202)
         for: known,
         elements: { element, _ in
           requests += 1
-          return element == 10 ? [20, 21] : Array(3...10)
+          return element == 10 ? buttons : Array(3...10)
         },
         string: { element, attribute in
           requests += 1
@@ -93,6 +94,13 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(poll([1, 2]).isEmpty)
     hasTabs = true
     #expect(poll([1]) == [editorA: 10])
+    requests = 0
+    for _ in 0..<3 { #expect(poll([1]) == [editorA: 10]) }
+    #expect(requests == 9)  // Listing, children and cached bar role, regardless of child count.
+    buttons = [20]
+    #expect(poll([1]).isEmpty)
+    buttons = [20, 21]
+    #expect(poll([1]) == [editorA: 10])
     hasTabs = false
     discovery.invalidateBars()
     #expect(poll([1]).isEmpty)
@@ -100,12 +108,12 @@ private let editorB = WindowID(pid: 20, number: 202)
     discovery.invalidateBars()
     #expect(poll([1]) == [editorA: 10])
     hasTabs = false
-    for _ in 0..<3 { #expect(poll([1]) == [editorA: 10]) }
+    // The same child no longer has a tab group role, without a destruction event.
     #expect(poll([1]).isEmpty)
   }
 
-  @Test(arguments: 0...4)
-  func silentFirstBarRoutesTheNextSwitchAndReleasesAfterSilentClose(quietPolls: Int) {
+  @Test(arguments: 0...4, [false, true])
+  func silentFirstBarReleasesAfterSilentClose(quietPolls: Int, switched: Bool) {
     var discovery = WindowDiscovery<Int>()
     var known: [WindowID: Int] = [:]
     var routes = NativeTabRouting<Int>(pid: editorA.pid)
@@ -133,23 +141,29 @@ private let editorB = WindowID(pid: 20, number: 202)
     poll(1, bar: false)
     for _ in 0..<quietPolls { poll(1, bar: false) }
     poll(1, bar: true)
-    poll(2, bar: true)
-    #expect(routes.tile(for: editorB) == editorA)
-    #expect(routes.tile(for: editorA) == nil)
-    #expect(routes.target(of: editorA) { $0 == editorB && $1 == 10 } == editorB)
+    let host = switched ? 2 : 1
+    let survivor = switched ? editorB : editorA
+    poll(host, bar: true)
+    #expect(routes.tile(for: survivor) == editorA)
+    #expect(routes.target(of: editorA) { $0 == survivor && $1 == 10 } == survivor)
 
-    // B stays listed with a cached bar. No destruction event announces A's closure.
-    alive.remove(editorA)
-    for _ in 0..<WindowTracker.closureMisses { poll(2, bar: false) }
-    #expect(known[editorA] == nil)
-    poll(2, bar: false)
+    // A never-selected sibling disappears without changing the tracked count.
+    let closed = switched ? editorA : editorB
+    alive.remove(closed)
+    if switched {
+      #expect(routes.tile(for: editorA) == nil)
+      for _ in 0..<WindowTracker.closureMisses { poll(host, bar: false) }
+    }
+    #expect(known[closed] == nil)
+    poll(host, bar: false)
     #expect(!routes.isGrouped(editorA))
+    #expect(routes.target(of: editorA) { _, _ in false } == survivor)
     var gap = routes
     _ = gap.reconcile(listed: nil, alive: nil) { _ in nil }
-    #expect(gap.target(of: editorA) { _, _ in false } == editorB)
+    #expect(gap.target(of: editorA) { _, _ in false } == survivor)
 
     let newTab = WindowID(pid: editorB.pid, number: 203)
-    let opened = routes.reconcile(listed: [newTab], alive: [editorB, newTab]) { _ in 11 }
+    let opened = routes.reconcile(listed: [newTab], alive: [survivor, newTab]) { _ in 11 }
     #expect(opened.delta.detached[newTab] == editorA)
   }
 

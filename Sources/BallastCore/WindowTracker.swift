@@ -69,7 +69,6 @@ package struct WindowDiscovery<Element: Hashable> {
   private var bars: [WindowID: Element] = [:]
   private var nonTabControls: [WindowID: [Element]] = [:]
   private var barHosts: [WindowID: Element]?
-  private var knownCount = 0
   private var idlePolls = 0
 
   package mutating func invalidateBars() {
@@ -87,14 +86,14 @@ package struct WindowDiscovery<Element: Hashable> {
       invalidateBars()
       barHosts = windows
     }
-    // A first bar can appear silently. Only skip role reads for the same non-tab controls.
-    for (id, window) in windows where bars[id] == nil {
-      if let bar = NativeTabBar.find(
-        in: window, skipping: nonTabControls[id], updateNonTabs: { nonTabControls[id] = $0 },
-        elements: elements, string: string, belongs: { belongs($0, window) })
-      {
-        bars[id] = bar
-      }
+    // A bar can appear or disappear without a notification or a change to AXWindows.
+    for (id, window) in windows {
+      let cached = bars[id]
+      let bar = NativeTabBar.find(
+        in: window, cachedBar: cached, skipping: nonTabControls[id],
+        updateNonTabs: { nonTabControls[id] = $0 }, elements: elements, string: string,
+        belongs: { belongs($0, window) })
+      if bar != cached { bars[id] = bar }
     }
     return bars
   }
@@ -134,12 +133,10 @@ package struct WindowDiscovery<Element: Hashable> {
     listing = listed == nil ? .failed : .complete
     let elements = Set(listed ?? [])
     if isPoll { idlePolls += 1 }
-    // A silent background close shrinks the tracked set without changing AXWindows.
-    if known.count < knownCount || idlePolls >= 4 {
+    if idlePolls >= 4 {
       bars = [:]
       idlePolls = 0
     }
-    knownCount = known.count
     if elements != listedElements {
       invalidateBars()
       listedElements = elements
