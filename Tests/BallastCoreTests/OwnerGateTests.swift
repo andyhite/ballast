@@ -36,6 +36,61 @@ import Testing
     #expect(answer(0) == .success(42))
   }
 
+  @Test func logsOnlyCooldownStartsWithTheOriginalRequestOutcome() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var lines: [String] = []
+    gate.logCooldown = { lines.append($0) }
+    _ = gate.ask(8) {
+      now += 0.251
+      return .success("Private window title")
+    }
+    gate.send(8) { .cannotComplete }
+    gate.send(9) { .failure }
+    now += OwnerGate.cooldown
+    gate.send(8) {
+      now += 0.125
+      return .cannotComplete
+    }
+    gate.send(9) {
+      now += 0.375
+      return .failure
+    }
+    #expect(
+      lines == [
+        "AX cooldown: pid 8, elapsed 251.000 ms, succeeded true",
+        "AX cooldown: pid 8, elapsed 125.000 ms, succeeded false",
+        "AX cooldown: pid 9, elapsed 375.000 ms, succeeded false",
+      ])
+  }
+
+  @Test func systemCooldownStillAllowsConfirmedFrontmostFocus() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    var reads: [Int32] = []
+    func focus(_ window: Int32?) -> Result<Int32?, FrameError> {
+      gate.focusedWindow(
+        systemWide: Int32(0), frontmost: { .success(7) }, owner: { $0 },
+        copy: { element, name in
+          reads.append(element)
+          if element == 0 {
+            now += 0.251
+            return (.success, 9)
+          }
+          if name == kAXFocusedWindowAttribute, let window { return (.success, window) }
+          return (.noValue, nil)
+        })
+    }
+    #expect(focus(10) == .success(10))
+    #expect(gate.cooling == [0])
+    #expect(focus(11) == .success(11))
+    #expect(reads == [0, 7, 7])
+    #expect(focus(nil) == .failure(.unresponsive))
+    gate.send(7) { .cannotComplete }
+    #expect(focus(12) == .failure(.unresponsive))
+    #expect(reads == [0, 7, 7, 7, 7])
+  }
+
   @Test(arguments: [0, 1, 2, 3])
   func frameMessagesAreTimedSeparatelyAndEnhancedUIIsRestored(slowStep: Int) {
     var now = 0.0

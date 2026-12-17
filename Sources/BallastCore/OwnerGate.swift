@@ -1,4 +1,8 @@
 import ApplicationServices
+import Foundation
+import os
+
+private let cooldownLog = Logger(subsystem: AppIdentity.bundleIdentifier, category: "windows")
 
 extension FrameError {
   package init(_ error: AXError) { self = error == .cannotComplete ? .unresponsive : .rejected }
@@ -15,6 +19,7 @@ public final class OwnerGate {
 
   private let clock: () -> Double
   private let started: (Int32) -> Double?
+  package var logCooldown: (String) -> Void = { cooldownLog.notice("\($0, privacy: .public)") }
   /// Owners cooling down: when the next probe is allowed and the process that timed out.
   private var stalled: [Int32: (until: Double, started: Double?)] = [:]
 
@@ -45,18 +50,29 @@ public final class OwnerGate {
   /// A late answer voids the batch just like a messaging timeout.
   public func ask<T>(_ pid: Int32, _ request: () -> Result<T, FrameError>) -> Result<T, FrameError>
   {
-    guard isAvailable(pid) else { return .failure(.unresponsive) }
+    timed(pid, request) { result in
+      if case .failure(let error) = result { return error }
+      return nil
+    } ?? .failure(.unresponsive)
+  }
+
+  /// Time the raw reply before callers interpret refusals as empty values or verify by readback.
+  package func askAX(_ pid: Int32, _ request: () -> AXError) -> AXError {
+    timed(pid, request) { $0 == .success ? nil : FrameError($0) } ?? .cannotComplete
+  }
+
+  private func timed<T>(_ pid: Int32, _ request: () -> T, failure: (T) -> FrameError?) -> T? {
+    guard isAvailable(pid) else { return nil }
     let start = clock()
     let result = request()
     let end = clock()
-    if end - start <= Self.slowAnswer {
-      switch result {
-      case .failure(.unresponsive): break
-      default: return result
-      }
-    }
+    let elapsed = end - start
+    let error = failure(result)
+    if elapsed <= Self.slowAnswer && error != .unresponsive { return result }
     stalled[pid] = (end + Self.cooldown, started(pid))
-    return .failure(.unresponsive)
+    let milliseconds = String(format: "%.3f", elapsed * 1000)
+    logCooldown("AX cooldown: pid \(pid), elapsed \(milliseconds) ms, succeeded \(error == nil)")
+    return nil
   }
 
   /// Runs `read`, a batch of requests to `pid`'s owner. Nil when the owner is cooling down or
@@ -78,21 +94,20 @@ public final class OwnerGate {
     owner: (Element) -> Int32, copy: (Element, String) -> (AXError, Element?)
   ) -> Result<Element?, FrameError> {
     func read(_ element: Element, _ name: String) -> Result<Element?, FrameError> {
-      ask(owner(element)) {
-        switch copy(element, name) {
-        case (.success, let value?): return .success(value)
-        case (.noValue, _): return .success(nil)
-        case (let error, _): return .failure(FrameError(error))
-        }
+      var value: Element?
+      let error = askAX(owner(element)) {
+        let (status, answer) = copy(element, name)
+        value = answer
+        return status
+      }
+      switch error {
+      case .success where value != nil: return .success(value)
+      case .noValue: return .success(nil)
+      default: return .failure(FrameError(error))
       }
     }
 
-    let application: Result<Element?, FrameError> = read(systemWide, kAXFocusedApplicationAttribute)
-      .flatMap { app in
-        if let app { return .success(app) }
-        return frontmost()
-      }
-    return application.flatMap { app in
+    func focused(in app: Element?) -> Result<Element?, FrameError> {
       guard let app else { return .success(nil) }
       let direct = read(app, kAXFocusedWindowAttribute)
       if case .success(_?) = direct { return direct }
@@ -107,12 +122,23 @@ public final class OwnerGate {
       if case .failure = direct { return direct }
       return descendant
     }
+
+    switch read(systemWide, kAXFocusedApplicationAttribute) {
+    case .success(let app?): return focused(in: app)
+    case .success(nil): return frontmost().flatMap(focused)
+    case .failure(.unresponsive):
+      // A positive app answer can recover focus. A missing one cannot prove focus was lost.
+      let fallback = frontmost().flatMap(focused)
+      if case .success(nil) = fallback { return .failure(.unresponsive) }
+      return fallback
+    case .failure(let error): return .failure(error)
+    }
   }
 
   /// For writes verified by readback and notifications with their own result handling.
   @discardableResult
   package func send(_ pid: Int32, _ request: () -> AXError) -> Result<Void, FrameError> {
-    ask(pid) { request() == .cannotComplete ? .failure(.unresponsive) : .success(()) }
+    askAX(pid, request) == .cannotComplete ? .failure(.unresponsive) : .success(())
   }
 
   /// Assistive technology needs Enhanced UI restored even if disabling it or moving
@@ -141,11 +167,7 @@ package struct AppNotifications {
 
   package mutating func register(_ pid: Int32, gate: OwnerGate, add: (String) -> AXError) {
     pending.removeAll { name in
-      let answer: Result<AXError, FrameError> = gate.ask(pid) {
-        let result = add(name)
-        return result == .cannotComplete ? .failure(.unresponsive) : .success(result)
-      }
-      guard case .success(let result) = answer else { return false }
+      let result = gate.askAX(pid) { add(name) }
       return result == .success || result == .notificationAlreadyRegistered
         || result == .notificationUnsupported
     }

@@ -10,12 +10,9 @@ extension OwnerGate {
     copy: (CFArray, AXCopyMultipleAttributeOptions, inout CFArray?) -> AXError,
     attribute: (String) -> String?
   ) -> WindowCandidate {
-    let batch: Result<CFArray?, FrameError> = ask(id.pid) {
-      var values: CFArray?
-      let error = copy(windowRoles as CFArray, .stopOnError, &values)
-      return error == .cannotComplete ? .failure(.unresponsive) : .success(values)
-    }
-    guard case .success(let found) = batch else {
+    var found: CFArray?
+    let error = askAX(id.pid) { copy(windowRoles as CFArray, .stopOnError, &found) }
+    guard error != .cannotComplete else {
       return WindowCandidate(id: id, role: nil, subrole: nil)
     }
     // A partial reply can still identify a definite exclusion. Retry only missing fields.

@@ -20,17 +20,23 @@ public struct TroubleState: Equatable, Sendable {
   ///   - concealer: its uncertain hides count; verified parking is intentional and does not.
   ///   - pending: windows that are back but whose earlier-session hide is not taken over yet.
   ///   - stranded: hidden windows a shown Space should be showing.
-  ///   - name: an owner's app name, for the menu only.
+  ///   - runningName: the system's name for a running app, used when Ballast does not observe it.
+  ///   - name: an observed app's name, for the menu only; nil when Ballast does not observe it.
+  ///     A synthetic `pid N` name counts as unnamed for cooling owners.
   public init(
     cooling: [Int32], concealer: Concealer, pending: [WindowID], stranded: [WindowID] = [],
-    name: (Int32) -> String
+    runningName: (Int32) -> String? = { _ in nil }, name: (Int32) -> String?
   ) {
     self.init()
-    for pid in cooling { unresponsive[pid] = name(pid) }
-    for (id, hide) in concealer.concealed where hide.method == .unverified {
-      unresolved[id] = name(id.pid)
+    for pid in cooling where pid > 0 {  // pid 0 is the system-wide owner
+      let observed = name(pid).flatMap { $0 == "pid \(pid)" ? nil : $0 }
+      if let known = observed ?? runningName(pid) { unresponsive[pid] = known }
     }
-    for id in pending + stranded { unresolved[id] = name(id.pid) }
+    func windowApp(_ pid: Int32) -> String { name(pid) ?? runningName(pid) ?? "pid \(pid)" }
+    for (id, hide) in concealer.concealed where hide.method == .unverified {
+      unresolved[id] = windowApp(id.pid)
+    }
+    for id in pending + stranded { unresolved[id] = windowApp(id.pid) }
   }
 }
 

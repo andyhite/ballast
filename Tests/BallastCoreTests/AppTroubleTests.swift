@@ -50,4 +50,16 @@ private func notices(
       #expect(notices([3: "Mail"], [w(7, 1): "Safari"], access: access).isEmpty)
     }
   }
+
+  @Test func notRespondingNamesOnlyAppsThatHaveANameAndKeepsUnresolvedWindows() {
+    let trouble = TroubleState(
+      cooling: [0, -1, 1, 2, 3, 4], concealer: Concealer(), pending: [w(4, 1), w(9, 1)],
+      runningName: { [2: "Preview", 3: "Mail", 9: "Notes"][$0] },
+      name: { [1: "Safari", 3: "pid 3"][$0] })
+    #expect(
+      AppTrouble.notices(access: .running, trouble: trouble) == [
+        "Not responding: Mail, Preview, Safari. Ballast leaves it alone and retries by itself.",
+        "2 windows from Notes, pid 4 may still be hidden. Choose Retry Restore.",
+      ])
+  }
 }

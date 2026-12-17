@@ -1901,13 +1901,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Windows macOS lets Ballast resize. A refused or unanswered check counts as resizable.
   private func isResizable(_ element: AXUIElement) -> Bool {
-    let settable = gate.ask(Self.owner(element)) { () -> Result<Bool, FrameError> in
-      var settable: DarwinBoolean = true
-      let result = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
-      if result == .cannotComplete { return .failure(.unresponsive) }
-      return .success(result != .success || settable.boolValue)
+    var settable: DarwinBoolean = true
+    let result = gate.askAX(Self.owner(element)) {
+      AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
     }
-    return (try? settable.get()) ?? true
+    return result != .success || settable.boolValue
   }
 
   /// Arrange new windows on the focused Space or their rule's destination. Startup and
@@ -2960,18 +2958,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func standardWindows(
     _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?, isPoll: Bool
   ) -> [(WindowID, AXUIElement)]? {
-    let list = gate.ask(app.info.pid) { () -> Result<[AXUIElement]?, FrameError> in
-      var value: CFTypeRef?
-      let result = AXUIElementCopyAttributeValue(
-        app.element, kAXWindowsAttribute as CFString, &value)
-      if result == .cannotComplete { return .failure(.unresponsive) }
-      if result == .notImplemented { return .failure(.rejected) }
-      guard result == .success, let elements = value as? [AXUIElement] else {
-        return .success(nil)
-      }
-      return .success(elements)
+    var value: CFTypeRef?
+    let result = gate.askAX(app.info.pid) {
+      AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
     }
-    guard case .success(let elements) = list else { return nil }
+    guard result != .cannotComplete, result != .notImplemented else { return nil }
+    let elements = result == .success ? value as? [AXUIElement] : nil
     let windows = discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
       known: app.windows,
@@ -3146,7 +3138,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         cooling: gate.cooling, concealer: concealer,
         pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,
         stranded: session.stranded(desktop: desktop()),
-        name: { apps[$0]?.info.name ?? "pid \($0)" }))
+        runningName: { NSRunningApplication(processIdentifier: $0)?.localizedName },
+        name: { apps[$0]?.info.name }))
   }
 
   /// Reuse the tile pass for shown Spaces. Project hidden ones from their restore frames
@@ -3283,13 +3276,11 @@ extension OwnerGate {
   fileprivate func readAttribute(
     _ pid: pid_t, _ copy: (inout CFTypeRef?) -> AXError
   ) -> Result<CFTypeRef?, FrameError> {
-    ask(pid) {
-      var value: CFTypeRef?
-      switch copy(&value) {
-      case .success: return .success(value)
-      case .attributeUnsupported, .noValue: return .success(nil)
-      case let error: return .failure(FrameError(error))
-      }
+    var value: CFTypeRef?
+    switch askAX(pid, { copy(&value) }) {
+    case .success: return .success(value)
+    case .attributeUnsupported, .noValue: return .success(nil)
+    case let error: return .failure(FrameError(error))
     }
   }
 }
