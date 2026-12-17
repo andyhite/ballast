@@ -1234,17 +1234,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     apply(delta, reason: "app quit")
   }
 
-  /// The managed tile `element` hosts; with `attached`, an attached window counts too.
   private func currentTile(
-    _ element: AXUIElement, in app: App, attached: Bool = false, titleChange: Bool = false
-  ) -> WindowID? {
+    _ element: AXUIElement, in app: App, acceptsAttached: (WindowID) -> Bool
+  ) -> (id: WindowID, attached: Bool)? {
     guard let host = windowID(element, pid: app.info.pid), let current = app.windows[host],
       CFEqual(current, element), let tile = app.routes.tile(for: host),
-      model.memberSpaceID(containing: tile) != nil
-        || ((attached || (titleChange && restart.titles.contains(tile))) && model.isAttached(tile)),
-      verifiedTarget(tile) == host
+      model.spaceID(containing: tile) != nil
     else { return nil }
-    return tile
+    let attached = model.isAttached(tile)
+    guard !attached || acceptsAttached(tile), verifiedTarget(tile) == host else { return nil }
+    return (tile, attached)
   }
 
   /// A hand-moved attached window follows the Space shown on the display it was dropped on.
@@ -1288,45 +1287,77 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
-  fileprivate func handle(_ element: AXUIElement, _ notification: String) {
-    guard timer != nil else { return }
-    if let event = DesktopOutline.Event(rawValue: notification) {
-      desktopOutline.receive(event)
-      if desktopOutline.exposed {
-        setOutline(nil)
-      } else {
-        refreshOutline()
-      }
-      return
-    }
+  private func observedApp(for element: AXUIElement) -> App? {
     var pid: pid_t = 0
-    guard AXUIElementGetPid(element, &pid) == .success, let app = apps[pid] else { return }
-    switch notification {
-    case kAXWindowCreatedNotification, kAXUIElementDestroyedNotification,
-      kAXApplicationHiddenNotification, kAXApplicationShownNotification:
-      windowLog.info("pid \(pid): \(notification, privacy: .public)")
-      let created = notification == kAXWindowCreatedNotification ? element : nil
-      if notification == kAXUIElementDestroyedNotification { app.discovery.invalidateBars() }
-      reconcile(app, alive: Self.aliveWindows(), created: created)
-      if notification == kAXApplicationShownNotification
-        || notification == kAXApplicationHiddenNotification
-      {
-        appVisibilityChanged(app)
+    guard AXUIElementGetPid(element, &pid) == .success else { return nil }
+    return apps[pid]
+  }
+
+  fileprivate func handle(_ element: AXUIElement, _ notification: String) {
+    switch WindowNotification(notification, paused: timer == nil) {
+    case .ignore: return
+    case .desktop(.enter):
+      desktopOutline.receive(.enter)
+      setOutline(nil)
+    case .desktop(.exit):
+      desktopOutline.receive(.exit)
+      refreshOutline()
+    case .application(let steps):
+      guard let app = observedApp(for: element) else { return }
+      for step in steps {
+        switch step {
+        case .logApp:
+          windowLog.info("pid \(app.info.pid): \(notification, privacy: .public)")
+        case .logWindow: logWindow(app, element, notification)
+        case .invalidateBars: app.discovery.invalidateBars()
+        case .reconcileCreated: reconcile(app, alive: Self.aliveWindows(), created: element)
+        case .reconcile: reconcile(app, alive: Self.aliveWindows())
+        case .visibilityChanged: appVisibilityChanged(app)
+        case .focus: focus(app)
+        case .refreshOutline: refreshOutline()
+        }
       }
-      refreshOutline()
-    case kAXFocusedWindowChangedNotification:
-      reconcile(app, alive: Self.aliveWindows())
-      focus(app)
-      refreshOutline()
-    case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
-      if let id = currentTile(element, in: app) {
+    case .window(let event):
+      guard let app = observedApp(for: element) else { return }
+      if event.isGeometry,
+        applier.isMotionEcho(
+          pid: app.info.pid, buttonDown: Self.buttonDown,
+          matches: { actionElement($0) == element && !session.isComparing($0) })
+      {
+        return
+      }
+      let current = currentTile(element, in: app) {
+        event.acceptsAttached(watchingTitle: restart.titles.contains($0))
+      }
+      let tile = current.map {
+        WindowEvent.Tile(
+          $0.id, attached: $0.attached, comparing: session.isComparing($0.id),
+          dragging: drag?.window == $0.id, outlined: outline?.window == $0.id)
+      }
+      let action = event.action(
+        for: tile, buttonDown: current?.attached == true && Self.buttonDown,
+        concealment: current.flatMap { concealer.concealed[$0.id]?.method }, settling: settling)
+      perform(action, event: event, in: app, element: element, notification: notification)
+    }
+  }
+
+  private func perform(
+    _ action: WindowEvent.Action, event: WindowEvent, in app: App, element: AXUIElement,
+    notification: String
+  ) {
+    switch action {
+    case .ignore: return
+    case .refreshOutline: refreshOutline()
+    case .watchMove(let id): watchAttachedMove(id)
+    case .reattach(let id): reattachMoved(id)
+    case .minimize(let id):
+      if let id {
         applier.cancelMotion(id)
         noteMinimize(id)
       }
       logWindow(app, element, notification)
       refreshOutline()
-    case kAXTitleChangedNotification:
-      guard let id = currentTile(element, in: app, titleChange: true) else { return }
+    case .readTitle(let id):
       let read: Result<String?, FrameError> = self.read(element, kAXTitleAttribute)
       guard case .success(let value) = read else { return }
       let title = value ?? ""
@@ -1334,44 +1365,24 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       restart.titleChanged(in: app.info.bundleID)
       if restart.titleChanged(id, title: title, model: &model) { applyPlacement() }
       publish()
-    case kAXMovedNotification, kAXResizedNotification:
-      if applier.isMotionEcho(
-        pid: pid, buttonDown: Self.buttonDown,
-        matches: {
-          actionElement($0) == element && !session.isComparing($0)
-        })
+    case .checkParking(let id):
+      if case .success(let frame) = gatedFrame(element),
+        concealer.noteParkedMove(id, frame: frame, screens: screens)
       {
-        return
+        needsPlacement = true
       }
-      guard let id = currentTile(element, in: app, attached: true) else { return }
-      if case .parked = concealer.concealed[id]?.method {
-        if !settling, !session.isComparing(id), case .success(let frame) = gatedFrame(element),
-          concealer.noteParkedMove(id, frame: frame, screens: screens)
-        {
-          needsPlacement = true
-        }
-        return
-      }
-      if model.isAttached(id) {
-        guard notification == kAXMovedNotification else { return }
-        return Self.buttonDown ? watchAttachedMove(id) : reattachMoved(id)
-      }
-      if session.isComparing(id) {
-        if id == outline?.window { refreshOutline() }
-        return
-      }
-      if drag?.window == id, let frame = liveFrame(id) {
+    case .readFrame(let id, let tryLiveDrag):
+      if tryLiveDrag, let frame = liveFrame(id) {
         updateDrag(frame)
         return
       }
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
-      if notification == kAXResizedNotification, fullscreen == false { noteFloatReturn(id) }
+      if event.checksFloatReturn(fullscreen: fullscreen) { noteFloatReturn(id) }
       guard case .success(let frame) = gatedFrame(element) else {
         return logWindow(app, element, notification)
       }
-      // Ignore parking and the moves macOS makes while displays settle.
       let before = applier.applied(id)
-      if !settling, concealer.concealed[id] == nil,
+      if WindowEvent.recordsFrame(settling: settling, concealed: concealer.concealed[id] != nil),
         Self.noteFrame(
           id, frame: frame, fullscreen: fullscreen == true, applier: &applier, restart: restart)
           == .user
@@ -1379,13 +1390,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         logWindow(app, element, fullscreen == true ? "fullscreen" : "changed by user")
         if fullscreen != true { noteDrag(id, at: frame, from: before) }
       }
-      if drag?.window == id {
-        updateDrag(frame)
-      } else if id == outline?.window {
-        refreshOutline()
+      switch WindowEvent.feedback(dragging: drag?.window == id, outlined: outline?.window == id) {
+      case .updateDrag: updateDrag(frame)
+      case .refreshOutline: refreshOutline()
+      case .ignore: break
       }
-    default:
-      logWindow(app, element, notification)
     }
   }
 
@@ -2959,7 +2968,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func focus(_ app: App) {
     if session.comparison.id != nil { return checkComparisonFocus() }
     guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = currentTile(window, in: app, attached: true), focusedWindow() == id
+      let id = currentTile(window, in: app, acceptsAttached: { _ in true })?.id,
+      focusedWindow() == id
     else { return }
     focus(id)
   }
@@ -3354,21 +3364,4 @@ private func axCallback(
   guard let refcon else { return }
   Unmanaged<WindowObserver>.fromOpaque(refcon).takeUnretainedValue()
     .handle(element, notification as String)
-}
-
-struct DesktopOutline {
-  enum Event: String, CaseIterable {
-    case enter = "AXExposeShowDesktop"
-    case exit = "AXExposeExit"
-  }
-
-  private(set) var exposed = false
-
-  mutating func receive(_ event: Event) {
-    exposed = event == .enter
-  }
-
-  func visible(_ focus: WindowFrame?) -> WindowFrame? {
-    exposed ? nil : focus
-  }
 }
