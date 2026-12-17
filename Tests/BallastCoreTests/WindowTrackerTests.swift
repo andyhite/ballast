@@ -1,4 +1,4 @@
-import BallastCore
+@testable import BallastCore
 import CoreGraphics
 import Testing
 
@@ -44,6 +44,82 @@ private let editorB = WindowID(pid: 20, number: 202)
       WindowClassifier.classify(candidate(editorA, "AXWindow", "AXUnknown"), ownPID: 1)
         == .unresolved)
     #expect(WindowClassifier.classify(candidate(editorA, "AXSheet", nil), ownPID: 1) == .excluded)
+  }
+
+  @Test func idleDiscoveryRefreshesBarsOnChangesDestructionAndEveryFourthPoll() {
+    var discovery = WindowDiscovery<Int>()
+    var known: [WindowID: Int] = [:]
+    var requests = 0
+    var hasTabs = false
+    func list(_ elements: [Int]) -> [Int] {
+      requests += 1
+      return elements
+    }
+    func poll(_ elements: [Int]) -> [WindowID: Int] {
+      let found = discovery.windows(
+        listed: list(elements), direct: nil, ownPID: 1, known: known,
+        identify: { element in
+          requests += 1
+          return element == 1 ? editorA : editorB
+        },
+        candidate: { id, _ in
+          requests += 2
+          return candidate(id, "AXWindow", "AXStandardWindow")
+        }, confirmed: { _, _ in true })
+      known = Dictionary(uniqueKeysWithValues: found)
+      return discovery.tabBars(for: known) { window in
+        NativeTabBar.find(
+          in: window,
+          children: { element in
+            requests += 1
+            return element == 10 ? [20, 21] : Array(3...10)
+          },
+          string: { element, attribute in
+            requests += 1
+            if element >= 20 { return attribute == "AXRole" ? "AXRadioButton" : "AXTabButton" }
+            return element == 10 && hasTabs ? "AXTabGroup" : "AXButton"
+          }, belongs: { _ in true })
+      }
+    }
+    #expect(poll([1, 2]).isEmpty)
+    #expect(requests == 25)
+    requests = 0
+    for _ in 0..<3 { #expect(poll([2, 1]).isEmpty) }
+    #expect(requests == 3)
+    hasTabs = true
+    #expect(poll([2]) == [editorB: 10])
+    #expect(poll([1]) == [editorA: 10])
+    hasTabs = false
+    #expect(poll([1, 2]).isEmpty)
+    hasTabs = true
+    #expect(poll([1]) == [editorA: 10])
+    hasTabs = false
+    discovery.invalidateBars()
+    #expect(poll([1]).isEmpty)
+    hasTabs = true
+    discovery.invalidateBars()
+    #expect(poll([1]) == [editorA: 10])
+    hasTabs = false
+    for _ in 0..<3 { #expect(poll([1]) == [editorA: 10]) }
+    #expect(poll([1]).isEmpty)
+  }
+
+  @Test func unknownTypesRetryAndReusedNumbersKeepTheNewElement() {
+    var discovery = WindowDiscovery<Int>()
+    var known: [WindowID: Int] = [:]
+    func poll(_ element: Int, _ type: String) {
+      let found = discovery.windows(
+        listed: [element], direct: nil, ownPID: 1, known: known,
+        identify: { _ in editorA },
+        candidate: { id, _ in candidate(id, "AXWindow", type) }, confirmed: { _, _ in true })
+      known = Dictionary(uniqueKeysWithValues: found)
+    }
+    poll(1, "AXUnknown")
+    #expect(known.isEmpty)
+    poll(1, "AXStandardWindow")
+    #expect(known[editorA] == 1)
+    poll(2, "AXStandardWindow")
+    #expect(known[editorA] == 2)
   }
 
   @Test func discoveryPassesAttachedWindowsThrough() {

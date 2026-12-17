@@ -1286,6 +1286,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       kAXApplicationHiddenNotification, kAXApplicationShownNotification:
       windowLog.info("pid \(pid): \(notification, privacy: .public)")
       let created = notification == kAXWindowCreatedNotification ? element : nil
+      if notification == kAXUIElementDestroyedNotification { app.discovery.invalidateBars() }
       reconcile(app, alive: Self.aliveWindows(), created: created)
       if notification == kAXApplicationShownNotification
         || notification == kAXApplicationHiddenNotification
@@ -1653,12 +1654,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           guard let previous = app.windows[id], !CFEqual(previous, element) else { return nil }
           return id
         })
+      let bars = discovery.tabBars(for: windows) { window in
+        NativeTabGroups.bar(in: window) { self.attribute($0, $1) }
+      }
       let change = routes.reconcile(
         listed: listing.map(\.0), alive: alive, replaced: replaced, afterPause: paused
-      ) {
-        guard let window = windows[$0] else { return nil }
-        return NativeTabGroups.bar(in: window) { self.attribute($0, $1) }
-      }
+      ) { bars[$0] }
       for (host, element) in windows {
         guard let id = routes.tile(for: host) else { continue }
         let added = change.delta.added.contains(id)
@@ -2950,6 +2951,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard case .success(let elements) = list else { return nil }
     let windows = discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
+      known: app.windows,
       identify: { element in
         let id = self.windowID(element, pid: app.info.pid)
         if id == nil, element == direct {

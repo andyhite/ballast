@@ -64,6 +64,29 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   private var references: [Reference] = []
+  private var resolved: [Element: Observation] = [:]
+  private var listedElements: Set<Element> = []
+  private var bars: [WindowID: Element] = [:]
+  private var barHosts: [WindowID: Element]?
+  private var idlePolls = 0
+
+  package mutating func invalidateBars() {
+    barHosts = nil
+    bars = [:]
+    idlePolls = 0
+  }
+
+  package mutating func tabBars(
+    for windows: [WindowID: Element], find: (Element) -> Element?
+  ) -> [WindowID: Element] {
+    if barHosts != windows {
+      barHosts = windows
+      bars = windows.compactMapValues(find)
+      idlePolls = 0
+    }
+    return bars
+  }
+
   package private(set) var listing: WindowListing = .failed
 
   package init() {}
@@ -86,10 +109,20 @@ package struct WindowDiscovery<Element: Hashable> {
 
   package mutating func windows(
     listed: [Element]?, direct: Element?, ownPID: Int32, isPoll: Bool = true,
+    known: [WindowID: Element] = [:],
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
     listing = listed == nil ? .failed : .complete
+    let elements = Set(listed ?? [])
+    if isPoll { idlePolls += 1 }
+    // A background tab can close without changing AXWindows or sending a notification.
+    if idlePolls >= 4 { invalidateBars() }
+    if elements != listedElements {
+      invalidateBars()
+      listedElements = elements
+      resolved = resolved.filter { elements.contains($0.key) }
+    }
     if let direct { remember(direct) }
     func observe(_ element: Element) -> Observation {
       let window = identify(element).map { candidate($0, element) }
@@ -105,7 +138,19 @@ package struct WindowDiscovery<Element: Hashable> {
     var claimed: [WindowID: Element] = [:]
     for element in listed ?? [] {
       guard observations[element] == nil else { continue }
-      let observation = observe(element)
+      let observation: Observation
+      if case .identified(let id, let decision) = resolved[element], known[id] == element {
+        observation = .identified(id, decision)
+      } else {
+        observation = observe(element)
+        if case .identified(_, let decision) = observation,
+          decision == .standard || decision == .attached
+        {
+          resolved[element] = observation
+        } else {
+          resolved[element] = nil
+        }
+      }
       if !references.isEmpty { observations[element] = observation }
       if case .identified(let id, let decision) = observation {
         if !references.isEmpty { claimed[id] = element }
