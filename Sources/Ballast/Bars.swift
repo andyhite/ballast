@@ -96,8 +96,8 @@ final class BarHost {
   private func trackPointer(_ event: NSEvent? = nil) {
     let point = NSEvent.mouseLocation
     for panel in panels.values {
-      if event?.type == .leftMouseDown { panel.pressed = event?.window === panel }
-      if NSEvent.pressedMouseButtons & 1 == 0 { panel.pressed = false }
+      if event?.type == .leftMouseDown { panel.autoHide.pressed = event?.window === panel }
+      if NSEvent.pressedMouseButtons & 1 == 0 { panel.autoHide.pressed = false }
       panel.track(point, menuOpen: menuDepth > 0)
     }
   }
@@ -109,10 +109,8 @@ final class BarHost {
 private final class BarPanel: NSPanel {
   let presentation: BarPresentation
   var visibilityChanged: () -> Void = {}
-  var pressed = false
-  private var pending: BarHover = .stay
+  var autoHide = BarAutoHide()
   private var delay: Task<Void, Never>?
-  private var autoHide = false
 
   init<Content: View>(frame: CGRect, presentation: BarPresentation, content: Content) {
     self.presentation = presentation
@@ -135,60 +133,65 @@ private final class BarPanel: NSPanel {
     host.sizingOptions = []
     contentView = host
     presentation.panel = self
-    presentation.updateHitTesting = { [weak self] in self?.updateHitTesting(NSEvent.mouseLocation) }
+    presentation.updateHitTesting = { [weak self] in
+      guard let self else { return }
+      updateHitTesting(NSEvent.mouseLocation, in: barLayout)
+    }
   }
 
   func configure(_ config: Configuration) {
-    if autoHide != config.barAutoHide {
-      cancelPending()
-      autoHide = config.barAutoHide
-      level = autoHide ? NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) : .floating
-      pressed = false
-      presentation.phase = autoHide ? .hidden : .shown
-      ignoresMouseEvents = autoHide
-    }
+    guard let phase = autoHide.configure(enabled: config.barAutoHide) else { return }
+    cancelDelay()
+    level =
+      config.barAutoHide
+      ? NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) : .floating
+    presentation.phase = phase
+    ignoresMouseEvents = config.barAutoHide
   }
 
   func cancelPending() {
+    autoHide.cancelPending()
+    cancelDelay()
+  }
+
+  private func cancelDelay() {
     delay?.cancel()
     delay = nil
-    pending = .stay
   }
 
   func track(_ point: CGPoint, menuOpen: Bool) {
-    updateHitTesting(point)
-    let dismissing = presentation.phase == .dismissing
-    let action = BarHover.action(
-      at: point, panel: frame, spaces: presentation.spaces, apps: presentation.apps,
-      visible: presentation.phase == .shown,
-      dismissing: dismissing, engaged: pressed || menuOpen)
-    guard action != pending else { return }
-    cancelPending()
-    guard action != .stay else { return }
-    if action == .reveal && dismissing { return show(true) }
-    pending = action
-    delay = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(action == .reveal ? 40 : 350))
-      guard !Task.isCancelled else { return }
-      self?.pending = .stay
-      self?.show(action == .reveal)
+    let layout = barLayout
+    updateHitTesting(point, in: layout)
+    guard let effect = autoHide.track(point, menuOpen: menuOpen, in: layout) else { return }
+    cancelDelay()
+    switch effect {
+    case .cancel: break
+    case .reveal: show(true)
+    case .schedule(let duration):
+      delay = Task { [weak self] in
+        try? await Task.sleep(for: duration)
+        guard !Task.isCancelled, let self, let visible = autoHide.expire() else { return }
+        show(visible)
+      }
     }
+  }
+
+  private var barLayout: BarAutoHide.Layout {
+    BarAutoHide.Layout(
+      panel: frame, spaces: presentation.spaces, apps: presentation.apps,
+      phase: presentation.phase)
   }
 
   private func show(_ visible: Bool) {
     presentation.transition(show: visible)
-    updateHitTesting(NSEvent.mouseLocation)
+    updateHitTesting(NSEvent.mouseLocation, in: barLayout)
     visibilityChanged()
   }
 
-  // A transparent part of the strip must not eat clicks on the window underneath.
-  private func updateHitTesting(_ point: CGPoint) {
-    guard autoHide else { return }
-    let local = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
-    let hit = presentation.spaces.contains(local) || presentation.apps.contains(local)
-    let inStrip = point.y <= frame.minY + ScreenArea.barHeight
-    let ignore = !pressed && (presentation.phase != .shown || !hit || !inStrip)
-    if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
+  private func updateHitTesting(_ point: CGPoint, in layout: BarAutoHide.Layout) {
+    if let ignore = autoHide.ignoresMouse(at: point, in: layout), ignoresMouseEvents != ignore {
+      ignoresMouseEvents = ignore
+    }
   }
 
   // AppKit otherwise constrains the slide's canvas to the bottom of the menu bar.

@@ -3,13 +3,6 @@ import BallastCore
 import SwiftUI
 import Synchronization
 
-/// The window supplies the corner shape: the hovered tile, the dragged window for a
-/// projected landing on another display, or nil for a Space Bar button.
-struct DropPreview: Equatable, Sendable {
-  let frame: CGRect
-  let window: WindowID?
-}
-
 @MainActor
 final class FocusRing {
   private let ring = RingPanel()
@@ -19,16 +12,8 @@ final class FocusRing {
   private var borderColor: String?
   private var thickness = CGFloat(Configuration.defaultBorderWidth)
 
-  // The worker can move the existing outline while AppKit draws a new destination.
   // Only the panel number crosses threads, never an NSWindow or view.
-  private struct Tracking: Sendable {
-    var panel: CGWindowID = 0
-    var outset: CGFloat = 0
-    var focus: WindowFrame?
-    var destination: DropPreview?
-    var pending = false
-  }
-  private nonisolated let tracking = Mutex(Tracking())
+  private nonisolated let tracking = Mutex(FocusRingTracking())
 
   init() {
     let redraw: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -54,31 +39,25 @@ final class FocusRing {
   }
 
   nonisolated func show(_ focus: WindowFrame?, destination: DropPreview?) {
+    updateTracking { $0.show(focus, destination: destination) }
+  }
+
+  private nonisolated func updateTracking(
+    _ update: (inout FocusRingTracking) -> FocusRingTracking.Effect
+  ) {
     let schedule = tracking.withLock { state in
-      let previous = state.focus
-      let targetChanged = destination != state.destination
-      state.focus = focus
-      state.destination = destination
-      if let focus, previous?.window == focus.window, previous?.frame.size == focus.frame.size,
-        state.panel != 0
-      {
-        let rect = focus.frame.insetBy(dx: -state.outset, dy: -state.outset)
-        if WindowGeometry.moveOverlay(state.panel, to: rect.origin), !targetChanged { return false }
-      } else {
-        state.panel = 0
+      let effect = update(&state)
+      // Keep the move under the lock so a newer frame can't overtake it.
+      if let move = effect.move, !WindowGeometry.moveOverlay(move.panel, to: move.origin) {
+        return effect.scheduleRender || state.requestRender()
       }
-      guard !state.pending else { return false }
-      state.pending = true
-      return true
+      return effect.scheduleRender
     }
     if schedule { DispatchQueue.main.async { self.render(redraw: false) } }
   }
 
   private func render(redraw: Bool) {
-    let (focus, destination) = tracking.withLock { state in
-      state.pending = false
-      return (state.focus, state.destination)
-    }
+    let (focus, destination) = tracking.withLock { $0.beginRender() }
     let targetChanged = redraw || self.destination != destination
     if self.focus?.window != focus?.window || self.focus?.frame.size != focus?.frame.size,
       let focus
@@ -104,23 +83,7 @@ final class FocusRing {
     ring.show(
       frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw)
     let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
-    let lagging = tracking.withLock { state -> Bool in
-      guard state.focus?.window == focus.window, state.focus?.frame.size == focus.frame.size
-      else { return false }
-      state.panel = panel
-      state.outset = width + FocusOutline.clearance
-      guard let current = state.focus, current.frame.origin != focus.frame.origin else {
-        return false
-      }
-      let rect = current.frame.insetBy(dx: -state.outset, dy: -state.outset)
-      // Without the SkyLight move, catch up through AppKit on the next render.
-      guard !WindowGeometry.moveOverlay(panel, to: rect.origin), !state.pending else {
-        return false
-      }
-      state.pending = true
-      return true
-    }
-    if lagging { DispatchQueue.main.async { self.render(redraw: false) } }
+    updateTracking { $0.finishRender(focus, panel: panel, width: width) }
     guard targetChanged else { return }
     guard let destination else { return highlight.orderOut(nil) }
     let landing = destination.window != nil

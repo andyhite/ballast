@@ -4,8 +4,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class BarPresentation {
-  enum Phase { case hidden, shown, dismissing }
-  var phase: Phase
+  var phase: BarAutoHide.Phase
   var slideDistance = ScreenArea.barHeight
   @ObservationIgnored weak var panel: NSPanel?
   var drag: BarDrag?
