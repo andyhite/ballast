@@ -26,10 +26,19 @@ final class SessionDiscovery {
 
   func changed() { refresh = .distantPast }
 
+  func tick(runningStart: (Int32) -> Double?) {
+    guard store.generation != nil else { return }
+    restoration.tick(runningStart: runningStart)
+  }
+
+  func terminated(_ pid: Int32) {
+    restoration.terminated(pid)
+  }
+
   /// Capture priority before Recovery consumes any exact membership or emergency record.
   func discover(
     _ delta: WindowDelta, decisions: [WindowID: Adoption], fixed: Set<WindowID>,
-    recovery: Recovery, key: (WindowID) -> WindowKey?, closed: Bool
+    recovery: Recovery, key: (WindowID) -> WindowKey?, closingProcess: Double?
   ) {
     guard store.generation != nil else { return }
     if !delta.isEmpty { changed() }
@@ -37,7 +46,7 @@ final class SessionDiscovery {
       placements[id] = nil
       self.fixed.remove(id)
       firstSeen[id] = nil
-      restoration.remove(id, closed: closed)
+      restoration.remove(id, closingProcess: closingProcess)
     }
     for id in delta.added {
       firstSeen[id] = store.now
@@ -60,7 +69,7 @@ final class SessionDiscovery {
   }
 
   /// Only compare committed user actions, not list additions, tiling or focus history.
-  func edited(from before: SpaceModel, to after: SpaceModel) {
+  func edited(from before: SpaceModel, to after: SpaceModel, action: WindowAction? = nil) {
     guard !placements.isEmpty else { return }
     for space in before.spaces {
       let current = after.space(space.id)
@@ -70,12 +79,41 @@ final class SessionDiscovery {
       else {
         continue
       }
-      // Sending one window shifts every later index without editing those peers.
-      let reordered = current?.windows.count == space.windows.count
+      // An adjacent reorder and a swap have identical orders but different authors.
+      switch action {
+      case .reorder(let source, _):
+        if space.windows.contains(source) { edited(source) }
+        continue
+      case .groupWindow(let source, let target):
+        if space.windows.contains(source) {
+          edited(source)
+          edited(target)
+        }
+        continue
+      case .groupTrack, .splitTrack:
+        // The focused tile was recorded by adjustSession, even for an in-place change.
+        continue
+      default: break
+      }
       for (index, id) in space.windows.enumerated() where placements[id] != nil {
-        if after.spaceID(containing: id) != space.id
-          || (reordered && current?.windows[index] != id)
-          || current?.floating.contains(id) != space.floating.contains(id)
+        if after.spaceID(containing: id) != space.id {
+          edited(id)
+          continue
+        }
+        switch action {
+        case .drop: continue
+        case .swap, .swapMain, nil:
+          // A hand drag exchanges tiles directly, without a WindowAction.
+          if current?.windows.count == space.windows.count, current?.windows[index] != id,
+            (space.stackGroup(containing: id)?.active ?? id) == id
+          {
+            edited(id)
+            continue
+          }
+          if action != nil { continue }
+        default: break
+        }
+        if current?.floating.contains(id) != space.floating.contains(id)
           || current?.stackGroup(containing: id) != space.stackGroup(containing: id)
         {
           edited(id)

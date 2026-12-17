@@ -59,17 +59,25 @@ private final class Run {
       }
     }
     discovery.discover(
-      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: desk.key, closed: true)
+      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: desk.key,
+      closingProcess: desk.processStart)
     session.apply(delta, decisions: decisions, fixed: fixed, recovery: &recovery, key: desk.key)
   }
 
   func quitApps() {
-    for pid in Set(desk.tracker.windows.map(\.pid)).sorted() {
+    // The editor can quit after its last window has already disappeared.
+    for pid in Set(desk.tracker.windows.map(\.pid)).union([a.pid]).sorted() {
+      discovery.terminated(pid)
       let delta = desk.tracker.terminate(pid)
       discovery.discover(
-        delta, decisions: [:], fixed: [], recovery: recovery, key: desk.key, closed: false)
+        delta, decisions: [:], fixed: [], recovery: recovery, key: desk.key, closingProcess: nil)
       for id in delta.removed { session.remove(id) }
     }
+  }
+
+  func tick() {
+    discovery.tick { _ in desk.processStart }
+    checkpoint()
   }
 
   var group: StackGroup? { session.model.space(home)?.stackGroups.first }
@@ -1049,6 +1057,114 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(Set(run.session.concealer.concealed.keys) == [c])
   }
 
+  @Test(arguments: [
+    (WindowAction.reorder(c, to: 0), [a, b]),
+    (.reorder(c, to: 1), [a, b]),
+    (.groupWindow(c, with: a), [b]),
+    (.swapMain, [b]),
+  ])
+  func lateMatchOnlyYieldsToParticipants(action: WindowAction, waiting: [WindowID]) throws {
+    let hints = [hint(a), hint(b), hint(c)]
+    let store = try launch(hints)
+    let run = Run(store: store)
+    run.config.appRules = []
+    run.list([a, b, c, d])
+    try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
+    try #require(run.order.isEmpty)
+    run.session.model.focus(c)
+    let before = run.session.model
+    let step = WindowActions.plan(action, model: &run.session.model, context: ActionContext())
+    try #require(step == .arrange)
+    run.discovery.edited(from: before, to: run.session.model, action: action)
+    run.checkpoint()
+    let remaining = store.load(try #require(store.generation))
+    let expected = waiting.map(identity)
+    #expect(remaining == hints.filter { expected.contains($0.record.identity) })
+    try run.pass()
+    #expect(run.order == waiting)
+    #expect(run.session.model.space(ordinary)?.windows.contains(c) == true)
+  }
+
+  @Test(arguments: [true, false])
+  func trackChangesPreserveTheWindowCrossedByTheFocusedTile(split: Bool) throws {
+    let saved = hint(c)
+    let store = try launch([hint(b), saved])
+    let run = Run(store: store)
+    run.config.appRules = []
+    run.list([a, b, c, d])
+    try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
+    run.session.model.focus(b)
+    let before = run.session.model
+    var input = LayoutInput(bounds: run.desk.screens[0].frame, windows: [a, b, c, d])
+    input.preferences.trackGroupSize = 3
+    let change =
+      split
+      ? TrackLayout.split(.init(), input, window: b)
+      : TrackLayout.group(.init(), input, window: b, toward: .next)
+    let position = try #require(change.position)
+    run.discovery.edited(b)
+    run.session.model.reorderTile(b, after: input.moveTrackTile(b, to: position))
+    #expect(run.session.model.space(ordinary)?.windows == [a, c, b, d])
+    run.discovery.edited(
+      from: before, to: run.session.model, action: split ? .splitTrack : .groupTrack(.next))
+    run.checkpoint()
+    #expect(store.load(try #require(store.generation)).contains(saved))
+    try run.pass()
+    #expect(run.order == [c])
+  }
+
+  @Test func preciseDropFramesDoNotCancelLateMatchesOnEitherDisplay() throws {
+    let hints = [hint(a), hint(b), hint(c)]
+    let store = try launch(hints)
+    let run = Run(store: store)
+    run.config.appRules = []
+    run.list([a, b, c, d])
+    run.session.model.move(c, to: spaces[1])
+    try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
+    let before = run.session.model
+    let miniature = try #require(
+      run.session.miniature(dragging: b, to: spaces[1], desktop: run.desk))
+    let drop = try #require(miniature.drop(.before(c), name: run.desk.tracker.name(of:)))
+    _ = try run.session.drop(drop, tracker: run.desk.tracker, desktop: run.desk).get()
+    run.discovery.edited(from: before, to: run.session.model, action: .drop(drop))
+    var applier = FrameApplier()
+    var report = FrameReport()
+    for space in run.session.shownSpaces(affectedBy: drop) {
+      applier.apply(
+        try #require(run.session.placedFrames[space]), current: run.desk.frames, now: 0,
+        client: run.desk, report: &report)
+    }
+    for id in [a, c] {
+      let change = WindowObserver.noteFrame(
+        id, frame: try #require(run.desk.frames[id]), fullscreen: false, applier: &applier,
+        restart: run.discovery)
+      #expect(change == .own)
+    }
+    run.checkpoint()
+    #expect(store.load(try #require(store.generation)).map(\.id) == [hints[0].id, hints[2].id])
+    try run.pass()
+    #expect(run.order == [a, c])
+    #expect(run.session.model.space(spaces[1])?.windows == [b])
+  }
+
+  @Test @MainActor func packageAndFlatDocumentReturnTogether() throws {
+    let box = SessionSandbox()
+    let preferences = box.launch()
+    preferences.setEnabled(true)
+    let first = Run(store: preferences.store)
+    first.list([a, b])
+    try first.pass(documents: [a: "Notes.rtfd", b: "Plan.txt"], editor: a.pid, key: box.key)
+    first.edit { model in
+      model.move(a, to: home)
+      model.move(b, to: home)
+    }
+    let next = Run(store: box.launch(time: 30).store)
+    next.desk.processStart = 20
+    next.list([c, d])
+    try next.pass(documents: [c: "Plan.txt", d: "Notes.rtfd/"], editor: c.pid, key: box.key)
+    #expect(next.order == [d, c])
+  }
+
   @Test func unresolvedPeerAloneDoesNotRetireAUniqueMatch() throws {
     let run = Run(store: try launch([hint(a)]))
     run.list([a, c])
@@ -1091,6 +1207,8 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       second.quitApps()
     } else {
       second.list(peers, alive: Set(peers))
+      second.tick()
+      second.tick()
     }
     try second.pass(documents: [:], editor: b.pid, key: box.key)
     #expect(second.session.model.spaceID(containing: b) == nil)
@@ -1197,6 +1315,8 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.order.isEmpty)
     run.list([], alive: [])
     run.list([], alive: [])
+    run.tick()
+    run.tick()
     try run.pass()
     let saved = store.load(try #require(store.generation))
     #expect(saved.map(\.record.identity) == [identity(b)])
@@ -1213,6 +1333,8 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     try run.pass(evidence: { $0 == a ? identity(b) : .init(app: app) })
     run.list([d], alive: [d])
     run.list([d], alive: [d])
+    run.tick()
+    run.tick()
     try run.pass(evidence: { _ in .init(app: app) })
     let saved = store.load(try #require(store.generation))
     #expect(saved.map(\.record.identity) == [identity(c)])
@@ -1269,7 +1391,7 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     } else {
       let before = run.session.model
       run.session.model.reorder(a, to: 1)
-      run.discovery.edited(from: before, to: run.session.model)
+      run.discovery.edited(from: before, to: run.session.model, action: .reorder(a, to: 1))
     }
     try run.pass()
     #expect(run.order.isEmpty)
@@ -1363,6 +1485,35 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
   }
 
   @Test(arguments: [true, false])
+  func quittingAfterSequentialClosesKeepsAllSpaces(terminationNotice: Bool) throws {
+    let hints = [hint(a, space: ordinary), hint(b, space: spaces[1]), hint(c)]
+    let store = try launch(hints)
+    let run = Run(store: store)
+    run.list([a, b, c])
+    try run.pass()
+    for remaining in [[b, c], [c], []] {
+      run.list(remaining, alive: Set(remaining))
+      run.list(remaining, alive: Set(remaining))
+      try run.pass()
+    }
+    run.tick()
+    #expect(Set(store.load(try #require(store.generation)).map(\.id)) == Set(hints.map(\.id)))
+    if terminationNotice {
+      run.quitApps()
+      run.tick()
+    }
+    elapsed.withLock { $0 = 20 }
+    run.desk.processStart = 20
+    if !terminationNotice { run.tick() }
+    run.list([c, b, a])
+    try run.pass()
+    for (id, hint) in zip([a, b, c], hints) {
+      #expect(run.session.model.spaceID(containing: id) == hint.space)
+    }
+    #expect(Set(store.load(try #require(store.generation)).map(\.id)) == Set(hints.map(\.id)))
+  }
+
+  @Test(arguments: [true, false])
   func onlyConfirmedCloseRetiresAnObservedWindow(quit: Bool) throws {
     let store = try launch()
     let run = Run(store: store)
@@ -1375,6 +1526,9 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
       try run.pass(complete: false)
       #expect(store.load(try #require(store.generation)).map(\.record.identity) == [identity(a)])
       run.list([], alive: [])
+      run.tick()
+      #expect(store.load(try #require(store.generation)).map(\.record.identity) == [identity(a)])
+      run.tick()
     }
     try run.pass()
     let records = store.load(try #require(store.generation))

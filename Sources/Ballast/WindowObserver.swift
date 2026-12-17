@@ -765,7 +765,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       else { return false }
     }
     let before = model
-    defer { restart.edited(from: before, to: model) }
+    defer { restart.edited(from: before, to: model, action: action) }
     switch action {
     case .restoreWindowLayouts:
       cancelSlide()
@@ -842,10 +842,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       case .failure(let refusal):
         report { "Drop cancelled: \(Self.describe(refusal, label: $0))" }
       case .success:
-        for id in [drop.from, drop.to] {
+        let changed = session.shownSpaces(affectedBy: drop)
+        for id in changed {
           for tile in placedFrames[id] ?? [] { applier.cancelMotion(tile.window) }
         }
-        publish()
+        tilePass(only: changed)
       }
     case .arrange:
       arrangeMove(rollback)
@@ -1171,6 +1172,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func terminated(_ pid: pid_t) {
     guard let app = apps[pid] else { return }
+    restart.terminated(pid)
     let delta = app.routes.terminate()
     gate.forget(pid)
     forget(pid)
@@ -1536,6 +1538,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     observeDesktop()
     let alive = Self.aliveWindows()
     batchingDiscovery = sessionStore.generation != nil
+    restart.tick { pid in
+      guard apps[pid]?.info.running?.isTerminated == false else { return nil }
+      return Self.processStart(pid)
+    }
     for app in apps.values {
       if app.info.running?.isTerminated == true {
         terminated(app.info.pid)
@@ -1710,12 +1716,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         restart.changed()
       }
     }
-    let closed =
-      !delta.removed.isEmpty && sessionStore.generation != nil && completeListing
-      && app.info.running?.isTerminated == false && Self.processStart(app.info.pid) == app.started
     apply(
       delta, reason: "pid \(app.info.pid)", decisions: decisions, attachedSpaces: attachedSpaces,
-      fixed: fixed, closed: closed)
+      fixed: fixed, closingProcess: completeListing ? app.started : nil)
     for id in delta.detached.keys where concealer.concealed[id] != nil {
       app.pendingTargets.insert(id)
     }
@@ -1786,7 +1789,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func apply(
     _ delta: WindowDelta, reason: String, decisions: [WindowID: Adoption] = [:],
     attachedSpaces: [WindowID: SpaceID] = [:],
-    fixed: Set<WindowID> = [], closed: Bool = false
+    fixed: Set<WindowID> = [], closingProcess: Double? = nil
   ) {
     guard !delta.isEmpty else { return }
     for id in delta.replaced {
@@ -1794,7 +1797,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       applier.forget(id)
     }
     restart.discover(
-      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: key, closed: closed)
+      delta, decisions: decisions, fixed: fixed, recovery: recovery, key: key,
+      closingProcess: closingProcess)
     for id in delta.added {
       windowLog.info("\(reason, privacy: .public): opened \(id.number)")
     }

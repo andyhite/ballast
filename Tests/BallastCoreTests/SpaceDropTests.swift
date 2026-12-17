@@ -84,6 +84,21 @@ struct DropRig {
     #expect(Set(saved.hidden.map(\.window.id)) == [a2, b1, b2])
   }
 
+  @Test func aCommittedDropReportsOnlyItsShownSpaces() throws {
+    var rig = try DropRig()
+    var drop = try rig.drop(a1, to: rig.two, .exchange(b1))
+    _ = try rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop).get()
+    #expect(rig.session.shownSpaces(affectedBy: drop) == [rig.one])
+    rig = try DropRig()
+    drop = try rig.drop(a1, to: rig.three, .append)
+    _ = try rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop).get()
+    #expect(rig.session.shownSpaces(affectedBy: drop) == [rig.one, rig.three])
+    rig = try DropRig()
+    drop = try rig.drop(a1, to: rig.three, .exchange(c1))
+    _ = try rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop).get()
+    #expect(rig.session.shownSpaces(affectedBy: drop) == [rig.one, rig.three])
+  }
+
   @Test func dragFromTheFocusedWindowActivatesTheSourcesNextOne() throws {
     var rig = try DropRig()
     let report = try rig.commit(a1, to: rig.two, .append)

@@ -2,6 +2,7 @@ import ApplicationServices
 import BallastCore
 import CryptoKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// One opt-in pass over already discovered windows. No title, nickname, role or AXIdentifier
 /// (even a UUID-shaped one) proves that an app will reuse it for the same document.
@@ -53,8 +54,10 @@ enum SessionEvidence {
       let path = url.percentEncodedPath.removingPercentEncoding,
       path.rangeOfCharacter(from: .controlCharacters) == nil
     else { return nil }
-    let components = path.lowercased().dropFirst().split(
+    var components = path.lowercased().dropFirst().split(
       separator: "/", omittingEmptySubsequences: false)
+    let directory = components.last == ""
+    if directory { components.removeLast() }
     // The writable roots also appear under the Data volume's mount point.
     let parts =
       components.starts(with: ["system", "volumes", "data"])
@@ -68,8 +71,17 @@ enum SessionEvidence {
         ].contains(part)
           || [".tmp", ".temp", ".part", ".download", ".crdownload"].contains(where: part.hasSuffix)
       }),
-      !name.hasPrefix("~$"), !name.hasSuffix("~")
+      !name.hasPrefix("~$"), !name.hasSuffix("~"), !directory || isPackage(name)
     else { return nil }
-    return path
+    return directory ? String(path.dropLast()) : path
+  }
+
+  private static func isPackage(_ name: Substring) -> Bool {
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+    let ext = String(name[name.index(after: dot)...])
+    // Some document types are registered only while the creating app is installed.
+    if ["rtfd", "logicx", "xcodeproj", "xcworkspace", "fcpbundle"].contains(ext) { return true }
+    guard let type = UTType(filenameExtension: ext) else { return false }
+    return type.conforms(to: .package) && !type.conforms(to: .bundle)
   }
 }

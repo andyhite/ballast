@@ -107,6 +107,28 @@ import Testing
     #expect(plan.decisions[other] == .adopt(rule))
   }
 
+  @Test(arguments: [
+    "Notes.rtfd", "Song.logicx", "App.xcodeproj", "Edit.fcpbundle",
+  ])
+  func packageWithTrailingSlashMatchesTheFlatPath(_ name: String) throws {
+    let flat = try identity("file:///Users/Pat/Docs/\(name)")
+    #expect(flat.document != nil)
+    #expect(try identity("file:///Users/Pat/Docs/\(name)/").document == flat.document)
+  }
+
+  @Test(arguments: [
+    "file:///Users/Pat/Folder/", "file:///Users/Pat/a//b", "file:///Users/Pat/Notes.rtfd//",
+    "file:///Users/Pat/Notes.rtfd/./", "file:///Users/Pat/.rtfd/",
+    "file:///Users/Pat/Downloads/Notes.rtfd.download/", "file:///Users/Pat/Notes.rtfd/%00",
+    "file:///Users/Pat/.Trash/Notes.rtfd/", "file:///Users/Pat/Folder.txt/",
+    "file:///Applications/Editor.app/", "file:///Users/Pat/Docs/../Notes.rtfd/",
+    "file:///Users/Pat/Library/Autosave%20Information/Notes.rtfd/",
+    "file:///tmp/Notes.rtfd/", "file:///Users/Pat/a//Notes.rtfd/",
+  ])
+  func nonDocumentDirectoriesAndMalformedPathsStayRejected(_ url: String) throws {
+    #expect(try identity(url).document == nil)
+  }
+
   @Test func fingerprintsArePrivateKeyedAndScoped() throws {
     let one = try identity(document)
     let other = try identity(document, app: "org.example.OtherEditor")

@@ -10,6 +10,13 @@ package struct SessionRestoration {
   private var fragmentSelections: [[WindowID]: WindowID] = [:]
   package private(set) var retired: Set<UUID> = []
 
+  private struct Closes {
+    let started: Double
+    var hints: Set<UUID> = []
+  }
+  private var recent: [Int32: Closes] = [:]
+  private var waiting: [Int32: Closes] = [:]
+
   package init(hints: [SessionHint]) { self.hints = hints }
 
   /// Keep the binding as an anchor, but never reposition this return for a late survivor.
@@ -19,23 +26,49 @@ package struct SessionRestoration {
 
   /// Positive evidence can veto a stale placement without proving a one-to-one match.
   package mutating func supersedeDeferred(for window: WindowID) {
-    guard let identity = deferred.removeValue(forKey: window),
-      identity != live[window]?.record.identity
-    else { return }
-    for pending in hints where pending.record.identity == identity {
-      if !live.values.contains(where: { $0.id == pending.id }) { retired.insert(pending.id) }
-    }
+    let ids = takeDeferred(for: window)
+    retired.formUnion(ids)
   }
 
-  package mutating func remove(_ window: WindowID, closed: Bool) {
-    returned.remove(window)
-    if closed {
-      supersedeDeferred(for: window)
-      if let hint = live[window] { retired.insert(hint.id) }
-    } else {
-      deferred[window] = nil
+  private mutating func takeDeferred(for window: WindowID) -> Set<UUID> {
+    guard let identity = deferred.removeValue(forKey: window),
+      identity != live[window]?.record.identity
+    else { return [] }
+    var ids: Set<UUID> = []
+    for pending in hints where pending.record.identity == identity {
+      if !live.values.contains(where: { $0.id == pending.id }) { ids.insert(pending.id) }
     }
-    live[window] = nil
+    return ids
+  }
+
+  package mutating func remove(_ window: WindowID, closingProcess: Double?) {
+    returned.remove(window)
+    defer { live[window] = nil }
+    guard let started = closingProcess else {
+      deferred[window] = nil
+      return
+    }
+    var ids = takeDeferred(for: window)
+    if let hint = live[window] { ids.insert(hint.id) }
+    guard !ids.isEmpty else { return }
+    recent[window.pid, default: Closes(started: started)].hints.formUnion(ids)
+  }
+
+  package mutating func terminated(_ pid: Int32) {
+    recent[pid] = nil
+    waiting[pid] = nil
+  }
+
+  /// Destroy notifications can arrive in a burst just before a quit. Require a full
+  /// interval between two timer sweeps, not merely another notification from that burst.
+  package mutating func tick(runningStart: (Int32) -> Double?) {
+    for (pid, closes) in waiting where runningStart(pid) == closes.started {
+      for id in closes.hints where !live.values.contains(where: { $0.id == id }) {
+        retired.insert(id)
+      }
+    }
+    waiting = recent
+    recent.removeAll()
   }
 
   private static let renewal: TimeInterval = 3600

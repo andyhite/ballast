@@ -70,6 +70,12 @@ extension SpaceSession {
       rollback: rollback, desktop: desktop, config: config, working: working, minimums: minimums)
   }
 
+  /// The Spaces a committed drop arranged itself: source and destination, only while shown.
+  /// A drop never selects a Space, so asking after the commit gives the same answer.
+  package func shownSpaces(affectedBy drop: SpaceDrop) -> Set<SpaceID> {
+    Set([drop.from, drop.to].filter(isShown))
+  }
+
   /// Only Move Group leaves the sent window grouped at its destination.
   mutating func sendStackMember(
     _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
