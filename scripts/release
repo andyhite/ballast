@@ -37,10 +37,34 @@ case "$mode" in
 esac
 
 repo=andyhite/ballast
-check_publish() {
+checkout=$PWD
+work= mounted= lock= snapshot=
+cleanup() {
+  if [ -n "$mounted" ]; then run diskutil eject "$work/mount" || return 1; fi
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+  cd "$checkout"
+  if [ -n "$snapshot" ]; then git worktree remove --force "$snapshot"; fi
+  if [ -n "$lock" ]; then rmdir "$lock"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+start_publish() {
+  common=$(git rev-parse --path-format=absolute --git-common-dir)
+  mkdir "$common/ballast-release.lock" 2>/dev/null \
+    || fail "Another release is running or the lock is unavailable: $common/ballast-release.lock"
+  lock=$common/ballast-release.lock
   [ "$(git branch --show-current)" = main ] || fail 'Publish from main.'
   changes=$(git status --porcelain)
   [ -z "$changes" ] || fail 'Commit your changes before publishing.'
+  git worktree add --quiet --detach "$lock/source" "$revision"
+  snapshot=$lock/source
+  cd "$snapshot"
+}
+
+check_publish() {
   [ "$(uname -m)" = arm64 ] || fail 'The public download requires Apple Silicon.'
   case "$(git remote get-url --push origin)" in
     "git@github.com:$repo.git"|"https://github.com/$repo"|"https://github.com/$repo.git") ;;
@@ -52,6 +76,20 @@ check_publish() {
     [ "$resume" = yes ] && [ "$rebuild" = no ] && [ "$remote" = "$(git rev-parse HEAD^)" ] \
       || fail 'Sync main with GitHub before publishing.'
   fi
+}
+
+integrate_release() {
+  step "Merging $tag into main"
+  [ "$(git -C "$checkout" branch --show-current)" = main ] && git merge-base --is-ancestor "$start" refs/heads/main \
+    || fail 'The original checkout must still be on main with the release snapshot in its history.'
+  git diff --quiet "$start" refs/heads/main -- "$plist" && git -C "$checkout" diff --quiet HEAD -- "$plist" \
+    || fail 'Info.plist changed on main during the release. Nothing published.'
+  git -C "$checkout" diff --cached --quiet || fail 'Unstage changes on main before merging the release.'
+  run git -C "$checkout" merge --ff --no-edit "$revision"
+  integrated=$(git rev-parse refs/heads/main)
+  git merge-base --is-ancestor "$revision" "$integrated" || fail 'Release commit is missing from main.'
+  run git push origin "$integrated:refs/heads/main"
+  ok "Pushed $tag version commit to main. GitHub release still pending."
 }
 
 update_tap() {
@@ -91,6 +129,10 @@ update_tap() {
 if [ "$mode" = --dry-run ] || [ "$mode" = --publish ]; then
   plist=Resources/Info.plist
   revision=$(git rev-parse HEAD)
+  if [ "$mode" = --publish ]; then
+    start=$revision
+    start_publish
+  fi
   current=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
   build=$(plutil -extract CFBundleVersion raw -o - "$plist")
   # GitHub creates release tags remotely; a publisher may not have fetched them.
@@ -214,7 +256,7 @@ fi
 
 if [ "$mode" = --publish ]; then
   BALLAST_NESTED=1 scripts/check
-  step "Preparing $tag on main"
+  step "Preparing $tag in the release worktree"
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'Checkout changed during release planning.'
   if [ "$resume" = no ] || [ "$pending" != "$revision" ]; then
@@ -223,8 +265,6 @@ if [ "$mode" = --publish ]; then
     run git commit --only -m "chore(release): $tag" -- "$plist"
     revision=$(git rev-parse HEAD)
   fi
-  run git push origin "$revision:refs/heads/main"
-  ok "Pushed $tag version commit to main. GitHub release still pending."
 fi
 
 step 'Building and signing Ballast'
@@ -234,11 +274,6 @@ version=$(plutil -extract CFBundleShortVersionString raw -o - build/Ballast.app/
 build=$(plutil -extract CFBundleVersion raw -o - build/Ballast.app/Contents/Info.plist)
 name="Ballast-$version-$build$suffix.dmg"
 work=$(mktemp -d "$PWD/build/release.XXXXXX")
-cleanup() {
-  if [ -n "${mounted:-}" ]; then run diskutil eject "$work/mount" || return 1; fi
-  rm -rf "$work"
-}
-trap cleanup EXIT
 mkdir "$work/source" "$work/mount"
 ditto build/Ballast.app "$work/source/Ballast.app"
 ln -s /Applications "$work/source/Applications"
@@ -299,7 +334,9 @@ fi
 if [ "$mode" = --publish ]; then
   changes=$(git status --porcelain)
   [ -z "$changes" ] && [ "$(git rev-parse HEAD)" = "$revision" ] \
-    || fail "The checkout changed during the build. Nothing published. The verified DMG is at build/$name. Review changes since $revision before retrying."
+    || fail 'The release worktree changed during the build. Nothing published.'
+  mkdir -p "$checkout/build"
+  cp "build/$name" "$checkout/build/$name"
   set -- "build/$name"
   if [ "$rc" = no ]; then
     step 'Signing the Sparkle update feed'
@@ -308,6 +345,7 @@ if [ "$mode" = --publish ]; then
     scripts/appcast build/Ballast.app "build/$name" "$work/notes.md" "$work/appcast.xml"
     set -- "$@" "$work/$asset" "$work/appcast.xml"
   fi
+  integrate_release
   step "Staging and publishing $tag on GitHub"
   python3 scripts/github-release.py "$repo" "$tag" "$revision" "Ballast $version (build $build)" "$intro
 

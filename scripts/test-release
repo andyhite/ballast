@@ -16,6 +16,7 @@ cp -R Casks "$sandbox/"
 cp Resources/Info.plist "$sandbox/Resources/"
 cd "$sandbox"
 git init -q -b main
+export TEST_GIT=$PWD/.git TEST_ROOT=$PWD
 export TMPDIR=$PWD/.git
 git config user.name Test
 git config user.email test@example.invalid
@@ -156,16 +157,35 @@ grep -q 'notarytool' error.log || { cat error.log >&2; exit 1; }
 # Publish offline. Stubs stand in for GitHub, Apple's tools, pushes and the keychain; the feed is
 # written by the real scripts/appcast and signed by Sparkle's sign_update with a throwaway key.
 mkdir -p .git/github .build/artifacts/sparkle/Sparkle/bin
-printf '%s\n' scripts/developer-id scripts/check scripts/build scripts/verify scripts/appcast .build build >>.git/info/exclude
+printf '%s\n' build >>.git/info/exclude
 rm -f untracked error.log
 echo '[]' >.git/github/releases.json
 # Feed a reproducible test seed to Sparkle on stdin, never a key file or the real keychain.
 stub .build/artifacts/sparkle/Sparkle/bin/sign_update "set -eu
 if [ \"\$1\" = --account ]; then shift 2; fi
-touch .git/appcast.log
+touch \"\$TEST_GIT/appcast.log\"
 head -c 32 /dev/zero | base64 | '$sign_update' --ed-key-file - \"\$@\""
 sign_update=$PWD/.build/artifacts/sparkle/Sparkle/bin/sign_update
-stub scripts/check 'if [ -n "${CHECK_FAIL-}" ]; then echo "Automated checks failed" >&2; exit 1; fi'
+stub scripts/check 'set -eu
+if [ -n "${CHECK_FAIL-}" ]; then echo "Automated checks failed" >&2; exit 1; fi
+if [ -n "${NEST-}" ]; then
+  if (cd "$TEST_ROOT" && scripts/release --publish) >"$TEST_GIT/nested.log" 2>&1; then echo "nested release ran" >&2; exit 1; fi
+fi
+if [ -n "${ADVANCE_MAIN-}" ] || [ -n "${ADVANCE_PLIST-}" ]; then
+  (
+    cd "$TEST_ROOT"
+    if [ -n "${ADVANCE_PLIST-}" ]; then
+      plutil -insert Advanced -string yes Resources/Info.plist
+      git add Resources/Info.plist
+      git commit -q -m "fix: edit plist on main"
+    else
+      echo landed >advance.txt
+      git add advance.txt
+      git commit -q -m "fix: landed during release"
+    fi
+    git rev-parse HEAD >.git/advanced
+  )
+fi'
 stub scripts/build 'mkdir -p build/Ballast.app/Contents && cp Resources/Info.plist build/Ballast.app/Contents/'
 stub scripts/verify :
 cp "$root/scripts/appcast" scripts/
@@ -174,15 +194,22 @@ stub .build/artifacts/sparkle/Sparkle/bin/generate_keys 'case "${TEST_KEYCHAIN-m
   mismatch) echo mismatch ;;
   matching) plutil -extract SUPublicEDKey raw -o - Resources/Info.plist ;;
 esac'
+# Release worktrees hold tracked files only, so the fixtures are committed (docs: never releasable).
+sed -i '' 's/^UPLOAD_TIMEOUT = 300/UPLOAD_TIMEOUT = 1/' scripts/github-release.py
+git update-index --add scripts/developer-id scripts/check scripts/build scripts/verify scripts/appcast scripts/github-release.py \
+  .build/artifacts/sparkle/Sparkle/bin/sign_update .build/artifacts/sparkle/Sparkle/bin/generate_keys
+record 'docs: offline release fixtures'
+head=$(git rev-parse HEAD)
 stub "$stubs/git" "case \"\$*\" in
   'remote get-url --push origin') echo git@github.com:andyhite/ballast.git ;;
-  push\\ *) echo \"\$*\" >>.git/push.log ;;
+  push\\ *) echo \"\$*\" >>\"\$TEST_GIT/push.log\"; [ -z \"\${PUSH_FAIL-}\" ] || { echo \"error: failed to push some refs\" >&2; exit 1; } ;;
   *) exec '$(command -v git)' \"\$@\" ;;
 esac"
 stub "$stubs/codesign" 'case "$*" in *--display*) printf "Authority=Developer ID Application: Test (TEAMID)\nTimestamp=now\n" >&2 ;; esac'
 stub "$stubs/xcrun" 'case "$1 $2" in
+  "notarytool history") [ -z "${NOTARY_TERM-}" ] || kill -TERM $PPID ;;
   "notarytool submit") echo "{\"status\":\"${NOTARY_STATUS:-Accepted}\",\"id\":\"1\"}" ;;
-  "stapler staple") touch .git/stapled ;;
+  "stapler staple") touch "$TEST_GIT/stapled" ;;
 esac'
 stub "$stubs/spctl" :
 stub "$stubs/hdiutil" 'case "$1" in
@@ -208,22 +235,23 @@ esac'
 # one-time faults fire once per marker: GH_TRANSIENT fails with a 502 before storing, GH_STALL
 # hangs, GH_LOST stores the asset then fails with a 502. GH_LIST_FAIL fails the release list.
 stub "$stubs/gh" 'set -eu
-db=.git/github/releases.json
+github=$TEST_GIT/github
+db=$github/releases.json
 save() { jq "$@" "$db" >"$db.new"; mv "$db.new" "$db"; }
-once() { [ ! -e ".git/github/once-$1-$2" ] && : >".git/github/once-$1-$2"; }
+once() { [ ! -e "$github/once-$1-$2" ] && : >"$github/once-$1-$2"; }
 bad() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
-case "$2" in repos/andyhite/homebrew-tap/*) echo "$2" >>.git/github/tap.log ;; esac
+case "$2" in repos/andyhite/homebrew-tap/*) echo "$2" >>"$github/tap.log" ;; esac
 case "$1 $2" in
   "api repos/andyhite/homebrew-tap/git/trees/HEAD?recursive=1")
-    if [ -f .git/github/ballast.rb ]; then echo existing; fi ;;
+    if [ -f "$github/ballast.rb" ]; then echo existing; fi ;;
   "api repos/andyhite/homebrew-tap/git/blobs/existing")
     [ "$3 $4" = "-H Accept: application/vnd.github.raw+json" ]
-    cat .git/github/ballast.rb ;;
+    cat "$github/ballast.rb" ;;
   "api repos/andyhite/homebrew-tap/contents/Casks/ballast.rb")
     [ "$3 $4" = "--method PUT" ]
-    if [ -f .git/github/ballast.rb ]; then [ "${11}" = sha=existing ]; fi
+    if [ -f "$github/ballast.rb" ]; then [ "${11}" = sha=existing ]; fi
     if [ -n "${GH_TAP_ONCE-}" ] && once tap put; then bad; fi
-    printf "%s" "${9#content=}" | base64 -D >.git/github/ballast.rb ;;
+    printf "%s" "${9#content=}" | base64 -D >"$github/ballast.rb" ;;
   "api repos/andyhite/ballast/commits/main") git rev-parse "${GH_MAIN:-HEAD}" ;;
   "api repos/andyhite/ballast/releases/latest")
     [ "$3" = --jq ]
@@ -237,17 +265,17 @@ case "$1 $2" in
     jq "[.]" "$db" ;;
   "api repos/andyhite/ballast/releases")
     body=$(cat)
-    id=$(($(cat .git/github/next 2>/dev/null || echo 0) + 1)); echo "$id" >.git/github/next
+    id=$(($(cat "$github/next" 2>/dev/null || echo 0) + 1)); echo "$id" >"$github/next"
     save --argjson id "$id" --argjson body "$body" \
       ". + [{id: \$id, tag_name: \$body.tag_name, target: \$body.target_commitish, draft: \$body.draft, prerelease: false, latest: false, assets: []}]"
-    mkdir -p ".git/github/assets/$id"
+    mkdir -p "$github/assets/$id"
     echo "{\"id\":$id}" ;;
   "api https://uploads.github.com/"*)
     id=${2#*/releases/}; id=${id%%/*}; name=${2##*name=}; file=$4
     [ "${GH_INTERRUPT-}" != "$name" ] || { echo "gh: Validation Failed (HTTP 422)" >&2; exit 1; }
     if [ "${GH_TRANSIENT-}" = "$name" ] && once transient "$name"; then bad; fi
     if [ "${GH_STALL-}" = "$name" ] && once stall "$name"; then exec sleep 30; fi
-    cp "$file" ".git/github/assets/$id/$name"
+    cp "$file" "$github/assets/$id/$name"
     size=$(stat -f %z "$file"); [ "${GH_CORRUPT-}" != "$name" ] || size=$((size - 1))
     save --argjson id "$id" --arg name "$name" --argjson size "$size" --arg digest "sha256:$(shasum -a 256 "$file" | cut -d" " -f1)" \
       "map(if .id == \$id then .assets += [{name: \$name, state: \"uploaded\", size: \$size, digest: \$digest}] else . end)"
@@ -258,7 +286,7 @@ case "$1 $2" in
   "api repos/andyhite/ballast/releases/"*)
     id=${2##*/}
     case "$4" in
-      DELETE) echo "delete $id" >>.git/github/log; save --argjson id "$id" "map(select(.id != \$id))" ;;
+      DELETE) echo "delete $id" >>"$github/log"; save --argjson id "$id" "map(select(.id != \$id))" ;;
       PATCH)
         body=$(cat)
         tag=$(jq -r --argjson id "$id" ".[] | select(.id == \$id) | .tag_name" "$db")
@@ -297,7 +325,7 @@ release_state() {
 blocked_publish() {
   before=$(release_state)
   fails "$@"
-  check '[ -z "$(git status --porcelain)" ] && [ "$(release_state)" = "$before" ]'
+  check '[ -z "$(git status --porcelain)" ] && [ "$(release_state)" = "$before" ] && [ "$(git worktree list | wc -l)" -eq 1 ]'
 }
 blocked_publish 'Sync main with GitHub' env GH_MAIN=HEAD^ TEST_KEYCHAIN=matching scripts/release --publish
 blocked_publish 'Automated checks failed' env CHECK_FAIL=1 TEST_KEYCHAIN=matching scripts/release --publish
@@ -311,16 +339,24 @@ if grep -q "$(printf '\033')" .git/run.log; then fail 'Color escapes leaked into
 check '[ -f build/Ballast-2.0.0-45-local.dmg ] && [ "$(releases length)" = 0 ]'
 passes env LEGACY_IMAGES=yes scripts/release --local
 
-# notarytool exits successfully even when Apple rejects the submission.
-fails 'Apple did not accept Ballast-2.1.0-rc.6-46.dmg (status: Invalid)' env NOTARY_STATUS=Invalid scripts/release --publish --rc
+# notarytool exits successfully even when Apple rejects the submission. Nothing is versioned or pushed.
+blocked_publish 'Apple did not accept Ballast-2.1.0-rc.6-46.dmg (status: Invalid)' env NOTARY_STATUS=Invalid scripts/release --publish --rc
 check '[ ! -e .git/stapled ] && [ ! -e build/Ballast-2.1.0-rc.6-46.dmg ] && [ ! -e .git/github/next ]'
+check '! git rev-parse -q --verify refs/tags/v2.1.0-rc.6 >/dev/null'
+# A terminated release leaves no version, push, worktree or lock behind.
+before=$(release_state)
+if env NOTARY_TERM=1 scripts/release --publish --rc >.git/run.log 2>&1; then fail 'Expected the terminated release to fail.'; fi
+check '[ "$(release_state)" = "$before" ] && [ -z "$(git status --porcelain)" ] && [ "$(git worktree list | wc -l)" -eq 1 ] && [ ! -e .git/ballast-release.lock ]'
 
-# Only a plain retry may push the pending version when GitHub is one commit behind.
+# A failed push leaves the version commit on main. Only a plain retry may push it when GitHub is one commit behind.
+fails 'failed to push' env PUSH_FAIL=1 scripts/release --publish --rc
 pending=$(git rev-parse HEAD)
+check '[ "$(git log -1 --format=%s)" = "chore(release): v2.1.0-rc.6" ] && [ -z "$(git status --porcelain)" ]'
+check '[ "$(git worktree list | wc -l)" -eq 1 ] && [ -e .git/stapled ] && [ ! -e .git/github/next ]'
 blocked_publish 'Automated checks failed' env CHECK_FAIL=1 scripts/release --publish --rc
 blocked_publish 'Sync main with GitHub' env GH_MAIN=HEAD^ scripts/release --publish --rc --rebuild
 passes env GH_MAIN=HEAD^ scripts/release --publish --rc
-check '[ "$(git rev-parse HEAD)" = "$pending" ] && [ -e .git/stapled ]'
+check '[ "$(git rev-parse HEAD)" = "$pending" ] && [ -e .git/stapled ] && [ -f build/Ballast-2.1.0-rc.6-46.dmg ]'
 check '[ "$(grep -Fxc "push origin $pending:refs/heads/main" .git/push.log)" = 2 ]'
 passes scripts/release --publish --rc
 check 'grep -q "No changes since v2.1.0-rc.6" .git/run.log && [ ! -e .git/github/tap.log ]'
@@ -409,14 +445,10 @@ export GH_INTERRUPT=appcast.xml
 fails 'Uploading v2.2.0 stopped' scripts/release --publish --rebuild
 unset GH_INTERRUPT
 expect '2.2.0 (build 49)' --rebuild
-# One run survives a 502, a stalled upload (timeout shortened to 1s) and a lost response.
-sed -i '' 's/^UPLOAD_TIMEOUT = 300/UPLOAD_TIMEOUT = 1/' scripts/github-release.py
-git update-index --assume-unchanged scripts/github-release.py
+# One run survives a 502, a stalled upload (timeout shortened to 1s in the committed fixture) and a lost response.
 rm -f .git/github/once-*
 fails 'Homebrew tap update failed for Ballast 2.2.0. Retry with scripts/release --publish' \
   env GH_TAP_ONCE=1 GH_TRANSIENT=Ballast-2.2.0-49.dmg GH_STALL=Ballast.dmg GH_LOST=appcast.xml scripts/release --publish --rebuild
-git update-index --no-assume-unchanged scripts/github-release.py
-git checkout -q -- scripts/github-release.py
 check 'grep -q "timed out" .git/run.log'
 check '[ "$(releases ".[-1].assets | map(.name) | sort | join(\" \")")" = "Ballast-2.2.0-49.dmg Ballast.dmg appcast.xml" ]'
 check '[ "$(git rev-parse v2.2.0)" = "$(git rev-parse HEAD)" ]'
@@ -435,6 +467,44 @@ fails 'Invalid or missing v2.2.1 Ballast.dmg digest' env GH_MISSING_DIGEST=1 scr
 grep -Fxq '  version "2.2.0"' .git/github/ballast.rb
 retry_tap 2.2.1
 
+# Main advances while a release builds: the version commit is merged into it, never overwritten.
+record 'fix: change before the release'
+expect '2.2.2 (build 51)'
+before_main=$(git rev-parse HEAD)
+passes env ADVANCE_MAIN=1 scripts/release --publish
+advanced=$(cat .git/advanced)
+tagged=$(git rev-parse v2.2.2)
+check '[ "$(git log -1 --format=%s "$tagged")" = "chore(release): v2.2.2" ] && [ "$(git rev-parse "$tagged^")" = "$before_main" ]'
+check '[ "$(git show "$tagged:$plist" | plutil -extract CFBundleVersion raw -o - -)" = 51 ]'
+check '[ "$(releases ".[] | select(.tag_name == \"v2.2.2\") | .target")" = "$tagged" ]'
+check '[ "$(git branch --show-current)" = main ] && [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" != "$tagged" ]'
+check 'git merge-base --is-ancestor "$tagged" HEAD && git merge-base --is-ancestor "$advanced" HEAD && [ -f advance.txt ]'
+check '[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = 2.2.2 ]'
+check '[ "$(tail -n 1 .git/push.log)" = "push origin $(git rev-parse HEAD):refs/heads/main" ]'
+check '[ -f build/Ballast-2.2.2-51.dmg ] && [ "$(git worktree list | wc -l)" -eq 1 ] && [ ! -e .git/ballast-release.lock ]'
+id=$(releases '.[] | select(.tag_name == "v2.2.2") | .id')
+cmp -s build/Ballast-2.2.2-51.dmg ".git/github/assets/$id/Ballast.dmg"
+grep -Fxq '  version "2.2.2"' .git/github/ballast.rb
+# The commit that landed mid-release belongs to the next release, not this one.
+expect '2.2.3 (build 52)'
+expect 'landed during release'
+absent 'change before the release'
+
+# A main change to Info.plist during the release would be overwritten by the version bump: refuse it.
+before=$(git ls-remote --tags origin | cksum; cksum .git/github/releases.json .git/push.log)
+fails 'Info.plist changed' env ADVANCE_PLIST=1 scripts/release --publish
+check '[ "$(git log -1 --format=%s)" = "fix: edit plist on main" ] && [ -z "$(git status --porcelain)" ]'
+check '[ "$(git ls-remote --tags origin | cksum; cksum .git/github/releases.json .git/push.log)" = "$before" ]'
+check '[ "$(git worktree list | wc -l)" -eq 1 ] && [ ! -e .git/ballast-release.lock ]'
+
+# A second publish while one runs is refused; the first still completes.
+passes env NEST=1 scripts/release --publish
+check 'grep -q "Another release" .git/nested.log'
+check 'git rev-parse -q --verify refs/tags/v2.2.3 >/dev/null && [ "$(releases "[.[] | select(.tag_name == \"v2.2.3\")] | length")" = 1 ]'
+check '[ "$(git worktree list | wc -l)" -eq 1 ] && [ ! -e .git/ballast-release.lock ]'
+record 'fix: after the lock'
+blocked_publish 'Automated checks failed' env CHECK_FAIL=1 scripts/release --publish
+
 # Exercise the real build, package and verifier against offline compiler and signing fixtures.
 cp "$root/scripts/build" "$root/scripts/verify" "$root/scripts/package" "$root/scripts/output.sh" scripts/
 cp "$root/Resources/Info.plist" "$root/Resources/Ballast.icns" Resources/
@@ -445,7 +515,7 @@ cp /usr/bin/true "$bin/Ballast"
 cp Resources/Info.plist "$sparkle/Resources/"
 touch "$sparkle/Versions/B/Sparkle" "$sparkle/Versions/B/Autoupdate"
 stub "$stubs/swift" 'case "$*" in
-  "build -c release --show-bin-path") echo "$PWD/.git/bin" ;;
+  "build -c release --show-bin-path") echo "$TEST_GIT/bin" ;;
   "build -c release --product Ballast") : >.git/signed ;;
   *) exit 1 ;;
 esac'
