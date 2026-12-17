@@ -78,7 +78,8 @@ update_tap() {
     "$asset_info"|*[!0-9a-f]*) fail "Invalid or missing v$1 Ballast.dmg digest. $retry_tap" ;;
   esac
   [ "${#digest}" = 64 ] || fail "Invalid v$1 Ballast.dmg digest. $retry_tap"
-  content=$(sed -e "s/^  version .*/  version \"$1\"/" \
+  content=$(sed -e '/^# Release template:/d' \
+    -e "s/^  version .*/  version \"$1\"/" \
     -e "s/^  sha256 .*/  sha256 \"$digest\"/" "$cask" | base64 | tr -d '\n') || fail "$retry_tap"
   version=$1
   set -- -f "message=Update Ballast to $version" -f "content=$content"

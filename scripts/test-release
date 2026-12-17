@@ -356,6 +356,8 @@ cmp -s "$assets/Ballast.dmg" "$assets/Ballast-2.1.0-47.dmg"
 grep -Fxq '  version "2.1.0"' .git/github/ballast.rb
 digest=$(shasum -a 256 <"$assets/Ballast.dmg" | awk '{print $1}')
 grep -Fxq "  sha256 \"$digest\"" .git/github/ballast.rb
+grep -Fxq '  uninstall quit: "io.github.andyhite.ballast"' .git/github/ballast.rb
+check '! grep -q "Release template:" .git/github/ballast.rb'
 "$sign_update" --verify "$assets/appcast.xml" >/dev/null
 feed=$(cat "$assets/appcast.xml")
 for text in '<sparkle:version>47</sparkle:version>' '<sparkle:shortVersionString>2.1.0</sparkle:shortVersionString>' \
