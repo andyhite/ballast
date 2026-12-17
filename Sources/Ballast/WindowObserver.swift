@@ -594,9 +594,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func compare(_ request: CompareRequest) {
     let start = epoch.issued
     perform {
-      guard !self.stale(since: start) else { return }
+      guard !self.stale(since: start), request.isCurrent(in: self.session.comparison) else {
+        return
+      }
       do throws(CompareRefusal) {
         try self.applyComparison(request)
+        // A publication can be unrelated, merged or unchanged. Acknowledge this write directly.
+        if case .resize(_, _, let done?) = request,
+          case .active(_, _, let split) = self.session.comparison.phase
+        {
+          DispatchQueue.main.async { done(split) }
+        }
       } catch {
         self.onReport("Compare: \(error.explanation)")
       }

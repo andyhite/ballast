@@ -444,7 +444,7 @@ final class Desktop: CompareDesktop, ConcealClient {
     #expect(desk.focused == other && desk.saved?.spaces == order)
     try start()
     let frames = desk.frames
-    #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(delayed) }
+    try scene.compare(delayed)
     #expect(desk.frames == frames)
     try scene.compare(.toggle)
     refresh()
@@ -511,9 +511,58 @@ final class Desktop: CompareDesktop, ConcealClient {
     #expect(desk.frames == frames && desk.activated.isEmpty)
     try scene.compare(.escape(id))
     try scene.compare(.toggle)
-    #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(.dismiss(id)) }
+    try scene.compare(.dismiss(id))
     try scene.compare(.toggle)
     #expect(scene.session.comparison.id == nil && desk.activated == [local, local])
+  }
+
+  @Test func staleAndDuplicateRequestsReturnWithoutEffect() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    let name = try #require(desk.tracker.name(of: draft))
+    try scene.compare(.choose(id, name))
+    let pair = scene.session.comparison
+    let frames = desk.frames
+    let moves = desk.moves
+    try scene.compare(.choose(id, name))
+    #expect(scene.session.comparison == pair && desk.frames == frames && desk.moves == moves)
+
+    try scene.compare(.toggle)
+    #expect(scene.session.comparison.id == nil)
+    let ended = (frames: desk.frames, moves: desk.moves, activated: desk.activated)
+    for request in [
+      CompareRequest.resize(id, CompareDivider.step), .dismiss(id), .escape(id), .choose(id, name),
+    ] {
+      try scene.compare(request)
+    }
+    #expect(scene.session.comparison.id == nil)
+    #expect(desk.frames == ended.frames && desk.moves == ended.moves)
+    #expect(desk.activated == ended.activated && desk.reserved == nil)
+  }
+
+  @Test func toggleWithoutFocusKeepsItsRefusal() throws {
+    let scene = try Scene(overflow: false)
+    scene.desk.focused = nil
+    #expect(throws: CompareRefusal.wrongPhase) { try scene.compare(.toggle) }
+    #expect(scene.session.comparison.id == nil)
+  }
+
+  @Test func menuResizeMovesThePaneOneStepPerPress() throws {
+    let scene = try Scene(overflow: false)
+    let desk = scene.desk
+    try scene.compare(.toggle)
+    let id = try #require(scene.session.comparison.id)
+    try scene.compare(.choose(id, #require(desk.tracker.name(of: draft))))
+    func width() throws -> CGFloat { try #require(desk.frames[local]).width }
+    let start = try width()
+    try scene.compare(.resize(id, CompareDivider.step))
+    #expect(try width() == start + CompareDivider.step)
+    try scene.compare(.resize(id, CompareDivider.step))
+    #expect(try width() == start + 2 * CompareDivider.step)
+    try scene.compare(.resize(id, -CompareDivider.step))
+    #expect(try width() == start + CompareDivider.step)
   }
 
   @Test func rowChoiceRevealsRemoteOverflowWithoutScreenRecording() throws {

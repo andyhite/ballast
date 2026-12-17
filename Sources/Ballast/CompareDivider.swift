@@ -10,10 +10,12 @@ final class CompareDivider: NSPanel {
   /// Wide enough to grab when the gap is zero; it overlaps the panes' edges only by this much.
   static let minimumWidth: CGFloat = 8
   static let step: CGFloat = 20
+  typealias Completion = @MainActor @Sendable (CompareSplit) -> Void
+  typealias Resize = (CGFloat, Completion?) -> Void
 
   private let handle: DividerView
 
-  init(split: CompareSplit, primaryHeight: CGFloat, resize: @escaping (CGFloat) -> Void) {
+  init(split: CompareSplit, primaryHeight: CGFloat, resize: @escaping Resize) {
     handle = DividerView(split: split, resize: resize)
     super.init(
       contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
@@ -54,23 +56,20 @@ extension CompareSplit {
 
 final class DividerView: NSView {
   var split: CompareSplit {
-    didSet {
-      // Preserve in-flight motion, but discard overshoot past a newly learned minimum.
-      if grabOffset == nil || !split.dividerXRange.contains(requestedX) {
-        requestedX = split.dividerX
-      }
-      setAccessibilityValue(split.leftPercent)
-    }
+    didSet { setAccessibilityValue(split.leftPercent) }
   }
-  private let resize: (CGFloat) -> Void
-  private var grabOffset: CGFloat?
-  /// Where the divider will be once every delta already sent has been applied.
-  private var requestedX: CGFloat
+  private let resize: CompareDivider.Resize
+  private var grab: (pointer: CGFloat, divider: CGFloat)?
 
-  init(split: CompareSplit, resize: @escaping (CGFloat) -> Void) {
+  // Only the queued request owns this target. Dropping it without a reply frees the next drag.
+  @MainActor private final class PendingDrag {
+    var targetX: CGFloat?
+  }
+  private weak var pending: PendingDrag?
+
+  init(split: CompareSplit, resize: @escaping CompareDivider.Resize) {
     self.split = split
     self.resize = resize
-    requestedX = split.dividerX
     super.init(frame: .zero)
     setAccessibilityElement(true)
     setAccessibilityRole(.splitter)
@@ -97,27 +96,41 @@ final class DividerView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
-    grabOffset = nil
+    endDrag(atScreenX: NSEvent.mouseLocation.x)
   }
 
   func beginDrag(atScreenX x: CGFloat) {
-    grabOffset = x - split.dividerX
-    requestedX = split.dividerX
+    grab = (x, split.dividerX)
   }
 
-  /// Sends the movement still owed to reach the mouse, clamped to where the divider can go.
+  func endDrag(atScreenX x: CGFloat) {
+    drag(toScreenX: x)
+    grab = nil
+  }
+
   func drag(toScreenX x: CGFloat) {
-    guard let grabOffset else { return }
-    move(to: x - grabOffset)
+    guard let grab else { return }
+    let target = grab.divider + (x - grab.pointer).rounded()
+    if let pending {
+      pending.targetX = target
+    } else {
+      move(to: target)
+    }
   }
 
   private func move(to wanted: CGFloat) {
     let range = split.dividerXRange
     let target = min(max(wanted, range.lowerBound), range.upperBound)
-    let delta = (target - requestedX).rounded()
+    let delta = (target - split.dividerX).rounded()
     guard delta != 0 else { return }
-    requestedX += delta
-    resize(delta)
+    let request = PendingDrag()
+    pending = request
+    resize(delta) { [weak self] applied in
+      guard let self else { return }
+      self.pending = nil
+      self.split = applied
+      if let x = request.targetX { self.move(to: x) }
+    }
   }
 
   override func accessibilityPerformIncrement() -> Bool {
@@ -131,7 +144,7 @@ final class DividerView: NSView {
   private func nudge(_ delta: CGFloat) -> Bool {
     let range = split.dividerXRange
     guard range.lowerBound < range.upperBound else { return false }
-    move(to: requestedX + delta)
+    resize(delta, nil)
     return true
   }
 

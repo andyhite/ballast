@@ -5,15 +5,24 @@ import BallastCore
 enum CompareRequest: Sendable {
   case toggle
   case choose(UUID, WindowName)
-  case resize(UUID, CGFloat)
+  case resize(UUID, CGFloat, CompareDivider.Completion? = nil)
   case dismiss(UUID)
   case escape(UUID)
+
+  func isCurrent(in comparison: CompareSession) -> Bool {
+    switch self {
+    case .toggle: true
+    case .choose(let id, _), .escape(let id): id == comparison.id && comparison.handlesEscape
+    case .resize(let id, _, _), .dismiss(let id): id == comparison.id
+    }
+  }
 
   func apply(
     to session: inout SpaceSession, desktop: some CompareDesktop, config: Configuration,
     minimums: [WindowID: CGSize], isFixed: (WindowID) -> Bool, focused: () -> WindowID?,
     tracker: some WindowTracking, isLive: (WindowID) -> Bool
   ) throws(CompareRefusal) {
+    guard isCurrent(in: session.comparison) else { return }
     let id: UUID
     let callback: CompareSession.Callback
     var fixed: Set<WindowID> = []
@@ -29,15 +38,12 @@ enum CompareRequest: Sendable {
       }
       (id, callback) = (active, .dismiss)
     case .choose(let token, let name):
-      guard token == session.comparison.id, case .picking = session.comparison.phase else {
-        throw .wrongPhase
-      }
       guard tracker.name(of: name.window) == name, isLive(name.window) else {
         throw .unavailable(name.window)
       }
       if isFixed(name.window) { fixed.insert(name.window) }
       (id, callback) = (token, .select(name.window))
-    case .resize(let token, let delta): (id, callback) = (token, .resize(delta))
+    case .resize(let token, let delta, _): (id, callback) = (token, .resize(delta))
     case .dismiss(let token): (id, callback) = (token, .dismiss)
     case .escape(let token): (id, callback) = (token, .escape)
     }
@@ -91,8 +97,8 @@ final class CompareHost {
       picker?.dismiss(restore: false)
       picker = nil
       if let divider { return divider.update(split: split, primaryHeight: primaryHeight) }
-      let panel = CompareDivider(split: split, primaryHeight: primaryHeight) {
-        send(.resize(id, $0))
+      let panel = CompareDivider(split: split, primaryHeight: primaryHeight) { delta, done in
+        send(.resize(id, delta, done))
       }
       divider = panel
       present(panel)

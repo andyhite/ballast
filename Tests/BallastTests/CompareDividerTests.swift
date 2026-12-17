@@ -11,6 +11,7 @@ private let b = WindowID(pid: 1, number: 2)
 private final class Owner {
   var split: CompareSplit
   var deltas: [CGFloat] = []
+  var completion: CompareDivider.Completion?
   var divider: CompareDivider!
 
   init(gap: CGFloat = 0, minimums: [WindowID: CGSize] = [:]) throws {
@@ -19,15 +20,22 @@ private final class Owner {
       bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), reserved: EdgeInsets(), gap: gap,
       windows: [a, b], minimums: minimums, frames: [:])
     split = try CompareSplit(input: input, left: a, right: b)
-    divider = CompareDivider(split: split, primaryHeight: 600) { [unowned self] delta in
+    divider = CompareDivider(split: split, primaryHeight: 600) { [unowned self] delta, done in
+      if let done {
+        #expect(completion == nil)
+        completion = done
+      }
       deltas.append(delta)
     }
   }
 
-  /// The controller's write lands later: apply everything sent so far, then publish.
+  /// Finish the worker's current batch before publishing its snapshot.
   func settle() {
     for d in deltas { split.resize(by: d) }
     deltas = []
+    let done = completion
+    completion = nil
+    done?(split)
     divider.update(split: split, primaryHeight: 600)
   }
 
@@ -51,16 +59,49 @@ private final class Owner {
     let o = try Owner()
     o.view.beginDrag(atScreenX: 503)  // grabbed 3pt right of the center
     o.view.drag(toScreenX: 543)
-    o.view.drag(toScreenX: 553)  // no settle in between: panel has not moved yet
-    o.split.resize(by: 40)
-    o.divider.update(split: o.split, primaryHeight: 600)
-    o.view.drag(toScreenX: 558)
-    #expect(o.deltas == [40, 10, 5])
-    o.deltas.removeFirst()
+    for x in 544...703 { o.view.drag(toScreenX: CGFloat(x)) }
+    o.divider.update(split: o.split, primaryHeight: 600)  // unrelated publication
+    o.view.drag(toScreenX: 603)
+    #expect(o.deltas == [40])
     o.settle()
-    #expect(o.split.dividerX == 555)
-    o.view.drag(toScreenX: 558)
+    #expect(o.deltas == [60])
+    o.view.drag(toScreenX: 490)
+    o.view.endDrag(atScreenX: 483)
+    #expect(o.deltas == [60])
+    o.settle()
+    #expect(o.deltas == [-120])
+    o.settle()
+    #expect(o.split.dividerX == 480 && o.deltas.isEmpty)
+    o.view.drag(toScreenX: 750)
     #expect(o.deltas.isEmpty)
+  }
+
+  @Test func aDroppedWriteDoesNotBlockTheNextDrag() throws {
+    let o = try Owner()
+    o.view.beginDrag(atScreenX: 500)
+    o.view.drag(toScreenX: 550)
+    o.view.endDrag(atScreenX: 610)
+    #expect(o.deltas == [50])
+    o.deltas = []
+    o.completion = nil  // stale epoch: neither acknowledgement nor publication
+    o.view.beginDrag(atScreenX: 502)
+    o.view.endDrag(atScreenX: 482)
+    #expect(o.deltas == [-20])
+    o.settle()
+    #expect(o.split.dividerX == 480 && o.deltas.isEmpty)
+  }
+
+  @Test func aSecondDragWaitsForThePreviousWrite() throws {
+    let o = try Owner()
+    o.view.beginDrag(atScreenX: 500)
+    o.view.endDrag(atScreenX: 550)
+    o.view.beginDrag(atScreenX: 500)
+    o.view.endDrag(atScreenX: 475)
+    #expect(o.deltas == [50])
+    o.settle()
+    #expect(o.deltas == [-75])
+    o.settle()
+    #expect(o.split.dividerX == 475 && o.deltas.isEmpty)
   }
 
   @Test func dragStopsAtLimitAndComesBackWithoutDeadTravel() throws {
@@ -82,12 +123,14 @@ private final class Owner {
     o.view.drag(toScreenX: 200)
     #expect(o.deltas == [-300])
     let limited = try Owner(minimums: [a: CGSize(width: 450, height: 50)])
-    limited.split.resize(by: -300)
-    o.divider.update(split: limited.split, primaryHeight: 600)
+    o.split = limited.split
     o.view.drag(toScreenX: 210)
-    #expect(o.deltas == [-300])
+    o.settle()
+    #expect(o.split.dividerX == 450 && o.deltas.isEmpty)
+    o.view.drag(toScreenX: 210)
+    #expect(o.deltas.isEmpty)
     o.view.drag(toScreenX: 460)
-    #expect(o.deltas == [-300, 10])
+    #expect(o.deltas == [10])
   }
 
   @Test func pinnedDividerSendsNothingAndRefusesAccessibilityAdjustment() throws {
