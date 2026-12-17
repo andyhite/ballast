@@ -764,8 +764,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         resize.matches(session, dragging: dragging, layout: layout(of: resize.space), tracker: self)
       else { return false }
     }
-    let before = model
-    defer { restart.edited(from: before, to: model, action: action) }
     switch action {
     case .restoreWindowLayouts:
       cancelSlide()
@@ -782,6 +780,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       report("Displays are changing: nothing moved")
       return false
     }
+    let before = model
     if let dragging { model.focus(dragging) }
     // An App Bar command may come from a different display than keyboard focus.
     let source: WindowID?
@@ -799,7 +798,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       resolution: setup.current?.resolution, layout: layout(of: origin))
     let previous = session.comparison
     let desk = desktop()
-    defer { finishComparison(previous, desktop: desk, syncFocus: false) }
+    defer {
+      restart.finishAction(action, from: before, to: model) {
+        finishComparison(previous, desktop: desk, syncFocus: false)
+      }
+    }
     let (step, planned) = session.beginAction(action, context: context, desktop: desk)
     let rollback = dragging == nil ? planned : ActionRollback(model: before, setup: setup)
     switch step {

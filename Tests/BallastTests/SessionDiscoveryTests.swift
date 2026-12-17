@@ -1085,6 +1085,57 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(run.session.model.space(ordinary)?.windows.contains(c) == true)
   }
 
+  @Test(arguments: [
+    (WindowAction.reorder(c, to: 0), [c, d], [a, b]),
+    (.swapMain, [c, a, d], [b]),
+    (.groupWindow(c, with: a), [d], [a, b, c]),
+  ])
+  func compareExitRestoresOnlyUneditedDocuments(
+    action: WindowAction, staying: [WindowID], returning: [WindowID]
+  ) throws {
+    let hints = [hint(a), hint(b), hint(c)]
+    let store = try launch(hints)
+    let run = Run(store: store)
+    run.config.appRules = []
+    run.list([a, b, c, d])
+    try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
+    try #require(run.order.isEmpty)
+    run.desk.frontmost = c.pid
+    run.desk.focused = c
+    run.session.model.focus(c)
+    try run.session.startComparison(focused: c, desktop: run.desk)
+    try run.session.selectComparison(b, desktop: run.desk)
+    run.desk.activated.removeAll()
+    run.desk.focused = c
+
+    let previous = run.session.comparison
+    let (step, rollback) = run.session.beginAction(
+      action, context: ActionContext(), desktop: run.desk)
+    try #require(step == .arrange)
+    if case .groupWindow = action {
+      // A refused group must leave both proposed participants eligible.
+      run.desk.refused = a
+      #expect(throws: TransitionRefusal.self) {
+        _ = try run.session.arrangeDetached(rollback: rollback, desktop: run.desk)?.get()
+      }
+      run.desk.refused = nil
+      #expect(run.session.model == rollback.model)
+    } else {
+      _ = try run.session.arrangeDetached(rollback: rollback, desktop: run.desk)?.get()
+    }
+    run.checkpoint()
+    try run.discovery.finishAction(action, from: rollback.model, to: run.session.model) {
+      try #require(run.session.comparison.needsPlacement(after: previous, desktop: run.desk))
+      try run.pass()
+    }
+    #expect(run.session.model.space(ordinary)?.windows == staying)
+    #expect(run.order == returning)
+    let records = store.load(try #require(store.generation))
+    let expected = returning.map(identity)
+    let retained = hints.filter { expected.contains($0.record.identity) }.map(\.id)
+    #expect(records.filter { $0.space == home }.map(\.id) == retained)
+  }
+
   @Test(arguments: [true, false])
   func trackChangesPreserveTheWindowCrossedByTheFocusedTile(split: Bool) throws {
     let saved = hint(c)
@@ -1094,7 +1145,6 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     run.list([a, b, c, d])
     try run.pass(evidence: { $0 == d ? .init(app: app) : identity($0) })
     run.session.model.focus(b)
-    let before = run.session.model
     var input = LayoutInput(bounds: run.desk.screens[0].frame, windows: [a, b, c, d])
     input.preferences.trackGroupSize = 3
     let change =
@@ -1105,12 +1155,12 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     run.discovery.edited(b)
     run.session.model.reorderTile(b, after: input.moveTrackTile(b, to: position))
     #expect(run.session.model.space(ordinary)?.windows == [a, c, b, d])
-    run.discovery.edited(
-      from: before, to: run.session.model, action: split ? .splitTrack : .groupTrack(.next))
     run.checkpoint()
-    #expect(store.load(try #require(store.generation)).contains(saved))
+    let records = store.load(try #require(store.generation))
+    #expect(records.filter { $0.space == home } == [saved])
     try run.pass()
     #expect(run.order == [c])
+    #expect(run.session.model.space(ordinary)?.windows == [a, b, d])
   }
 
   @Test func preciseDropFramesDoNotCancelLateMatchesOnEitherDisplay() throws {

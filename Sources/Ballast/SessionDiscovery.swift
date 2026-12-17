@@ -68,6 +68,15 @@ final class SessionDiscovery {
     changed()
   }
 
+  /// Compare's exit pass can restore pending documents, so record the committed edit first.
+  func finishAction(
+    _ action: WindowAction, from before: SpaceModel, to after: SpaceModel,
+    finishComparison: () throws -> Void
+  ) rethrows {
+    edited(from: before, to: after, action: action)
+    try finishComparison()
+  }
+
   /// Only compare committed user actions, not list additions, tiling or focus history.
   func edited(from before: SpaceModel, to after: SpaceModel, action: WindowAction? = nil) {
     guard !placements.isEmpty else { return }
@@ -89,9 +98,6 @@ final class SessionDiscovery {
           edited(source)
           edited(target)
         }
-        continue
-      case .groupTrack, .splitTrack:
-        // The focused tile was recorded by adjustSession, even for an in-place change.
         continue
       default: break
       }
