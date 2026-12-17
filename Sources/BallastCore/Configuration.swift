@@ -721,6 +721,8 @@ public struct ConfigurationStore {
   /// Where originals of upgraded files are kept: private to the user, never overwritten.
   public var backupDirectory: URL { url.deletingLastPathComponent().appending(path: "backups") }
   var steps = Configuration.migrations
+  /// Runs once the replacement is staged, before the original and its backup are rechecked.
+  var afterStaging: () -> Void = {}
   var exchange: (URL, URL) throws -> Void = { staged, target in
     // Parent paths can include system symlinks such as /var. Protect the two entries.
     let dir = open(target.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -837,7 +839,7 @@ public struct ConfigurationStore {
   ) throws {
     let issues = config.validate()
     guard issues.isEmpty else { throw ConfigurationError(issues: issues) }
-    var upgrade: Migration?
+    var upgrade: (notice: Migration, original: Data)?
     // Use the same destination for the stale check, backup and atomic replacement.
     let target = url.resolvingSymlinksInPath()
     if hasFile {
@@ -848,7 +850,7 @@ public struct ConfigurationStore {
       }
       if file.declaredVersion != Configuration.currentVersion {
         let backup = try backUp(file.data, from: file.declaredVersion, replacing: target)
-        upgrade = Migration(from: file.declaredVersion, backup: backup, file: url)
+        upgrade = (Migration(from: file.declaredVersion, backup: backup, file: url), file.data)
       }
     } else if requireFile {
       throw StaleFile(found: Data())
@@ -864,13 +866,13 @@ public struct ConfigurationStore {
       }
     }
     do {
-      try write(config, to: target, upgrading: upgrade == nil ? nil : expected)
+      try write(config, to: target, upgrading: upgrade.map { ($0.original, $0.notice.backup) })
     } catch {
       if let before { try? recovery?.save(before) }
       throw error
     }
     active = config
-    if let upgrade { migration = upgrade }
+    if let upgrade { migration = upgrade.notice }
   }
 
   /// Copies `data` to a private file named for its format and content, durably, before the
@@ -888,14 +890,7 @@ public struct ConfigurationStore {
         at: backupDirectory, withIntermediateDirectories: true,
         attributes: [.posixPermissions: 0o700])
       if files.fileExists(atPath: target.path) {
-        // A link can make the upgrade overwrite its own backup.
-        var source = stat()
-        var backup = stat()
-        guard stat(original.path, &source) == 0, lstat(target.path, &backup) == 0,
-          backup.st_mode & S_IFMT == S_IFREG,
-          source.st_dev != backup.st_dev || source.st_ino != backup.st_ino,
-          try Data(contentsOf: target) == data
-        else {
+        guard backupHolds(data, at: target, apartFrom: original) else {
           throw CocoaError(.fileWriteFileExists)
         }
         return target
@@ -921,12 +916,23 @@ public struct ConfigurationStore {
     return target
   }
 
+  /// Only a regular file that holds `data` and is not `original` itself can restore it. A
+  /// link can make the upgrade overwrite its own backup.
+  private func backupHolds(_ data: Data, at backup: URL, apartFrom original: URL) -> Bool {
+    var source = stat()
+    var copy = stat()
+    return stat(original.path, &source) == 0 && lstat(backup.path, &copy) == 0
+      && copy.st_mode & S_IFMT == S_IFREG
+      && (source.st_dev != copy.st_dev || source.st_ino != copy.st_ino)
+      && (try? Data(contentsOf: backup)) == data
+  }
+
   private mutating func write(
-    _ config: Configuration, to target: URL, upgrading original: Data? = nil
+    _ config: Configuration, to target: URL, upgrading upgrade: (original: Data, backup: URL)? = nil
   ) throws {
     let data = try config.encoded()
-    if let original {
-      try writeUpgrade(data, to: target, replacing: original)
+    if let upgrade {
+      try writeUpgrade(data, to: target, replacing: upgrade.original, backedUpAt: upgrade.backup)
     } else {
       try FileManager.default.createDirectory(
         at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -936,7 +942,15 @@ public struct ConfigurationStore {
     known = (data, false)
   }
 
-  private func writeUpgrade(_ data: Data, to target: URL, replacing original: Data) throws {
+  private func writeUpgrade(
+    _ data: Data, to target: URL, replacing original: Data, backedUpAt backup: URL
+  ) throws {
+    let lostBackup = ConfigurationError(issues: [
+      ConfigurationIssue(
+        path: "",
+        message: "not upgraded: the backup of the original at \(backup.path) is missing or "
+          + "changed; \(url.lastPathComponent) was left unchanged")
+    ])
     let staged = target.deletingLastPathComponent().appending(path: ".\(UUID().uuidString)")
     let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -946,15 +960,19 @@ public struct ConfigurationStore {
     try handle.write(contentsOf: data)
     try handle.synchronize()
     try handle.close()
+    afterStaging()
 
     let latest = try Data(contentsOf: target)
     guard latest == original, url.resolvingSymlinksInPath() == target else {
       throw StaleFile(found: latest)
     }
+    guard backupHolds(original, at: backup, apartFrom: target) else { throw lostBackup }
     // Swap requires an existing destination and retains the exact file that won the race.
     try exchange(staged, target)
     let displaced = try? Data(contentsOf: staged)
-    if displaced == original, url.resolvingSymlinksInPath() == target { return }
+    let unedited = displaced == original && url.resolvingSymlinksInPath() == target
+    // The displaced original is discarded only once the reported backup is still exact.
+    if unedited, backupHolds(original, at: backup, apartFrom: staged) { return }
 
     // Never discard a competing edit, even if another writer prevents rollback.
     discard = false
@@ -969,6 +987,7 @@ public struct ConfigurationStore {
       ])
     }
     discard = true
+    if unedited { throw lostBackup }
     throw StaleFile(found: displaced ?? Data())
   }
 }

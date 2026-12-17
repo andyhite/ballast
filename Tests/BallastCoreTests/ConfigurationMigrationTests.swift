@@ -448,6 +448,46 @@ private struct Folder {
     #expect(store.migration == nil)
   }
 
+  @Test(arguments: [false, true])
+  func reloadNeverReplacesTheFileOnceItsBackupIsGone(atExchange: Bool) throws {
+    let f = try Folder()
+    defer { f.remove() }
+    try legacy.write(to: f.config)
+    try FileManager.default.createDirectory(at: f.backups, withIntermediateDirectories: false)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: f.dir.path)
+    var store = ConfigurationStore(url: f.config)
+    #expect(SessionStart.launch(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.dir.path)
+    let backup = f.backups.appending(path: try #require(f.backupNames().first))
+
+    // A cleanup removes the backup the retry reuses: while staging, or as the files swap.
+    let exchange = store.exchange
+    if atExchange {
+      store.exchange = { staged, target in
+        try? FileManager.default.removeItem(at: backup)
+        try exchange(staged, target)
+      }
+    } else {
+      store.afterStaging = { try? FileManager.default.removeItem(at: backup) }
+    }
+    #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.active == (try Configuration.parse(legacy)))
+    #expect(store.warning?.contains("not upgraded: the backup of the original") == true)
+    #expect(store.migration == nil)
+    #expect(try Data(contentsOf: f.config) == legacy)
+    #expect(
+      try FileManager.default.contentsOfDirectory(atPath: f.dir.path).sorted() == [
+        "backups", "config.json",
+      ])
+
+    store.exchange = exchange
+    store.afterStaging = {}
+    #expect(SessionStart.reload(&store, recovery: f.recovery) == .manage(RecoveryState()))
+    #expect(store.warning == nil)
+    #expect(try Data(contentsOf: #require(store.migration?.backup)) == legacy)
+    #expect(try Configuration.decode(Data(contentsOf: f.config)).declaredVersion == 1)
+  }
+
   @Test func keepingAChangeOverALegacyFileBacksItUpFirst() throws {
     let f = try Folder()
     defer { f.remove() }
