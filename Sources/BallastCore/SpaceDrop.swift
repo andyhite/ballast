@@ -76,20 +76,26 @@ extension SpaceSession {
     Set([drop.from, drop.to].filter(isShown))
   }
 
-  /// Only Move Group leaves the sent window grouped at its destination.
-  mutating func sendStackMember(
+  /// Finish the move staged by WindowActions. Following changes the shown Space in the
+  /// same transaction, so the send and follow succeed or roll back together.
+  public mutating func send<Desktop: SpaceDesktop>(
     _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
-    rollback: ActionRollback, desktop: some SpaceDesktop, config: Configuration,
-    working: WorkingLayouts, minimums: [WindowID: CGSize]
-  ) -> TransitionResult {
+    rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil,
+    config: Configuration = .defaults, working: WorkingLayouts = WorkingLayouts(),
+    minimums: [WindowID: CGSize] = [:]
+  ) -> (sent: TransitionResult, followed: TransitionResult?) {
+    let desktop = following ?? desktop
+    // Only Move Group leaves the sent window grouped at its destination.
     let members = model.space(target)?.stackGroup(containing: window)?.members ?? [window]
     if follow {
-      guard setup.show(target) else { return refuse(.noDisplay, rollback, desktop) }
+      guard setup.show(target) else { return (refuse(.noDisplay, rollback, desktop), nil) }
       model.focus(window)
     }
-    return commitMove(
+    let result = commitMove(
       in: [target, source], transfers: members, follow: follow, rollback: rollback,
       desktop: desktop, config: config, working: working, minimums: minimums)
+    if follow, case .success = result { return (result, result) }
+    return (result, nil)
   }
 
   /// Stack edits, including creation of the first group, must commit visibility and
@@ -217,14 +223,17 @@ extension SpaceSession {
     if let failure = report.failure { return refuse(.failed(failure), rollback, desktop) }
     // Only bystanders on displaced Spaces may stay user-minimized instead of parking.
     let requiredHides = move.hide.dropFirst(displacedCount)
-    guard report.concealed.count + report.skippedMinimized == move.hide.count,
-      report.skippedMinimized == 0 || requiredHides.allSatisfy({ !concealer.needsHide($0) }),
-      save(to: desktop)
+    let hidden =
+      report.concealed.count + report.skippedMinimized == move.hide.count
+      && (report.skippedMinimized == 0 || requiredHides.allSatisfy { !concealer.needsHide($0) })
+    guard hidden, save(to: desktop)
     else {
       let stranded = concealer.undo(
         report, desktop.screens, desktop.client, relocating: move.relocating[...])
       desktop.moveFailed()
-      return refuse(.notSaved(stranded: stranded), rollback, desktop)
+      let refusal: TransitionRefusal =
+        hidden ? .notSaved(stranded: stranded) : .incompleteHide(stranded: stranded)
+      return refuse(refusal, rollback, desktop)
     }
     if activate, let focus, !desktop.activate(focus, after: rollback) {
       let failure = SwitchFailure(window: focus, step: .focus, error: .frame(.rejected))

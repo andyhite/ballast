@@ -259,6 +259,7 @@ extension DropRig {
     }
     let result = try rig.perform(action)
     #expect(throws: TransitionRefusal.self) { try result.get() }
+    if fault == .minimizedTransfer { #expect(result == .failure(.incompleteHide(stranded: []))) }
     #expect(rig.session.model == before.model && rig.session.setup == before.setup)
     #expect(rig.session.placedFrames == before.placedFrames)
     #expect(rig.session.concealer.concealed == before.concealer.concealed)

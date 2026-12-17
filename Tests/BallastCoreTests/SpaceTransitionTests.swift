@@ -443,7 +443,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
   /// window never moves.
   func expectDesktop(
     _ session: SpaceSession, _ desktop: ScriptedDesktop, model: SpaceModel, shows laptop: SpaceID,
-    hidden: Set<WindowID>, activated: [WindowID],
+    hidden: Set<WindowID>, activated: [WindowID], tiled: Set<WindowID> = [],
     sourceLocation: SourceLocation = #_sourceLocation
   ) throws {
     #expect(session.model == model, sourceLocation: sourceLocation)
@@ -458,6 +458,10 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
           Concealer.exposure(frame, on: screens) == 0, "\(id)", sourceLocation: sourceLocation)
         #expect(
           session.concealer.concealed[id]?.restore == home[id], sourceLocation: sourceLocation)
+      } else if tiled.contains(id) {
+        let tiles = try #require(session.placedFrames[laptop])
+        let tile = try #require(tiles.first { $0.window == id })
+        #expect(frame == tile.frame.integral && screens[0].visible.contains(frame))
       } else {
         #expect(frame == home[id], "\(id)", sourceLocation: sourceLocation)
       }
@@ -720,7 +724,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     expected.focus(a2)
     #expect(session.model.previousWindow == a1)
     try expectDesktop(
-      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2])
+      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2],
+      tiled: [a2])
   }
 
   @Test func sendAndFollowShowsTheWindowAtItsDestination() throws {
@@ -729,35 +734,32 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     #expect(step == .send(a1, from: one, at: 0, to: two, follow: true))
     let (sent, followed) = session.send(
       a1, from: one, to: two, follow: true, rollback: rollback, desktop: desktop)
-    #expect((try? sent.get())?.concealed == [a1])
-    #expect((try? followed?.get())?.revealed == [b1, b2, a1])
+    let report = try sent.get()
+    #expect(report.concealed == [a2] && report.revealed == [b1, b2])
+    #expect(try followed?.get() == report)
     #expect(session.model.focusTarget == a1 && session.model.previousSpace == one)
     #expect(session.model.space(one)?.lastFocus == a2)
     var expected = rollback.model
     _ = WindowActions.plan(.send(to: two, follow: true), model: &expected, context: .init())
     expected.focusSpace(two)
     try expectDesktop(
-      session, desktop, model: expected, shows: two, hidden: [a2], activated: [a1])
+      session, desktop, model: expected, shows: two, hidden: [a2], activated: [a1],
+      tiled: [a1, b1, b2])
   }
 
-  /// The send commits; the follow is refused. The window stays sent and hidden, the laptop
-  /// keeps showing one, and the file says so.
-  @Test func aRefusedFollowKeepsTheCommittedSend() throws {
+  @Test func aRefusedFollowRollsBackTheSend() throws {
     var (session, desktop) = try start()
     desktop.client.writes[a2] = 0
     let (_, rollback) = begin(.send(to: two, follow: true), &session)
     let (sent, followed) = session.send(
       a1, from: one, to: two, follow: true, rollback: rollback, desktop: desktop)
-    #expect((try? sent.get())?.concealed == [a1])
-    guard case .failure(.failed(let failure)) = followed else {
-      Issue.record("\(String(describing: followed))")
+    guard case .failure(.failed(let failure)) = sent else {
+      Issue.record("\(sent)")
       return
     }
-    #expect(failure.window == a2)
-    var expected = rollback.model
-    _ = WindowActions.plan(.send(to: two, follow: true), model: &expected, context: .init())
+    #expect(failure.window == a2 && failure.step == .conceal && followed == nil)
     try expectDesktop(
-      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [])
+      session, desktop, model: rollback.model, shows: one, hidden: [b1, b2], activated: [])
   }
 
   @Test func aRefusedSendPutsTheWindowBackInItsSpace() throws {
@@ -2066,7 +2068,8 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
     expected.focus(a2)
     #expect(session.model.previousWindow == a1)
     try expectDesktop(
-      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2])
+      session, desktop, model: expected, shows: one, hidden: [a1, b1, b2], activated: [a2],
+      tiled: [a2])
     try expectRevealAfterReload(a1, desktop)
   }
 }

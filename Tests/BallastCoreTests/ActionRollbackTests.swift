@@ -77,7 +77,7 @@ private let screens = [screen(1, x: 0), screen(20, x: 1000)]
       displays: [one: screens[0].frame, s[2]: screens[1].frame],
       resolution: session.setup.current?.resolution)
 
-    let refused = fault == .reveal ? b1 : trigger == .sendAndFollow ? a1 : a2
+    let refused = fault == .reveal ? b1 : a2
     app.writes = [refused: 0]
     let result: TransitionResult
     switch trigger {
@@ -101,7 +101,6 @@ private let screens = [screen(1, x: 0), screen(20, x: 1000)]
         Issue.record("\(step)")
         return
       }
-      // Two is not shown, so the window is hidden; the follow never starts.
       let sent = session.send(
         id, from: from, to: to, follow: follow, rollback: rollback, desktop: desktop)
       #expect(sent.followed == nil)

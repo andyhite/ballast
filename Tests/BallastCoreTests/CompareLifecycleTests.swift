@@ -238,9 +238,14 @@ import Testing
     desktop.client.beforeWrite = { [weak desktop] id in
       if id == hidden { desktop?.comparisonFocus = remote }
     }
-    let (_, followed) = spaces.send(
+    let (sent, followed) = spaces.send(
       first, from: fixture.one, to: fixture.two, follow: true, rollback: rollback, desktop: desktop)
-    #expect(try followed?.get().revealed.contains(first) == true)
+    guard case .failure(.failed(let failure)) = sent else {
+      Issue.record("Expected the later click to cancel activation, got \(sent)")
+      return
+    }
+    #expect(failure.step == .focus && failure.window == first && followed == nil)
+    #expect(spaces.model == rollback.model && spaces.setup.visible == rollback.visible)
     #expect(desktop.comparisonFocus == remote && desktop.activated.isEmpty)
   }
 

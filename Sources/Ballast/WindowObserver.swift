@@ -2353,17 +2353,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       id, from: from, to: target, follow: follow, rollback: rollback, desktop: desktop(),
       following: following, config: config, working: working, minimums: applier.learnedMinimums)
     switch sent {
-    case .failure(.notPrepared):
-      return report { "Kept \($0(id)) where it was: could not save recovery state" }
     case .failure(let refusal):
       return report { "Kept \($0(id)) where it was: \(Self.describe(refusal, label: $0))" }
     case .success:
       report { audience, label in "Sent \(label(id)) to \(audience.space(destination))" }
     }
+    for space in [from, target] where isShown(space) {
+      for tile in placedFrames[space] ?? [] { applier.cancelMotion(tile.window) }
+    }
     if let followed {
       finishSwitch(followed, to: destination, from: source)
-      // The source, when still shown on another display, closes the gap.
-      if isShown(from) { tilePass() }
       return
     }
     if isShown(target) || isShown(from) { tilePass() }
@@ -2701,6 +2700,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .notPrepared: "could not prepare the window switch"
     case .cancelled(let stranded):
       "session restoration was cancelled"
+        + (stranded.isEmpty ? "" : "; not put back: " + stranded.map(label).joined(separator: ", "))
+    case .incompleteHide(let stranded):
+      "could not hide all required windows"
         + (stranded.isEmpty ? "" : "; not put back: " + stranded.map(label).joined(separator: ", "))
     case .notSaved(let stranded):
       "could not save recovery state"

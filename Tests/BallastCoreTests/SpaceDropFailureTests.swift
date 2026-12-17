@@ -25,6 +25,74 @@ private let c1 = WindowID(pid: 30, number: 1)
       saved.spaces.map { $0.windows.map(\.id) } == before.model.spaces.map(\.windows))
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func refusedSendActivationRestoresBothSpaces(shown: Bool, follow: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let target = shown ? rig.three : rig.two
+    let (_, rollback) = fixture.begin(.send(to: target, follow: follow), &rig.session)
+    rig.desktop.refusesFocus = true
+    let result = rig.session.send(
+      a1, from: rig.one, to: target, follow: follow, rollback: rollback, desktop: rig.desktop)
+    guard case .failure(.failed(let failure)) = result.sent else {
+      Issue.record("Expected refused activation, got \(result.sent)")
+      return
+    }
+    #expect(failure.step == .focus && failure.window == (follow ? a1 : a2))
+    #expect(failure.stranded.isEmpty && result.followed == nil)
+    try expectUnchanged(rig, before)
+    #expect(rig.desktop.client.frames == frames)
+    #expect(rig.session.concealer.concealed == before.concealer.concealed)
+    #expect(rig.session.placedFrames == before.placedFrames)
+    let saved = try rig.desktop.store.load()
+    #expect(saved.shown == rig.one.rawValue && Set(saved.hidden.map(\.window.id)) == [b1, b2])
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func failedFinalSendWriteUndoesTheMove(shown: Bool, follow: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let target = shown ? rig.three : rig.two
+    let (_, rollback) = fixture.begin(.send(to: target, follow: follow), &rig.session)
+    rig.desktop.failSaveAt = rig.desktop.written.count + 1
+    let result = rig.session.send(
+      a1, from: rig.one, to: target, follow: follow, rollback: rollback, desktop: rig.desktop)
+    #expect(result.sent == .failure(.notSaved(stranded: [])) && result.followed == nil)
+    try expectUnchanged(rig, before)
+    #expect(rig.desktop.client.frames == frames)
+    #expect(rig.session.concealer.concealed == before.concealer.concealed)
+    #expect(rig.session.placedFrames == before.placedFrames)
+  }
+
+  @Test(arguments: [false, true])
+  func losingHideEligibilityDuringAMoveIsNotASaveFailure(send: Bool) throws {
+    var rig = try DropRig()
+    let before = rig.session
+    let frames = rig.desktop.client.frames
+    let drop = try rig.drop(a1, to: rig.two, .append)
+    var checked = false
+    rig.desktop.placement = { id in
+      guard id == a1 else { return .success(true) }
+      defer { checked = true }
+      return .success(!checked)
+    }
+    let result: TransitionResult
+    if send {
+      let (_, rollback) = fixture.begin(.send(to: rig.two, follow: false), &rig.session)
+      result =
+        rig.session.send(
+          a1, from: rig.one, to: rig.two, follow: false, rollback: rollback, desktop: rig.desktop
+        ).sent
+    } else {
+      result = rig.session.drop(drop, tracker: rig.tracker, desktop: rig.desktop)
+    }
+    #expect(result == .failure(.incompleteHide(stranded: [])))
+    try expectUnchanged(rig, before)
+    #expect(rig.desktop.client.frames == frames && rig.desktop.client.moved.contains(a2))
+  }
+
   @Test(arguments: [false, true])
   func sendingPastACarriedParkDoesNotCountItAsANewHide(follow: Bool) throws {
     var (session, desk) = try fixture.start()

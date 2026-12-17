@@ -88,6 +88,8 @@ public enum TransitionRefusal: Error, Equatable, Sendable {
   case failed(SwitchFailure)
   /// A provisional placement was invalidated. Any window that refused rollback is listed.
   case cancelled(stranded: [WindowID])
+  /// Not every window required to hide did so. The move was rolled back.
+  case incompleteHide(stranded: [WindowID])
   /// The final recovery write failed. Any window that refused rollback is listed.
   case notSaved(stranded: [WindowID])
 }
@@ -577,60 +579,6 @@ public struct SpaceSession: Sendable {
       show(
         model.focusedSpace, raise: false, rollback: rollback, settling: settling,
         desktop: desktop))
-  }
-
-  /// Finishes a send the model already made (`WindowActions.begin`): hides the window when
-  /// its new Space is not shown, else shows it there. On failure the model is put back as
-  /// `rollback` holds it. A grouped transfer changes both layouts and follows in the same
-  /// transaction. For a standalone send, a refused follow leaves the send committed.
-  public mutating func send<Desktop: SpaceDesktop>(
-    _ window: WindowID, from source: SpaceID, to target: SpaceID, follow: Bool,
-    rollback: ActionRollback, desktop: Desktop, following: Desktop? = nil,
-    config: Configuration = .defaults, working: WorkingLayouts = WorkingLayouts(),
-    minimums: [WindowID: CGSize] = [:]
-  ) -> (sent: TransitionResult, followed: TransitionResult?) {
-    if rollback.model.space(source)?.stackGroup(containing: window) != nil {
-      let result = sendStackMember(
-        window, from: source, to: target, follow: follow, rollback: rollback,
-        desktop: following ?? desktop, config: config, working: working, minimums: minimums)
-      if follow, case .success = result { return (result, result) }
-      return (result, nil)
-    }
-    let shown = isShown(target)
-    if !shown, let failure = desktop.deferredHide(where: { $0 == window }) {
-      return (refuse(failure, rollback, desktop), nil)
-    }
-    guard
-      let result = switchWindows(
-        hiding: shown ? [] : [window], showing: shown ? [window] : [], committed: rollback,
-        desktop: desktop)
-    else { return (refuse(.notPrepared, rollback, desktop), nil) }
-    if let failure = result.failure {
-      return (refuse(.failed(failure), rollback, desktop), nil)
-    }
-    forgetLayout(window, in: source)
-    overflowed.remove(window)
-    save(to: desktop)
-    if follow {
-      var committed = ActionRollback(model: model, setup: setup)
-      committed.panes = rollback.panes
-      let shown = show(target, raise: true, rollback: committed, desktop: following ?? desktop)
-      return (.success(result), shown)
-    }
-    if model.focusedSpace == source, isShown(source), let space = model.space(source) {
-      // Standalone sends have no layout pass. Check live eligibility in focus order.
-      var frames: [WindowID: CGRect] = [:]
-      for member in space.recency {
-        let back = space.stackGroup(containing: member)?.active ?? member
-        guard concealer.concealed[back] == nil,
-          moveFrames([back], desktop: desktop, into: &frames) == nil, frames[back] != nil
-        else { continue }
-        model.focus(back)
-        desktop.activate(back, after: rollback)
-        break
-      }
-    }
-    return (.success(result), nil)
   }
 
   mutating func refuse(
