@@ -28,6 +28,62 @@ extension FrameClient {
   }
 }
 
+/// Worker-local preview only. A title or focus change doesn't affect whether a pair fits.
+package struct ComparePickerCache {
+  private var picker: UUID?
+  private var windows: [WindowSummary] = []
+  private var originalFrame: CGRect?
+  private var minimums: [WindowID: CGSize] = [:]
+  private var visible: Set<WindowID> = []
+  private var refused: [WindowID: CompareRefusal] = [:]
+
+  package init() {}
+
+  /// A minimize or app hide need not change the AX listing or the last layout.
+  package mutating func invalidate() { picker = nil }
+
+  /// WindowServer can catch a missed AX notification. Ignore unrelated windows.
+  package mutating func observeVisibility(_ onScreen: Set<WindowID>) {
+    for row in windows {
+      let target = row.name?.target ?? row.id
+      if visible.contains(target) != onScreen.contains(target) {
+        invalidate()
+        break
+      }
+    }
+    visible = onScreen
+  }
+
+  private static func sameCandidate(_ old: WindowSummary, _ new: WindowSummary) -> Bool {
+    old.id == new.id && old.name == new.name && old.space == new.space
+      && old.listed == new.listed && old.concealed == new.concealed
+      && old.overflowed == new.overflowed && old.inLayout == new.inLayout
+  }
+
+  package mutating func refusals(
+    for rows: [WindowSummary], in session: SpaceSession, originalFrame: CGRect?,
+    desktop: some CompareDesktop, config: Configuration, minimums: [WindowID: CGSize],
+    isFixed: (WindowID) -> Bool
+  ) -> [WindowID: CompareRefusal] {
+    guard session.comparison.handlesEscape else {
+      self = Self()
+      return [:]
+    }
+    if picker == session.comparison.id, self.originalFrame == originalFrame,
+      self.minimums == minimums, windows.elementsEqual(rows, by: Self.sameCandidate)
+    {
+      return refused
+    }
+    picker = session.comparison.id
+    windows = rows
+    self.originalFrame = originalFrame
+    self.minimums = minimums
+    refused = session.comparisonRefusals(
+      for: rows, desktop: desktop, config: config, minimums: minimums, isFixed: isFixed)
+    return refused
+  }
+}
+
 extension SpaceSession {
   public func isComparing(_ window: WindowID) -> Bool {
     borrowed.contains { $0.tile == window }
@@ -70,7 +126,7 @@ extension SpaceSession {
       minimums: minimums, frames: frames)
   }
 
-  /// Probe the original only once per refresh. Acceptance reads both windows again.
+  /// Probe the original once for the whole picker. Acceptance reads both windows again.
   package func comparisonRefusals(
     for windows: [WindowSummary], desktop: some CompareDesktop, config: Configuration,
     minimums: [WindowID: CGSize], isFixed: (WindowID) -> Bool
@@ -81,7 +137,8 @@ extension SpaceSession {
     do {
       input = try comparisonInput([original], desktop: desktop, config: config, minimums: minimums)
     } catch {
-      return Dictionary(uniqueKeysWithValues: windows.map { ($0.id, error) })
+      return Dictionary(
+        windows.lazy.map { ($0.id, error) }, uniquingKeysWith: { first, _ in first })
     }
     var refused: [WindowID: CompareRefusal] = [:]
     for window in windows where window.id != original {

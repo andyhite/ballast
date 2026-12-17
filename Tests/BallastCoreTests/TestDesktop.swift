@@ -24,10 +24,12 @@ final class ScriptedClient: ConcealClient {
   var onWrite: (WindowID) -> Void = { _ in }
   private(set) var moved: [WindowID] = []
   var beforeWrite: ((WindowID) -> Void)?
+  var onRead: ((WindowID) -> Void)?
 
   init(_ frames: [WindowID: CGRect]) { self.frames = frames }
 
   func frame(of window: WindowID) -> Result<CGRect, FrameError> {
+    onRead?(window)
     if unreadable.contains(window) || frameTimeouts.contains(window) {
       return .failure(.unresponsive)
     }
@@ -50,6 +52,7 @@ final class ScriptedClient: ConcealClient {
   }
 
   func isMinimized(_ window: WindowID) -> Result<Bool, FrameError> {
+    onRead?(window)
     if minimizedRejected.contains(window) { return .failure(.rejected) }
     if unreadable.contains(window) { return .failure(.unresponsive) }
     guard var answers = minimizedAnswers[window], let answer = answers.first else {

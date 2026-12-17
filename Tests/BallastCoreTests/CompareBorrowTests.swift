@@ -313,6 +313,87 @@ private struct ClampClient: ConcealClient {
     #expect(spaces.concealer.concealed[hidden] != nil)
   }
 
+  @Test func pickerReusesRefusalsUntilEligibilityChangesAndRechecksSelection() throws {
+    var (spaces, desktop) = try fixture.start()
+    try spaces.startComparison(focused: first, desktop: desktop)
+    var cache = ComparePickerCache()
+    var reads: [WindowID] = []
+    desktop.client.onRead = { reads.append($0) }
+    desktop.placement = {
+      reads.append($0)
+      return .success(true)
+    }
+    var title = "Editor"
+    var minimums = [remote: CGSize(width: 1000, height: 200)]
+    func snapshot() -> [WindowID: CompareRefusal] {
+      let windows = spaces.model.spaces.flatMap { space in
+        space.windows.map { WindowSummary(id: $0, app: "App", title: title, space: space.id) }
+      }
+      return cache.refusals(
+        for: windows, in: spaces, originalFrame: desktop.client.frames[first], desktop: desktop,
+        config: .defaults, minimums: minimums,
+        isFixed: {
+          reads.append($0)
+          return false
+        })
+    }
+    cache.observeVisibility([first, sibling, remote])
+    let initial = snapshot()
+    #expect(initial == [remote: .tooNarrow])
+    #expect(reads.contains(first) && reads.contains(remote))
+    reads.removeAll()
+    cache.observeVisibility([first, sibling, remote, neighbor])
+    #expect(snapshot() == initial)
+    title = "Edited"
+    #expect(snapshot() == initial)
+    #expect(reads.isEmpty)
+
+    minimums = [:]
+    #expect(snapshot().isEmpty)
+    spaces.model.adopt(neighbor, into: fixture.three)
+    #expect(snapshot()[neighbor] == .unavailable(neighbor))
+    desktop.client.frames[neighbor] = desktop.client.frames[remote]
+    spaces.model.move(neighbor, to: fixture.one)
+    #expect(snapshot()[neighbor] == nil)
+    desktop.client.minimized.insert(neighbor)
+    cache.observeVisibility([first, sibling, remote])
+    #expect(snapshot()[neighbor] == .notOnDesktop(neighbor))
+    spaces.remove(neighbor)
+    #expect(snapshot().isEmpty)
+
+    desktop.hiddenApps.insert(remote.pid)
+    cache.invalidate()
+    #expect(snapshot()[remote] == .notOnDesktop(remote))
+    desktop.hiddenApps.remove(remote.pid)
+    cache.invalidate()
+    #expect(snapshot().isEmpty)
+    desktop.client.frames[first]?.origin.x += 1
+    reads.removeAll()
+    #expect(snapshot().isEmpty)
+    #expect(reads.contains(first) && reads.contains(remote))
+    spaces.checkComparisonPanes(desktop: desktop)
+    #expect(spaces.comparison.phase == .idle)
+
+    try spaces.startComparison(focused: first, desktop: desktop)
+    #expect(snapshot().isEmpty)
+    reads.removeAll()
+    desktop.client.frameTimeouts.insert(remote)
+    #expect(throws: CompareRefusal.unavailable(remote)) {
+      try spaces.selectComparison(remote, desktop: desktop)
+    }
+    #expect(Set(reads) == [first, remote])
+  }
+
+  @Test func duplicateRowsShareTheOriginalsRefusal() throws {
+    var (spaces, desktop) = try fixture.start()
+    try spaces.startComparison(focused: first, desktop: desktop)
+    desktop.client.minimized.insert(first)
+    let row = WindowSummary(id: remote, app: "Editor", space: fixture.three)
+    let refusals = spaces.comparisonRefusals(
+      for: [row, row], desktop: desktop, config: .defaults, minimums: [:], isFixed: { _ in false })
+    #expect(refusals == [remote: .notOnDesktop(first)])
+  }
+
   @Test func acceptanceUsesTheFreshRemoteFrame() throws {
     var (spaces, desktop) = try fixture.start()
     try spaces.startComparison(focused: first, desktop: desktop)

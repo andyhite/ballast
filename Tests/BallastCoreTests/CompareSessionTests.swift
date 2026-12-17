@@ -101,8 +101,6 @@ import Testing
     #expect(plan.borrowed?.screen == 20 && plan.borrowed?.frame == source)
     #expect(plan.exit == .activated(sibling) && plan.activate == nil)
     #expect(pair.reservedSource == nil)
-    let invisible = try picker.selecting(remote, in: spaces, input: input, hidden: true)
-    #expect(invisible.reservedSource == nil)
     spaces.overflowed.insert(remote)
     let overflow = try picker.selecting(remote, in: spaces, input: input)
     #expect(overflow.reservedSource == nil)

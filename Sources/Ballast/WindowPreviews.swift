@@ -2,18 +2,16 @@ import AppKit
 import BallastCore
 import Observation
 
-/// The icon and label are ready before any capture starts. Observe `thumbnail` for upgrades.
+/// The icon is ready before any capture starts. Observe `thumbnail` for upgrades.
 @MainActor @Observable
 final class WindowPreview {
   let icon: NSImage?
-  let label: String
   fileprivate(set) var thumbnail: CGImage?
   fileprivate let name: WindowName?
   @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
 
   fileprivate init(_ window: WindowSummary) {
     name = window.name
-    label = window.label
     icon =
       NSRunningApplication(processIdentifier: window.id.pid)?.icon
       ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
@@ -31,7 +29,10 @@ final class WindowPreview {
 final class WindowPreviews {
   let allowed: () -> Bool
   private let currentName: (WindowID) -> WindowName?
-  private let capture: @MainActor (WindowID) async -> CGImage?
+  typealias Capture = @MainActor (WindowID) async -> CGImage?
+  private let canShare: @MainActor (WindowID) async -> Bool
+  private let discover: @MainActor () async -> Capture?
+  private var discovery: Task<Capture?, Never>?
   private var rows: [WindowID: WindowPreview] = [:]
   private var pending: [WindowID] = []
   private var running = 0
@@ -39,13 +40,16 @@ final class WindowPreviews {
   init(
     enabled: @escaping () -> Bool, currentName: @escaping (WindowID) -> WindowName?,
     preflight: @escaping () -> Bool = CGPreflightScreenCaptureAccess,
-    capture: @escaping @MainActor (WindowID) async -> CGImage? = {
-      await WindowSnapshots.thumbnail(for: $0)
+    canShare: @escaping @MainActor (WindowID) async -> Bool = WindowSnapshots.canCaptureThumbnail,
+    discover: @escaping @MainActor () async -> Capture? = {
+      guard let batch = await WindowSnapshots.Thumbnails() else { return nil }
+      return { await batch.capture($0) }
     }
   ) {
     allowed = { enabled() && preflight() }
     self.currentName = currentName
-    self.capture = capture
+    self.canShare = canShare
+    self.discover = discover
   }
 
   func preview(for window: WindowSummary) -> WindowPreview {
@@ -58,7 +62,7 @@ final class WindowPreviews {
       return WindowPreview(window)
     }
     if let row = rows[id] {
-      if row.name == name && row.label == window.label { return row }
+      if row.name == name { return row }
       discard(row)
     }
     let row = WindowPreview(window)
@@ -84,9 +88,21 @@ final class WindowPreviews {
   }
 
   func dismiss() {
+    discovery?.cancel()
+    discovery = nil
     pending.removeAll()
     for row in rows.values { row.clear() }
     rows.removeAll()
+  }
+
+  /// Cache the in-flight lookup as well as its result, even when discovery fails.
+  private func thumbnails() async -> Capture? {
+    if let discovery { return await discovery.value }
+    let task = Task { [discover] in
+      Task.isCancelled ? nil : await discover()
+    }
+    discovery = task
+    return await task.value
   }
 
   private func startNext() {
@@ -94,15 +110,20 @@ final class WindowPreviews {
     while running < 2, let id = pending.popLast(), let row = rows[id] {
       guard let target = row.name?.target else { continue }
       running += 1
-      row.task = Task { [weak self, weak row, capture] in
+      row.task = Task { [weak self, weak row, canShare] in
         defer {
+          row?.task = nil
           self?.running -= 1
           self?.startNext()
         }
         guard !Task.isCancelled, let row, self?.canCapture(row, id: id) == true else { return }
-        let image = await capture(target)
+        var image: CGImage?
+        if await canShare(target), !Task.isCancelled, let capture = await self?.thumbnails(),
+          !Task.isCancelled, self?.canCapture(row, id: id) == true
+        {
+          image = await capture(target)
+        }
         guard !Task.isCancelled, self?.canCapture(row, id: id) == true else { return }
-        row.task = nil
         if let image, WindowSnapshots.usable(image) { row.thumbnail = image }
       }
     }

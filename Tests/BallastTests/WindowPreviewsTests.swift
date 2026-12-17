@@ -4,6 +4,17 @@ import Testing
 
 @testable import Ballast
 
+extension WindowPreviews {
+  convenience init(
+    enabled: @escaping () -> Bool, currentName: @escaping (WindowID) -> WindowName?,
+    preflight: @escaping () -> Bool, capture: @escaping Capture
+  ) {
+    self.init(
+      enabled: enabled, currentName: currentName, preflight: preflight, canShare: { _ in true },
+      discover: { capture })
+  }
+}
+
 @MainActor
 private final class Picker {
   var enabled = true
@@ -69,7 +80,6 @@ private final class Picker {
     picker.enabled = false
     let off = picker.source.preview(for: picker.window(0))
     #expect(off.icon != nil && off.thumbnail == nil && off.task == nil)
-    #expect(off.label == "Draft — Editor — Document")
     #expect(picker.checks == 0)
     picker.enabled = true
     picker.permission = false
@@ -94,6 +104,48 @@ private final class Picker {
     #expect(picker.requests.count == 2 && Set(picker.requests) == Set(picker.ids.prefix(2)))
     picker.source.dismiss()
     #expect(other.thumbnail == nil)
+  }
+
+  @Test func retitleKeepsTheRowAndItsThumbnail() async throws {
+    let picker = Picker()
+    let good = try image()
+    picker.reply = { _ in good }
+    let row = picker.source.preview(for: picker.window(0))
+    await row.task?.value
+    let id = picker.ids[0]
+    let retitled = WindowSummary(
+      id: id, app: "Editor", title: "Renamed", name: picker.tracker.name(of: id),
+      space: picker.space, listed: false, concealed: true, overflowed: true)
+    #expect(picker.source.preview(for: retitled) === row)
+    #expect(row.thumbnail === good && picker.requests.count == 1)
+  }
+
+  @Test func discoveryIsSharedAcrossRowsAndResetOnDismiss() async throws {
+    let picker = Picker()
+    let good = try image()
+    var loads = 0
+    var checked: [WindowID] = []
+    let source = WindowPreviews(
+      enabled: { true }, currentName: picker.tracker.name, preflight: { true },
+      canShare: {
+        checked.append($0)
+        return true
+      },
+      discover: {
+        loads += 1
+        await Task.yield()
+        return { _ in good }
+      })
+    for presentation in 1...2 {
+      let rows = picker.ids.indices.map { source.preview(for: picker.window($0)) }
+      for task in rows.prefix(2).compactMap(\.task) { await task.value }
+      for row in rows.suffix(2) { await row.task?.value }
+      #expect(rows.allSatisfy { $0.thumbnail === good })
+      #expect(loads == presentation)
+      #expect(Set(checked) == Set(picker.ids))
+      checked.removeAll()
+      source.dismiss()
+    }
   }
 
   @Test func emptyAndOversizedCapturesKeepTheIcon() async throws {

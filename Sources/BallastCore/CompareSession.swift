@@ -25,7 +25,7 @@ public struct CompareSession: Equatable, Sendable {
     public let visible: Bool
 
     fileprivate init(
-      _ window: WindowID, in spaces: SpaceSession, input: LayoutInput, hidden: Bool = false
+      _ window: WindowID, in spaces: SpaceSession, input: LayoutInput
     ) throws(CompareRefusal) {
       guard let id = spaces.model.memberSpaceID(containing: window),
         let space = spaces.model.space(id), let setup = spaces.setup.current,
@@ -41,8 +41,7 @@ public struct CompareSession: Equatable, Sendable {
       self.space = space
       self.screen = screen
       self.frame = frame
-      visible =
-        spaces.isShown(id) && concealed == nil && !spaces.overflowed.contains(window) && !hidden
+      visible = spaces.isShown(id) && concealed == nil && !spaces.overflowed.contains(window)
     }
   }
 
@@ -101,10 +100,9 @@ public struct CompareSession: Equatable, Sendable {
   }
 
   /// Preview without committing. At acceptance use fresh frames and membership and assign
-  /// the result only on success. `hidden` covers invisibility outside Ballast's own hides.
+  /// the result only on success.
   public func selecting(
-    _ window: WindowID, in spaces: SpaceSession, input: LayoutInput, fixed: Set<WindowID> = [],
-    hidden: Bool = false
+    _ window: WindowID, in spaces: SpaceSession, input: LayoutInput, fixed: Set<WindowID> = []
   ) throws(CompareRefusal) -> Self {
     guard case .picking(let left, let picker) = phase else { throw .wrongPhase }
     guard window != left.window else { throw .duplicate }
@@ -112,7 +110,7 @@ public struct CompareSession: Equatable, Sendable {
     guard current.space.id == left.space.id, current.screen == left.screen, current.visible else {
       throw .unavailable(left.window)
     }
-    let right = try Home(window, in: spaces, input: input, hidden: hidden)
+    let right = try Home(window, in: spaces, input: input)
     var fixed = fixed
     if picker.leftIsFixed { fixed.insert(left.window) }
     var split = try CompareSplit(input: input, left: left.window, right: window, fixed: fixed)

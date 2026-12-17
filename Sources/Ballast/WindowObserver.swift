@@ -115,6 +115,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Membership, focus, shown Spaces, hides and overflow: the one value every Space switch,
   /// focus-driven switch and send commits or rolls back. The accessors below reach into it.
   private var session = SpaceSession(model: SpaceModel(configuration: .defaults))
+  private var pickerCache = ComparePickerCache()
+  private var pickerCooling: [Int32] = []
   private var model: SpaceModel {
     get { session.model }
     _modify { yield &session.model }
@@ -466,7 +468,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let (config, working, destinations) = update
     let layoutsChanged = config.layouts != self.config.layouts
     let geometryChanged = layoutsChanged || config.changesWorkArea(from: self.config)
-    if geometryChanged { dragResize = nil }
+    if geometryChanged {
+      dragResize = nil
+      pickerCache.invalidate()
+    }
     if layoutsChanged {
       for key in layoutStates.keys {
         layoutStates[key]?.applyPreferences(config.layouts, replacing: self.config.layouts)
@@ -846,6 +851,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     try request.apply(
       to: &session, desktop: desk, config: config, minimums: applier.learnedMinimums,
       isFixed: isFixed, focused: focusedWindow, tracker: self, isLive: isLiveWindow)
+    if previous.id == nil, session.comparison.handlesEscape { _ = pickerWindows() }
   }
 
   private func interruptComparison() {
@@ -1406,6 +1412,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .watchMove(let id): watchAttachedMove(id)
     case .reattach(let id): reattachMoved(id)
     case .minimize(let id):
+      refreshPickerVisibility(app)
       if let id {
         applier.cancelMotion(id)
         noteMinimize(id)
@@ -1666,7 +1673,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func reconcileAll() {
     observeDesktop()
-    let alive = Self.aliveWindows()
+    let alive = session.comparison.handlesEscape ? pickerWindows() : Self.aliveWindows()
     batchingDiscovery = sessionStore.generation != nil
     restart.tick { pid in
       guard apps[pid]?.info.running?.isTerminated == false else { return nil }
@@ -2489,7 +2496,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
   }
 
+  /// Refresh even when no layout pass follows the notification.
+  private func refreshPickerVisibility(_ app: App) {
+    guard session.comparison.handlesEscape, !app.windows.isEmpty else { return }
+    pickerCache.invalidate()
+    updates.request()
+  }
+
   private func appVisibilityChanged(_ app: App) {
+    refreshPickerVisibility(app)
     for host in app.windows.keys {
       guard let id = app.routes.tile(for: host), session.needsAppVisibilityCheck(id) else {
         continue
@@ -3217,8 +3232,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   /// Every window the window server has, on any macOS Space, minimized or not; `nil` when the
-  /// list could not be read. Needs no Screen Recording access: only numbers and owners are read.
-  static func aliveWindows() -> Set<WindowID>? {
+  /// list could not be read. Numbers, owners and visibility need no Screen Recording access.
+  static func aliveWindows(onScreen: ((WindowID) -> Void)? = nil) -> Set<WindowID>? {
     guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
     else { return nil }
     return Set(
@@ -3226,14 +3241,39 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         guard let pid = entry[kCGWindowOwnerPID as String] as? Int32,
           let number = entry[kCGWindowNumber as String] as? Int
         else { return nil }
-        return WindowID(pid: pid, number: number)
+        let id = WindowID(pid: pid, number: number)
+        if let onScreen, entry[kCGWindowIsOnscreen as String] as? Bool == true { onScreen(id) }
+        return id
       })
+  }
+
+  /// Establish a baseline on opening, then reuse the poll's existing WindowServer listing.
+  private func pickerWindows() -> Set<WindowID>? {
+    var visible: Set<WindowID> = []
+    let alive = Self.aliveWindows { visible.insert($0) }
+    if alive != nil { pickerCache.observeVisibility(visible) }
+    return alive
   }
 
   private func publish() {
     guard !paused else { return }
     save()
     updates.request()
+  }
+
+  private func pickerRefusals(_ windows: [WindowSummary]) -> [WindowID: CompareRefusal] {
+    guard case .picking(let left, _) = session.comparison.phase else {
+      pickerCache = ComparePickerCache()
+      pickerCooling = []
+      return [:]
+    }
+    // A timed-out probe must not keep a recovered app disabled.
+    if pickerCooling.contains(where: gate.isAvailable) { pickerCache.invalidate() }
+    let refused = pickerCache.refusals(
+      for: windows, in: session, originalFrame: liveFrame(left.window), desktop: desktop(),
+      config: config, minimums: applier.learnedMinimums, isFixed: isFixed)
+    pickerCooling = gate.cooling
+    return refused
   }
 
   private func snapshot() -> ObserverState {
@@ -3265,10 +3305,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return ObserverState(
       windows: windows, spaces: spaces, placement: setup.current?.placement,
       moves: setup.moves, comparison: session.comparison.id == nil ? nil : session.comparison,
-      comparisonRefusals: session.comparison.handlesEscape
-        ? session.comparisonRefusals(
-          for: windows, desktop: desktop(), config: config, minimums: applier.learnedMinimums,
-          isFixed: isFixed) : [:],
+      comparisonRefusals: pickerRefusals(windows),
       trouble: TroubleState(
         cooling: gate.cooling, concealer: concealer,
         pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,

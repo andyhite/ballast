@@ -146,22 +146,34 @@ extension WindowSnapshots {
 extension WindowSnapshots {
   nonisolated static let thumbnailSide: CGFloat = 384
 
-  /// Look up even parked windows in place. ScreenCaptureKit can return pixels for a
-  /// window that opted out of sharing, so also check WindowServer's sharing policy.
-  nonisolated static func thumbnail(for id: WindowID) async -> CGImage? {
-    guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), shareable(id),
-      let content = try? await SCShareableContent.excludingDesktopWindows(
-        true, onScreenWindowsOnly: false),
-      !Task.isCancelled, let window = match(id, in: content)
-    else { return nil }
-    let size = pixelSize(window.frame.size, limit: thumbnailSide)
-    guard size != .zero, CGPreflightScreenCaptureAccess(), shareable(id),
-      let image = try? await SCScreenshotManager.captureImage(
-        contentFilter: SCContentFilter(desktopIndependentWindow: window),
-        configuration: configuration(size)),
-      !Task.isCancelled, shareable(id)
-    else { return nil }
-    return image
+  /// ScreenCaptureKit can return pixels for windows that opted out of sharing.
+  nonisolated static func canCaptureThumbnail(_ id: WindowID) async -> Bool {
+    CGPreflightScreenCaptureAccess() && shareable(id)
+  }
+
+  /// Keep ScreenCaptureKit objects off the main actor and local to this presentation.
+  actor Thumbnails {
+    private let content: SCShareableContent
+
+    init?() async {
+      guard
+        let content = try? await SCShareableContent.excludingDesktopWindows(
+          true, onScreenWindowsOnly: false)
+      else { return nil }
+      self.content = content
+    }
+
+    func capture(_ id: WindowID) async -> CGImage? {
+      guard !Task.isCancelled, let window = match(id, in: content) else { return nil }
+      let size = pixelSize(window.frame.size, limit: thumbnailSide)
+      guard size != .zero, CGPreflightScreenCaptureAccess(), shareable(id),
+        let image = try? await SCScreenshotManager.captureImage(
+          contentFilter: SCContentFilter(desktopIndependentWindow: window),
+          configuration: configuration(size)),
+        !Task.isCancelled, shareable(id)
+      else { return nil }
+      return image
+    }
   }
 
   private nonisolated static func shareable(_ id: WindowID) -> Bool {
