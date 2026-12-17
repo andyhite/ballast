@@ -261,6 +261,25 @@ private func pass(
     #expect(second.count { $0 == .unchanged } == 3)
   }
 
+  @Test(arguments: [
+    CGRect(x: 100.5, y: 100.5, width: 800, height: 500),
+    CGRect(x: 100, y: 100, width: 800.75, height: 500.25),
+  ])
+  func fractionalFloatingFramesStayUnchanged(frame: CGRect) {
+    let client = FakeClient([editor: frame])
+    var applier = FrameApplier()
+    for _ in 0..<2 {
+      let input = LayoutInput(
+        bounds: ScreenAreaTests.laptop.visible, windows: [editor], frames: client.frames)
+      var report = FrameReport()
+      applier.apply(
+        FloatingLayout.arrange(input).floats, current: client.frames, now: 0, client: client,
+        report: &report)
+      #expect(client.frames[editor] == frame)
+      #expect(report.writes == 0)
+    }
+  }
+
   @Test func changingTheGapByOnePointMovesTheTileOnce() {
     let frame = CGRect(x: 20, y: 40, width: 600, height: 400)
     let client = FakeClient([editor: frame])

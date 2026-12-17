@@ -248,7 +248,8 @@ public struct FrameApplier: Sendable {
     report: inout FrameReport, animated: Bool, reusing resize: PendingAnchor? = nil
   ) {
     let window = target.window
-    let goal = target.frame.integral
+    // Layouts align tiles themselves. Rounding outward would grow fractional floats.
+    let goal = target.frame
     var move = WindowMotion(start: frame, goal: goal, began: now)
     if let previous = motion[window], applied[window] == frame {
       if previous.goal == goal { move = previous }
