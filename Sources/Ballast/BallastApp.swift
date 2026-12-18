@@ -917,6 +917,7 @@ final class Controller {
       makeObserver().restoreForUpdate { kept in
         DispatchQueue.main.async { self.restoredForUpdate(kept) }
       }
+      refreshBars()
     case .restorePaused:
       stopWatching()
       makeObserver().pause(screens: Self.screens(), leaving: true) { kept in

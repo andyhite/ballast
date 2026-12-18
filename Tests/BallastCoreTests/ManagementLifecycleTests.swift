@@ -156,6 +156,27 @@ private struct Row {
     #expect(session.update.phase == .idle && session.tiling == .paused([]))
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func trustLostAroundUpdateRestore(cancelled: Bool, revokeBeforeCallback: Bool) {
+    var session = ManagementLifecycle()
+    #expect(session.handle(.trust(true)) == .start)
+    #expect(session.managing(holdReason: nil))
+    #expect(session.handle(.updateRequested) == .restoreActive)
+    // The controller refreshes bars here, before either callback can arrive.
+    #expect(!session.managing(holdReason: nil))
+    if revokeBeforeCallback { #expect(session.handle(.trust(false)) == .none) }
+    if cancelled { #expect(session.handle(.updateCancelled) == .none) }
+    let restored = session.handle(.updateRestored(.hidden(["Editor"])))
+    #expect(restored == (revokeBeforeCallback ? .none : .start))
+    #expect((session.update.deferral != nil) == !cancelled)
+    if !revokeBeforeCallback { #expect(session.handle(.trust(false)) == .stop) }
+    #expect(session.handle(.trust(false)) == .none)
+    #expect(!session.managing(holdReason: nil))
+    #expect(session.handle(.trust(true)) == .start)
+    #expect(session.handle(.trust(true)) == .none)
+    #expect(session.managing(holdReason: nil))
+  }
+
   @Test func holdDuringUpdatePreventsRestartUntilRepair() {
     var session = ManagementLifecycle()
     _ = session.handle(.trust(true))
