@@ -12,9 +12,9 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
 
   package init() {}
 
-  package func poll(_ reconcile: () -> Void) {
+  package func poll(continuing: Bool = false, _ reconcile: () -> Void) {
     polling = true
-    activeWindow = nil
+    if !continuing { activeWindow = nil }
     InteractionTrace.interval(.poll, reconcile)
     polling = false
   }

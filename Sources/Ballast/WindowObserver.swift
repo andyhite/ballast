@@ -100,6 +100,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
+  private enum PollOwner {
+    case observed(App)
+    case launch(NSRunningApplication)
+  }
+
   private let onChange: @Sendable (ObserverState) -> Void
   private var updates = ObserverUpdates<ObserverState, AXUIElement>()
   /// The last tile pass or Space switch, in words; a failed switch says why.
@@ -113,6 +118,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var preview: DropPreview?
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private var runLoop: CFRunLoop!
+  private var sweep: ObservationSweep!
   private var apps: [pid_t: App] = [:]
   private var awaitingOwner: Set<NSRunningApplication> = []
   /// Membership, focus, shown Spaces, hides and overflow: the one value every Space switch,
@@ -228,6 +234,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let thread = Thread { [unowned self] in
       AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.messagingTimeout)
       runLoop = CFRunLoopGetCurrent()
+      sweep = ObservationSweep(loop: runLoop)
       RunLoop.current.add(NSMachPort(), forMode: .default)
       let delivery = ObservationLoop.onTurnEnd { [unowned self] in
         updates.flush(snapshot: snapshot, onChange: self.onChange, refreshFocus: refreshOutline)
@@ -907,8 +914,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// After the startup handshake, main must never wait for this worker: it synchronously
   /// installs the slide mask on main before writing AX frames.
   private func perform(_ block: @escaping () -> Void) {
-    CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue, block)
-    CFRunLoopWakeUp(runLoop)
+    sweep.perform(block)
   }
 
   // MARK: Worker thread
@@ -1195,7 +1201,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func startTimer() {
-    timer = ObservationLoop.timer { [unowned self] in updates.poll(reconcileAll) }
+    timer = ObservationLoop.timer { [unowned self] in reconcileAll() }
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
     observeDesktop()
   }
@@ -1345,11 +1351,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func observedPID(_ running: NSRunningApplication) -> pid_t? {
     let pid = running.processIdentifier
-    if pid > 0 { return apps[pid] == nil ? nil : pid }
+    if pid > 0 { return apps[pid]?.info.running == running ? pid : nil }
     return apps.first { $0.value.info.running == running }?.key
   }
 
-  private func observe(_ running: NSRunningApplication, alive: Set<WindowID>?) {
+  private func observe(
+    _ running: NSRunningApplication, alive: Set<WindowID>?, isPoll: Bool = false
+  ) {
+    guard !running.isTerminated else {
+      awaitingOwner.remove(running)
+      return
+    }
     guard
       let pid = WindowTracker.ownerPID(
         reported: running.processIdentifier, windows: alive,
@@ -1362,6 +1374,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return
     }
     awaitingOwner.remove(running)
+    if let previous = apps[pid], previous.started != started { terminated(pid) }
     guard pid != ownPID, apps[pid] == nil else { return }
     let info = ObservedApp(
       running: running, pid: pid, name: running.localizedName ?? "pid \(pid)",
@@ -1378,7 +1391,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let app = App(info: info, started: started, element: element, observer: observer)
     apps[info.pid] = app
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
-    reconcile(app, alive: alive)
+    reconcile(app, alive: alive, isPoll: isPoll)
   }
 
   private func forget(_ pid: pid_t) {
@@ -1785,28 +1798,66 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     onOutline(focus, drop)
   }
 
-  private func reconcileAll() {
+  private func pollOwners() -> [PollOwner] {
     observeDesktop()
-    let alive = session.comparison.handlesEscape ? pickerWindows() : Self.aliveWindows()
-    batchingDiscovery = sessionStore.generation != nil
     restart.tick { pid in
       guard apps[pid]?.info.running?.isTerminated == false else { return nil }
       return Self.processStart(pid)
     }
-    for app in apps.values {
-      if app.info.running?.isTerminated == true {
-        terminated(app.info.pid)
-      } else {
-        reconcile(app, alive: alive, isPoll: true)
-      }
-    }
     // A launch can be missed or arrive before an app switches to regular activation policy.
     awaitingOwner.removeAll(keepingCapacity: true)
     for running in NSWorkspace.shared.runningApplications
-    where running.activationPolicy == .regular && observedPID(running) == nil {
-      observe(running, alive: alive)
+    where running.activationPolicy == .regular && running.processIdentifier != ownPID
+      && observedPID(running) == nil
+    {
+      awaitingOwner.insert(running)
     }
-    batchingDiscovery = false
+    return apps.values.map(PollOwner.observed) + awaitingOwner.map(PollOwner.launch)
+  }
+
+  private func reconcileAll() {
+    guard let timer, !settling, !sweep.running else { return }
+    let generation = epoch.issued
+    var recovering = Set(recovery.leftover.hidden.lazy.map(\.window.pid))
+    for space in recovery.leftover.spaces {
+      recovering.formUnion(space.windows.lazy.map(\.pid))
+      recovering.formUnion(space.attached.lazy.map(\.pid))
+    }
+    sweep.start(
+      owners: pollOwners,
+      priority: { owner in
+        guard case .observed(let app) = owner else { return true }
+        return !app.complete || app.discovery.awaiting || app.notifications.needsRetry
+          || !app.pendingTargets.isEmpty || recovering.contains(app.info.pid)
+      },
+      isCurrent: { [unowned self] in
+        self.timer === timer && !settling && !stale(since: generation)
+      },
+      poll: updates.poll,
+      snapshot: { [unowned self] in
+        session.comparison.handlesEscape ? pickerWindows() : Self.aliveWindows()
+      }, scan: pollOwner, finish: finishPoll)
+  }
+
+  private func pollOwner(_ owner: PollOwner, alive: Set<WindowID>?) {
+    batchingDiscovery = sessionStore.generation != nil
+    defer { batchingDiscovery = false }
+    switch owner {
+    case .observed(let app):
+      let pid = app.info.pid
+      guard apps[pid] === app else { return }
+      if app.info.running?.isTerminated == true {
+        terminated(pid)
+      } else {
+        reconcile(app, alive: alive, isPoll: true)
+      }
+    case .launch(let running):
+      guard awaitingOwner.contains(running) else { return }
+      observe(running, alive: alive, isPoll: true)
+    }
+  }
+
+  private func finishPoll(_ alive: Set<WindowID>?) {
     // A takeover that failed is retried here, also when the listing did not change.
     pruneRecovery(alive)
     var returned = false
@@ -1976,6 +2027,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
       }
       return change
+    }
+    guard !isPoll || (!epoch.settling && app.info.running?.isTerminated != true) else {
+      app.complete = false
+      restart.changed()
+      return
     }
     guard let change else {
       if let direct {
@@ -2176,6 +2232,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Ordinary membership is still provisional. No activation, or extra visibility pass
   /// after a successful match. A refusal leaves the ordinary placement in effect.
   private func restoreSession(fullSweep: Bool) -> Bool {
+    guard fullSweep || !sweep.running else { return false }
     guard drag == nil, case .idle = session.comparison.phase else { return false }
     let desk = desktop()
     let current = model

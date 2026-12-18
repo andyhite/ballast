@@ -184,6 +184,8 @@ package struct AppNotifications {
 
   package init() {}
 
+  package var needsRetry: Bool { !pending.isEmpty }
+
   package mutating func register(_ pid: Int32, gate: OwnerGate, add: (String) -> AXError) {
     pending.removeAll { name in
       let result = gate.askAX(pid, category: .notification) { add(name) }
