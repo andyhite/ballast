@@ -85,8 +85,10 @@ final class SlideCaptureProbe: Sendable {
 
   func expectReleasedOnce() {
     queue.sync {}
-    #expect(available.wait(timeout: .now()) == .success)
+    let acquired = available.wait(timeout: .now())
+    #expect(acquired == .success)
     #expect(available.wait(timeout: .now()) == .timedOut)
+    if acquired == .success { available.signal() }
   }
 
   func settle() async {
