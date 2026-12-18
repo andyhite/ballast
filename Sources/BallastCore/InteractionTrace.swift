@@ -99,8 +99,9 @@ package final class InteractionTrace: Sendable {
   private let record: @Sendable (Event) -> Void
   private let requests = Mutex(Counts())
   private let submitted = Atomic<Bool>(false)
-  // Polls and notifications share placement code but have no command to refuse.
-  private enum CommandState { case inactive, queued, active }
+  // Only the current owner can supply default completion. The next queue may start
+  // before the previous interval ends. Polls and notifications never own a command.
+  private enum CommandState { case inactive, shortcut, queued, worker, main }
   private let command = Mutex(CommandState.inactive)
 
   package init(record: @escaping @Sendable (Event) -> Void) {
@@ -137,10 +138,13 @@ package final class InteractionTrace: Sendable {
   }
 
   package func measure<T>(_ phase: Phase, _ work: () throws -> T) rethrows -> T {
-    if phase == .shortcut || phase == .command { command.withLock { $0 = .active } }
+    if phase == .shortcut { command.withLock { $0 = .shortcut } }
     let before = counts
     record(.begin(phase))
-    defer { record(.end(phase, phase == .shortcut ? Counts() : counts.since(before))) }
+    defer {
+      record(.end(phase, phase == .shortcut ? Counts() : counts.since(before)))
+      if phase == .shortcut { finish(.completed, by: .shortcut) }
+    }
     return try Self.$current.withValue(self, operation: work)
   }
 
@@ -154,13 +158,30 @@ package final class InteractionTrace: Sendable {
   package static func execute(_ trace: InteractionTrace?, _ work: () -> Void) {
     guard let trace else { return work() }
     trace.record(.end(.queue, Counts()))
+    trace.command.withLock { $0 = .worker }
     trace.measure(.command, work)
-    trace.finish(.completed)
+    trace.finish(.completed, by: .worker)
+  }
+
+  /// Transfer a decision, not an acknowledgement or a later feedback submission.
+  package static func decideOnMain(_ decide: @escaping @MainActor @Sendable () -> Void) {
+    guard let trace = current else { return DispatchQueue.main.async(execute: decide) }
+    trace.command.withLock { $0 = .main }
+    DispatchQueue.main.async {
+      $current.withValue(trace) { decide() }
+      trace.finish(.completed, by: .main)
+    }
   }
 
   package func finish(_ result: Outcome) {
+    finish(result, by: nil)
+  }
+
+  private func finish(_ result: Outcome, by owner: CommandState?) {
     let first = command.withLock { state in
-      guard state == .active else { return false }
+      guard state != .inactive, state != .queued, owner == nil || owner == state else {
+        return false
+      }
       state = .inactive
       return true
     }

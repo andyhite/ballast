@@ -457,6 +457,65 @@ import Testing
     #expect(try rig.frame(window).width == 450)
   }
 
+  @Test func maximizeDuringSettlingRefusesBeforePlacement() throws {
+    var rig = try Rig(.stack)
+    try rig.run()
+    let before = rig.desktop.client.frames
+    let recording = Recording()
+    let trace = recording.trace().measure(.shortcut) { InteractionTrace.enqueue() }
+    var unavailable = false
+    InteractionTrace.execute(trace) {
+      let changed = WindowActions.adjustFocused(
+        settling: true, target: rig.session.model.focusTarget,
+        unavailable: { unavailable = true },
+        place: { window, _ in
+          var state = SpaceLayoutState()
+          state.toggleMaximize(window)
+          return true
+        },
+        finish: { (_: [TransitionRefusal]) in Issue.record("Maximize attempted placement") })
+      #expect(!changed)
+    }
+    #expect(unavailable && rig.desktop.client.frames == before)
+    #expect(recording.outcomes == [.refused])
+  }
+
+  @Test(arguments: [GridLayout.Axis.columns, .rows])
+  func anchoredResizeDistinguishesRefusalFromNoChange(_ axis: GridLayout.Axis) throws {
+    var rig = try Rig(.stack)
+    let window = rig.second
+    rig.session.anchors = [window: .init(width: 0.59, height: nil)]
+    rig.input.minimums[rig.first] = CGSize(width: 399, height: 0)
+    try rig.run()
+    rig.session.model.focus(window)
+    try #require(rig.session.save(to: rig.desktop))
+    let before = rig.desktop.client.frames
+    rig.desktop.client.ignoresMoves.insert(window)
+    let recording = Recording()
+    let trace = recording.trace().measure(.shortcut) { InteractionTrace.enqueue() }
+    var errors: [TransitionRefusal] = []
+    InteractionTrace.execute(trace) {
+      let changed = WindowActions.adjustFocused(
+        settling: false, target: rig.session.model.focusTarget,
+        unavailable: { Issue.record("Missing focused window") },
+        place: { target, failures in
+          do {
+            try rig.run(.resize(target, axis, by: -50))
+          } catch let refusal as TransitionRefusal {
+            failures.append(refusal)
+          } catch {
+            Issue.record(error)
+          }
+          return rig.desktop.client.frames != before
+        },
+        finish: { errors = $0 })
+      #expect(!changed)
+    }
+    #expect(rig.desktop.client.frames == before)
+    #expect(errors == (axis == .columns ? [.notPrepared] : []))
+    #expect(recording.outcomes == (axis == .columns ? [.refused] : [.completed]))
+  }
+
   @Test(arguments: [false, true])
   func refusedResizeLeavesTheNeighbourInPlace(animated: Bool) throws {
     var rig = try Rig(.stack)

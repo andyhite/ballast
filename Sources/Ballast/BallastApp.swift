@@ -361,8 +361,12 @@ final class Controller {
     _ change: @escaping (inout Configuration) throws -> Void, destinations: [SpaceID: SpaceID],
     saving layout: WorkingLayouts.LayoutSave? = nil
   ) {
-    guard settingsStatus.allowEdit() else { return }
+    guard settingsStatus.allowEdit() else {
+      InteractionTrace.current?.finish(.refused)
+      return
+    }
     guard heldEdit == nil else {
+      InteractionTrace.current?.finish(.refused)
       settingsStatus.configError =
         "Not saved: config.json changed. Choose Keep My Change or Reload File for the "
         + "change waiting first."
@@ -377,10 +381,12 @@ final class Controller {
       try change(&next)
       try store.save(next, moving: destinations, in: tracksLive ? nil : RecoveryStore())
     } catch let stale as ConfigurationStore.StaleFile {
+      InteractionTrace.current?.finish(.refused)
       heldEdit = .init(change: change, destinations: destinations, file: stale.found)
       heldLayout = layout
       return
     } catch {
+      InteractionTrace.current?.finish(.refused)
       settingsStatus.configError = "\(error)"
       return
     }
@@ -553,15 +559,25 @@ final class Controller {
   }
 
   private func pressed(_ name: String) {
-    guard let action = ShortcutAction.named(name)?.action else { return }
+    guard let action = ShortcutAction.named(name)?.action else {
+      InteractionTrace.current?.finish(.dropped)
+      return
+    }
     guard overview.panel == nil || action == .toggleOverview || action == .toggleCompare else {
       InteractionTrace.current?.finish(.refused)
       return
     }
     if action == .toggleTiling {
-      observer?.requestTilingToggle { [weak self, tiling] in
-        guard self?.tiling == tiling else { return }
-        self?.perform(action)
+      guard let observer else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
+      observer.requestTilingToggle { [weak self, tiling] in
+        guard let self, self.tiling == tiling else {
+          InteractionTrace.current?.finish(.dropped)
+          return
+        }
+        self.perform(action)
       }
       return
     }
@@ -661,6 +677,7 @@ final class Controller {
 
   func renameWindow(_ window: WindowSummary) {
     guard managing, allowsCommand(), let name = window.name, NSApp.modalWindow == nil else {
+      InteractionTrace.current?.finish(.refused)
       return
     }
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
@@ -714,13 +731,19 @@ final class Controller {
       let menu = Self.anchorMenu(for: focused.window, perform: perform)
       menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     case .toggleCompare:
-      guard NSApp.modalWindow == nil else { return }
+      guard NSApp.modalWindow == nil else {
+        InteractionTrace.current?.finish(.refused)
+        return
+      }
       observer?.compare(.toggle) { [weak self] in
         self?.held.stop()
         self?.overview.panel?.dismiss(restore: false)
       }
     case .toggleOverview:
-      guard comparison.picker == nil, NSApp.modalWindow == nil else { return }
+      guard comparison.picker == nil, NSApp.modalWindow == nil else {
+        InteractionTrace.current?.finish(.refused)
+        return
+      }
       held.stop()
       overview.toggle(
         state: state, screens: Self.screens(), previews: windowPreviews,
@@ -821,7 +844,10 @@ final class Controller {
   private func saveToThisSetup(_ space: SpaceID) {
     guard let liveSetup else { return }
     observer?.readLayouts { [weak self] working, moves in
-      guard let self, self.managing, self.liveSetup == liveSetup else { return }
+      guard let self, self.managing, self.liveSetup == liveSetup else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       let move = moves.first { $0.setup == liveSetup && $0.roles[space] != nil }
       self.save(space, in: liveSetup, working: working, move: move)
     }
@@ -836,6 +862,7 @@ final class Controller {
     if working.saveCheck(space, resolution: resolution, setup: liveSetup) == .needsAssignment
       || move?.roles.keys.contains(where: { resolution.spaces[$0]?.isFallback == true }) == true
     {
+      InteractionTrace.current?.finish(.refused)
       settingsStatus.configError =
         "Not saved: choose a display for each affected Space in Settings › Spaces first."
       return
@@ -886,7 +913,8 @@ final class Controller {
   private func handle(_ event: ManagementLifecycle.Event) {
     let action = lifecycle.handle(event, holdReason: settingsStatus.holdReason)
     switch action {
-    case .none: break
+    case .none:
+      if case .toggle = event { InteractionTrace.current?.finish(.refused) }
     case .start: startObserving()
     case .stop, .stopAndCheckRecords:
       stopWatching()

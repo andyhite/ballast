@@ -5,9 +5,15 @@ import Testing
 
 @testable import BallastCore
 
-private final class Recording: Sendable {
+final class Recording: Sendable {
   private let entries = Mutex<[InteractionTrace.Event]>([])
   var events: [InteractionTrace.Event] { entries.withLock { $0 } }
+  var outcomes: [InteractionTrace.Outcome] {
+    events.compactMap {
+      guard case .outcome(let outcome) = $0 else { return nil }
+      return outcome
+    }
+  }
 
   func trace() -> InteractionTrace {
     InteractionTrace { event in self.entries.withLock { $0.append(event) } }
@@ -35,6 +41,69 @@ private final class Recording: Sendable {
         .begin(.command), .end(.command, .init()), .outcome(.completed), .begin(.overlay),
         .firstSubmission, .end(.overlay, .init()),
       ])
+  }
+
+  @Test @MainActor func toggleWaitsForTheLateMainDecision() async {
+    for expected: InteractionTrace.Outcome in [.completed, .refused, .dropped, .expired] {
+      var lifecycle = ManagementLifecycle()
+      _ = lifecycle.handle(.trust(true))
+      var drag = DragActionGate()
+      var age = ActionAgeGate()
+      let now = ContinuousClock.now
+      let recording = Recording()
+      let trace = recording.trace().measure(.shortcut) { InteractionTrace.enqueue() }
+      let requested = lifecycle.tiling
+      var decisions = 0
+      InteractionTrace.execute(trace) {
+        age.run(
+          queuedAt: expected == .expired ? now - .seconds(2) : now, now: now, report: { _ in }
+        ) {
+          InteractionTrace.decideOnMain {
+            decisions += 1
+            #expect(InteractionTrace.current === trace)
+            guard lifecycle.tiling == requested else {
+              InteractionTrace.current?.finish(.dropped)
+              return
+            }
+            guard drag.allows(report: { _ in }) else { return }
+            #expect(lifecycle.handle(.toggle) == .pause)
+          }
+        }
+      }
+      var worker: [InteractionTrace.Event] = [
+        .begin(.shortcut), .begin(.queue), .end(.shortcut, .init()), .end(.queue, .init()),
+        .begin(.command),
+      ]
+      if expected == .expired { worker.append(.outcome(.expired)) }
+      worker.append(.end(.command, .init()))
+      #expect(recording.events == worker)
+
+      // Change the gate after worker return but before the main queue can run its callback.
+      if expected == .refused { drag.window = WindowID(pid: 1, number: 1) }
+      if expected == .dropped { _ = lifecycle.handle(.toggle) }
+      await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+      #expect(decisions == (expected == .expired ? 0 : 1))
+      #expect(recording.outcomes == [expected])
+      let paused = expected == .completed || expected == .dropped
+      #expect(lifecycle.tiling == (paused ? .restoring : .active))
+    }
+  }
+
+  @Test func synchronousShortcutsFinishUnlessTheyPassedOwnershipToTheWorker() {
+    let local = Recording()
+    local.trace().measure(.shortcut) { InteractionTrace.current?.feedback() }
+    #expect(
+      local.events == [
+        .begin(.shortcut), .firstSubmission, .end(.shortcut, .init()), .outcome(.completed),
+      ])
+
+    let queued = Recording()
+    queued.trace().measure(.shortcut) {
+      InteractionTrace.execute(InteractionTrace.enqueue()) {
+        InteractionTrace.current?.finish(.refused)
+      }
+    }
+    #expect(queued.outcomes == [.refused])
   }
 
   @Test func cancelledBeforeWorkerStartClosesOnlyTheQueue() {

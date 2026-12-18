@@ -207,6 +207,23 @@ public enum WindowActions {
   /// Points one Wider, Narrower, Taller or Shorter step resizes by.
   public static let resizeStep: CGFloat = 50
 
+  /// A no-change step ends a held resize, but only a failed placement refuses the command.
+  package static func adjustFocused<Target, Failure>(
+    settling: Bool, target: @autoclosure () -> Target?, unavailable: () -> Void,
+    place: (Target, inout [Failure]) -> Bool, finish: ([Failure]) -> Void
+  ) -> Bool {
+    guard !settling, let target = target() else {
+      InteractionTrace.current?.finish(.refused)
+      unavailable()
+      return false
+    }
+    var failures: [Failure] = []
+    let changed = place(target, &failures)
+    if !failures.isEmpty { InteractionTrace.current?.finish(.refused) }
+    finish(failures)
+    return changed && failures.isEmpty
+  }
+
   /// `plan`, with the state to put back if the desktop cannot carry the step out.
   public static func begin(
     _ action: WindowAction, model: inout SpaceModel, setup: SetupTracker, context: ActionContext

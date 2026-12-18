@@ -399,13 +399,23 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   func rename(_ name: WindowName, to input: String?) {
+    let trace = InteractionTrace.enqueue()
     perform {
-      guard self.timer != nil, let input, self.allowsAction(),
-        self.name(of: name.window)?.canRename(from: name) == true
-      else { return }
-      _ = self.apps[name.window.pid]?.routes.rename(name, to: input)
-      self.restart.edited(name.window)
-      self.publish()
+      InteractionTrace.execute(trace) {
+        guard let input else {
+          trace?.finish(.cancelled)
+          return
+        }
+        guard self.timer != nil, self.allowsAction(),
+          self.name(of: name.window)?.canRename(from: name) == true
+        else {
+          trace?.finish(.dropped)
+          return
+        }
+        _ = self.apps[name.window.pid]?.routes.rename(name, to: input)
+        self.restart.edited(name.window)
+        self.publish()
+      }
     }
   }
 
@@ -583,7 +593,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         InteractionTrace.current?.finish(.dropped)
         return
       }
-      DispatchQueue.main.async { [working = self.working, moves = self.setup.moves] in
+      InteractionTrace.decideOnMain { [working = self.working, moves = self.setup.moves] in
         save(working, moves)
       }
     }
@@ -634,7 +644,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   func requestTilingToggle(_ toggle: @escaping @MainActor @Sendable () -> Void) {
-    command { DispatchQueue.main.async(execute: toggle) }
+    command { InteractionTrace.decideOnMain(toggle) }
   }
 
   /// Menus, bars and keys share this queue. A changed resize returns its target for the
@@ -950,7 +960,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       resize = ResizeTarget.resolve(
         in: session, pinned: pinned, dragging: dragging,
         layout: layout(of: pinned?.space ?? model.focusedSpace), tracker: self)
-      guard resize != nil else { return nil }
+      guard resize != nil else {
+        if pinned != nil { InteractionTrace.current?.finish(.dropped) }
+        return nil
+      }
     }
     switch action {
     case .restoreWindowLayouts:
@@ -1125,26 +1138,25 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func adjustFocused(_ adjust: (inout SpaceLayoutState, inout LayoutInput) -> Bool)
     -> Bool
   {
-    guard !settling,
-      let target = plan()?.targets.first(where: { $0.space == model.focusedSpace })
-    else {
-      refuseWhileDisplaysChange()
-      return false
-    }
-    var report = FrameReport()
-    var failures: [WindowMessage] = []
-    var changed = false
-    let raised = tile(target.space, on: target.screen, report: &report, failures: &failures) {
-      state, input in
-      changed = adjust(&state, &input)
-    }
-    restack(raised.map { [$0] } ?? [])
-    if !failures.isEmpty {
-      InteractionTrace.current?.finish(.refused)
-      self.report { label in failures.map { $0(label) }.joined(separator: "; ") }
-    }
-    publish()
-    return changed && failures.isEmpty
+    WindowActions.adjustFocused(
+      settling: settling, target: plan()?.targets.first { $0.space == model.focusedSpace },
+      unavailable: refuseWhileDisplaysChange,
+      place: { target, failures in
+        var report = FrameReport()
+        var changed = false
+        let raised = tile(target.space, on: target.screen, report: &report, failures: &failures) {
+          state, input in
+          changed = adjust(&state, &input)
+        }
+        restack(raised.map { [$0] } ?? [])
+        return changed
+      },
+      finish: { (failures: [WindowMessage]) in
+        if !failures.isEmpty {
+          self.report { label in failures.map { $0(label) }.joined(separator: "; ") }
+        }
+        publish()
+      })
   }
 
   /// Starts observing. Space order, the shown Space and windows hidden by an earlier session
