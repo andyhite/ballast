@@ -9,6 +9,7 @@ final class SessionDiscovery {
   private var placements: [WindowID: SessionMatcher.Placement] = [:]
   private var fixed: Set<WindowID> = []
   private var saved: [SessionHint] = []
+  private var checkpointed: (spaces: [Space], anchors: [WindowID: WindowAnchor])?
   private var refresh = Date.distantPast
   private var titleChanges: Set<String> = []
   private var evidence = Batch(identities: [:], completeApps: [])
@@ -23,6 +24,7 @@ final class SessionDiscovery {
     placements.removeAll()
     fixed.removeAll()
     saved.removeAll()
+    checkpointed = nil
     refresh = .distantPast
     titleChanges.removeAll()
     evidence = Batch(identities: [:], completeApps: [])
@@ -63,6 +65,7 @@ final class SessionDiscovery {
     guard store.trackingGeneration != nil else { return }
     if !delta.isEmpty { changed() }
     for id in delta.removed {
+      checkpointed = nil
       placements[id] = nil
       self.fixed.remove(id)
       firstSeen[id] = nil
@@ -84,6 +87,7 @@ final class SessionDiscovery {
     titles.cancel(id)
     guard placements[id] != nil else { return }
     placements[id] = .edited
+    checkpointed = nil
     restoration.preserveOrder(of: id)
     restoration.supersedeDeferred(for: id)
     changed()
@@ -205,6 +209,7 @@ final class SessionDiscovery {
       evidence.updateTitles(batch)
     }
     let now = store.now
+    checkpointed = nil
     // Ignore can change while a tracked window is absent from the evidence batch.
     for id in evidence.ignored { restoration.preserveOrder(of: id) }
     let arrivals = evidence.identities.map { key, identity in
@@ -245,12 +250,22 @@ final class SessionDiscovery {
       if store.trackingGeneration != generation { reset() }
       return
     }
+    let spaces = session.model.spaces
+    if let checkpointed, restoration.retired.isEmpty, checkpointed.spaces == spaces,
+      checkpointed.anchors == session.anchors, restoration.nicknamesMatch(tracker)
+    {
+      return
+    }
+    checkpointed = nil
     let verified = restoration.checkpoint(session) { tracker.name(of: $0)?.nickname }
-    guard verified != saved || !restoration.retired.isEmpty,
-      let token = store.checkpoint(verified, closed: restoration.retired, generation: generation)
-    else { return }
-    self.generation = token
-    saved = verified
-    restoration.saved()
+    if verified != saved || !restoration.retired.isEmpty {
+      guard
+        let token = store.checkpoint(verified, closed: restoration.retired, generation: generation)
+      else { return }
+      self.generation = token
+      saved = verified
+      restoration.saved()
+    }
+    checkpointed = (spaces, session.anchors)
   }
 }

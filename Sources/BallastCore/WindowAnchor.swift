@@ -112,7 +112,7 @@ extension LayoutInput {
 }
 
 /// Keep the denominator with the committed frames, not the next display configuration.
-struct AnchorArea: Sendable {
+struct AnchorArea: Equatable, Sendable {
   let screen: UInt32
   let size: CGSize
   let layout: LayoutName

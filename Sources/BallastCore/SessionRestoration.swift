@@ -474,6 +474,10 @@ package struct SessionRestoration {
     return result
   }
 
+  package func nicknamesMatch(_ tracker: some WindowTracking) -> Bool {
+    live.allSatisfy { tracker.name(of: $0.key)?.nickname == $0.value.nickname }
+  }
+
   /// A checkpoint can reflect a move or reorder, but only discovery advances lastSeen.
   package mutating func checkpoint(
     _ session: SpaceSession, nickname: (WindowID) -> String?

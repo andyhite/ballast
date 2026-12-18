@@ -304,6 +304,28 @@ private func stackHints(_ ids: [WindowID] = [a, b, c], in space: SpaceID = home)
     #expect(Set(saved.map(\.id)).isDisjoint(with: hints.map(\.id)))
   }
 
+  @Test func unchangedPollStillTracksNicknameAndAnchorOnlyEdits() throws {
+    let store = try launch(time: 0)
+    let run = Run(store: store)
+    run.list([a])
+    try run.pass()
+    let token = try #require(store.generation)
+    let original = try stored
+    for _ in 0..<10 { run.tick() }
+    #expect(store.generation == token)
+    #expect(try stored == original)
+    run.rename(a, "Notes")
+    run.checkpoint()
+    #expect(store.load(try #require(store.generation)).first?.nickname == "Notes")
+    run.session.anchors[a] = WindowAnchor(width: 0.5, height: nil)
+    run.checkpoint()
+    let next = Run(store: try launch())
+    next.list([a])
+    try next.pass()
+    #expect(next.desk.tracker.name(of: a)?.nickname == "Notes")
+    #expect(next.session.anchors[a]?.width == 0.5)
+  }
+
   @Test func liveLabelsAndGroupsRoundTripWithoutBecomingIdentity() throws {
     let store = try launch(time: 0)
     let first = Run(store: store)

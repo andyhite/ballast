@@ -364,7 +364,11 @@ public struct StrandedSpaces: Error, Equatable, Sendable, CustomStringConvertibl
 /// matches only the live window with the same number in the same process (pid and start
 /// time); titles play no part, so a reused pid or window number never matches.
 public struct Recovery: Sendable {
-  private var placement: [WindowKey: (space: SpaceID, rank: Int)] = [:]
+  private struct Slot: Equatable {
+    let space: SpaceID
+    let rank: Int
+  }
+  private var placement: [WindowKey: Slot] = [:]
   /// Saved float state per window; absent when the state did not record one.
   private var floats: [WindowKey: Bool] = [:]
   /// Live identities that anchor late arrivals, including new windows at a Space transfer.
@@ -388,12 +392,17 @@ public struct Recovery: Sendable {
     }
   }
 
+  /// Interleaving depends on the original slots and surviving matches, not retry deadlines.
+  func sameCheckpoint(as other: Recovery) -> Bool {
+    leftover == other.leftover && placed == other.placed && placement == other.placement
+  }
+
   /// Placement and intermediate saves both compare tile ranks, not member offsets.
   /// A detached member must never become a predecessor of its pending siblings.
   private mutating func indexSlots(in space: RecoveryState.SavedSpace) {
     let id = SpaceID(rawValue: space.id)
     for (rank, key) in space.windows.enumerated() {
-      placement[key] = (id, rank)
+      placement[key] = Slot(space: id, rank: rank)
     }
     for group in space.stackGroups {
       let slot = placement[group.members[0]]

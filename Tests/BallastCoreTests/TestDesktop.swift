@@ -83,6 +83,8 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   private let directory: URL
   var failSaves = false
   var failSaveAt: Int?
+  var checkpoint: RecoveryCheckpoint?
+  private(set) var constructions = 0
   var unnameable: Set<WindowID> = []
   var savedKeys: [WindowID: WindowKey] = [:]
   private(set) var missingKeys: [WindowID] = []
@@ -130,11 +132,22 @@ final class TestDesktop<Client: ConcealClient>: CompareDesktop {
   func destination(of window: WindowID) -> CGRect? { destinations[window] }
 
   func persist(_ state: RecoveryState) -> Bool {
-    guard !failSaves, written.count != failSaveAt, (try? store.save(state)) != nil else {
+    constructions += 1
+    func write() throws {
+      guard !failSaves, written.count != failSaveAt else { throw CocoaError(.fileWriteUnknown) }
+      try store.save(state)
+      written.append(state)
+    }
+    do {
+      if let checkpoint {
+        try checkpoint.persist(state, write: write)
+      } else {
+        try write()
+      }
+      return true
+    } catch {
       return false
     }
-    written.append(state)
-    return true
   }
 
   func willMove(

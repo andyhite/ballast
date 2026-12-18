@@ -107,6 +107,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private let onChange: @Sendable (ObserverState) -> Void
   private var updates = ObserverUpdates<ObserverState, AXUIElement>()
+  private var summaries = ObserverSummaries()
   /// The last tile pass or Space switch, in words; a failed switch says why.
   private let onReport: @Sendable (String) -> Void
   private let onCommandRefusal: @Sendable (String) -> Void
@@ -188,7 +189,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private let store = RecoveryStore()
   /// What the last session left that no live window has matched yet.
   private var recovery = Recovery()
-  private var saved: RecoveryState?
+  private var checkpoint = RecoveryCheckpoint()
   private var savedKeys: [WindowID: WindowKey] = [:]
   private let sessionStore: SessionStore
   private lazy var restart = SessionDiscovery(store: sessionStore)
@@ -1187,7 +1188,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .hold(let why): return refused(why)
     case .manage(let state): recovery = Recovery(state)
     }
-    saved = nil
+    checkpoint = RecoveryCheckpoint()
     savedKeys.removeAll()
     session = SpaceSession(model: SpaceModel(configuration: config))
     asleep = false
@@ -3002,18 +3003,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Writes the recovery state when it changed.
   @discardableResult
-  private func save() -> Bool {
-    let written = session.save(to: desktop())
-    if written, timer != nil || paused { restart.checkpoint(session, tracker: self) }
+  private func save(publishing: Bool = false) -> Bool {
+    guard timer != nil || paused else { return true }
+    let written = checkpoint.save(session, to: desktop(), publishing: publishing)
+    if written { restart.checkpoint(session, tracker: self) }
     return written
   }
 
   /// False when the state could not be written.
   private func persist(_ state: RecoveryState) -> Bool {
-    guard timer != nil || paused, state != saved else { return true }
+    guard timer != nil || paused else { return true }
     do {
-      try store.save(state)
-      saved = state
+      try checkpoint.persist(state) { try store.save(state) }
       return true
     } catch {
       windowLog.error("recovery state not saved: \(error.localizedDescription, privacy: .public)")
@@ -3542,7 +3543,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func publish() {
     guard !paused else { return }
-    save()
+    save(publishing: true)
     updates.request()
   }
 
@@ -3562,74 +3563,27 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func snapshot() -> ObserverState {
-    let windows = model.spaces.flatMap { space in
-      let layout = layout(of: space.id)
-      let maximized = session.layoutState(for: space.id)?.maximized
-      let marksOverflow = isShown(space.id) && layout != .monocle && layout != .scrolling
-      return space.windows.map { id in
-        WindowSummary(
-          id: id, app: apps[id.pid]?.info.name ?? "pid \(id.pid)",
-          title: apps[id.pid]?.routes.title(of: id) ?? "",
-          name: apps[id.pid]?.routes.name(of: id),
-          space: space.id, active: id == space.lastFocus, listed: isPresent(id),
-          concealed: concealer.concealed[id] != nil, floating: space.floating.contains(id),
-          maximized: maximized == id,
-          overflowed: marksOverflow && overflowed.contains(id) && concealer.concealed[id] != nil
-            && apps[id.pid]?.info.running?.isHidden != true,
-          inLayout: session.reflows.included(id, in: space.id),
-          stack: layout == .floating ? nil : space.stackGroup(containing: id),
-          anchor: session.anchors[id], anchorOutcome: session.anchorOutcome(for: id),
-          canCaptureAnchor: session.anchorSource(for: id, in: space.id) != nil)
-      }
-    }
-    let spaces = model.spaces.map {
-      SpaceSummary(
-        id: $0.id, name: $0.name, screen: setup.current?.display(of: $0.id),
-        shown: isShown($0.id), focused: $0.id == model.focusedSpace, layout: layout(of: $0.id),
-        preview: preview(of: $0))
-    }
+    summaries.update(
+      session, screens: screens, config: config, working: working,
+      minimums: applier.learnedMinimums,
+      identity: { id in
+        let app = apps[id.pid]
+        return (
+          app?.info.name ?? "pid \(id.pid)", app?.routes.title(of: id) ?? "",
+          app?.routes.name(of: id), isPresent(id)
+        )
+      }, hidden: { apps[$0]?.info.running?.isHidden == true })
     return ObserverState(
-      windows: windows, spaces: spaces, placement: setup.current?.placement,
+      windows: summaries.windows, spaces: summaries.spaces, placement: setup.current?.placement,
       moves: setup.moves, working: working,
       comparison: session.comparison.id == nil ? nil : session.comparison,
-      comparisonRefusals: pickerRefusals(windows),
+      comparisonRefusals: pickerRefusals(summaries.windows),
       trouble: TroubleState(
         cooling: gate.cooling, concealer: concealer,
         pending: recovery.pending(live: isLive) + session.pendingComparisonReturns,
         stranded: session.stranded(desktop: desktop()),
         runningName: { NSRunningApplication(processIdentifier: $0)?.localizedName },
         name: { apps[$0]?.info.name }))
-  }
-
-  /// Reuse the tile pass for shown Spaces. Project hidden ones from their restore frames
-  /// so sending a window or changing layouts updates the miniature without any AX reads.
-  private func preview(of space: Space) -> [WindowFrame] {
-    guard !space.windows.isEmpty, let resolved = setup.current?.resolution.spaces[space.id],
-      let display = setup.current?.placement.displays[resolved.role],
-      let screen = screens.first(where: { $0.id == display })
-    else { return [] }
-    if isShown(space.id) {
-      guard let placed = placedFrames[space.id] else { return [] }
-      let work = LayoutGeometry.workArea(
-        bounds: screen.visible, reserved: screen.reserved(autoHide: config.barAutoHide),
-        gap: CGFloat(config.innerGap),
-        outerGap: CGFloat(config.outerGap))
-      var arrangement = Arrangement(workArea: work.area)
-      arrangement.tiles = placed
-      arrangement.raised = space.lastFocus
-      return SpaceSummary.preview(arrangement, focus: space.lastFocus)
-    }
-    var frames: [WindowID: CGRect] = [:]
-    let members = space.windows.filter { id in
-      guard let frame = concealer.concealed[id]?.restore else { return false }
-      frames[id] = frame
-      return true
-    }
-    guard !members.isEmpty else { return [] }
-    let input = layoutInput(screen, windows: members, floating: space.floating, frames: frames)
-    var state = session.layoutState(for: space.id, resolved: resolved, config: config)
-    state.select(working.layout(of: space.id, resolved: resolved))
-    return state.preview(of: space, input: input)
   }
 
   /// Non-timeout write refusals show up in the frame readback.

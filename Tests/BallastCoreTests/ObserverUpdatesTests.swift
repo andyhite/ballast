@@ -27,6 +27,28 @@ import Testing
     #expect(delivered == [1, 2, 2] && reads == 5)
   }
 
+  @Test func coolingAndRecoveryReachTheMenuWithAnUnchangedListing() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now })
+    let updates = ObserverUpdates<TroubleState, Int>()
+    var delivered: [[Int32: String]] = []
+    func poll() {
+      updates.poll { updates.request() }
+      updates.flush(
+        snapshot: {
+          TroubleState(cooling: gate.cooling, concealer: Concealer(), pending: []) { _ in "Editor" }
+        }, onChange: { delivered.append($0.unresponsive) }, refreshFocus: {})
+    }
+    poll()
+    _ = gate.ask(1) { Result<Void, FrameError>.failure(.unresponsive) }
+    poll()
+    poll()
+    now += OwnerGate.cooldown
+    _ = gate.ask(1) { Result<Void, FrameError>.success(()) }
+    poll()
+    #expect(delivered == [[:], [1: "Editor"], [:]])
+  }
+
   @Test func liveFocusWinsOverLateHintsAndHiddenOutline() throws {
     var (session, desktop) = try SpaceTransitionTests().start()
     let first = WindowID(pid: 10, number: 1)
