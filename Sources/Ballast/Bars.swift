@@ -10,12 +10,6 @@ final class BarHost {
   private var globalMonitor: Any?
   private var menuDepth = 0
 
-  func isShown(on screen: UInt32) -> Bool {
-    panels[screen]?.presentation.phase == .shown
-  }
-
-  func hasPanel(on screen: UInt32) -> Bool { panels[screen] != nil }
-
   func cancelDrags() {
     for panel in panels.values { panel.presentation.drag?.cancel() }
   }
@@ -24,40 +18,45 @@ final class BarHost {
     for panel in panels.values { panel.presentation.drag?.validate(state) }
   }
 
-  func buttonChanged(on screen: UInt32) {
-    panels[screen]?.presentation.drag?.cancel()
-  }
-
   func update(_ screens: [ScreenArea], primaryHeight: CGFloat, controller: Controller) {
     cancelDrags()
     let config = controller.config
+    let targets = controller.spaceBarTargets
     var frames: [UInt32: CGRect] = [:]
     for screen in screens {
       if let panel = screen.barPanel(autoHide: config.barAutoHide) {
-        frames[screen.id] = ScreenArea.flip(panel, primaryHeight)
+        frames[screen.id] = panel
       }
     }
     for (id, panel) in panels where frames[id] == nil {
+      targets.remove(panel.presentation)
       panel.cancelPending()
       panel.close()
       panels[id] = nil
     }
-    for (id, frame) in frames {
-      if let panel = panels[id] {
+    for (id, bounds) in frames {
+      let frame = ScreenArea.flip(bounds, primaryHeight)
+      let panel: BarPanel
+      if let existing = panels[id] {
+        panel = existing
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         panel.presentation.slideDistance = frame.height
         panel.configure(config)
       } else {
         let presentation = BarPresentation(config: config)
         presentation.slideDistance = frame.height
-        let panel = BarPanel(
+        targets.setOrigin(bounds.origin, for: presentation)
+        panel = BarPanel(
           frame: frame, presentation: presentation,
           content: BarView(controller: controller, screen: id, presentation: presentation))
-        panel.visibilityChanged = { [weak controller] in controller?.pushSpaceBar() }
         panels[id] = panel
         panel.configure(config)
         panel.orderFrontRegardless()
       }
+      panel.visibilityChanged = { [presentation = panel.presentation] in
+        targets.setOrigin(bounds.origin, for: presentation)
+      }
+      panel.visibilityChanged()
     }
     let monitor = config.barAutoHide && !panels.isEmpty
     if monitor != (localMonitor != nil) { monitorPointer(monitor) }
@@ -331,7 +330,7 @@ struct BarView: View {
         if !entries.isEmpty {
           HStack(spacing: 2) {
             SpaceBarRow(
-              entries: entries, screen: screen, controller: controller,
+              entries: entries, presentation: presentation, controller: controller,
               target: presentation.drag?.destination)
             if let id = controller.state.comparisonID(on: screen) {
               CompareButton { controller.dismissComparison(id) }
@@ -346,7 +345,8 @@ struct BarView: View {
           WindowBar(
             windows: windows, presentation: presentation, state: controller.state,
             perform: controller.perform,
-            buttons: { controller.spaceBarItems[screen] ?? [:] }, miniature: controller.miniature,
+            buttons: { controller.spaceBarTargets.buttons(in: presentation) },
+            miniature: controller.miniature,
             rename: controller.renameWindow, clear: controller.clearNickname
           )
           .modifier(Island(strength: controller.barTint, color: controller.barTintColor))
@@ -395,7 +395,7 @@ struct CompareButton: View {
 /// One drop target per Space, including empty Spaces. Window shortcuts live in its menu.
 private struct SpaceBarRow: View {
   let entries: [SpaceBarEntry]
-  let screen: UInt32
+  let presentation: BarPresentation
   let controller: Controller
   let target: SpaceID?
   @Namespace private var selection
@@ -449,9 +449,11 @@ private struct SpaceBarRow: View {
           .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
           } action: {
-            controller.placeSpaceBarItem(entry.id, on: screen, at: $0)
+            controller.spaceBarTargets.place(entry.id, in: presentation, at: $0)
           }
-          .onDisappear { controller.placeSpaceBarItem(entry.id, on: screen, at: nil) }
+          .onDisappear {
+            controller.spaceBarTargets.place(entry.id, in: presentation, at: nil)
+          }
         }
       }
       .fixedSize()

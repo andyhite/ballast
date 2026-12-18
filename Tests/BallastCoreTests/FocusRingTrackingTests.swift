@@ -93,6 +93,7 @@ struct FocusRingTrackingTests {
   @Test func losingFocusDiscardsThePanelEvenIfTheSameWindowReturns() {
     var ring = renderedRing()
     #expect(ring.show(nil, destination: nil).scheduleRender)
+    #expect(ring.placed == nil)
     #expect(ring.beginRender().0 == nil)
     let returning = ring.show(initial, destination: nil)
     #expect(returning.move == nil)
@@ -113,5 +114,60 @@ struct FocusRingTrackingTests {
     #expect(ring.beginRender().reorder == true)
     #expect(ring.beginRender().reorder == false)
     #expect(ring.show(initial, destination: nil).move?.panel == 42)
+  }
+
+  @Test func provenIdenticalFocusAndDestinationDoNothing() {
+    var ring = renderedRing()
+    let unchanged = ring.show(initial, destination: nil)
+    #expect(unchanged.move == nil && !unchanged.scheduleRender)
+    let target = DropPreview(frame: frame, window: nil)
+    let preview = ring.show(initial, destination: target)
+    #expect(preview.move == nil && preview.scheduleRender)
+    let same = ring.show(initial, destination: target)
+    #expect(same.move == nil && !same.scheduleRender)
+  }
+
+  @Test func movingAwayAndBackMovesBothTimes() {
+    var ring = renderedRing()
+    #expect(ring.show(moved, destination: nil).move != nil)
+    #expect(ring.show(initial, destination: nil).move?.origin == CGPoint(x: 97, y: 57))
+    #expect(ring.show(initial, destination: nil).move == nil)
+  }
+
+  @Test func failedMoveForgetsThePositionAndRetriesOnce() {
+    var ring = renderedRing()
+    #expect(ring.show(moved, destination: nil).move != nil)
+    #expect(ring.moveFailed() == true)
+    #expect(ring.moveFailed() == false)
+    #expect(ring.placed == nil)
+    #expect(ring.show(moved, destination: nil).move != nil)
+  }
+
+  @Test func renderThatSkippedItsMoveKeepsTheWorkersPosition() {
+    var ring = renderedRing()
+    _ = ring.show(moved, destination: nil)
+    let snapshot = ring.beginRender()
+    #expect(snapshot.placed == CGPoint(x: -53, y: 77))
+    // The worker moved back mid-render; the skipped render must not overwrite that.
+    _ = ring.show(initial, destination: nil)
+    #expect(ring.finishRender(moved, panel: 42, width: 2, moved: false).move == nil)
+    #expect(ring.placed == CGPoint(x: 97, y: 57))
+  }
+
+  @Test func renderedMoveRecordsItsOriginAndCatchesUp() {
+    var ring = renderedRing()
+    _ = ring.show(initial, destination: nil)
+    _ = ring.beginRender()
+    _ = ring.show(moved, destination: nil)
+    #expect(ring.finishRender(initial, panel: 42, width: 2).move?.origin == CGPoint(x: -53, y: 77))
+    #expect(ring.placed == CGPoint(x: -53, y: 77))
+  }
+
+  @Test func failedMoveWithAPendingDestinationCannotSuppressFallback() {
+    var ring = renderedRing()
+    let effect = ring.show(moved, destination: DropPreview(frame: frame, window: nil))
+    #expect(effect.scheduleRender && effect.move != nil)
+    #expect(ring.moveFailed() == false)
+    #expect(ring.beginRender().placed == nil)
   }
 }

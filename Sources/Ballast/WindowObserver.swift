@@ -205,11 +205,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private var dragTimer: CFRunLoopTimer?
   /// The attached window whose hand move is waiting for the mouse button to come up.
   private var attachedWatch: WindowID?
-  /// Each Space Bar destination's Space and frame, from the main thread.
-  private var spaceBar: [(SpaceID, CGRect)] = []
+  private let spaceBar: SpaceBarTargets
 
   init(
-    slides: SlideOverlay, sessionStore: SessionStore,
+    slides: SlideOverlay, sessionStore: SessionStore, spaceBar: SpaceBarTargets,
     onChange: @escaping @Sendable (ObserverState) -> Void,
     onReport: @escaping @Sendable (String) -> Void,
     onCommandRefusal: @escaping @Sendable (String) -> Void,
@@ -218,6 +217,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) {
     self.slides = slides
     self.sessionStore = sessionStore
+    self.spaceBar = spaceBar
     self.onChange = onChange
     self.onReport = onReport
     self.onCommandRefusal = onCommandRefusal
@@ -598,8 +598,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
   }
-  /// Takes where each Space Bar destination is, for drops.
-  func setSpaceBar(_ targets: [(SpaceID, CGRect)]) { perform { self.spaceBar = targets } }
 
   func miniature(_ placement: BarPlacement) async -> SpaceMiniature? {
     let start = epoch.issued
@@ -1615,15 +1613,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let pointer = CGEvent(source: nil)?.location,
       let space = model.spaceID(containing: drag.window).flatMap(model.space), isShown(space.id)
     else { return setOutline(nil) }
-    guard drag.needsPreview(frame: frame, pointer: pointer, outline: outline) else { return }
-    drag.end = frame
-    drag.pointer = pointer
-    self.drag = drag
+    let moved = drag.needsPreview(frame: frame, pointer: pointer, outline: outline)
+    guard let targets = spaceBar.preview(moved: moved) else { return }
+    if moved {
+      drag.end = frame
+      drag.pointer = pointer
+      self.drag = drag
+    }
     let frames = placedFrames[space.id] ?? []
     let target = drag.dropTarget(
       space: space.id, frames: frames, floats: space.floating,
       floating: space.floating.contains(drag.window) || layout(of: space.id) == .floating,
-      displays: dragDisplays, spaceBar: spaceBar)
+      displays: dragDisplays, spaceBar: targets)
     var next = preview
     let freeMove: Bool
     if case .display(let id) = target {
@@ -1716,7 +1717,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let outcome = drag.resolve(
       space: space.id, frames: placedFrames[space.id] ?? [], floats: space.floating,
       floating: space.floating.contains(id) || layout(of: space.id) == .floating,
-      displays: displays, spaceBar: spaceBar)
+      displays: displays, spaceBar: spaceBar.targets)
     windowLog.info("drop \(self.label(id), privacy: .public): \(String(describing: outcome))")
     switch outcome {
     case .none:

@@ -25,6 +25,9 @@ package struct FocusRingTracking: Sendable {
   private var destination: DropPreview?
   private var pending = false
   private var reorder = false
+  /// Where we last put the panel. Only our own successful moves and renders set it, never
+  /// a value read back from AppKit, which lags direct WindowServer moves.
+  package private(set) var placed: CGPoint?
   package private(set) var pendingTrace: InteractionTrace?
 
   package init() {}
@@ -37,6 +40,7 @@ package struct FocusRingTracking: Sendable {
     destination = target
     guard let next, matches(previous), panel != 0 else {
       panel = 0
+      placed = nil
       return Effect(scheduleRender: requestRender())
     }
     return Effect(move: move(to: next.frame), scheduleRender: targetChanged && requestRender())
@@ -51,21 +55,32 @@ package struct FocusRingTracking: Sendable {
     return Effect(scheduleRender: requestRender())
   }
 
-  package mutating func beginRender() -> (WindowFrame?, DropPreview?, reorder: Bool) {
+  package mutating func beginRender() -> (
+    WindowFrame?, DropPreview?, reorder: Bool, placed: CGPoint?
+  ) {
     defer { reorder = false }
     pendingTrace = nil
     pending = false
-    return (focus, destination, reorder)
+    return (focus, destination, reorder, placed)
   }
 
-  package mutating func finishRender(_ rendered: WindowFrame, panel: CGWindowID, width: CGFloat)
-    -> Effect
-  {
+  /// `moved` is false when the render skipped a move it knew was identical; the panel then
+  /// stays wherever the worker last put it.
+  package mutating func finishRender(
+    _ rendered: WindowFrame, panel: CGWindowID, width: CGFloat, moved: Bool = true
+  ) -> Effect {
     guard let focus, matches(rendered) else { return Effect() }
     self.panel = panel
     outset = width + FocusOutline.clearance
-    guard focus.frame.origin != rendered.frame.origin else { return Effect() }
+    guard moved else { return Effect() }
+    placed = origin(of: rendered.frame)
     return Effect(move: move(to: focus.frame))
+  }
+
+  /// The direct move failed, so the panel's position is unknown until a render places it.
+  package mutating func moveFailed() -> Bool {
+    placed = nil
+    return requestRender()
   }
 
   /// A failed direct move also needs a render, unless one is already queued.
@@ -79,7 +94,14 @@ package struct FocusRingTracking: Sendable {
     focus?.window == other?.window && focus?.frame.size == other?.frame.size
   }
 
-  private func move(to frame: CGRect) -> (CGWindowID, CGPoint) {
-    (panel, frame.insetBy(dx: -outset, dy: -outset).origin)
+  private func origin(of frame: CGRect) -> CGPoint {
+    frame.insetBy(dx: -outset, dy: -outset).origin
+  }
+
+  private mutating func move(to frame: CGRect) -> (panel: CGWindowID, origin: CGPoint)? {
+    let target = origin(of: frame)
+    guard placed != target else { return nil }
+    placed = target
+    return (panel, target)
   }
 }

@@ -222,8 +222,7 @@ final class Controller {
   @ObservationIgnored private var recordingCancellation: AnyCancellable?
   /// The held resize key's repeat chain; every press has its own lifetime.
   @ObservationIgnored private let held = HeldResize()
-  /// Each Space button's frame in its bar, per screen, for window drops.
-  @ObservationIgnored private(set) var spaceBarItems: [UInt32: [SpaceID: CGRect]] = [:]
+  let spaceBarTargets = SpaceBarTargets()
   /// Registered only when the user turns it on in Settings.
   private(set) var launchAtLogin = LaunchAtLogin(service: MainAppLoginItem())
   let sessionPreferences = SessionPreferences()
@@ -978,7 +977,7 @@ final class Controller {
   private func makeObserver() -> WindowObserver {
     if let observer { return observer }
     let observer = WindowObserver(
-      slides: slides, sessionStore: sessionPreferences.store,
+      slides: slides, sessionStore: sessionPreferences.store, spaceBar: spaceBarTargets,
       onChange: { state in
         DispatchQueue.main.async { [trace = InteractionTrace.current] in
           if self.state != state {
@@ -1030,36 +1029,11 @@ final class Controller {
   private func refreshBars() {
     let screens = managing ? Self.screens() : []
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0, controller: self)
-    // A closed panel's buttons may never report disappearing.
-    spaceBarItems = spaceBarItems.filter { bars.hasPanel(on: $0.key) }
-    pushSpaceBar()
   }
 
   func miniature(_ placement: BarPlacement) async -> SpaceMiniature? {
     guard managing, let observer else { return nil }
     return await observer.miniature(placement)
-  }
-
-  /// Where a Space button is in its screen's bar (top-left origin), or nil once it is gone.
-  func placeSpaceBarItem(_ space: SpaceID, on screen: UInt32, at frame: CGRect?) {
-    guard spaceBarItems[screen]?[space] != frame else { return }
-    bars.buttonChanged(on: screen)
-    spaceBarItems[screen, default: [:]][space] = frame
-    pushSpaceBar()
-  }
-
-  /// Button frames are relative to the hosting panel, including any slide travel.
-  func pushSpaceBar() {
-    var origins: [UInt32: CGPoint] = [:]
-    for screen in Self.screens() where bars.isShown(on: screen.id) {
-      origins[screen.id] = screen.barPanel(autoHide: config.barAutoHide)?.origin
-    }
-    observer?.setSpaceBar(
-      spaceBarItems.flatMap { screen, items in
-        origins[screen].map { origin in
-          items.map { ($0.key, $0.value.offsetBy(dx: origin.x, dy: origin.y)) }
-        } ?? []
-      })
   }
 
   func quit() {

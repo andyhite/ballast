@@ -136,6 +136,22 @@ private struct Fixture {
     #expect(model.space(f.source)?.stackGroups.isEmpty == true)
   }
 
+  @Test func changedButtonCancelsLocalDragBeforeDelivery() {
+    let fixture = Fixture()
+    let targets = SpaceBarTargets()
+    let bar = BarPresentation(config: .defaults)
+    targets.setOrigin(.zero, for: bar)
+    let rect = fixture.buttons[fixture.destination]
+    targets.place(fixture.destination, in: bar, at: rect)
+    let drag = fixture.drag()
+    bar.drag = drag
+    drag.move(to: fixture.button)
+    targets.place(fixture.destination, in: bar, at: rect)
+    #expect(drag.destination == fixture.destination)
+    targets.place(fixture.destination, in: bar, at: nil)
+    #expect(end(drag, fixture.button) == nil)
+  }
+
   @Test func fastReleaseSendsOnlyOnceWithoutLoading() async {
     let f = Fixture()
     let drag = f.drag { _ in

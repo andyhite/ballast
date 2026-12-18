@@ -55,7 +55,7 @@ final class FocusRing {
       // Keep the move under the lock so a newer frame can't overtake it.
       if let move = effect.move {
         guard WindowGeometry.moveOverlay(move.panel, to: move.origin) else {
-          return effect.scheduleRender || state.requestRender()
+          return state.moveFailed() || effect.scheduleRender
         }
         state.pendingTrace?.feedback()
       }
@@ -65,17 +65,18 @@ final class FocusRing {
   }
 
   private func render(redraw: Bool) {
-    let (trace, (focus, destination, reorder)) = tracking.withLock {
+    let (trace, (focus, destination, reorder, placed)) = tracking.withLock {
       ($0.pendingTrace, $0.beginRender())
     }
     InteractionTrace.interval(.overlay, using: trace) {
-      draw(focus, destination: destination, reorder: reorder, redraw: redraw)
+      draw(focus, destination: destination, reorder: reorder, placed: placed, redraw: redraw)
       trace?.feedback()
     }
   }
 
   private func draw(
-    _ focus: WindowFrame?, destination: DropPreview?, reorder: Bool, redraw: Bool
+    _ focus: WindowFrame?, destination: DropPreview?, reorder: Bool, placed: CGPoint?,
+    redraw: Bool
   ) {
     let targetChanged = redraw || self.destination != destination
     if self.focus?.window != focus?.window || self.focus?.frame.size != focus?.frame.size,
@@ -99,11 +100,11 @@ final class FocusRing {
     let width = FocusOutline.width(thickness, increaseContrast: contrast)
     let dropWidth: CGFloat = contrast ? 4 : 2
     let frame = FocusOutline.ring(around: focus.frame, width: width, primaryHeight: height)
-    ring.show(
+    let moved = ring.show(
       frame, height: height, width: width, placement: .below(focus.window.number), redraw: redraw,
-      reorder: reorder)
+      reorder: reorder, known: placed)
     let panel = CGWindowID(exactly: ring.windowNumber) ?? 0
-    updateTracking { $0.finishRender(focus, panel: panel, width: width) }
+    updateTracking { $0.finishRender(focus, panel: panel, width: width, moved: moved) }
     guard targetChanged else { return }
     guard let destination else { return highlight.orderOut(nil) }
     let landing = destination.window != nil
@@ -123,7 +124,7 @@ final class FocusRing {
     highlight.drawing.isLanding = landing
     highlight.show(
       target, height: height, width: landing ? width : dropWidth, placement: placement,
-      redraw: true)
+      redraw: true, known: highlight.placed)
   }
 }
 
@@ -138,6 +139,13 @@ private final class RingPanel: NSWindow {
 
   let drawing = RingView()
   private var placement: Placement?
+  /// Where `show` last put this panel. Trustworthy only for a panel nothing else moves.
+  private(set) var placed: CGPoint?
+
+  override func orderOut(_ sender: Any?) {
+    placed = nil
+    super.orderOut(sender)
+  }
 
   init(preview: Bool = false) {
     super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
@@ -154,20 +162,27 @@ private final class RingPanel: NSWindow {
     contentView = drawing
   }
 
+  /// `known` is where the caller proved this panel already sits, never an AppKit-read origin.
+  /// Returns whether the panel was moved.
+  @discardableResult
   func show(
     _ target: CGRect, height: CGFloat, width: CGFloat, placement: Placement, redraw: Bool,
-    reorder: Bool = false
-  ) {
+    reorder: Bool = false, known: CGPoint? = nil
+  ) -> Bool {
     drawing.width = width
     let origin = CGPoint(x: target.minX, y: height - target.maxY)
+    var moved = true
     if frame.size != target.size {
       setFrame(target, display: false)
       drawing.needsDisplay = true
+    } else if isVisible, known == origin {
+      moved = false
     } else if !WindowGeometry.moveOverlay(CGWindowID(exactly: windowNumber) ?? 0, to: origin) {
       setFrameOrigin(target.origin)
     }
+    placed = origin
     if redraw { drawing.needsDisplay = true }
-    guard reorder || !isVisible || self.placement != placement else { return }
+    guard reorder || !isVisible || self.placement != placement else { return moved }
     self.placement = placement
     level = placement == .spaceBar ? .floating : .normal
     switch placement {
@@ -178,6 +193,7 @@ private final class RingPanel: NSWindow {
     case .spaceBar:
       orderFrontRegardless()
     }
+    return moved
   }
 }
 
