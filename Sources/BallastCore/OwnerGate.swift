@@ -16,6 +16,18 @@ public final class OwnerGate {
   public static let cooldown: Double = 5
   /// Per message, not per window or batch.
   package static let slowAnswer: Double = 0.25
+  package static let discoveryTimeout = 0.075
+
+  /// Confined to a synchronous listing. A focus-driven listing keeps the normal timeout.
+  private struct Probe {
+    let pid: Int32
+    let started: Double
+    let sweep: ObservationSweep?
+    var deadline: Double?
+    var failed = false
+  }
+
+  private var probe: Probe?
 
   private let clock: () -> Double
   private let started: (Int32) -> Double?
@@ -47,6 +59,38 @@ public final class OwnerGate {
   /// Owners cooling down now. Reads only: no owner is asked.
   public var cooling: [Int32] { Array(stalled.keys).filter { !isAvailable($0) } }
 
+  package func discover<T>(
+    _ pid: Int32, started expected: Double, sweep: ObservationSweep?, trusted: () -> Bool,
+    _ read: () -> T?
+  ) -> T? {
+    guard isAvailable(pid), started(pid) == expected, trusted() else { return nil }
+    probe = Probe(pid: pid, started: expected, sweep: sweep)
+    defer { probe = nil }
+    guard let value = read(), probe?.failed == false, started(pid) == expected, trusted() else {
+      return nil
+    }
+    return value
+  }
+
+  /// AX timeouts belong to the exact receiver, not even to equal elements. Zero returns it
+  /// to the process default before any retained element can be used for a command.
+  package func withTimeout<T>(set: (Float) -> AXError, _ request: () -> T?) -> T? {
+    guard let probe, probe.sweep != nil else { return request() }
+    guard !probe.failed else { return nil }
+    let seconds = probe.deadline.map { $0 - clock() } ?? Self.discoveryTimeout
+    // A sub-millisecond remainder could round down to zero (the process default).
+    guard seconds >= 0.001, set(Float(seconds)) == .success else {
+      self.probe?.failed = true
+      return nil
+    }
+    let value = request()
+    guard set(0) == .success else {
+      self.probe?.failed = true
+      return nil
+    }
+    return value
+  }
+
   /// A late answer voids the batch just like a messaging timeout.
   public func ask<T>(_ pid: Int32, _ request: () -> Result<T, FrameError>) -> Result<T, FrameError>
   {
@@ -66,13 +110,20 @@ public final class OwnerGate {
   package func askAX(
     _ pid: Int32, category: InteractionTrace.Request = .read, _ request: () -> AXError
   ) -> AXError {
-    timed(pid, category, request) { $0 == .success ? nil : FrameError($0) } ?? .cannotComplete
+    timed(pid, category, request) { error in
+      if error == .apiDisabled { probe?.failed = true }
+      return error == .success ? nil : FrameError(error)
+    } ?? .cannotComplete
   }
 
   private func timed<T>(
     _ pid: Int32, _ category: InteractionTrace.Request, _ request: () -> T,
     failure: (T) -> FrameError?
   ) -> T? {
+    if let probe, probe.failed || probe.pid != pid {
+      self.probe?.failed = true
+      return nil
+    }
     guard isAvailable(pid) else { return nil }
     if let trace = InteractionTrace.current {
       trace.request(category)
@@ -83,8 +134,18 @@ public final class OwnerGate {
     let end = clock()
     let elapsed = end - start
     let error = failure(result)
-    if elapsed <= Self.slowAnswer && error != .unresponsive { return result }
-    stalled[pid] = (end + Self.cooldown, started(pid))
+    if let sweep = probe?.sweep {
+      // A long idle list of fast replies isn't a hang. Once input queues, share one
+      // budget starting with the in-progress message, not a fresh timeout per child.
+      if probe?.deadline == nil, sweep.hasPending {
+        probe?.deadline = start + Self.discoveryTimeout
+      }
+      if let deadline = probe?.deadline, end > deadline { probe?.failed = true }
+    }
+    let limit = probe?.sweep == nil ? Self.slowAnswer : Self.discoveryTimeout
+    if elapsed <= limit && error != .unresponsive { return result }
+    probe?.failed = true
+    stalled[pid] = (end + Self.cooldown, probe?.started ?? started(pid))
     let milliseconds = String(format: "%.3f", elapsed * 1000)
     logCooldown("AX cooldown: pid \(pid), elapsed \(milliseconds) ms, succeeded \(error == nil)")
     return nil

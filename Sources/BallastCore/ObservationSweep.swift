@@ -6,6 +6,7 @@ package final class ObservationSweep {
   private let loop: CFRunLoop
   private let mode: CFRunLoopMode
   private let pending = Atomic<Int>(0)
+  var hasPending: Bool { pending.load(ordering: .sequentiallyConsistent) > 0 }
   package private(set) var running = false
 
   package init(loop: CFRunLoop, mode: CFRunLoopMode = .defaultMode) {
@@ -56,7 +57,7 @@ package final class ObservationSweep {
         while let owner = first.popFirst() ?? later.popFirst() {
           guard isCurrent() else { break }
           scan(owner, live)
-          if pending.load(ordering: .sequentiallyConsistent) > 0 {
+          if hasPending {
             continuing = true
             enqueue(advance)
             return
@@ -66,7 +67,7 @@ package final class ObservationSweep {
         running = false
       }
     }
-    if pending.load(ordering: .sequentiallyConsistent) > 0 {
+    if hasPending {
       enqueue(advance)
     } else {
       advance()

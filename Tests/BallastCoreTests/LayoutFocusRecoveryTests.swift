@@ -1,5 +1,6 @@
 import BallastCore
 import CoreGraphics
+import Foundation
 import Testing
 
 extension LayoutFocusTests {
@@ -18,8 +19,8 @@ extension LayoutFocusTests {
       session = start
       key = LayoutKey(space: fixture.one, role: .builtIn)
       screen = original.screens[0].id
-      desk = TestDesktop(
-        GatedClient(original.client, gate: OwnerGate(clock: clock)), screens: original.screens)
+      let gate = OwnerGate(clock: clock, started: { _ in 1 })
+      desk = TestDesktop(GatedClient(original.client, gate: gate), screens: original.screens)
       session.remove(WindowID(pid: 10, number: 2))
       add(b)
       session.model.focus(a)
@@ -103,6 +104,25 @@ extension LayoutFocusTests {
     #expect(scene.session.placedFrames[scene.key.space]?.map(\.window) == [scene.a, scene.b])
     #expect(!client.moved.dropFirst(before).contains(scene.editor))
     #expect(scene.desk.activated == (focus == .activate ? [scene.b] : []))
+  }
+
+  @Test func discoveryCooldownRefusesARequiredMonocleHide() throws {
+    var scene = try Desktop()
+    _ = try scene.place(.monocle).get()
+    let before = scene.session.model
+    let frames = scene.desk.client.base.frames
+    let gate = scene.desk.client.gate
+    let pid = scene.a.pid
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    let listing = gate.discover(
+      pid, started: 1, sweep: sweep, trusted: { true },
+      {
+        gate.askAX(pid, category: .list) { .cannotComplete }
+      })
+    #expect(listing == nil && gate.cooling == [pid])
+    #expect(scene.place(.monocle, focus: .activate) == .failure(.notPrepared))
+    #expect(scene.session.model == before && scene.desk.activated.isEmpty)
+    #expect(scene.desk.client.base.frames == frames)
   }
 
   @Test(arguments: [true, false], [LayoutFocus.activate, .observed])

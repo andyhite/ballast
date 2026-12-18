@@ -1336,16 +1336,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     else { return }
     let pid = app.processIdentifier
     var created: AXObserver?
-    guard AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
+    guard let started = Self.processStart(pid),
+      AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
     else { return }
     let element = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-    for event in DesktopOutline.Event.allCases {
-      let result = gate.askAX(pid, category: .notification) {
-        AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
+    let registered = gate.discover(
+      pid, started: started, sweep: sweep, trusted: AXIsProcessTrusted
+    ) {
+      DesktopOutline.Event.allCases.allSatisfy { event in
+        gate.askAX(pid, category: .notification) {
+          gate.message(to: element) {
+            AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
+          }
+        } == .success
       }
-      guard result == .success else { return }
     }
+    guard registered == true else { return }
     dock = (app, observer)
     CFRunLoopAddSource(runLoop, AXObserverGetRunLoopSource(observer), .defaultMode)
   }
@@ -1938,7 +1944,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
   private func reconcile(
-    _ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil, isPoll: Bool = false
+    _ app: App, alive: Set<WindowID>?, created: AXUIElement? = nil, isPoll: Bool = false,
+    forFocus: Bool = false
   ) {
     var discovery = app.discovery
     let wasComplete = app.complete
@@ -1951,14 +1958,19 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var titles = restart.titles
     var changedTitles: [WindowID: String] = [:]
     var direct = created
-    let change = gate.complete(app.info.pid) { () -> NativeTabRouting<AXUIElement>.Change? in
-      app.notifications.register(app.info.pid, gate: gate) { name in
-        AXObserverAddNotification(app.observer, app.element, name as CFString, refcon)
+    var notifications = app.notifications
+    let sampleFocus = created == nil && app.info.running?.isActive == true
+    let change = gate.discover(
+      app.info.pid, started: app.started, sweep: forFocus ? nil : sweep, trusted: AXIsProcessTrusted
+    ) { () -> NativeTabRouting<AXUIElement>.Change? in
+      notifications.register(app.info.pid, gate: gate) { name in
+        gate.message(to: app.element) {
+          AXObserverAddNotification(app.observer, app.element, name as CFString, refcon)
+        }
       }
       app.complete = true
-      if direct == nil, app.info.running?.isActive == true {
+      if sampleFocus {
         direct = attribute(app.element, kAXFocusedWindowAttribute)
-        updates.activeWindow = direct
       }
       guard
         let listing = standardWindows(
@@ -2029,7 +2041,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         if app.windows[host] == nil || replaced.contains(host) {
           for name in Self.windowNotifications {
             gate.send(Self.owner(element), category: .notification) {
-              AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+              gate.message(to: element) {
+                AXObserverAddNotification(app.observer, element, name as CFString, refcon)
+              }
             }
           }
         }
@@ -2042,14 +2056,16 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       return
     }
     guard let change else {
-      if let direct {
-        app.discovery.remember(direct)
+      if let created {
+        app.discovery.remember(created)
         windowLog.info("Window discovery deferred: incomplete AX listing")
       }
       app.complete = false
       if wasComplete { restart.changed() }
       return
     }
+    app.notifications = notifications
+    if sampleFocus { updates.activeWindow = direct }
     recovery.retarget(change.retargeted, from: key) { id in
       guard let host = routes.recoveryTarget(of: id) else { return nil }
       return WindowKey(pid: host.pid, started: app.started, number: host.number)
@@ -2227,7 +2243,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func isResizable(_ element: AXUIElement) -> Bool {
     var settable: DarwinBoolean = true
     let result = gate.askAX(Self.owner(element)) {
-      AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
+      gate.message(to: element) {
+        AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
+      }
     }
     return result != .success || settable.boolValue
   }
@@ -3265,8 +3283,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     CGRect, FrameError
   > {
     gate.readFrame(
-      owner(element), copy: { AXUIElementCopyMultipleAttributeValues(element, $0, $1, &$2) },
-      attribute: { AXUIElementCopyAttributeValue(element, $0 as CFString, &$1) })
+      owner(element),
+      copy: { names, options, value in
+        gate.message(to: element) {
+          AXUIElementCopyMultipleAttributeValues(element, names, options, &value)
+        }
+      },
+      attribute: { name, value in
+        gate.message(to: element) {
+          AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        }
+      })
   }
 
   private func checkComparisonPanes(_ window: WindowID? = nil) {
@@ -3322,7 +3349,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard owners.contains(where: { apps[$0] != nil }) else { return }
     let alive = Self.aliveWindows()
     for pid in owners {
-      if let app = apps[pid] { reconcile(app, alive: alive) }
+      if let app = apps[pid] { reconcile(app, alive: alive, forFocus: true) }
     }
     if session.comparison.id != nil { return checkComparisonFocus() }
     guard !settling, let (id, window) = try? focusedElement().get(), owners.contains(id.pid),
@@ -3375,8 +3402,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func standardWindows(
     _ app: App, discovery: inout WindowDiscovery<AXUIElement>, direct: AXUIElement?, isPoll: Bool
   ) -> [(WindowID, AXUIElement)]? {
-    let (result, elements): (AXError, [AXUIElement]?) = gate.windowList(app.info.pid) {
-      AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &$0)
+    let (result, elements): (AXError, [AXUIElement]?) = gate.windowList(app.info.pid) { value in
+      gate.message(to: app.element) {
+        AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &value)
+      }
     }
     if elements == nil {
       windowLog.info("pid \(app.info.pid): AXWindows failed (AXError \(result.rawValue))")
@@ -3467,13 +3496,24 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func windowCandidate(_ id: WindowID, _ element: AXUIElement) -> WindowCandidate {
     gate.windowCandidate(
-      id, copy: { AXUIElementCopyMultipleAttributeValues(element, $0, $1, &$2) },
+      id,
+      copy: { names, options, value in
+        gate.message(to: element) {
+          AXUIElementCopyMultipleAttributeValues(element, names, options, &value)
+        }
+      },
       attribute: { self.attribute(element, $0) })
   }
 
   private func windowID(_ element: AXUIElement, pid: pid_t) -> WindowID? {
-    systemIdentity.number(of: element, owner: pid, gate: gate).map {
-      WindowID(pid: pid, number: $0)
+    func setTimeout(_ seconds: Float) -> AXError {
+      guard pid > 0, Self.owner(element) == pid else { return .invalidUIElement }
+      return AXUIElementSetMessagingTimeout(element, seconds)
+    }
+    return gate.withTimeout(set: setTimeout) {
+      systemIdentity.number(of: element, owner: pid, gate: gate).map {
+        WindowID(pid: pid, number: $0)
+      }
     }
   }
 
@@ -3502,8 +3542,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func read<T>(_ element: AXUIElement, _ name: String) -> Result<T?, FrameError> {
-    gate.readAttribute(Self.owner(element)) {
-      AXUIElementCopyAttributeValue(element, name as CFString, &$0)
+    gate.readAttribute(Self.owner(element)) { value in
+      gate.message(to: element) {
+        AXUIElementCopyAttributeValue(element, name as CFString, &value)
+      }
     }.map { $0 as? T }
   }
 
@@ -3643,6 +3685,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 }
 
 extension OwnerGate {
+  fileprivate func message(to element: AXUIElement, _ request: () -> AXError) -> AXError {
+    withTimeout(set: { AXUIElementSetMessagingTimeout(element, $0) }, request) ?? .failure
+  }
+
   /// A listing gap leaves the recovery owner intact but proves nothing about placement.
   func allowsDesktopPlacement<Element>(
     _ target: Element?, owner: (Element) -> pid_t,

@@ -18,15 +18,9 @@ public struct WindowIdentity<Element>: Sendable {
   /// never cools down for it; a timeout cools the owner down as any other request does.
   public func number(of element: Element, owner: Int32, gate: OwnerGate) -> Int? {
     guard let lookup else { return nil }
-    let answer = gate.ask(owner, category: .identity) { () -> Result<UInt32, FrameError> in
-      var number: UInt32 = 0
-      switch lookup(element, &number) {
-      case .success: return .success(number)
-      case .cannotComplete: return .failure(.unresponsive)
-      default: return .failure(.rejected)
-      }
-    }
-    guard case .success(let number) = answer, number != 0 else { return nil }
+    var number: UInt32 = 0
+    let error = gate.askAX(owner, category: .identity) { lookup(element, &number) }
+    guard error == .success, number != 0 else { return nil }
     return Int(number)
   }
 }

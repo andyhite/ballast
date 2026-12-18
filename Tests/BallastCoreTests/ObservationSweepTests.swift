@@ -70,6 +70,98 @@ import Testing
     print("yielded delayedOwner pollReads=\(reads) scriptedQueueMS=\(delay)")
   }
 
+  private struct HungOwner {
+    var delay = -1.0
+    var expired = false
+    var scansAtCommand: [Int32] = []
+    var hungMessages = 0
+    var requested: [Float] = []
+    var value: Int?
+    var cooling: [Int32] = []
+    var healthy = false
+  }
+
+  /// Owner 1 hangs after two fast answers. A zero override inherits the one-second timeout.
+  private func hungOwnerRun(bounded: Bool) -> HungOwner {
+    let worker = Worker()
+    var now = 0.0
+    var timeout: Float = 0
+    var out = HungOwner()
+    let gate = OwnerGate(clock: { now }, started: { _ in 1 })
+    gate.logCooldown = { _ in }
+    var age = ActionAgeGate()
+
+    func message(hung: Bool) -> AXError {
+      if hung { out.hungMessages += 1 }
+      now += hung ? Double(timeout == 0 ? 1 : timeout) : 0.03
+      return hung ? .cannotComplete : .success
+    }
+    func batch() -> Int? {
+      var answered = 0
+      for hung in [false, false, true, true] {
+        let result = gate.askAX(1, category: .list) {
+          gate.withTimeout(set: { seconds in
+            timeout = seconds
+            if seconds != 0 { out.requested.append(seconds) }
+            return .success
+          }) { message(hung: hung) } ?? .failure
+        }
+        if result == .success { answered += 1 }
+      }
+      return answered
+    }
+
+    worker.tick { pid in
+      guard pid == 1 else {
+        _ = gate.askAX(pid) {
+          now += 0.01
+          return .success
+        }
+        return
+      }
+      let queued = ContinuousClock.now
+      worker.sweep.perform {
+        out.delay = now
+        out.scansAtCommand = worker.scans
+        age.run(
+          queuedAt: queued, now: queued + .seconds(now), report: { _ in out.expired = true }
+        ) {
+          out.healthy =
+            gate.askAX(9) {
+              now += 0.005
+              return .success
+            } == .success
+        }
+      }
+      if bounded {
+        out.value = gate.discover(1, started: 1, sweep: worker.sweep, trusted: { true }, batch)
+      } else {
+        out.value = gate.complete(1, batch)
+      }
+    }
+    worker.drain()
+    out.cooling = gate.cooling
+    #expect(worker.scans == [1, 2, 3] && worker.finishes == 1)
+    return out
+  }
+
+  @Test func boundedHungOwnerLetsHealthyCommandStartBeforeNextOwner() {
+    let before = hungOwnerRun(bounded: false)
+    let after = hungOwnerRun(bounded: true)
+    for run in [before, after] {
+      #expect(run.scansAtCommand == [1])
+      #expect(run.hungMessages == 1 && run.value == nil && run.cooling == [1])
+    }
+    #expect(before.delay >= 1.0 && before.requested.isEmpty && before.expired && !before.healthy)
+    #expect(after.delay < 0.1 && after.healthy && !after.expired)
+    #expect(after.requested.count == 3 && after.requested[2] < after.requested[0])
+    print(
+      "hungOwner beforeDelayMS=\(Int(before.delay * 1000)) "
+        + "afterDelayMS=\(Int((after.delay * 1000).rounded())) "
+        + "beforeHungReads=\(before.hungMessages) afterHungReads=\(after.hungMessages) "
+        + "afterTimeoutsMS=\(after.requested.map { Int(($0 * 1000).rounded()) })")
+  }
+
   @Test func idleAndInterruptedPollHaveTheSameWorkAndFocus() {
     let worker = Worker()
     var deliveries = 0

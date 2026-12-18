@@ -1,8 +1,142 @@
 import ApplicationServices
 import BallastCore
+import Foundation
 import Testing
 
 @Suite struct OwnerGateTests {
+  @Test func discoveryBoundsEachReceiverButLeavesFocusAndSubsequentCommandsAlone() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now }, started: { _ in 1 })
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    let limit = OwnerGate.discoveryTimeout
+    var overrides: [Float] = []
+    func answer(_ elapsed: Double) -> AXError {
+      gate.askAX(1) {
+        gate.withTimeout(set: { seconds in
+          overrides.append(seconds)
+          return .success
+        }) {
+          now += elapsed
+          return AXError.success
+        } ?? .failure
+      }
+    }
+    let healthy = gate.discover(
+      1, started: 1, sweep: sweep, trusted: { true },
+      {
+        [answer(limit - 0.001), answer(limit - 0.001)]
+      })
+    #expect(healthy == [.success, .success])
+    #expect(overrides == [Float(limit), 0, Float(limit), 0])
+    let focus = gate.discover(1, started: 1, sweep: nil, trusted: { true }, { answer(0.2) })
+    #expect(focus == .success)
+    #expect(answer(0.2) == .success && overrides.count == 4)
+
+    let late = gate.discover(
+      1, started: 1, sweep: sweep, trusted: { true },
+      {
+        [answer(limit + 0.001), answer(0)]
+      })
+    #expect(late == nil && overrides.count == 6 && overrides.last == 0)
+    let trouble = TroubleState(cooling: gate.cooling, concealer: Concealer(), pending: []) { _ in
+      "Editor"
+    }
+    #expect(
+      AppTrouble.notices(access: .running, trouble: trouble).first?.hasPrefix(
+        "Not responding: Editor") == true)
+    #expect(answer(0) == .cannotComplete)
+  }
+
+  @Test func discoveryRetriesOneHangPerCooldownAndNeverAcceptsAPartialListing() {
+    var now = 0.0
+    let gate = OwnerGate(clock: { now }, started: { _ in 1 })
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    var reads = 0
+    func listing(_ result: AXError) -> [Int]? {
+      gate.discover(
+        1, started: 1, sweep: sweep, trusted: { true },
+        {
+          [1, 2, 3].filter { id in
+            gate.askAX(1) {
+              reads += 1
+              return id == 2 ? result : .success
+            } == .success
+          }
+        })
+    }
+    for attempt in 1...3 {
+      #expect(listing(.cannotComplete) == nil)
+      let retry = now + OwnerGate.cooldown
+      now = retry - 0.001
+      #expect(listing(.success) == nil && reads == 2 * attempt)
+      now = retry
+    }
+    #expect(listing(.success) == [1, 2, 3] && reads == 9 && gate.cooling.isEmpty)
+  }
+
+  @Test(arguments: [AXError.success, .cannotComplete])
+  func replacementDuringDiscoveryInheritsNeitherReplyNorCooldown(_ result: AXError) {
+    var started = 1.0
+    let gate = OwnerGate(clock: { 0 }, started: { _ in started })
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    let stale = gate.discover(
+      1, started: 1, sweep: sweep, trusted: { true },
+      {
+        gate.askAX(1) {
+          started = 2
+          return result
+        }
+      })
+    #expect(stale == nil && gate.cooling.isEmpty)
+    let replacement = gate.discover(
+      1, started: 2, sweep: sweep, trusted: { true },
+      {
+        gate.askAX(1) { .success }
+      })
+    #expect(replacement == .success)
+  }
+
+  @Test func permissionLossInvalidatesDiscoveryEvenWhenTheLastReadSucceeded() {
+    var trusted = true
+    let gate = OwnerGate(clock: { 0 }, started: { _ in 1 })
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    var reads = 0
+    func list(_ result: AXError, revoke: Bool = false) -> Int? {
+      gate.discover(
+        1, started: 1, sweep: sweep, trusted: { trusted },
+        {
+          _ = gate.askAX(1, category: .list) {
+            reads += 1
+            if revoke { trusted = false }
+            return result
+          }
+          return 42
+        })
+    }
+    #expect(list(.apiDisabled) == nil)
+    #expect(list(.success, revoke: true) == nil)
+    #expect(list(.success) == nil && reads == 2)
+    trusted = true
+    #expect(list(.success) == 42 && reads == 3 && gate.cooling.isEmpty)
+  }
+
+  @Test func failedTimeoutSetupNeverFallsBackToAnUnboundedRead() {
+    let gate = OwnerGate(clock: { 0 }, started: { _ in 1 })
+    let sweep = ObservationSweep(loop: CFRunLoopGetCurrent())
+    var reads = 0
+    let value = gate.discover(
+      1, started: 1, sweep: sweep, trusted: { true },
+      {
+        gate.askAX(1) {
+          gate.withTimeout(set: { _ in .invalidUIElement }) {
+            reads += 1
+            return AXError.success
+          } ?? .failure
+        }
+      })
+    #expect(value == nil && reads == 0 && gate.cooling.isEmpty)
+  }
+
   @Test func slowAnswerVoidsTheListingUntilOneHealthyProbe() throws {
     var now = 0.0
     let gate = OwnerGate(clock: { now })
