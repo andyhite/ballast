@@ -1,0 +1,147 @@
+/// Manual pause survives trust changes and cancelled updates, but never a relaunch.
+package enum TilingMode: Equatable, Sendable {
+  case active
+  case restoring
+  case paused([String])
+
+  package func toggled(access: AccessGate, update: UpdateRelaunch) -> Self? {
+    guard access.isObserving, self != .restoring, update.allowsManagement else { return nil }
+    return self == .active ? .restoring : .active
+  }
+}
+
+extension UpdateRelaunch {
+  fileprivate var allowsManagement: Bool {
+    switch phase {
+    case .idle, .deferred: true
+    case .restoring, .installing: false
+    }
+  }
+}
+
+/// Main-thread decisions only. The caller owns the observer, the Settings hold and Sparkle's
+/// install block. A callback can arrive after permission, the hold or the exit phase changed.
+package struct ManagementLifecycle {
+  package var gate = AccessGate()
+  package private(set) var tiling = TilingMode.active
+  package private(set) var update = UpdateRelaunch()
+  package var exit = ExitPhase.idle
+
+  package init() {}
+
+  package enum Event {
+    case trust(Bool)
+    case toggle, retry
+    case pauseFinished([String])
+    case hold(String)
+    case reloaded, restoreHidden
+    case updateRequested
+    case pausedForUpdate([String])
+    case updateRestored(UpdateRelaunch.Restoration)
+    case updateCancelled
+  }
+
+  package enum Action: Equatable {
+    case none, start, stop, shortcuts
+    case pause
+    case resume(TilingMode)
+    case retryActive, retryPaused
+    case hold(String)
+    case restoreRecorded
+    case checkRecords, restoreActive, restorePaused, install
+  }
+
+  /// A paused session keeps its model even without access. During an update the worker
+  /// stops before the installer runs, so Settings must move saved windows itself.
+  package var tracksLive: Bool {
+    exit == .idle && update.allowsManagement && (gate.isObserving || tiling != .active)
+  }
+
+  package func canToggle(holdReason: String?) -> Bool {
+    nextTiling(holdReason: holdReason) != nil
+  }
+
+  package func managing(holdReason: String?) -> Bool {
+    tiling == .active && canToggle(holdReason: holdReason)
+  }
+
+  private func nextTiling(holdReason: String?) -> TilingMode? {
+    guard exit == .idle, holdReason == nil else { return nil }
+    return tiling.toggled(access: gate, update: update)
+  }
+
+  package mutating func handle(_ event: Event, holdReason: String? = nil) -> Action {
+    let step: UpdateRelaunch.Step
+    switch event {
+    case .trust(let trusted):
+      guard gate.update(trusted: trusted), exit == .idle, update.allowsManagement else {
+        return .none
+      }
+      if tiling != .active { return .shortcuts }
+      if !trusted { return .stop }
+      return holdReason == nil ? .start : .none
+    case .toggle:
+      guard let next = nextTiling(holdReason: holdReason) else { return .none }
+      let previous = tiling
+      tiling = next
+      return next == .active ? .resume(previous) : .pause
+    case .retry:
+      guard canToggle(holdReason: holdReason) else { return .none }
+      if tiling == .active { return .retryActive }
+      tiling = .restoring
+      return .retryPaused
+    case .pauseFinished(let kept):
+      guard tiling == .restoring else { return .none }
+      tiling = .paused(kept)
+      return exit == .idle ? .shortcuts : .none
+    case .hold(let reason):
+      tiling = .active
+      return .hold(reason)
+    case .reloaded:
+      return managing(holdReason: holdReason) ? .start : .none
+    case .restoreHidden:
+      return exit == .idle && holdReason != nil && gate.isObserving ? .restoreRecorded : .none
+    case .updateRequested:
+      guard exit == .idle, update.requested() == .restore else { return .none }
+      guard gate.isObserving, holdReason == nil else { return .checkRecords }
+      return tiling == .active ? .restoreActive : .restorePaused
+    case .pausedForUpdate(let kept):
+      guard case .restoring = update.phase else { return .none }
+      if tiling != .active { tiling = .paused(kept) }
+      step = update.restored(kept.isEmpty ? .shown : .hidden(kept))
+    case .updateRestored(let result):
+      step = update.restored(result)
+    case .updateCancelled:
+      step = update.cancelled()
+    }
+
+    guard exit == .idle else { return .none }
+    switch step {
+    case .install: return .install
+    case .resume:
+      if tiling != .active { return .shortcuts }
+      return gate.isObserving && holdReason == nil ? .start : .none
+    case .restore, .wait: return .none
+    }
+  }
+
+  package enum QuitAction { case restore, finish, wait, now }
+
+  /// Only a menu quit can ask for confirmation. AppKit can take over a pending menu restore.
+  package mutating func requestQuit(system: Bool, trusted: Bool) -> QuitAction {
+    if exit == .idle {
+      if trusted {
+        exit = system ? .systemRestore : .menuRestore
+        return .restore
+      }
+      if !system { return .finish }
+      exit = .ready
+      return .now
+    }
+    if system {
+      if exit == .ready { return .now }
+      exit = .systemRestore
+    }
+    return .wait
+  }
+}

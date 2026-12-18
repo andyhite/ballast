@@ -662,6 +662,31 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(try files.saved == files.state)
   }
 
+  @Test(arguments: [false, true])
+  func settingsMovesSavedWindowsAfterUpdateStopsObservation(installing: Bool) throws {
+    var files = try Files()
+    defer { try? FileManager.default.removeItem(at: files.dir) }
+    var lifecycle = ManagementLifecycle()
+    #expect(lifecycle.handle(.trust(true)) == .start)
+    #expect(lifecycle.tracksLive)
+    #expect(lifecycle.handle(.updateRequested) == .restoreActive)
+    // The worker saved and stopped. Its completion may still be queued on the main thread.
+    if installing { #expect(lifecycle.handle(.updateRestored(.shown)) == .install) }
+
+    let destinations = [space(3): space(1)]
+    var next = files.running
+    try next.removeSpaces(destinations)
+    try files.store.save(
+      next, moving: destinations, in: lifecycle.tracksLive ? nil : files.recovery)
+
+    let moved = try files.saved
+    #expect(moved.spaces.map(\.id) == [1, 2, 4])
+    #expect(moved.spaces.first?.windows == [key(1), key(3), key(4)])
+    #expect(moved.shown == 1)
+    var relaunched = ConfigurationStore(url: files.store.url)
+    #expect(SessionStart.launch(&relaunched, recovery: files.recovery) == .manage(moved))
+  }
+
   @Test func settingsResolvesSpacesAFileRemovedThenKeepsItsChange() throws {
     var files = try Files()
     defer { try? FileManager.default.removeItem(at: files.dir) }
