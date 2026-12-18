@@ -377,6 +377,33 @@ final class SlideCaptureProbe: Sendable {
     probe.expectReleasedOnce()
   }
 
+  @Test(arguments: [1, 2, 3])
+  func cancellationDuringSharingLookupStopsNewRequests(cancelAt: Int) throws {
+    let probe = SlideCaptureProbe()
+    let batch = try #require(WindowSnapshots(frames(1, 2), target: { $0 }))
+    let lookups = Mutex(0)
+    // Check both windows before discovery, then check the shareable one before capture.
+    batch.start(
+      using: WindowSnapshots.Source(
+        queue: probe.queue, available: probe.available, preflight: { true },
+        shareable: { owner in
+          let index = lookups.withLock {
+            $0 += 1
+            return $0
+          }
+          if index == cancelAt { batch.cancel() }
+          return owner.number == 1
+        }, discover: probe.source.discover))
+    let found = probe.discovery()
+    #expect((found != nil) == (cancelAt == 3))
+    found? { _, _, done in
+      Issue.record("Requested a screenshot after cancellation")
+      done(nil)
+    }
+    #expect(lookups.withLock { $0 } == cancelAt)
+    probe.expectReleasedOnce()
+  }
+
   @Test func heldScreenshotKeepsPermitAndDeliversToLogicalWindow() async throws {
     let good = try image()
     let probe = SlideCaptureProbe()

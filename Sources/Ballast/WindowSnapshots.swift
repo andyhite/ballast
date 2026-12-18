@@ -109,12 +109,17 @@ final class WindowSnapshots {
     source.queue.async { [weak self] in
       guard let self, source.preflight() else { return group.leave() }
       let wanted = Self.slides(windows, target: owner, shareable: source.shareable)
-      guard !wanted.isEmpty else { return group.leave() }
+      // A sharing lookup can outlast the slide or an opt-out, even for an earlier candidate.
+      guard wanted.contains(where: { owner($0.logical) == $0.physical }) else {
+        return group.leave()
+      }
       source.discover { [weak self] capture in
         defer { group.leave() }
         guard let capture, source.preflight() else { return }
         for (id, physical, size) in wanted {
-          guard self?.owner(id) == physical, source.shareable(physical) else { continue }
+          guard self?.owner(id) == physical, source.shareable(physical),
+            self?.owner(id) == physical
+          else { continue }
           group.enter()
           capture(physical, size) { [weak self] image in
             defer { group.leave() }
