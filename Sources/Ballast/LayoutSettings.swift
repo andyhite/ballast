@@ -11,8 +11,7 @@ struct LayoutSettings: View {
     var value: Int
   }
   @State private var held: Held?
-  /// A mouse drag saves on release, not on the timer.
-  @State private var dragging = false
+  @State private var adjustment = SettingsAdjustment()
 
   private var preferences: LayoutPreferences {
     var result = config.layouts
@@ -67,7 +66,7 @@ struct LayoutSettings: View {
       }
       .padding(16)
     }
-    .saveWhenSettled(dragging ? nil : held, save: save)
+    .saveWhenSettled(held, adjustment: adjustment, save: save)
   }
 
   private func hold(_ field: WritableKeyPath<LayoutPreferences, Int>, _ value: Int) {
@@ -168,8 +167,7 @@ struct LayoutSettings: View {
         Slider(value: slider, in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
           Text(title)
         } onEditingChanged: { editing in
-          dragging = editing
-          if !editing { save() }
+          adjustment.sliderEditing(editing, save: save)
         }
         .labelsHidden()
         .accessibilityValue(display)

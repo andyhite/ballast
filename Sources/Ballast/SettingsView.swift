@@ -62,17 +62,29 @@ struct SettingsView: View {
 }
 
 extension View {
-  /// Runs `save` 300 ms after `pending` last changed, and when the view disappears.
+  /// Save after 300 ms without a change or held input, and flush on disappearance.
   /// `save` must do nothing when there is nothing pending.
-  func saveWhenSettled(_ pending: (some Equatable)?, save: @escaping () -> Void) -> some View {
+  func saveWhenSettled(
+    _ pending: (some Equatable)?, adjustment: SettingsAdjustment? = nil,
+    save: @escaping () -> Void
+  ) -> some View {
     let waiting = pending != nil
     return task(id: pending) {
       guard waiting else { return }
-      try? await Task.sleep(for: .milliseconds(300))
-      guard !Task.isCancelled else { return }
+      repeat {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+      } while adjustment?.isHeld() == true
       save()
     }
-    .onDisappear(perform: save)
+    .onAppear { adjustment?.start() }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+      adjustment?.reset()
+    }
+    .onDisappear {
+      adjustment?.stop()
+      save()
+    }
   }
 }
 
@@ -93,8 +105,7 @@ private struct SpaceSettings: View {
   let controller: Controller
   @State private var picked: DisplaySetup?
   @State private var removing: SpaceID?
-  /// A mouse drag saves the bar tint on release, not on the timer.
-  @State private var draggingTint = false
+  @State private var adjustment = SettingsAdjustment()
 
   private var setup: DisplaySetup {
     picked ?? controller.liveSetup ?? DisplaySetup.common[0]
@@ -157,8 +168,7 @@ private struct SpaceSettings: View {
               in: Double(range.lowerBound)...Double(range.upperBound),
               step: 1,
               onEditingChanged: { editing in
-                draggingTint = editing
-                if !editing { saveTint() }
+                adjustment.sliderEditing(editing, save: saveTint)
               }
             )
             .frame(width: 200)
@@ -203,7 +213,7 @@ private struct SpaceSettings: View {
         Text("Drag a handle to reorder Spaces. Names and order apply to all display setups.")
       }
     }
-    .saveWhenSettled(draggingTint ? nil : controller.barTintPreview, save: saveTint)
+    .saveWhenSettled(controller.barTintPreview, adjustment: adjustment, save: saveTint)
     .sheet(item: $removing) { id in RemoveSpaceSheet(controller: controller, space: id) }
   }
 

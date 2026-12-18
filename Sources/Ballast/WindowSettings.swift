@@ -22,6 +22,7 @@ struct WindowSettings: View {
   @State private var picked: Color?
   /// Stepper values held until they settle, so a held stepper writes the file once.
   @State private var steps: [WritableKeyPath<Configuration, Int>: Int] = [:]
+  @State private var adjustment = SettingsAdjustment()
   @State private var screenAccess = false
 
   private var shown: Configuration {
@@ -112,7 +113,7 @@ struct WindowSettings: View {
       }
     }
     .saveWhenSettled(picked, save: saveColor)
-    .saveWhenSettled(steps.isEmpty ? nil : steps, save: saveSteps)
+    .saveWhenSettled(steps.isEmpty ? nil : steps, adjustment: adjustment, save: saveSteps)
     .onAppear(perform: refreshScreenAccess)
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in refreshScreenAccess() }
