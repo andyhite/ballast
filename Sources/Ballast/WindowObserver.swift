@@ -3184,20 +3184,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private static func readFrame(_ element: AXUIElement, gate: OwnerGate) -> Result<
     CGRect, FrameError
   > {
-    let pid = owner(element)
-    func read(_ name: String, _ type: AXValueType, _ out: UnsafeMutableRawPointer) -> Result<
-      Void, FrameError
-    > {
-      gate.ask(pid, category: .frameRead) {
-        let result = axValue(element, name, type, out)
-        return result == .success ? .success(()) : .failure(FrameError(result))
-      }
-    }
-    var origin = CGPoint.zero
-    var size = CGSize.zero
-    return read(kAXPositionAttribute, .cgPoint, &origin).flatMap {
-      read(kAXSizeAttribute, .cgSize, &size).map { CGRect(origin: origin, size: size) }
-    }
+    gate.readFrame(
+      owner(element), copy: { AXUIElementCopyMultipleAttributeValues(element, $0, $1, &$2) },
+      attribute: { AXUIElementCopyAttributeValue(element, $0 as CFString, &$1) })
   }
 
   private func checkComparisonPanes(_ window: WindowID? = nil) {
@@ -3527,9 +3516,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     return state.preview(of: space, input: input)
   }
 
-  /// Frames through Accessibility. Position, then size, then position again when the size
-  /// changed, so a move to another display is not clamped by the display it left. Only a
-  /// timeout is an error: anything else the app refuses shows up in the readback.
+  /// Non-timeout write refusals show up in the frame readback.
   private struct AXFrameClient: ConcealClient {
     let apps: [pid_t: App]
     let gate: OwnerGate
@@ -3558,6 +3545,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       guard let app = apps[window.pid], let element = app.windows[window] else {
         return .failure(.rejected)
       }
+      guard target != current else { return .success(()) }
       // Enhanced UI (set for assistive tech by Chrome and Electron apps) animates and
       // reverts programmatic frames; switch it off for the write only.
       let enhancedUI = "AXEnhancedUserInterface" as CFString
@@ -3566,7 +3554,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       if case .failure(.unresponsive) = read { return .failure(.unresponsive) }
       func write() -> Result<Void, FrameError> {
-        move(element, pid: window.pid, target: target, current: current)
+        gate.writeFrame(window.pid, target: target, current: current, epoch: epoch) {
+          AXUIElementSetAttributeValue(element, $0 as CFString, $1)
+        }
       }
       guard case .success(let enhanced) = read, enhanced as? Bool == true else { return write() }
       return gate.withoutEnhancedUI(
@@ -3576,30 +3566,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
             app.element, enhancedUI, $0 ? kCFBooleanTrue : kCFBooleanFalse)
         },
         write: write)
-    }
-
-    private func move(
-      _ element: AXUIElement, pid: pid_t, target: CGRect, current: CGRect
-    ) -> Result<Void, FrameError> {
-      var origin = target.origin
-      var size = target.size
-      let position = AXValueCreate(.cgPoint, &origin)!
-      let resize = size != current.size
-      var steps: [(String, AXValue)] = []
-      if origin != current.origin || resize { steps.append((kAXPositionAttribute, position)) }
-      if resize {
-        steps.append((kAXSizeAttribute, AXValueCreate(.cgSize, &size)!))
-        steps.append((kAXPositionAttribute, position))
-      }
-      for (name, value) in steps {
-        // A blocking AX call can span a display notification, even between move and resize.
-        guard !epoch.settling else { return .failure(.rejected) }
-        let result = gate.send(pid, category: .frameWrite) {
-          AXUIElementSetAttributeValue(element, name as CFString, value)
-        }
-        guard case .success = result else { return result }
-      }
-      return .success(())
     }
   }
 }
@@ -3631,18 +3597,6 @@ extension OwnerGate {
     case let error: return .failure(FrameError(error))
     }
   }
-}
-
-private func axValue(
-  _ element: AXUIElement, _ name: String, _ type: AXValueType, _ out: UnsafeMutableRawPointer
-) -> AXError {
-  var value: CFTypeRef?
-  let result = AXUIElementCopyAttributeValue(element, name as CFString, &value)
-  guard result == .success else { return result }
-  guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
-    AXValueGetValue(value as! AXValue, type, out)
-  else { return .failure }
-  return .success
 }
 
 private func axCallback(
