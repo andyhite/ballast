@@ -4,7 +4,7 @@ import Testing
 
 @testable import Ballast
 
-@Suite struct ColorHexTests {
+@Suite @MainActor struct ColorHexTests {
   @Test(arguments: ["#000000", "#FFFFFF", "#3478F6", "#FF8800", "#010203", "#ff8800", "#a1b2c3"])
   func hexRoundTripsThroughColor(hex: String) throws {
     let color = try #require(NSColor(hex: hex))

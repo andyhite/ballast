@@ -29,6 +29,8 @@ run() (
       gsub(/\r?\[[0-9]+% completed\][ \r]*/, "")
       line = tolower($0)
     }
+    /^✔ Test run with / { print "  " $0; fflush(); next }
+    /^[◇✔] (Test |Suite )/ { next }
     line ~ /(^|[ :])(fatal|fatal error|error):/ || /^✘/ { print red "ERROR" reset "  " $0; fflush(); next }
     line ~ /(^|[ :])warning:/ { print yellow "WARNING" reset "  " $0; fflush(); next }
     /: replacing existing signature$/ || /^\[Using on-disk description\]$/ { next }
@@ -37,8 +39,6 @@ run() (
     /^\/dev\/disk[0-9]+/ || /^Disk .* ejected$/ || /^Processing: / { next }
     /^Test Suite .* (started|passed) at / || /Executed 0 tests, with 0 failures/ { next }
     /^↳ (Testing Library Version|Target Platform):/ { next }
-    /^✔ Test run with / { print "  " $0; fflush(); next }
-    /^[◇✔] (Test |Suite )/ { next }
     NF { print "  " $0; fflush() }
   ' >&2 || {
     status=$?
