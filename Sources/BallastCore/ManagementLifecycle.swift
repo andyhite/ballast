@@ -30,6 +30,8 @@ package struct ManagementLifecycle {
   // The gate tracks live permission even during quit. A nil baseline means we stopped
   // watching and must reconcile on Cancel, even if permission hasn't changed.
   private var appliedTrust: Bool? = false
+  // Sparkle keeps waiting for its install block if the user cancels a menu quit.
+  private var updateWaitingForQuit = false
 
   package init() {}
 
@@ -52,7 +54,7 @@ package struct ManagementLifecycle {
     case retryActive, retryPaused
     case hold(String)
     case restoreRecorded
-    case checkRecords, restoreActive, restorePaused, install
+    case checkRecords, stopAndCheckRecords, restoreActive, restorePaused, install
   }
 
   /// A paused session keeps its model even without access. During an update the worker
@@ -74,12 +76,29 @@ package struct ManagementLifecycle {
     return tiling.toggled(access: gate, update: update)
   }
 
+  private mutating func beginUpdate(holdReason: String?) -> Action {
+    guard update.requested() == .restore else { return .none }
+    if !gate.isObserving {
+      return tiling == .active && appliedTrust != false ? .stopAndCheckRecords : .checkRecords
+    }
+    guard holdReason == nil else { return .checkRecords }
+    return tiling == .active ? .restoreActive : .restorePaused
+  }
+
   package mutating func handle(_ event: Event, holdReason: String? = nil) -> Action {
     let step: UpdateRelaunch.Step
     switch event {
     case .trust(let trusted):
       _ = gate.update(trusted: trusted)
-      guard exit == .idle, update.allowsManagement, appliedTrust != trusted else { return .none }
+      guard exit == .idle else { return .none }
+      // Cancel refreshes permission. Recheck the update before restarting observation.
+      if updateWaitingForQuit {
+        updateWaitingForQuit = false
+        // A restore may have finished during the alert without handing off to Sparkle.
+        if update.phase == .installing { update = UpdateRelaunch() }
+        return beginUpdate(holdReason: holdReason)
+      }
+      guard update.allowsManagement, appliedTrust != trusted else { return .none }
       appliedTrust = trusted
       if tiling != .active { return .shortcuts }
       if !trusted { return .stop }
@@ -106,9 +125,11 @@ package struct ManagementLifecycle {
     case .restoreHidden:
       return exit == .idle && holdReason != nil && gate.isObserving ? .restoreRecorded : .none
     case .updateRequested:
-      guard exit == .idle, update.requested() == .restore else { return .none }
-      guard gate.isObserving, holdReason == nil else { return .checkRecords }
-      return tiling == .active ? .restoreActive : .restorePaused
+      guard exit == .idle else {
+        if update.allowsManagement { updateWaitingForQuit = true }
+        return .none
+      }
+      return beginUpdate(holdReason: holdReason)
     case .pausedForUpdate(let kept):
       guard case .restoring = update.phase else { return .none }
       if tiling != .active { tiling = .paused(kept) }
@@ -116,11 +137,15 @@ package struct ManagementLifecycle {
     case .updateRestored(let result):
       step = update.restored(result)
     case .updateCancelled:
+      updateWaitingForQuit = false
       step = update.cancelled()
     }
 
     if step == .resume { appliedTrust = exit == .idle ? gate.isObserving : nil }
-    guard exit == .idle else { return .none }
+    guard exit == .idle else {
+      if step == .install { updateWaitingForQuit = true }
+      return .none
+    }
     switch step {
     case .install: return .install
     case .resume:

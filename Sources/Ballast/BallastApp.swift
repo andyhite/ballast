@@ -875,13 +875,15 @@ final class Controller {
   func restoreHidden() { handle(.restoreHidden) }
 
   private func handle(_ event: ManagementLifecycle.Event) {
-    switch lifecycle.handle(event, holdReason: settingsStatus.holdReason) {
+    let action = lifecycle.handle(event, holdReason: settingsStatus.holdReason)
+    switch action {
     case .none: break
     case .start: startObserving()
-    case .stop:
+    case .stop, .stopAndCheckRecords:
       stopWatching()
       observer?.stop()
       refreshBars()
+      if action == .stopAndCheckRecords { handle(.updateRestored(unmanagedRestoration())) }
     case .shortcuts: registerShortcuts()
     case .pause:
       stopWatching()

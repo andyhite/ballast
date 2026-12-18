@@ -246,6 +246,70 @@ private struct Row {
     #expect(session.handle(.trust(true)) == .none)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func updateDuringMenuRestore(lostAccess: Bool, cycleEnded: Bool) {
+    var session = ManagementLifecycle()
+    #expect(session.handle(.trust(true)) == .start)
+    #expect(session.requestQuit(system: false, trusted: true) == .restore)
+    #expect(session.handle(.updateRequested) == .none)
+    #expect(session.handle(.trust(!lostAccess)) == .none)
+
+    var system = session
+    #expect(system.requestQuit(system: true, trusted: !lostAccess) == .wait)
+    #expect(system.exit.finish(hidden: nil, mayHaveRecords: true) == .reply)
+    #expect(system.handle(.trust(true)) == .none)
+    #expect(system.handle(.updateCancelled) == .none)
+
+    guard case .confirm = session.exit.finish(hidden: nil, mayHaveRecords: true) else {
+      Issue.record("Expected a quit confirmation")
+      return
+    }
+    var quitting = session
+    _ = quitting.exit.confirm(quitAnyway: true)
+    #expect(quitting.handle(.trust(true)) == .none)
+    #expect(quitting.handle(.updateCancelled) == .none)
+    #expect(quitting.handle(.trust(true)) == .none)
+
+    if cycleEnded { #expect(session.handle(.updateCancelled) == .none) }
+    _ = session.exit.confirm(quitAnyway: false)
+    let refresh = session.handle(.trust(!lostAccess))
+    if cycleEnded {
+      #expect(refresh == (lostAccess ? .stop : .start))
+      #expect(session.update.phase == .idle)
+    } else if lostAccess {
+      #expect(refresh == .stopAndCheckRecords)
+      #expect(session.handle(.updateRestored(.noAccess)) == .none)
+    } else {
+      #expect(refresh == .restoreActive)
+      #expect(session.handle(.updateRestored(.hidden(["Editor"]))) == .start)
+    }
+    #expect(session.handle(.trust(!lostAccess)) == .none)
+    if lostAccess { #expect(session.handle(.trust(true)) == .start) }
+    #expect(session.handle(.trust(true)) == .none)
+    #expect((session.update.deferral != nil) == !cycleEnded)
+    if !cycleEnded {
+      #expect(session.handle(.updateRequested) == .restoreActive)
+      #expect(session.handle(.updateRestored(.shown)) == .install)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func updateRestoredDuringQuitConfirmation(cycleEnded: Bool) {
+    var session = ManagementLifecycle()
+    #expect(session.handle(.trust(true)) == .start)
+    #expect(session.handle(.updateRequested) == .restoreActive)
+    #expect(session.requestQuit(system: false, trusted: false) == .finish)
+    _ = session.exit.finish(hidden: nil, mayHaveRecords: true)
+    #expect(session.handle(.updateRestored(.shown)) == .none)
+    if cycleEnded { #expect(session.handle(.updateCancelled) == .none) }
+    #expect(session.handle(.trust(false)) == .none)
+    _ = session.exit.confirm(quitAnyway: false)
+    let refresh = session.handle(.trust(true))
+    #expect(refresh == (cycleEnded ? .start : .restoreActive))
+    #expect(session.handle(.trust(true)) == .none)
+    if !cycleEnded { #expect(session.handle(.updateRestored(.shown)) == .install) }
+  }
+
   @Test func quitRequests() {
     for row in Row.all {
       for stage in Row.Stage.allCases {

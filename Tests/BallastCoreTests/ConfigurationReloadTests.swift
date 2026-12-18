@@ -662,6 +662,67 @@ private let laptop = DisplaySetup(hasBuiltIn: true, externalCount: 0)
     #expect(try files.saved == files.state)
   }
 
+  enum InstallTiming: CaseIterable { case beforeQuit, duringRestore, duringAlert, afterCancel }
+
+  @Test(arguments: InstallTiming.allCases)
+  func cancelledQuitKeepsInstallAvailableAfterRecoveryRepair(timing: InstallTiming) throws {
+    let url = tempURL()
+    let dir = url.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let recovery = RecoveryStore(url: dir.appending(path: "recovery.json"))
+    try Data("{".utf8).write(to: recovery.url)
+    var store = ConfigurationStore(url: url)
+    guard case .hold(let reason) = SessionStart.launch(&store, recovery: recovery) else {
+      Issue.record("Expected unreadable recovery to hold launch")
+      return
+    }
+
+    var session = ManagementLifecycle()
+    func send(_ event: ManagementLifecycle.Event) -> ManagementLifecycle.Action {
+      session.handle(event, holdReason: reason)
+    }
+    func checkRecords(_ action: ManagementLifecycle.Action) {
+      #expect(action == .checkRecords)
+      let result = UpdateRelaunch.unmanaged(
+        access: session.gate.isObserving, held: reason, recorded: try? recovery.load())
+      #expect(result == .held(reason))
+      #expect(send(.updateRestored(result)) == .none)
+      #expect(session.update.deferral?.contains(reason) == true)
+    }
+    #expect(send(.trust(true)) == .none)
+    if timing == .beforeQuit { checkRecords(send(.updateRequested)) }
+    #expect(session.requestQuit(system: false, trusted: true) == .restore)
+    if timing == .duringRestore { #expect(send(.updateRequested) == .none) }
+    #expect(throws: RecoveryStore.Unreadable.self) {
+      try recovery.restoreRecorded({ _ in [] }, onSaveError: { Issue.record($0) })
+    }
+    guard case .confirm = session.exit.finish(hidden: nil, mayHaveRecords: true) else {
+      Issue.record("Expected a quit confirmation")
+      return
+    }
+    if timing == .duringAlert { #expect(send(.updateRequested) == .none) }
+    #expect(send(.trust(true)) == .none)
+    _ = session.exit.confirm(quitAnyway: false)
+    let refresh = send(.trust(true))
+    if timing == .duringRestore || timing == .duringAlert {
+      checkRecords(refresh)
+    } else {
+      #expect(refresh == .none)
+    }
+    if timing == .afterCancel { checkRecords(send(.updateRequested)) }
+    #expect(send(.trust(true)) == .none)
+
+    try recovery.save(RecoveryState())
+    #expect(SessionStart.reload(&store, recovery: recovery) == .manage(RecoveryState()))
+    #expect(session.handle(.reloaded) == .start)
+    #expect(session.handle(.trust(true)) == .none)
+    #expect(session.update.deferral != nil)
+    #expect(session.handle(.updateRequested) == .restoreActive)
+    #expect(session.handle(.updateRestored(.shown)) == .install)
+    #expect(session.handle(.trust(true)) == .none)
+  }
+
   @Test(arguments: [false, true])
   func settingsMovesSavedWindowsAfterUpdateStopsObservation(installing: Bool) throws {
     var files = try Files()
