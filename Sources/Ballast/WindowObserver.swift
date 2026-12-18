@@ -146,6 +146,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private let gate = OwnerGate(
     clock: { ProcessInfo.processInfo.systemUptime }, started: WindowObserver.processStart)
   private var motionTimer: CFRunLoopTimer?
+  private var motionTrace: InteractionTrace?
+  fileprivate var trackingDrag: Bool { drag != nil }
   private var motionEpoch: UInt64 = 0
   private var reduceMotion = false
   private let slides: SlideOverlay
@@ -434,13 +436,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func appChanged(_ running: NSRunningApplication, _ event: String) {
     perform {
       guard self.timer != nil else { return }
-      if let pid = self.observedPID(running), let app = self.apps[pid] {
-        windowLog.info("pid \(pid): \(event, privacy: .public)")
-        self.reconcile(app, alive: Self.aliveWindows())
-        if event == "hidden" || event == "unhidden" { self.appVisibilityChanged(app) }
-        if event == "activated" { self.focus(app) }
+      InteractionTrace.interval(event == "activated" ? .focus : .notification) {
+        if let pid = self.observedPID(running), let app = self.apps[pid] {
+          windowLog.info("pid \(pid): \(event, privacy: .public)")
+          self.reconcile(app, alive: Self.aliveWindows())
+          if event == "hidden" || event == "unhidden" { self.appVisibilityChanged(app) }
+          if event == "activated" { self.focus(app) }
+        }
+        self.refreshOutline()
       }
-      self.refreshOutline()
     }
   }
 
@@ -555,7 +559,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     of space: SpaceID, _ change: @escaping @Sendable (inout WorkingLayouts) -> Void
   ) {
     command {
-      guard self.timer != nil, self.allowsAction() else { return }
+      guard self.timer != nil, self.allowsAction() else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       let previous = self.layout(of: space)
       change(&self.working)
       if previous != self.layout(of: space) {
@@ -572,7 +579,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Save the choices at this point in the queue, even before the next publication.
   func readLayouts(_ save: @escaping @MainActor @Sendable (WorkingLayouts, [DisplayMove]) -> Void) {
     command {
-      guard self.timer != nil, self.allowsAction() else { return }
+      guard self.timer != nil, self.allowsAction() else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       DispatchQueue.main.async { [working = self.working, moves = self.setup.moves] in
         save(working, moves)
       }
@@ -610,8 +620,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Stamp user commands, not background synchronization or in-progress drag callbacks.
   private func command(dropped: @escaping () -> Void = {}, _ body: @escaping () -> Void) {
     let queuedAt = ContinuousClock.now
+    let trace = InteractionTrace.enqueue()
     perform {
-      self.actionAge.run(queuedAt: queuedAt, report: self.reportDelay, dropped: dropped, body)
+      InteractionTrace.execute(trace) {
+        self.actionAge.run(queuedAt: queuedAt, report: self.reportDelay, dropped: dropped, body)
+      }
     }
   }
 
@@ -634,7 +647,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     func finish(_ resized: ResizeTarget?) {
       if let done { DispatchQueue.main.async { done(resized) } }
     }
-    func dropped() { finish(nil) }
+    func dropped() {
+      InteractionTrace.current?.finish(.dropped)
+      finish(nil)
+    }
     command(dropped: dropped) {
       guard self.timer != nil else { return dropped() }
       if case .resize = action, self.stale(since: start) { return dropped() }
@@ -650,19 +666,27 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let space = self.model.memberSpaceID(containing: id), self.isShown(space),
         self.name(of: id) == name, self.isLiveWindow(id),
         !focused || (self.model.focusTarget == id && self.focusedWindow() == id)
-      else { return }
+      else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       if !axes.isSubset(of: self.session.anchors[id]?.axes ?? []) {
         guard self.isConcealable(id), self.axClient.isMinimized(id) == .success(false) else {
+          InteractionTrace.current?.finish(.refused)
           return
         }
       }
-      guard !self.stale(since: start) else { return }
+      guard !self.stale(since: start) else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       do {
         let changed = try Self.commitAnchor(
           axes, for: name, session: &self.session, tracker: self, restart: self.restart,
           save: { $0.save(to: self.desktop()) })
         if changed { self.tilePass(raising: false, only: [space]) }
       } catch {
+        InteractionTrace.current?.finish(.refused)
         self.report("Could not save the window’s anchor")
       }
     }
@@ -689,7 +713,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let apply = {
       guard !self.stale(since: start), request.isCurrent(in: self.session.comparison),
         self.allowsAction()
-      else { return }
+      else {
+        InteractionTrace.current?.finish(.dropped)
+        return
+      }
       if let beforeToggle { DispatchQueue.main.sync { beforeToggle() } }
       do throws(CompareRefusal) {
         try self.applyComparison(request)
@@ -700,6 +727,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           DispatchQueue.main.async { done(split) }
         }
       } catch {
+        InteractionTrace.current?.finish(.refused)
         self.onReport("Compare: \(error.message(label: self.displayLabel))")
       }
     }
@@ -939,6 +967,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     default: break
     }
     guard !settling else {
+      InteractionTrace.current?.finish(.refused)
       report("Displays are changing: nothing moved")
       return nil
     }
@@ -976,20 +1005,27 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if dragging != nil { model = before }
       publish()
     case .focus(let id):
-      focusLayout(id, rollback: rollback, focus: .activate)
+      InteractionTrace.interval(.focus) {
+        focusLayout(id, rollback: rollback, focus: .activate)
+      }
     case .show(let space):
       if let id = session.layoutFocus(for: space, action: action, desktop: desktop()) {
         model.focusSpace(space)
-        focusLayout(id, rollback: rollback, focus: .activate)
+        InteractionTrace.interval(.focus) {
+          focusLayout(id, rollback: rollback, focus: .activate)
+        }
         break
       }
-      switchSpace(to: space, raise: true, rollback: rollback)
+      InteractionTrace.interval(.spaceSwitch) {
+        switchSpace(to: space, raise: true, rollback: rollback)
+      }
     case .moveSpace(let target):
       let result = session.moveSpace(
         toDisplayOf: target, desktop: desktop(), config: config, working: working,
         minimums: applier.learnedMinimums)
       switch result {
       case .failure(let refusal):
+        InteractionTrace.current?.finish(.refused)
         report { "Space stayed put: \(Self.describe(refusal, label: $0))" }
       case .success:
         let changed = Set(
@@ -1009,6 +1045,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         minimums: applier.learnedMinimums)
       switch result {
       case .failure(let refusal):
+        InteractionTrace.current?.finish(.refused)
         report { "Drop cancelled: \(Self.describe(refusal, label: $0))" }
       case .success:
         let changed = session.shownSpaces(affectedBy: drop)
@@ -1041,6 +1078,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       rollback: rollback, desktop: desktop(), config: config, working: working,
       minimums: applier.learnedMinimums)
     if case .failure(let refusal) = result {
+      InteractionTrace.current?.finish(.refused)
       return report { "Move cancelled: \(Self.describe(refusal, label: $0))" }
     }
     tilePass()
@@ -1053,6 +1091,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let id = model.focusTarget else { return }
     restart.edited(id)
     if action != .toggleMaximize, layout(of: model.focusedSpace) != .track {
+      InteractionTrace.current?.finish(.refused)
       report("Track actions need the Track layout")
       return
     }
@@ -1277,7 +1316,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
     for event in DesktopOutline.Event.allCases {
-      let result = gate.askAX(pid) {
+      let result = gate.askAX(pid, category: .notification) {
         AXObserverAddNotification(observer, element, event.rawValue as CFString, refcon)
       }
       guard result == .success else { return }
@@ -1543,8 +1582,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0
     ) { [unowned self] _ in
-      guard Self.buttonDown else { return endDrag() }
-      if let drag { updateDrag(liveFrame(drag.window) ?? drag.end) }
+      InteractionTrace.interval(.drag) {
+        guard Self.buttonDown else { return endDrag() }
+        if let drag { updateDrag(drag.sample(liveFrame: liveFrame)) }
+      }
     }
     dragTimer = timer
     CFRunLoopAddTimer(runLoop, timer, .defaultMode)
@@ -1562,11 +1603,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       let pointer = CGEvent(source: nil)?.location,
       let space = model.spaceID(containing: drag.window).flatMap(model.space), isShown(space.id)
     else { return setOutline(nil) }
-    if drag.end == frame, drag.pointer == pointer, outline?.window == drag.window,
-      outline?.frame == frame
-    {
-      return
-    }
+    guard drag.needsPreview(frame: frame, pointer: pointer, outline: outline) else { return }
     drag.end = frame
     drag.pointer = pointer
     self.drag = drag
@@ -1906,7 +1943,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
         if app.windows[host] == nil || replaced.contains(host) {
           for name in Self.windowNotifications {
-            send(element) {
+            gate.send(Self.owner(element), category: .notification) {
               AXObserverAddNotification(app.observer, element, name as CFString, refcon)
             }
           }
@@ -2162,7 +2199,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// A repeating run-loop timer coalesces missed ticks on the AX thread. No main-thread
   /// window calls or queued frames when the owner of a window is slow to answer.
   private func startMotion() {
-    guard applier.isAnimating, motionTimer == nil else { return }
+    guard applier.isAnimating else { return }
+    motionTrace = InteractionTrace.current ?? motionTrace ?? InteractionTrace.live()
+    guard motionTimer == nil else { return }
     motionEpoch = epoch.issued
     let interval = 1.0 / 120
     let tick = CFRunLoopTimerCreateWithHandler(
@@ -2175,11 +2214,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func stopMotion() {
     if let motionTimer { CFRunLoopTimerInvalidate(motionTimer) }
     motionTimer = nil
+    motionTrace = nil
     applier.cancelAllMotion()
   }
 
   private func advanceMotion(finish: Bool = false) {
     guard motionTimer != nil else { return }
+    InteractionTrace.interval(.motion, using: InteractionTrace.current ?? motionTrace) {
+      stepMotion(finish: finish)
+    }
+  }
+
+  private func stepMotion(finish: Bool) {
     guard timer != nil, !settling, !stale(since: motionEpoch) else { return stopMotion() }
     var report = FrameReport()
     let focused = outline?.window
@@ -2221,6 +2267,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
+      InteractionTrace.current?.finish(.refused)
       return report("Displays are changing: nothing moved")
     }
     let start = epoch.issued
@@ -2267,6 +2314,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         || hiddenByEarlierSession(id)
     else {
       if focus == .activate, !desktop().activate(id, after: rollback) {
+        InteractionTrace.current?.finish(.refused)
         session.model = rollback.model
         return report("Kept focus: the window did not accept focus")
       }
@@ -2275,6 +2323,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let display = setup.current?.display(of: space),
       let screen = screens.first(where: { $0.id == display })
     else {
+      InteractionTrace.current?.finish(.refused)
       if let before = session.focusRollback(rollback, focus: focus) {
         session.model = before.model
         return report("Kept focus: no screen to place the window on")
@@ -2287,6 +2336,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       space, on: screen, report: &frames, failures: &failures, rollback: rollback,
       focus: focus)
     if !failures.isEmpty {
+      InteractionTrace.current?.finish(.refused)
       let prefix =
         focus == .activate || !isShown(space) ? "Kept focus: " : "Could not arrange windows: "
       return report { label in prefix + failures.map { $0(label) }.joined(separator: "; ") }
@@ -2492,6 +2542,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Once the switch commits, arrange the shown Spaces.
   private func finishSwitch(_ result: TransitionResult, to target: Space?, from source: Space?) {
+    if case .failure = result { InteractionTrace.current?.finish(.refused) }
     switch result {
     case .failure(.settling): report("Displays are changing: stayed")
     case .failure(.noDisplay):
@@ -2544,6 +2595,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       following: following, config: config, working: working, minimums: applier.learnedMinimums)
     switch sent {
     case .failure(let refusal):
+      InteractionTrace.current?.finish(.refused)
       return report { "Kept \($0(id)) where it was: \(Self.describe(refusal, label: $0))" }
     case .success:
       report { audience, label in "Sent \(label(id)) to \(audience.space(destination))" }
@@ -2837,14 +2889,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           proxies.map(\.start), enabled: slides.captureEnabled, target: actionTarget)
         : nil
       // Install the mask before the first AX write. AppKit never waits for this worker.
+      let trace = InteractionTrace.current
       DispatchQueue.main.sync { [slides, before, after, destination = desktop.showing] in
         // Capture and a busy main queue can consume a large part of the old slide.
         let current =
           seen.isEmpty
           ? proxies : slide.proxies(from: before, to: after, continuing: slides.presented())
-        slides.show(
-          slide.screen, reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
-          proxies: current, images: images, destination: destination)
+        InteractionTrace.interval(.overlay, using: trace) {
+          slides.show(
+            slide.screen, reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
+            proxies: current, images: images, destination: destination)
+        }
       }
     }
     guard desktop.isCurrent() else {
@@ -2998,7 +3053,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard let app = apps[id.pid], let host = verifiedTarget(id), let element = app.windows[host]
     else { return false }
     func accepted(_ request: () -> AXError) -> Bool {
-      let result = gate.ask(id.pid) { () -> Result<Void, FrameError> in
+      let result = gate.ask(id.pid, category: .action) { () -> Result<Void, FrameError> in
         let error = request()
         return error == .success ? .success(()) : .failure(FrameError(error))
       }
@@ -3035,7 +3090,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       // Resolving a tab or raising the previous display's window can block on its owner.
       guard case .success(let current) = focusedElement(), current?.0 == focused?.0, !settling
       else { return }
-      send(element) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+      gate.send(Self.owner(element), category: .action) {
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+      }
     }
   }
 
@@ -3113,7 +3170,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     func read(_ name: String, _ type: AXValueType, _ out: UnsafeMutableRawPointer) -> Result<
       Void, FrameError
     > {
-      gate.ask(pid) {
+      gate.ask(pid, category: .frameRead) {
         let result = axValue(element, name, type, out)
         return result == .success ? .success(()) : .failure(FrameError(result))
       }
@@ -3320,11 +3377,6 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     Self.readFrame(element, gate: gate)
   }
 
-  /// One request whose only failure that matters is a timeout, through the gate.
-  private func send(_ element: AXUIElement, _ request: () -> AXError) {
-    gate.send(Self.owner(element), request)
-  }
-
   private func read<T>(_ element: AXUIElement, _ name: String) -> Result<T?, FrameError> {
     gate.readAttribute(Self.owner(element)) {
       AXUIElementCopyAttributeValue(element, name as CFString, &$0)
@@ -3524,7 +3576,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       for (name, value) in steps {
         // A blocking AX call can span a display notification, even between move and resize.
         guard !epoch.settling else { return .failure(.rejected) }
-        let result = gate.send(pid) {
+        let result = gate.send(pid, category: .frameWrite) {
           AXUIElementSetAttributeValue(element, name as CFString, value)
         }
         guard case .success = result else { return result }
@@ -3580,6 +3632,14 @@ private func axCallback(
   _ refcon: UnsafeMutableRawPointer?
 ) {
   guard let refcon else { return }
-  Unmanaged<WindowObserver>.fromOpaque(refcon).takeUnretainedValue()
-    .handle(element, notification as String)
+  let observer = Unmanaged<WindowObserver>.fromOpaque(refcon).takeUnretainedValue()
+  let name = notification as String
+  let phase: InteractionTrace.Phase
+  switch name {
+  case kAXFocusedWindowChangedNotification: phase = .focus
+  case kAXMovedNotification, kAXResizedNotification:
+    phase = observer.trackingDrag ? .drag : .notification
+  default: phase = .notification
+  }
+  InteractionTrace.interval(phase) { observer.handle(element, name) }
 }

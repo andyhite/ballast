@@ -16,10 +16,15 @@ package struct DragActionGate: Sendable {
     dragging: WindowID? = nil, heldSince: UInt64? = nil, report: (String) -> Void
   ) -> Bool {
     if let window, window != dragging {
+      InteractionTrace.current?.finish(.refused)
       report("Release the window before using this command.")
       return false
     }
-    return heldSince == nil || heldSince == generation
+    if let heldSince, heldSince != generation {
+      InteractionTrace.current?.finish(.dropped)
+      return false
+    }
+    return true
   }
 }
 
@@ -89,6 +94,15 @@ public struct WindowDrag: Equatable, Sendable {
       if resizedEdges() != (nil, nil) { return true }
     }
     return end.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(pointer)
+  }
+
+  /// WindowServer bounds can lag the pointer or be unavailable during a drag.
+  package func sample(liveFrame: (WindowID) -> CGRect?) -> CGRect {
+    liveFrame(window) ?? end
+  }
+
+  package func needsPreview(frame: CGRect, pointer: CGPoint, outline: WindowFrame?) -> Bool {
+    end != frame || self.pointer != pointer || outline?.window != window || outline?.frame != frame
   }
 
   /// An unreadable drop cannot safely infer a swap or resize from an earlier frame.

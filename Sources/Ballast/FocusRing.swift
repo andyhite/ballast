@@ -53,8 +53,11 @@ final class FocusRing {
     let schedule = tracking.withLock { state in
       let effect = update(&state)
       // Keep the move under the lock so a newer frame can't overtake it.
-      if let move = effect.move, !WindowGeometry.moveOverlay(move.panel, to: move.origin) {
-        return effect.scheduleRender || state.requestRender()
+      if let move = effect.move {
+        guard WindowGeometry.moveOverlay(move.panel, to: move.origin) else {
+          return effect.scheduleRender || state.requestRender()
+        }
+        state.pendingTrace?.feedback()
       }
       return effect.scheduleRender
     }
@@ -62,7 +65,18 @@ final class FocusRing {
   }
 
   private func render(redraw: Bool) {
-    let (focus, destination, reorder) = tracking.withLock { $0.beginRender() }
+    let (trace, (focus, destination, reorder)) = tracking.withLock {
+      ($0.pendingTrace, $0.beginRender())
+    }
+    InteractionTrace.interval(.overlay, using: trace) {
+      draw(focus, destination: destination, reorder: reorder, redraw: redraw)
+      trace?.feedback()
+    }
+  }
+
+  private func draw(
+    _ focus: WindowFrame?, destination: DropPreview?, reorder: Bool, redraw: Bool
+  ) {
     let targetChanged = redraw || self.destination != destination
     if self.focus?.window != focus?.window || self.focus?.frame.size != focus?.frame.size,
       let focus

@@ -25,10 +25,12 @@ package struct FocusRingTracking: Sendable {
   private var destination: DropPreview?
   private var pending = false
   private var reorder = false
+  package private(set) var pendingTrace: InteractionTrace?
 
   package init() {}
 
   package mutating func show(_ next: WindowFrame?, destination target: DropPreview?) -> Effect {
+    pendingTrace = InteractionTrace.current
     let previous = focus
     let targetChanged = destination != target
     focus = next
@@ -45,11 +47,13 @@ package struct FocusRingTracking: Sendable {
   package mutating func raised(_ window: WindowID) -> Effect {
     guard focus?.window == window else { return Effect() }
     reorder = true
+    pendingTrace = InteractionTrace.current
     return Effect(scheduleRender: requestRender())
   }
 
   package mutating func beginRender() -> (WindowFrame?, DropPreview?, reorder: Bool) {
     defer { reorder = false }
+    pendingTrace = nil
     pending = false
     return (focus, destination, reorder)
   }

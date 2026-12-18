@@ -9,7 +9,7 @@ extension OwnerGate {
     _ pid: Int32, copy: (inout CFTypeRef?) -> AXError
   ) -> (AXError, [Element]?) {
     var value: CFTypeRef?
-    let result = askAX(pid) { copy(&value) }
+    let result = askAX(pid, category: .list) { copy(&value) }
     return (result, result == .success ? value as? [Element] : nil)
   }
 

@@ -50,19 +50,34 @@ public final class OwnerGate {
   /// A late answer voids the batch just like a messaging timeout.
   public func ask<T>(_ pid: Int32, _ request: () -> Result<T, FrameError>) -> Result<T, FrameError>
   {
-    timed(pid, request) { result in
+    ask(pid, category: .read, request)
+  }
+
+  package func ask<T>(
+    _ pid: Int32, category: InteractionTrace.Request, _ request: () -> Result<T, FrameError>
+  ) -> Result<T, FrameError> {
+    timed(pid, category, request) { result in
       if case .failure(let error) = result { return error }
       return nil
     } ?? .failure(.unresponsive)
   }
 
   /// Time the raw reply before callers interpret refusals as empty values or verify by readback.
-  package func askAX(_ pid: Int32, _ request: () -> AXError) -> AXError {
-    timed(pid, request) { $0 == .success ? nil : FrameError($0) } ?? .cannotComplete
+  package func askAX(
+    _ pid: Int32, category: InteractionTrace.Request = .read, _ request: () -> AXError
+  ) -> AXError {
+    timed(pid, category, request) { $0 == .success ? nil : FrameError($0) } ?? .cannotComplete
   }
 
-  private func timed<T>(_ pid: Int32, _ request: () -> T, failure: (T) -> FrameError?) -> T? {
+  private func timed<T>(
+    _ pid: Int32, _ category: InteractionTrace.Request, _ request: () -> T,
+    failure: (T) -> FrameError?
+  ) -> T? {
     guard isAvailable(pid) else { return nil }
+    if let trace = InteractionTrace.current {
+      trace.request(category)
+      if category == .frameWrite || category == .action { trace.feedback() }
+    }
     let start = clock()
     let result = request()
     let end = clock()
@@ -137,8 +152,11 @@ public final class OwnerGate {
 
   /// For writes verified by readback and notifications with their own result handling.
   @discardableResult
-  package func send(_ pid: Int32, _ request: () -> AXError) -> Result<Void, FrameError> {
-    askAX(pid, request) == .cannotComplete ? .failure(.unresponsive) : .success(())
+  package func send(
+    _ pid: Int32, category: InteractionTrace.Request = .write, _ request: () -> AXError
+  ) -> Result<Void, FrameError> {
+    askAX(pid, category: category, request) == .cannotComplete
+      ? .failure(.unresponsive) : .success(())
   }
 
   /// Assistive technology needs Enhanced UI restored even if disabling it or moving
@@ -149,6 +167,7 @@ public final class OwnerGate {
     guard isAvailable(pid) else { return .failure(.unresponsive) }
     let result = send(pid) { set(false) }.flatMap { write() }
     if case .failure(.unresponsive) = result {
+      InteractionTrace.current?.request(.write)
       _ = set(true)
       return result
     }
@@ -167,7 +186,7 @@ package struct AppNotifications {
 
   package mutating func register(_ pid: Int32, gate: OwnerGate, add: (String) -> AXError) {
     pending.removeAll { name in
-      let result = gate.askAX(pid) { add(name) }
+      let result = gate.askAX(pid, category: .notification) { add(name) }
       return result == .success || result == .notificationAlreadyRegistered
         || result == .notificationUnsupported
     }

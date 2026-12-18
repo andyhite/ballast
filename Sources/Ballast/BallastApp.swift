@@ -259,7 +259,9 @@ final class Controller {
       self?.installUpdateNow = nil
       self?.handle(.updateCancelled)
     }
-    hotKeys.onPress = { [weak self] in self?.pressed($0) }
+    hotKeys.onPress = { [weak self] name in
+      InteractionTrace.interval(.shortcut, using: InteractionTrace.live()) { self?.pressed(name) }
+    }
     hotKeys.onRelease = { [weak self] in self?.held.release($0) }
   }
 
@@ -553,6 +555,7 @@ final class Controller {
   private func pressed(_ name: String) {
     guard let action = ShortcutAction.named(name)?.action else { return }
     guard overview.panel == nil || action == .toggleOverview || action == .toggleCompare else {
+      InteractionTrace.current?.finish(.refused)
       return
     }
     if action == .toggleTiling {
@@ -563,7 +566,10 @@ final class Controller {
       return
     }
     guard case .resize = action else { return perform(action) }
-    guard managing, let observer else { return }
+    guard managing, let observer else {
+      InteractionTrace.current?.finish(.refused)
+      return
+    }
     let generation = observer.actionGate.generation
     guard allowsCommand() else { return }
     var target: ResizeTarget?
@@ -693,7 +699,10 @@ final class Controller {
   func perform(_ action: WindowAction) {
     guard allowsCommand() else { return }
     if action == .toggleTiling { return toggleTiling() }
-    guard managing else { return }
+    guard managing else {
+      InteractionTrace.current?.finish(.refused)
+      return
+    }
     switch action {
     case .preserve(let target, let axes):
       guard
@@ -943,11 +952,12 @@ final class Controller {
     let observer = WindowObserver(
       slides: slides, sessionStore: sessionPreferences.store,
       onChange: { state in
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [trace = InteractionTrace.current] in
           if self.state != state {
             self.bars.validateDrags(state)
             let comparing = self.state.comparison != nil || state.comparison != nil
             self.state = state
+            trace?.feedback()
             self.windowPreviews.refresh()
             self.overview.panel?.picker.update(state)
             if comparing, self.managing {

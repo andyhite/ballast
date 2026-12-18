@@ -150,6 +150,7 @@ final class SlideOverlay {
     panel.displayIfNeeded()
     CATransaction.commit()
     CATransaction.flush()
+    InteractionTrace.current?.feedback()
     flight.withLock { $0 = (proxies, began) }
     // A late dismissal must never take down the next switch's panel.
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self, weak panel] in

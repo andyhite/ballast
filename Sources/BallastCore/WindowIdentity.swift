@@ -18,7 +18,7 @@ public struct WindowIdentity<Element>: Sendable {
   /// never cools down for it; a timeout cools the owner down as any other request does.
   public func number(of element: Element, owner: Int32, gate: OwnerGate) -> Int? {
     guard let lookup else { return nil }
-    let answer = gate.ask(owner) { () -> Result<UInt32, FrameError> in
+    let answer = gate.ask(owner, category: .identity) { () -> Result<UInt32, FrameError> in
       var number: UInt32 = 0
       switch lookup(element, &number) {
       case .success: return .success(number)

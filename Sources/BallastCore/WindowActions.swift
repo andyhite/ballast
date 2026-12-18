@@ -12,6 +12,7 @@ package struct ActionAgeGate {
     report: (String) -> Void, dropped: () -> Void = {}, _ command: () -> Void
   ) {
     guard queuedAt.duration(to: now) <= Self.limit else {
+      InteractionTrace.current?.finish(.expired)
       if !dropping { report("Dropped delayed key presses or commands.") }
       dropping = true
       return dropped()

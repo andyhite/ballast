@@ -4,6 +4,7 @@ import CoreFoundation
 package final class ObserverUpdates<State: Equatable, Element: Equatable> {
   private var previous: State?
   private var pending = false
+  private var pendingTrace: InteractionTrace?
   private var explicit = false
   private var polling = false
   private var previousFocus: Element?
@@ -14,12 +15,13 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
   package func poll(_ reconcile: () -> Void) {
     polling = true
     activeWindow = nil
-    reconcile()
+    InteractionTrace.interval(.poll, reconcile)
     polling = false
   }
 
   package func request() {
     pending = true
+    pendingTrace = InteractionTrace.current
     // An action can finish a Space slide or resume observation with an identical snapshot.
     if !polling { explicit = true }
   }
@@ -27,6 +29,14 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
   package func flush(snapshot: () -> State, onChange: (State) -> Void, refreshFocus: () -> Void) {
     guard pending else { return }
     pending = false
+    let trace = pendingTrace
+    pendingTrace = nil
+    InteractionTrace.interval(.publication, using: trace) {
+      deliver(snapshot: snapshot, onChange: onChange, refreshFocus: refreshFocus)
+    }
+  }
+
+  private func deliver(snapshot: () -> State, onChange: (State) -> Void, refreshFocus: () -> Void) {
     let state = snapshot()
     let deliver = explicit || state != previous
     explicit = false

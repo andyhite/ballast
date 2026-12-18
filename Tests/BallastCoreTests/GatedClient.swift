@@ -19,7 +19,7 @@ struct GatedClient<Base: FrameClient>: FrameClient {
 
   func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<Void, FrameError>
   {
-    gate.ask(window.pid) { base.setFrame(target, current: current, of: window) }
+    gate.ask(window.pid, category: .write) { base.setFrame(target, current: current, of: window) }
   }
 }
 
