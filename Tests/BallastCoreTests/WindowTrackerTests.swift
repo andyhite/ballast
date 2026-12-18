@@ -175,7 +175,8 @@ private let editorB = WindowID(pid: 20, number: 202)
         listed: [], direct: number ? nil : 2, ownPID: 1, isPoll: false,
         identify: { _ in number ? editorB : nil },
         candidate: { id, _ in candidate(id, "AXWindow", subrole) },
-        confirmed: { _, _ in visible }).map(\.0)
+        confirmed: { _, _ in visible }
+      ).map(\.0)
     }
     #expect(pass(number: false).isEmpty)
     #expect(discovery.awaiting)
