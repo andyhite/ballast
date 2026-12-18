@@ -1403,6 +1403,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   private func forget(_ pid: pid_t) {
     guard let app = apps.removeValue(forKey: pid) else { return }
+    slides.revalidateSnapshots(pid) { _ in nil }
     // Suspending observation for an update does not end the owner's cooldown.
     CFRunLoopRemoveSource(runLoop, AXObserverGetRunLoopSource(app.observer), .defaultMode)
   }
@@ -2057,6 +2058,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     if !isPoll, direct != nil, discovery.awaiting { retryDiscovery(app) }
     if sessionStore.trackingGeneration != nil {
       for id in change.changedOwners { restart.edited(id) }
+    }
+    if change.delta.listingChanged || !change.retargeted.isEmpty {
+      slides.revalidateSnapshots(app.info.pid) { id in
+        change.changedOwners.contains(id) ? nil : routes.name(of: id)?.target
+      }
     }
     app.routes = routes
     titles.reconcile(change, decisions: decisions)
@@ -2970,27 +2976,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         }
         after = desktop.tiles
       }
-      // An interrupted slide continues from where its proxies are drawn now.
-      let seen = slides.presented()
-      let proxies = slide.proxies(from: before, to: after, continuing: seen)
-      let images: WindowSnapshots? =
-        config.windowSnapshots
-        ? WindowSnapshots.capture(
-          proxies.map(\.start), enabled: slides.captureEnabled, target: actionTarget)
-        : nil
-      // Install the mask before the first AX write. AppKit never waits for this worker.
-      let trace = InteractionTrace.current
-      DispatchQueue.main.sync { [slides, before, after, destination = desktop.showing] in
-        // Capture and a busy main queue can consume a large part of the old slide.
-        let current =
-          seen.isEmpty
-          ? proxies : slide.proxies(from: before, to: after, continuing: slides.presented())
-        InteractionTrace.interval(.overlay, using: trace) {
-          slides.show(
-            slide.screen, reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
-            proxies: current, images: images, destination: destination)
-        }
-      }
+      slides.install(
+        slide, from: before, to: after,
+        reservedTop: slide.screen.reserved(autoHide: config.barAutoHide).top,
+        destination: desktop.showing, snapshots: config.windowSnapshots, target: actionTarget)
     }
     guard desktop.isCurrent() else {
       cancelSlide()

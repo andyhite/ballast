@@ -5,79 +5,119 @@ import ScreenCaptureKit
 import Synchronization
 import os
 
-/// One slide owns one batch. Stop waiting after 50 ms, not accepting images: later
-/// ScreenCaptureKit replies can still reach a moving layer until its slide ends.
+/// One slide owns one batch. Resolve native tab hosts on the AX worker; only the
+/// frozen IDs and geometry go to the capture queue.
 @MainActor
 final class WindowSnapshots {
-  private var ready: [WindowID: CGImage] = [:]
   private var waiting: [WindowID: (CGImage) -> Void] = [:]
   private nonisolated static let log = Logger(
     subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
 
-  nonisolated init() {}
+  private nonisolated let windows: [WindowFrame]
+  private nonisolated let owners: Mutex<[WindowID: WindowID]>
 
-  func receive(_ image: CGImage, for id: WindowID) {
-    if let update = waiting.removeValue(forKey: id) {
-      update(image)
-    } else {
-      ready[id] = image
+  nonisolated init?(_ windows: [WindowFrame], target: (WindowID) -> WindowID?) {
+    var hosts: [WindowID: WindowID] = [:]
+    for frame in windows.prefix(Self.maxWindows) { hosts[frame.window] = target(frame.window) }
+    guard !hosts.isEmpty else { return nil }
+    self.windows = windows
+    owners = Mutex(hosts)
+  }
+
+  nonisolated func cancel() {
+    owners.withLock { $0.removeAll() }
+  }
+
+  /// A listing gap, retarget or recycled number invalidates the old request permanently.
+  nonisolated func revalidate(_ pid: Int32, target: (WindowID) -> WindowID?) {
+    owners.withLock { hosts in
+      for (id, host) in hosts where id.pid == pid && target(id) != host {
+        hosts[id] = nil
+      }
     }
   }
 
-  func image(for id: WindowID, whenReady update: @escaping (CGImage) -> Void) -> CGImage? {
-    if let image = ready.removeValue(forKey: id) { return image }
-    waiting[id] = update
-    return nil
+  private nonisolated func owner(_ id: WindowID) -> WindowID? {
+    owners.withLock { $0[id] }
   }
 
-  private nonisolated static let waitBudget: TimeInterval = 0.05
+  func whenReady(_ id: WindowID, update: @escaping (CGImage) -> Void) {
+    if owner(id) != nil { waiting[id] = update }
+  }
+
+  func receive(_ image: CGImage, for id: WindowID, from physical: WindowID) {
+    guard owner(id) == physical else { return }
+    waiting.removeValue(forKey: id)?(image)
+  }
+
   private nonisolated static let maxSide: CGFloat = 2048
-  private nonisolated static let maxWindows = 8
+  nonisolated static let maxWindows = 8
   private nonisolated static let maxBytes = 64 * 1024 * 1024
-  private nonisolated static let available = DispatchSemaphore(value: 1)
 
-  /// Blocks the calling thread for at most ~50ms; call only from the AX worker, never the
-  /// main thread. Never requests Screen Recording access.
-  nonisolated static func capture(
-    _ windows: [WindowFrame], enabled: Bool, target: (WindowID) -> WindowID?
-  ) -> WindowSnapshots? {
-    guard enabled, !windows.isEmpty, CGPreflightScreenCaptureAccess(),
-      available.wait(timeout: .now()) == .success
-    else { return nil }
-    let end = DispatchTime.now() + waitBudget
+  typealias Capture = (WindowID, CGSize, @escaping @Sendable (CGImage?) -> Void) -> Void
 
-    let wanted = slides(windows, target: target, shareable: shareable)
-    let batch = WindowSnapshots()
-    let group = DispatchGroup()
-    group.enter()
-    releaseWhenFinished(group, available: available, deadline: .now() + 2)
+  struct Source: Sendable {
+    let queue: DispatchQueue
+    let available: DispatchSemaphore
+    let preflight: @Sendable () -> Bool
+    let shareable: @Sendable (WindowID) -> Bool
+    let discover: @Sendable (@escaping @Sendable (Capture?) -> Void) -> Void
+
+    static let system = Source(
+      queue: .global(qos: .userInitiated), available: DispatchSemaphore(value: 1),
+      preflight: CGPreflightScreenCaptureAccess, shareable: WindowSnapshots.shareable,
+      discover: WindowSnapshots.discover)
+  }
+
+  private nonisolated static func discover(_ found: @escaping @Sendable (Capture?) -> Void) {
     SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) {
-      [weak batch, wanted] content, error in
-      defer { group.leave() }
+      content, error in
       guard let content else {
         log.error("Window discovery failed: \((error as NSError?)?.code ?? 0)")
-        return
+        return found(nil)
       }
-      for (id, physical, size) in wanted {
-        guard batch != nil else { return }
-        guard let window = match(physical, in: content), shareable(physical) else { continue }
-        let config = configuration(size)
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        group.enter()
-        SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
-          [weak batch] image, error in
-          defer { group.leave() }
-          guard let image else {
-            log.error("Window capture failed: \((error as NSError?)?.code ?? 0)")
-            return
-          }
-          guard shareable(physical) else { return }
-          DispatchQueue.main.async { [weak batch] in batch?.receive(image, for: id) }
+      found { physical, size, reply in
+        guard let window = match(physical, in: content) else { return reply(nil) }
+        SCScreenshotManager.captureImage(
+          contentFilter: SCContentFilter(desktopIndependentWindow: window),
+          configuration: configuration(size)
+        ) { image, error in
+          if image == nil { log.error("Window capture failed: \((error as NSError?)?.code ?? 0)") }
+          reply(image)
         }
       }
     }
-    _ = group.wait(timeout: end)
-    return batch
+  }
+
+  /// Called only after the icon mask is installed. Never block the AX worker or AppKit.
+  nonisolated func start(using source: Source) {
+    guard source.available.wait(timeout: .now()) == .success else { return }
+    let group = DispatchGroup()
+    group.enter()
+    Self.releaseWhenFinished(
+      group, available: source.available, deadline: .now() + 2, queue: source.queue)
+    source.queue.async { [weak self] in
+      guard let self, source.preflight() else { return group.leave() }
+      let wanted = Self.slides(windows, target: owner, shareable: source.shareable)
+      guard !wanted.isEmpty else { return group.leave() }
+      source.discover { [weak self] capture in
+        defer { group.leave() }
+        guard let capture, source.preflight() else { return }
+        for (id, physical, size) in wanted {
+          guard self?.owner(id) == physical, source.shareable(physical) else { continue }
+          group.enter()
+          capture(physical, size) { [weak self] image in
+            defer { group.leave() }
+            guard let image, self?.owner(id) == physical, source.preflight(),
+              source.shareable(physical)
+            else { return }
+            DispatchQueue.main.async { [weak self] in
+              self?.receive(image, for: id, from: physical)
+            }
+          }
+        }
+      }
+    }
   }
 
   /// Discovery and individual screenshots can both stall. Late callbacks still balance

@@ -1,5 +1,6 @@
 import AppKit
 import BallastCore
+import Synchronization
 import Testing
 
 @testable import Ballast
@@ -50,6 +51,46 @@ private final class Picker {
     return WindowSummary(
       id: id, app: "Editor", title: "Document", name: tracker.name(of: id), space: space,
       listed: false, concealed: true, overflowed: true)
+  }
+}
+
+/// Hold each ScreenCaptureKit callback until the test explicitly answers it.
+final class SlideCaptureProbe: Sendable {
+  typealias Discovery = @Sendable (WindowSnapshots.Capture?) -> Void
+  let queue = DispatchQueue(label: "capture-probe")
+  let available = DispatchSemaphore(value: 1)
+  let checks = Mutex(0)
+  let permission = Mutex(true)
+  let shareable = Mutex(true)
+  private let pending = Mutex<Discovery?>(nil)
+
+  var source: WindowSnapshots.Source {
+    WindowSnapshots.Source(
+      queue: queue, available: available,
+      preflight: {
+        self.checks.withLock { $0 += 1 }
+        return self.permission.withLock { $0 }
+      },
+      shareable: { _ in self.shareable.withLock { $0 } },
+      discover: { reply in self.pending.withLock { $0 = reply } })
+  }
+
+  func discovery() -> Discovery? {
+    queue.sync {}
+    return pending.withLock { reply in
+      defer { reply = nil }
+      return reply
+    }
+  }
+
+  func expectReleasedOnce() {
+    queue.sync {}
+    #expect(available.wait(timeout: .now()) == .success)
+    #expect(available.wait(timeout: .now()) == .timedOut)
+  }
+
+  func settle() async {
+    await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
   }
 }
 
@@ -310,6 +351,93 @@ private final class Picker {
     discovery.leave()
     queue.sync {}
     #expect(available.wait(timeout: .now()) == .timedOut)
+  }
+
+  private func frames(_ numbers: Int...) -> [WindowFrame] {
+    numbers.map {
+      WindowFrame(WindowID(pid: 7, number: $0), CGRect(x: 0, y: 0, width: 100, height: 100))
+    }
+  }
+
+  @Test func unroutableWindowsNeverBuildSnapshots() {
+    #expect(WindowSnapshots([], target: { $0 }) == nil)
+    #expect(WindowSnapshots(frames(1), target: { _ in nil }) == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func deniedOrProtectedNeverDiscovers(denied: Bool) throws {
+    let probe = SlideCaptureProbe()
+    probe.permission.withLock { $0 = !denied }
+    probe.shareable.withLock { $0 = denied }
+    let snapshots = try #require(WindowSnapshots(frames(1), target: { $0 }))
+    snapshots.start(using: probe.source)
+    #expect(probe.discovery() == nil)
+    probe.expectReleasedOnce()
+  }
+
+  @Test func heldScreenshotKeepsPermitAndDeliversToLogicalWindow() async throws {
+    let good = try image()
+    let probe = SlideCaptureProbe()
+    let logical = WindowID(pid: 7, number: 1)
+    let physical = WindowID(pid: 7, number: 9)
+    let batch = try #require(WindowSnapshots(frames(1), target: { _ in physical }))
+    var delivered: CGImage?
+    batch.whenReady(logical) { delivered = $0 }
+    batch.start(using: probe.source)
+    let found = try #require(probe.discovery())
+    var reply: (@Sendable (CGImage?) -> Void)?
+    found { id, _, done in
+      #expect(id == physical)
+      reply = done
+    }
+    let next = try #require(WindowSnapshots(frames(2), target: { $0 }))
+    next.start(using: probe.source)
+    #expect(probe.discovery() == nil)
+    let finish = try #require(reply)
+    finish(good)
+    await probe.settle()
+    #expect(delivered === good)
+    probe.expectReleasedOnce()
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func lossBeforeOrAfterScreenshotDropsTheImage(permission: Bool, before: Bool) async throws {
+    let good = try image()
+    let probe = SlideCaptureProbe()
+    func loseAccess() {
+      if permission {
+        probe.permission.withLock { $0 = false }
+      } else {
+        probe.shareable.withLock { $0 = false }
+      }
+    }
+    let snapshots = try #require(WindowSnapshots(frames(1), target: { $0 }))
+    var updates = 0
+    snapshots.whenReady(WindowID(pid: 7, number: 1)) { _ in updates += 1 }
+    snapshots.start(using: probe.source)
+    let found = try #require(probe.discovery())
+    if before { loseAccess() }
+    var requested = false
+    found { _, _, reply in
+      requested = true
+      loseAccess()
+      reply(good)
+    }
+    await probe.settle()
+    #expect(requested == !before && updates == 0)
+  }
+
+  @Test func staleOwnerIsRevalidatedAwayBeforeCapture() throws {
+    let probe = SlideCaptureProbe()
+    let snapshots = try #require(WindowSnapshots(frames(1), target: { $0 }))
+    snapshots.start(using: probe.source)
+    let found = try #require(probe.discovery())
+    snapshots.revalidate(7, target: { _ in nil })
+    found { _, _, done in
+      Issue.record("Requested a stale physical owner")
+      done(nil)
+    }
+    probe.expectReleasedOnce()
   }
 
   @Test nonisolated func completedDiscoveryReleasesBeforeWatchdog() throws {

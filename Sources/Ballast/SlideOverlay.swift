@@ -13,11 +13,11 @@ final class SlideOverlay {
   var onSpaceSlide: ((SpaceID) -> Void)?
 
   private var panel: NSPanel?
-  private var snapshots: WindowSnapshots?
   private var displayed = 0
   private(set) var plates: [CALayer] = []
-  private nonisolated let flight = Mutex<(proxies: [WindowSlide.Proxy], began: CFTimeInterval)?>(
-    nil)
+  private nonisolated let flight = Mutex<
+    (proxies: [WindowSlide.Proxy], began: CFTimeInterval, images: WindowSnapshots?)?
+  >(nil)
   private var requested = 0
   private let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "snapshots")
   private nonisolated let capture = Atomic<Bool>(false)
@@ -28,18 +28,31 @@ final class SlideOverlay {
     if !enabled { cancel() }
   }
 
+  nonisolated func revalidateSnapshots(_ pid: Int32, target: (WindowID) -> WindowID?) {
+    flight.withLock { $0?.images }?.revalidate(pid, target: target)
+  }
+
+  private nonisolated func endFlight() {
+    flight.withLock {
+      $0?.images?.cancel()
+      $0 = nil
+    }
+  }
+
   nonisolated func requestCancel() {
     // The worker can start planning another slide before the panel is ordered out.
-    flight.withLock { $0 = nil }
-    DispatchQueue.main.async { self.cancel() }
+    endFlight()
+    DispatchQueue.main.async {
+      if self.flight.withLock({ $0 == nil }) { self.cancel() }
+    }
   }
 
   func cancel() {
-    flight.withLock { $0 = nil }
-    if snapshots != nil {
+    endFlight()
+    if requested > 0 {
       log.info("Slide used \(self.displayed) of \(self.requested) window snapshots")
     }
-    snapshots = nil
+    requested = 0
     plates = []
     panel?.orderOut(nil)
     panel?.contentView = nil
@@ -63,6 +76,34 @@ final class SlideOverlay {
         width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
     }
     return result
+  }
+
+  /// The worker must not make its first AX write until AppKit has flushed the mask.
+  nonisolated func install(
+    _ slide: WindowSlide, from before: [WindowFrame], to after: [WindowFrame],
+    reservedTop: CGFloat, destination: SpaceID?, snapshots: Bool, target: (WindowID) -> WindowID?,
+    source: WindowSnapshots.Source = .system, reduceMotion: Bool? = nil
+  ) {
+    let seen = presented()
+    let proxies = slide.proxies(from: before, to: after, continuing: seen)
+    let images =
+      snapshots && captureEnabled
+      ? WindowSnapshots(proxies.prefix(WindowSnapshots.maxWindows).map(\.start), target: target)
+      : nil
+    let trace = InteractionTrace.current
+    let installed: WindowSnapshots? = DispatchQueue.main.sync {
+      // A busy main queue can consume a large part of the interrupted slide.
+      let current =
+        seen.isEmpty ? proxies : slide.proxies(from: before, to: after, continuing: presented())
+      InteractionTrace.interval(.overlay, using: trace) {
+        show(
+          slide.screen, reservedTop: reservedTop, proxies: current, images: images,
+          destination: destination,
+          reduceMotion: reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+      }
+      return flight.withLock { $0?.images }
+    }
+    installed?.start(using: source)
   }
 
   func show(
@@ -91,9 +132,9 @@ final class SlideOverlay {
     guard let root = canvas.layer else { return }
     root.masksToBounds = true
     self.panel = panel
-    snapshots = captureEnabled ? images : nil
+    let snapshots = captureEnabled ? images : nil
     displayed = 0
-    requested = proxies.count
+    requested = snapshots == nil ? 0 : proxies.count
     let timing = CAMediaTimingFunction(name: .easeOut)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -104,21 +145,22 @@ final class SlideOverlay {
         CGRect(
           x: frame.minX - area.minX, y: area.maxY - frame.maxY,
           width: frame.width, height: frame.height))
-      let image = snapshots?.image(for: id) { [weak self, weak layer] image in
-        guard let self, let layer, self.captureEnabled else { return }
+      plate(layer, for: id)
+      snapshots?.whenReady(id) { [weak self, weak layer, weak snapshots] image in
+        guard let self, let layer, let snapshots, self.captureEnabled,
+          let active = self.flight.withLock({ $0 }), active.images === snapshots,
+          CACurrentMediaTime() - active.began < Self.duration
+        else { return }
         // Only replace the plate's contents. Keep its in-flight position animation.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.sublayers = nil
         layer.backgroundColor = nil
         layer.borderWidth = 0
-        self.display(image, on: layer)
+        layer.contents = image
+        layer.contentsGravity = .resizeAspectFill
+        self.displayed += 1
         CATransaction.commit()
-      }
-      if let image {
-        display(image, on: layer)
-      } else {
-        plate(layer, for: id)
       }
       root.addSublayer(layer)
       plates.append(layer)
@@ -151,7 +193,7 @@ final class SlideOverlay {
     CATransaction.commit()
     CATransaction.flush()
     InteractionTrace.current?.feedback()
-    flight.withLock { $0 = (proxies, began) }
+    flight.withLock { $0 = (proxies, began, snapshots) }
     // A late dismissal must never take down the next switch's panel.
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self, weak panel] in
       if self?.panel === panel { self?.cancel() }
@@ -216,12 +258,6 @@ final class SlideOverlay {
     sourcePanel = panel
     sourcePlate = layer
     if ordersPanels { panel.orderFrontRegardless() }
-  }
-
-  private func display(_ image: CGImage, on layer: CALayer) {
-    layer.contents = image
-    layer.contentsGravity = .resizeAspectFill
-    displayed += 1
   }
 
   private func plate(_ layer: CALayer, for id: WindowID) {

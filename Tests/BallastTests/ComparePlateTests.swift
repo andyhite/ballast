@@ -48,6 +48,81 @@ private func alpha(_ px: [UInt8], _ x: Int, _ y: Int, width: Int) -> UInt8 {
     return try #require(o.plates.first)
   }
 
+  enum Reply: CaseIterable {
+    case live, interrupted, cancelled, disabled, retargeted, wrongOwner
+  }
+
+  @Test(arguments: Reply.allCases)
+  func onlyLiveOwnerUpgradesTheMovingIcon(_ scenario: Reply) throws {
+    let (f, area) = try frame()
+    let slide = try #require(WindowSlide(from: 0, to: 1, order: [0, 1], screen: area))
+    let physical = WindowID(pid: id.pid, number: 2)
+    let image = try #require(
+      NSImage(systemSymbolName: "star", accessibilityDescription: nil)?
+        .cgImage(forProposedRect: nil, context: nil, hints: nil))
+    let o = SlideOverlay(ordersPanels: false)
+    defer { o.cancel() }
+    o.setCaptureEnabled(true)
+    let batch = try #require(WindowSnapshots([f], target: { _ in physical }))
+    o.show(
+      area, reservedTop: 0, proxies: slide.proxies(from: [f], to: []), images: batch,
+      destination: nil, reduceMotion: false)
+    let layer = try #require(o.plates.first)
+    let began = try #require(layer.animation(forKey: "slide")?.beginTime)
+    #expect(layer.contents == nil && layer.sublayers?.first?.contents != nil)
+    // Hold the batch and layer even after cancellation to exercise stale main-queue replies.
+    switch scenario {
+    case .live, .wrongOwner: break
+    case .interrupted: _ = try transitionPlate(o, f, area)
+    case .cancelled: o.requestCancel()
+    case .disabled:
+      o.setCaptureEnabled(false)
+      o.setCaptureEnabled(true)
+    case .retargeted: o.revalidateSnapshots(id.pid) { $0 }
+    }
+    batch.receive(image, for: id, from: scenario == .wrongOwner ? id : physical)
+    if scenario == .live {
+      #expect(layer.contents as AnyObject? === image && layer.sublayers?.isEmpty != false)
+      #expect(layer.animation(forKey: "slide")?.beginTime == began)
+    } else {
+      #expect(layer.contents == nil && o.plates.first?.contents == nil)
+      #expect(layer.sublayers?.first?.contents != nil)
+      if scenario == .interrupted { #expect(o.plates.first !== layer) }
+    }
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func iconMaskPrecedesUnansweredDiscovery(configured: Bool, enabled: Bool) async throws {
+    let (f, area) = try frame()
+    let slide = try #require(WindowSlide(from: 0, to: 1, order: [0, 1], screen: area))
+    let o = SlideOverlay(ordersPanels: false)
+    defer { o.cancel() }
+    o.setCaptureEnabled(enabled)
+    let destination = SpaceModel(names: ["Work"]).spaceOrder[0]
+    let probe = SlideCaptureProbe()
+    var installed = false
+    o.onSpaceSlide = { [weak o] _ in
+      #expect(probe.checks.withLock { $0 } == 0)
+      installed = o?.plates.first?.sublayers?.first?.contents != nil
+    }
+    let maskedBeforeMove = await Task.detached {
+      o.install(
+        slide, from: [f], to: [], reservedTop: 0, destination: destination, snapshots: configured,
+        target: { $0 }, source: probe.source, reduceMotion: false)
+      // The worker can now make the first AX write, with discovery still unanswered.
+      return o.presented()[f.window] != nil
+    }.value
+    #expect(maskedBeforeMove && installed)
+    let found = probe.discovery()
+    if enabled && configured {
+      let respond = try #require(found)
+      respond(nil)
+      probe.expectReleasedOnce()
+    } else {
+      #expect(found == nil && probe.checks.withLock { $0 } == 0)
+    }
+  }
+
   @Test func interruptSamplesMovingAndResizingPlateFromWorker() async throws {
     let (f, area) = try frame()
     let o = SlideOverlay(ordersPanels: false)
