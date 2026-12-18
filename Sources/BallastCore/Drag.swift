@@ -50,6 +50,47 @@ public enum DropTarget: Equatable, Sendable {
   case display(SpaceID)
 }
 
+/// The release timer and AX geometry notifications share one sampling budget per gesture.
+package struct DragSampler {
+  package enum Step: Equatable {
+    case release, hide, skip, readAX
+    case preview(CGRect, CGPoint)
+  }
+
+  private var last: ContinuousClock.Instant?
+  private var followUp = false
+  private var missedPoll = false
+
+  package init() {}
+
+  package mutating func sample(
+    _ drag: WindowDrag, notified: Bool, buttonDown: Bool, pointer: @autoclosure () -> CGPoint?,
+    now: ContinuousClock.Instant = .now, liveFrame: (WindowID) -> CGRect?
+  ) -> Step {
+    guard buttonDown else { return .release }
+    // Leave scheduling slack for a 240 Hz tick. A notification just after a poll
+    // can signal a frame change that the poll didn't see.
+    if let last, now - last < .milliseconds(3) {
+      guard notified else { return .skip }
+      followUp = true
+      guard missedPoll else { return .skip }
+      missedPoll = false
+      return .readAX
+    }
+    guard let point = pointer() else { return .hide }
+    let moved = point != drag.pointer
+    if !notified && !moved && !followUp, let last, now - last < .milliseconds(32) {
+      return .skip
+    }
+    last = now
+    let frame = liveFrame(drag.window)
+    missedPoll = frame == nil && !notified
+    followUp = moved || (frame ?? drag.end) != drag.end
+    if frame == nil && notified { return .readAX }
+    return .preview(frame ?? drag.end, point)
+  }
+}
+
 /// One hand drag of a managed window, in Accessibility coordinates.
 public struct WindowDrag: Equatable, Sendable {
   public var window: WindowID
@@ -94,11 +135,6 @@ public struct WindowDrag: Equatable, Sendable {
       if resizedEdges() != (nil, nil) { return true }
     }
     return end.insetBy(dx: -Self.edgeSlop, dy: -Self.edgeSlop).contains(pointer)
-  }
-
-  /// WindowServer bounds can lag the pointer or be unavailable during a drag.
-  package func sample(liveFrame: (WindowID) -> CGRect?) -> CGRect {
-    liveFrame(window) ?? end
   }
 
   package func needsPreview(frame: CGRect, pointer: CGPoint, outline: WindowFrame?) -> Bool {

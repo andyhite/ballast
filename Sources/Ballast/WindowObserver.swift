@@ -203,6 +203,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// The display epoch when the current drags began; a drag across a display change is dropped.
   private var dragEpoch: UInt64 = 0
   private var dragTimer: CFRunLoopTimer?
+  private var dragSampler = DragSampler()
   /// The attached window whose hand move is waiting for the mouse button to come up.
   private var attachedWatch: WindowID?
   private let spaceBar: SpaceBarTargets
@@ -1536,10 +1537,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         needsPlacement = true
       }
     case .readFrame(let id, let tryLiveDrag):
-      if tryLiveDrag, let frame = liveFrame(id) {
-        updateDrag(frame)
-        return
-      }
+      if tryLiveDrag, sampleDrag(notified: true) { return }
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
       if event.checksFloatReturn(fullscreen: fullscreen) { noteFloatReturn(id) }
       guard case .success(let frame) = gatedFrame(element) else {
@@ -1588,13 +1586,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     dragResize = ResizeTarget(
       session, window: id, space: space, layout: layout(of: space), tracker: self)
     drag = gesture
+    dragSampler = DragSampler()
     dragDisplays = plan.targets.map { ($0.space, $0.screen.frame) }
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + Self.dragPoll, Self.dragPoll, 0, 0
     ) { [unowned self] _ in
       InteractionTrace.interval(.drag) {
-        guard Self.buttonDown else { return endDrag() }
-        if let drag { updateDrag(drag.sample(liveFrame: liveFrame)) }
+        _ = sampleDrag(notified: false)
       }
     }
     dragTimer = timer
@@ -1608,9 +1606,24 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     CGEventSource.buttonState(.combinedSessionState, button: .left)
   }
 
-  private func updateDrag(_ frame: CGRect) {
-    guard var drag, !settling, !stale(since: dragEpoch),
-      let pointer = CGEvent(source: nil)?.location,
+  /// Only a notification with missing live bounds needs the normal AX frame path.
+  private func sampleDrag(notified: Bool) -> Bool {
+    guard let drag else { return true }
+    switch dragSampler.sample(
+      drag, notified: notified, buttonDown: Self.buttonDown,
+      pointer: CGEvent(source: nil)?.location, liveFrame: liveFrame)
+    {
+    case .release: endDrag()
+    case .hide: setOutline(nil)
+    case .skip: break
+    case .readAX: return false
+    case .preview(let frame, let pointer): updateDrag(frame, pointer: pointer)
+    }
+    return true
+  }
+
+  private func updateDrag(_ frame: CGRect, pointer: CGPoint? = CGEvent(source: nil)?.location) {
+    guard var drag, !settling, !stale(since: dragEpoch), let pointer,
       let space = model.spaceID(containing: drag.window).flatMap(model.space), isShown(space.id)
     else { return setOutline(nil) }
     let moved = drag.needsPreview(frame: frame, pointer: pointer, outline: outline)

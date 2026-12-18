@@ -68,29 +68,67 @@ import Testing
         + "focusProbes=\(probes) deliveries=\(delivered.count)")
   }
 
-  @Test func stationaryDrag() {
+  @Test(arguments: ["stationary", "moving", "delayed", "burst"])
+  func dragBounds(_ workload: String) {
     let id = WindowID(pid: 1, number: 1)
     let frame = CGRect(x: 40, y: 20, width: 600, height: 400)
     let point = CGPoint(x: 100, y: 30)
-    let drag = WindowDrag(
+    var drag = WindowDrag(
       window: id, start: frame.offsetBy(dx: -10, dy: 0), end: frame, pointer: point)
-    let outline = WindowFrame(id, frame)
+    var sampler = DragSampler()
+    let start = ContinuousClock.now
     let trace = InteractionTrace { _ in }
     var lookups = 0
     var previews = 0
-    for _ in 0..<240 {
-      trace.measure(.drag) {
-        let sample = drag.sample { _ in
-          lookups += 1
-          return frame
+    var events = 0
+    var caughtUp: Int?
+    for tick in 0..<240 {
+      let distance =
+        switch workload {
+        case "stationary": 0
+        case "delayed": min(12, tick)
+        default: tick
         }
-        if drag.needsPreview(frame: sample, pointer: point, outline: outline) { previews += 1 }
+      let pointer = CGPoint(x: point.x + CGFloat(distance), y: point.y)
+      let offset = workload == "delayed" && tick < 32 ? 0 : distance
+      let live = frame.offsetBy(dx: CGFloat(offset), dy: 0)
+      // Four geometry notifications per tick, with the timer alternately first and last.
+      for index in 0..<(workload == "burst" ? 5 : 1) {
+        let notified = workload == "burst" && index != (tick.isMultiple(of: 2) ? 0 : 4)
+        let now = start + .seconds(Double(tick) / 240) + .microseconds(index * 200)
+        events += 1
+        trace.measure(.drag) {
+          let step = sampler.sample(
+            drag, notified: notified, buttonDown: true, pointer: pointer, now: now
+          ) { _ in
+            lookups += 1
+            return live
+          }
+          guard case .preview(let sample, let point) = step,
+            drag.needsPreview(frame: sample, pointer: point, outline: WindowFrame(id, drag.end))
+          else { return }
+          drag.end = sample
+          drag.pointer = point
+          previews += 1
+          if sample != frame && caughtUp == nil { caughtUp = tick }
+        }
       }
+      #expect(drag.pointer == pointer)
+      if workload != "delayed" { #expect(drag.end == live) }
     }
-    #expect(drag.canStart && previews == 0)
-    #expect(
-      drag.needsPreview(frame: frame.offsetBy(dx: 1, dy: 0), pointer: point, outline: outline))
-    print("baseline stationaryDrag bounds=\(lookups) previews=\(previews) AX=\(trace.counts.read)")
+    switch workload {
+    case "stationary":
+      #expect(previews == 0 && (1...32).contains(lookups))
+    case "delayed":
+      #expect((32...40).contains(caughtUp ?? -1))
+      #expect(drag.end == frame.offsetBy(dx: 12, dy: 0) && lookups < 50)
+    default:
+      #expect(lookups == 240 && previews == 239)
+    }
+    #expect(trace.counts.read == 0)
+    print(
+      "baseline drag \(workload) events=\(events) bounds=\(lookups) previews=\(previews) "
+        + "AX=\(trace.counts.read)")
   }
 
   /// The serial worker cannot run a queued command until the current poll returns.

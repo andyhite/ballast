@@ -113,20 +113,84 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
     #expect(reports == [primary])
   }
 
-  @Test func dropUsesTheFinalFrameAndPointer() {
+  @Test func missingBoundsStillTrackThePointerAndAllowOneAXFallbackPerBurst() {
     let start = frames[0].frame
-    var drag = WindowDrag(window: primary, start: start, end: start, pointer: .zero)
+    let moved = start.offsetBy(dx: 100, dy: 0)
+    var drag = WindowDrag(window: primary, start: start, end: moved, pointer: .zero)
+    let point = CGPoint(x: 700, y: 50)
+    let now = ContinuousClock.now
+    var sampler = DragSampler()
+    var reads = 0
+    func miss(_ ms: Int, notified: Bool) -> DragSampler.Step {
+      sampler.sample(
+        drag, notified: notified, buttonDown: true, pointer: point, now: now + .milliseconds(ms)
+      ) { _ in
+        reads += 1
+        return nil
+      }
+    }
+    #expect(miss(0, notified: false) == .preview(moved, point))
+    drag.pointer = point
+    #expect(land(drag).1 == .tile(top))
+    #expect(miss(1, notified: true) == .readAX)
+    #expect(miss(2, notified: true) == .skip)
+    #expect(miss(5, notified: true) == .readAX)
+    #expect(reads == 2)
+  }
+
+  @Test(arguments: [false, true])
+  func releaseDuringIdleUsesTheFinalAXFrame(notified: Bool) {
+    let start = frames[0].frame
+    let point = CGPoint(x: 100, y: 50)
+    var drag = WindowDrag(window: primary, start: start, end: start, pointer: point)
+    let now = ContinuousClock.now
+    var sampler = DragSampler()
+    var reads = 0
+    func sample(_ ms: Int, down: Bool, notified: Bool = false) -> DragSampler.Step {
+      sampler.sample(
+        drag, notified: notified, buttonDown: down, pointer: point, now: now + .milliseconds(ms)
+      ) { _ in
+        reads += 1
+        return start
+      }
+    }
+    #expect(sample(0, down: true) == .preview(start, point))
+    #expect(sample(4, down: true) == .skip)
+    // A notification between polls or the next timer tick must bypass the idle deadline.
+    #expect(sample(notified ? 5 : 8, down: false, notified: notified) == .release)
+    #expect(reads == 1)
     let moved = start.offsetBy(dx: 600, dy: 0)
+    let client = ScriptedClient([primary: moved])
+    var finalReads: [WindowID] = []
+    client.onRead = { finalReads.append($0) }
     let resolved = drag.finish(
-      frame: .success(moved), pointer: CGPoint(x: 700, y: 50), space: one,
+      frame: client.frame(of: primary), pointer: CGPoint(x: 700, y: 50), space: one,
       tilePass: { _ in Issue.record("Unexpected recovery pass") },
       report: { _ in Issue.record("Unexpected failure report") })
     #expect(resolved)
     #expect(drag.kept(in: frames).first?.frame == moved)
-    #expect(
-      drag.resolve(
-        space: one, frames: frames, floats: [float], floating: false, displays: displays,
-        spaceBar: bar) == .run([catalog("swap-right")]))
+    #expect(finalReads == [primary])
+    #expect(land(drag).0 == .run([catalog("swap-right")]))
+  }
+
+  @Test func movementResumesAtTheNextTickAndCoalescedGeometryCatchesUp() {
+    let frame = frames[0].frame
+    var drag = WindowDrag(window: primary, start: frame, end: frame, pointer: .zero)
+    let now = ContinuousClock.now
+    var sampler = DragSampler()
+    let point = CGPoint(x: 700, y: 50)
+    let moved = frame.offsetBy(dx: 600, dy: 0)
+    func sample(_ ms: Int, _ pointer: CGPoint, notified: Bool = false) -> DragSampler.Step {
+      sampler.sample(
+        drag, notified: notified, buttonDown: true, pointer: pointer, now: now + .milliseconds(ms)
+      ) { _ in ms < 9 ? frame : moved }
+    }
+    #expect(sample(0, .zero) == .preview(frame, .zero))
+    #expect(sample(4, .zero) == .skip)
+    #expect(sample(8, point) == .preview(frame, point))
+    drag.pointer = point
+    #expect(sample(9, point, notified: true) == .skip)
+    #expect(sample(12, point) == .preview(moved, point))
   }
 
   @Test func dropOnATileNoSwapKeyReachesExchangesWithIt() {
@@ -432,7 +496,7 @@ private func catalog(_ name: String) -> WindowAction { ShortcutAction.named(name
         mouseDown: down)
       #expect(drag.canStart)
       for pointerX in samples {
-        // The observer writes end and pointer on every notification, repeats included.
+        // Repeated frames can still carry a new pointer.
         drag.end = end
         drag.pointer = CGPoint(x: pointerX, y: down.y)
         #expect(
