@@ -967,8 +967,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     default: break
     }
     guard !settling else {
-      InteractionTrace.current?.finish(.refused)
-      report("Displays are changing: nothing moved")
+      refuseWhileDisplaysChange()
       return nil
     }
     let before = model
@@ -1129,7 +1128,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard !settling,
       let target = plan()?.targets.first(where: { $0.space == model.focusedSpace })
     else {
-      report("Displays are changing: nothing moved")
+      refuseWhileDisplaysChange()
       return false
     }
     var report = FrameReport()
@@ -2267,8 +2266,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   ) {
     guard timer != nil else { return }
     guard !settling, let plan = plan() else {
-      InteractionTrace.current?.finish(.refused)
-      return report("Displays are changing: nothing moved")
+      return refuseWhileDisplaysChange()
     }
     let start = epoch.issued
     var report = FrameReport()
@@ -2950,6 +2948,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Only user-facing messages may include names and nicknames.
   private typealias WindowMessage = (_ label: (WindowID) -> String) -> String
+
+  private func refuseWhileDisplaysChange() {
+    InteractionTrace.current?.finish(.refused)
+    report("Displays are changing: nothing moved")
+  }
 
   private func report(_ text: String) { report { _ in text } }
 
