@@ -92,6 +92,34 @@ import Testing
   }
 
   @Test(arguments: [false, true])
+  func emptyNavigationReleasesFocusFromTheReturnedPartner(populated: Bool) throws {
+    var fixture = fixture
+    let docked = DisplaySetup(hasBuiltIn: true, externalCount: 1)
+    let four = try fixture.config.addSpace()
+    var mapping = try #require(fixture.config.mapping(for: docked))
+    mapping.assignments[four] = SpaceAssignment(role: .builtIn, layout: .stack)
+    fixture.config.setMapping(mapping, for: docked)
+    var (spaces, desktop) = try fixture.start()
+    let target = WindowID(pid: 40, number: 1)
+    if populated {
+      spaces.model.adopt(target, into: four)
+      desktop.client.frames[target] = desktop.client.frames[first]
+      _ = try spaces.showShown(desktop: desktop).get()
+    }
+    try spaces.startComparison(focused: first, desktop: desktop)
+    try spaces.selectComparison(hidden, desktop: desktop)
+    desktop.comparisonFocus = hidden
+    let count = desktop.activated.count
+    let (step, rollback) = spaces.beginAction(.showSpace(four), context: .init(), desktop: desktop)
+    #expect(step == .show(four))
+    _ = try spaces.show(four, raise: true, rollback: rollback, desktop: desktop).get()
+    #expect(spaces.isShown(four) && spaces.comparison.phase == .idle)
+    #expect(spaces.concealer.concealed[hidden] != nil)
+    #expect(Array(desktop.activated.dropFirst(count)) == (populated ? [target] : []))
+    #expect(desktop.released == (populated ? [] : [[first, sibling, hidden]]))
+  }
+
+  @Test(arguments: [false, true])
   func swapAndExchangeInterruptComparisonOnAnotherDisplay(byID: Bool) throws {
     var (spaces, desktop) = try fixture.start()
     let target = WindowID(pid: 30, number: 2)

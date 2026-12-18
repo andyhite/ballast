@@ -651,7 +651,13 @@ public struct SpaceSession: Sendable {
     } else if let id = space.recency.first(where: { $0 != preferred && available($0) }) {
       if desktop.activate(id, after: rollback) { model.focus(id) }
     } else {
-      let parked = report.parked
+      var parked = report.parked
+      // Ending Compare returned a borrowed partner to its hidden Space before this switch.
+      if let partner = rollback.panes?.partner, concealer.concealed[partner] != nil,
+        !parked.contains(partner)
+      {
+        parked.append(partner)
+      }
       if !parked.isEmpty, let stuck = desktop.releaseFocus(from: parked) {
         return undoFocus(report, window: stuck, rollback: rollback, desktop: desktop)
       }
