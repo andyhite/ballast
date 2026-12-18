@@ -4,17 +4,32 @@ import Foundation
 import Testing
 
 @Suite struct ObserverBaselineTests {
-  /// A known standalone window: activation followed by AX focus in one publication turn.
-  @Test func pairedFocus() throws {
+  /// One worker turn. The letters denote workspace activation and AX focus, respectively.
+  @Test(arguments: ["AX", "XA", "AXXXA", "A", "X"])
+  func pairedFocus(_ events: String) throws {
     var (session, desktop) = try SpaceTransitionTests().start()
     let target = WindowID(pid: 10, number: 2)
-    let updates = ObserverUpdates<WindowID?, WindowID>()
+    let updates = ObserverUpdates<WindowID?, Int>()
+    var discovery = WindowDiscovery<Int>()
+    var routes = NativeTabRouting<Int>(pid: target.pid)
+    let listed = discovery.windows(
+      listed: [target.number], direct: nil, ownPID: 1, identify: { _ in target },
+      candidate: { id, _ in
+        WindowCandidate(id: id, role: "AXWindow", subrole: "AXStandardWindow")
+      },
+      confirmed: { _, _ in true })
+    let bars = discovery.tabBars(
+      for: Dictionary(uniqueKeysWithValues: listed), elements: { _, _ in [] },
+      string: { _, _ in nil }, belongs: { _, _ in false })
+    _ = routes.reconcile(listed: [target], alive: [target]) { bars[$0] }
     let gate = OwnerGate(clock: { 0 })
     let client = GatedClient(desktop.client, gate: gate)
     let trace = InteractionTrace { _ in }
     var delivered: [WindowID?] = []
     var outline: CGRect?
     var probes = 0
+    var frames = 0
+    var validations = 0
     func focused() -> WindowID? {
       probes += 1
       let answer = gate.focusedWindow(
@@ -25,8 +40,9 @@ import Testing
       guard case .success(let number?) = answer else { return nil }
       return WindowID(pid: target.pid, number: Int(number))
     }
-    func refresh() {
-      guard let id = focused() else { return }
+    func refresh(_ sample: (WindowID, Int)?) {
+      guard let id = sample?.0 ?? focused() else { return }
+      frames += 1
       outline = FocusOutline.frame(
         of: .init(managed: true, frame: try? client.frame(of: id).get()))
     }
@@ -37,35 +53,46 @@ import Testing
       Issue.record("Missing AX focus route")
       return
     }
-    // Script only the listing, focus and frame probes, not tab discovery or rule attributes.
-    for event in [[WindowNotification.Step.reconcile, .focus, .refreshOutline], steps] {
+    for event in events {
       trace.measure(.focus) {
-        for step in event {
-          switch step {
-          case .reconcile:
-            let (_, windows): (AXError, [Int]?) = gate.windowList(target.pid) {
-              $0 = [1, 2] as CFArray
-              return .success
-            }
-            #expect(windows?.contains(target.number) == true)
-          case .focus:
-            guard let id = focused() else { continue }
-            _ = session.focus(id, desktop: desktop)
-            updates.activeWindow = id
-            updates.request()
-          case .refreshOutline: refresh()
-          default: break
-          }
-        }
+        if event == "A" || steps.contains(.focus) { updates.requestFocus(from: target.pid) }
       }
     }
+    updates.resolveFocus(
+      known: { owner in
+        guard let id = focused(), id.pid == owner, session.isPlainFocus(id),
+          discovery.unchangedStandalone(
+            id, element: id.number, routes: routes,
+            children: {
+              validations += 1
+              return []
+            })
+        else { return nil }
+        return (id, id.number)
+      },
+      focus: { id in
+        _ = session.focus(id, desktop: desktop)
+        updates.request()
+      },
+      discover: { owners in
+        for pid in owners {
+          let _: (AXError, [Int]?) = gate.windowList(pid) {
+            $0 = [1, 2] as CFArray
+            return .success
+          }
+        }
+      }, refresh: refresh)
     updates.flush(
       snapshot: { session.model.focusTarget }, onChange: { delivered.append($0) },
-      refreshFocus: refresh)
+      refreshFocus: { refresh(nil) })
     #expect(delivered == [target] && outline == desktop.client.frames[target])
+    #expect(updates.activeWindow == target.number)
+    #expect(trace.counts.list == 0 && trace.counts.read == 3)
+    #expect(probes == 1 && frames == 1 && validations == 1)
     print(
-      "baseline pairedFocus list=\(trace.counts.list) read=\(trace.counts.read) "
-        + "focusProbes=\(probes) deliveries=\(delivered.count)")
+      "baseline pairedFocus events=\(events) list=\(trace.counts.list) read=\(trace.counts.read) "
+        + "focusProbes=\(probes) frames=\(frames) deliveries=\(delivered.count) "
+        + "childChecks=\(validations)")
   }
 
   @Test(arguments: ["stationary", "moving", "delayed", "burst"])

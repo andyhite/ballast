@@ -107,6 +107,22 @@ package struct WindowDiscovery<Element: Hashable> {
     return listedElements.contains(window) && nonTabControls[id] != nil
   }
 
+  /// Reuse the last classification only while the same window still has the same controls.
+  package func unchangedStandalone(
+    _ host: WindowID, element: Element, routes: NativeTabRouting<Element>,
+    children: () -> [Element]?
+  ) -> Bool {
+    guard !awaiting, !ambiguous.contains(host), barHosts?[host] == element,
+      routes.tile(for: host) == host, !routes.isGrouped(host),
+      routes.name(of: host)?.target == host,
+      confirmedBarless(host), let cached = nonTabControls[host]
+    else { return false }
+    return children() == cached
+  }
+
+  /// Numbers that more than one listed element claimed; they never prove a standalone host.
+  private var ambiguous: Set<WindowID> = []
+
   package private(set) var listing: WindowListing = .failed
   /// Direct evidence can precede both AX metadata and on-screen confirmation.
   package private(set) var awaiting = false
@@ -146,6 +162,7 @@ package struct WindowDiscovery<Element: Hashable> {
     listing = listed == nil ? .failed : .complete
     awaiting = false
     let elements = Set(listed ?? [])
+    ambiguous = []
     if isPoll { idlePolls += 1 }
     if idlePolls >= 4 {
       bars = [:]
@@ -196,7 +213,9 @@ package struct WindowDiscovery<Element: Hashable> {
       }
       if !references.isEmpty { observations[element] = observation }
       if case .identified(let id, let decision) = observation {
-        if !references.isEmpty { claimed[id] = element }
+        if let owner = claimed.updateValue(element, forKey: id), owner != element {
+          ambiguous.insert(id)
+        }
         if decision.tracked { result.append((id, element)) }
       }
     }

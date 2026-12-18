@@ -665,6 +665,16 @@ public struct SpaceSession: Sendable {
     return result
   }
 
+  /// Only plain focus can share its AX sample with the outline across the transaction.
+  package func isPlainFocus(_ window: WindowID) -> Bool {
+    guard comparison.id == nil, !isComparing(window),
+      let space = model.memberSpaceID(containing: window), isShown(space)
+    else { return false }
+    return !followsFocus.contains(space)
+      && model.space(space)?.stackGroup(containing: window) == nil
+      && concealer.concealed[window] == nil && !overflowed.contains(window)
+  }
+
   /// Records focus landing on `window` from outside Ballast; a hidden Space it belongs to is
   /// shown, without activating anything (the app already has focus).
   public mutating func focus(

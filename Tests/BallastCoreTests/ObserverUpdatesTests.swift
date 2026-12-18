@@ -27,6 +27,67 @@ import Testing
     #expect(delivered == [1, 2, 2] && reads == 5)
   }
 
+  @Test func liveFocusWinsOverLateHintsAndHiddenOutline() throws {
+    var (session, desktop) = try SpaceTransitionTests().start()
+    let first = WindowID(pid: 10, number: 1)
+    let second = WindowID(pid: 10, number: 2)
+    let updates = ObserverUpdates<WindowID?, WindowID>()
+    var border = DesktopOutline()
+    var probes = 0
+    var frames = 0
+    var delivered: [WindowID?] = []
+    for live in [first, second, first] {
+      if live == second { border.receive(.enter) } else { border.receive(.exit) }
+      for _ in 0..<3 { updates.requestFocus(from: first.pid) }
+      updates.resolveFocus(
+        known: { _ in
+          probes += 1
+          return (live, live)
+        },
+        focus: { id in
+          _ = session.focus(id, desktop: desktop)
+          updates.request()
+        }, discover: { _ in Issue.record("Unexpected listing") },
+        refresh: { sample in
+          #expect(sample?.0 == live)
+          if !border.exposed { frames += 1 }
+        })
+      updates.flush(
+        snapshot: { session.model.focusTarget }, onChange: { delivered.append($0) },
+        refreshFocus: { Issue.record("Repeated focus probe") })
+      #expect(updates.activeWindow == live && session.model.focusTarget == live)
+    }
+    #expect(delivered == [first, second, first] && probes == 3 && frames == 2)
+  }
+
+  @Test func mixedOwnersDiscoverOnceAndCommandInvalidatesTheOutline() {
+    let updates = ObserverUpdates<Int, Int>()
+    var listings: [Int32] = []
+    var refreshes = 0
+    for pid: Int32 in [10, 20, 10, 20] { updates.requestFocus(from: pid) }
+    func drain() {
+      updates.resolveFocus(
+        known: { _ in
+          Issue.record("Ambiguous owners")
+          return nil
+        },
+        focus: { _ in Issue.record("Unverified focus") },
+        discover: { owners in
+          listings.append(contentsOf: owners)
+          updates.request()
+        },
+        refresh: { sample in
+          #expect(sample == nil)
+          refreshes += 1
+        })
+    }
+    drain()
+    updates.request()
+    drain()
+    updates.flush(snapshot: { 1 }, onChange: { _ in }, refreshFocus: { refreshes += 1 })
+    #expect(listings == [10, 20] && refreshes == 2)
+  }
+
   @Test func oneTurnDeliversOnlyTheFinalSnapshot() {
     let loop = CFRunLoopGetCurrent()
     let mode = CFRunLoopMode(rawValue: "BallastObserverUpdatesTests" as CFString)

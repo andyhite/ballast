@@ -112,6 +112,47 @@ private let editorB = WindowID(pid: 20, number: 202)
     #expect(poll([1]).isEmpty)
   }
 
+  @Test func unchangedStandaloneAcceptsOnlyAVerifiedBarlessHost() {
+    var discovery = WindowDiscovery<Int>()
+    var routes = NativeTabRouting<Int>(pid: editorA.pid)
+    var children = [3, 4]
+    func poll(_ listed: [Int], direct: Int? = nil) {
+      let found = discovery.windows(
+        listed: listed, direct: direct, ownPID: 1, identify: { $0 == 0 ? nil : editorA },
+        candidate: { id, _ in candidate(id, "AXWindow", "AXStandardWindow") },
+        confirmed: { _, _ in true })
+      let bars = discovery.tabBars(
+        for: Dictionary(found, uniquingKeysWith: { first, _ in first }),
+        elements: { _, _ in children },
+        string: { _, _ in kAXButtonRole }, belongs: { _, _ in true })
+      _ = routes.reconcile(
+        listed: found.map(\.0), alive: Set(found.map(\.0)),
+        confirmedBarless: discovery.confirmedBarless
+      ) { bars[$0] }
+    }
+    func check(_ element: Int = 1, host: WindowID = editorA) -> Bool {
+      discovery.unchangedStandalone(host, element: element, routes: routes) { children }
+    }
+    poll([1])
+    #expect(check())
+    // Unknown host, replaced element, changed or unreadable children fall back.
+    #expect(!check(1, host: editorB))
+    #expect(!check(2))
+    children = [3, 4, 5]
+    #expect(!check())
+    children = [3, 4]
+    #expect(!discovery.unchangedStandalone(editorA, element: 1, routes: routes) { nil })
+    let empty = NativeTabRouting<Int>(pid: editorA.pid)
+    #expect(!discovery.unchangedStandalone(editorA, element: 1, routes: empty) { children })
+    var grouped = empty
+    _ = grouped.reconcile(listed: [editorA], alive: [editorA]) { _ in 10 }
+    #expect(!discovery.unchangedStandalone(editorA, element: 1, routes: grouped) { children })
+    poll([1, 2])
+    #expect(!check())
+    poll([1], direct: 0)
+    #expect(discovery.awaiting && !check())
+  }
+
   @Test(arguments: 0...4, [false, true])
   func silentFirstBarReleasesAfterSilentClose(quietPolls: Int, switched: Bool) {
     var discovery = WindowDiscovery<Int>()

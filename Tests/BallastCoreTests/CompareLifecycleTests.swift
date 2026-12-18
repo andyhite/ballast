@@ -16,6 +16,7 @@ import Testing
     try spaces.startComparison(focused: first, desktop: desktop)
     let old = try #require(spaces.comparison.id)
     #expect(spaces.comparison.handlesEscape)
+    #expect(!spaces.isPlainFocus(sibling))
     try spaces.updateComparison(.escape, id: old, desktop: desktop)
     #expect(desktop.client.frames == frames && desktop.activated == [first])
     #expect(throws: CompareRefusal.wrongPhase) {
@@ -30,6 +31,7 @@ import Testing
     let pair = spaces.comparison
     let split = desktop.client.frames
     #expect(!pair.handlesEscape)
+    #expect(!spaces.isPlainFocus(sibling))
     try spaces.updateComparison(.escape, id: current, desktop: desktop)
     for callback in [CompareSession.Callback.resize(80), .dismiss, .escape] {
       #expect(throws: CompareRefusal.wrongPhase) {

@@ -704,6 +704,7 @@ typealias ScriptedDesktop = TestDesktop<ScriptedClient>
   @Test func externalFocusShowsTheHiddenSpaceWithoutActivating() throws {
     var (session, desktop) = try start()
     var expected = session.model
+    #expect(session.isPlainFocus(a2) && !session.isPlainFocus(b1))
     #expect(session.focus(a2, desktop: desktop) == .focused)
     expected.focus(a2)
     #expect(session.model == expected)

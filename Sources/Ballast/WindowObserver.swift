@@ -237,7 +237,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       sweep = ObservationSweep(loop: runLoop)
       RunLoop.current.add(NSMachPort(), forMode: .default)
       let delivery = ObservationLoop.onTurnEnd { [unowned self] in
-        updates.flush(snapshot: snapshot, onChange: self.onChange, refreshFocus: refreshOutline)
+        resolveFocus()
+        updates.flush(
+          snapshot: snapshot, onChange: self.onChange, refreshFocus: { refreshOutline() })
       }
       CFRunLoopAddObserver(runLoop, delivery, .defaultMode)
       ready.signal()
@@ -455,11 +457,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     perform {
       guard self.timer != nil else { return }
       InteractionTrace.interval(event == "activated" ? .focus : .notification) {
-        if let pid = self.observedPID(running), let app = self.apps[pid] {
+        let pid = self.observedPID(running)
+        if event == "activated" {
+          self.updates.requestFocus(from: pid ?? running.processIdentifier)
+          return
+        }
+        if let pid, let app = self.apps[pid] {
           windowLog.info("pid \(pid): \(event, privacy: .public)")
           self.reconcile(app, alive: Self.aliveWindows())
           if event == "hidden" || event == "unhidden" { self.appVisibilityChanged(app) }
-          if event == "activated" { self.focus(app) }
         }
         self.refreshOutline()
       }
@@ -638,6 +644,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let queuedAt = ContinuousClock.now
     let trace = InteractionTrace.enqueue()
     perform {
+      self.resolveFocus()
       InteractionTrace.execute(trace) {
         self.actionAge.run(queuedAt: queuedAt, report: self.reportDelay, dropped: dropped, body)
       }
@@ -1488,7 +1495,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         case .reconcileCreated: reconcile(app, alive: Self.aliveWindows(), created: element)
         case .reconcile: reconcile(app, alive: Self.aliveWindows())
         case .visibilityChanged: appVisibilityChanged(app)
-        case .focus: focus(app)
+        case .focus: updates.requestFocus(from: app.info.pid)
         case .refreshOutline: refreshOutline()
         }
       }
@@ -1762,13 +1769,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     tilePass(raising: false)
   }
 
-  /// Reads the focused window's state and actual frame again; tells the main thread only
-  /// when the outline moves or hides.
-  private func refreshOutline() {
+  private func refreshOutline(_ sample: (WindowID, AXUIElement)? = nil) {
     guard timer != nil, !settling else { return setOutline(nil) }
     guard drag == nil else { return }
-    let focused = try? focusedElement().get()
+    let focused = sample ?? (try? focusedElement().get())
     keyboardFocus.withLock { $0 = focused?.0 }
+    guard !desktopOutline.exposed else { return setOutline(nil) }
     let next = FocusOutline.frame(
       of: focused.map { id, element in
         let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
@@ -3287,11 +3293,38 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     applyPlacement()
   }
 
-  private func focus(_ app: App) {
+  private func resolveFocus() {
+    updates.resolveFocus(
+      known: knownFocus, focus: focus, discover: discoverFocus, refresh: refreshOutline)
+  }
+
+  private func knownFocus(_ pid: pid_t) -> (WindowID, AXUIElement)? {
+    guard !settling, drag == nil, session.comparison.id == nil,
+      let app = apps[pid], app.info.running?.isActive == true, app.complete,
+      app.pendingTargets.isEmpty, gate.isAvailable(pid),
+      let (id, element) = try? focusedElement().get(), id.pid == pid, Self.owner(element) == pid,
+      app.windows[id] == element, session.isPlainFocus(id), !hiddenByEarlierSession(id),
+      !apps.values.contains(where: { other in
+        other !== app && other.windows[WindowID(pid: other.info.pid, number: id.number)] != nil
+      }),
+      app.discovery.unchangedStandalone(
+        id, element: element, routes: app.routes,
+        children: { self.attribute(element, kAXChildrenAttribute) }),
+      !settling
+    else { return nil }
+    return (id, element)
+  }
+
+  private func discoverFocus(_ owners: [pid_t]) {
+    guard owners.contains(where: { apps[$0] != nil }) else { return }
+    let alive = Self.aliveWindows()
+    for pid in owners {
+      if let app = apps[pid] { reconcile(app, alive: alive) }
+    }
     if session.comparison.id != nil { return checkComparisonFocus() }
-    guard !settling, let window: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute),
-      let id = currentTile(window, in: app, acceptsAttached: { _ in true })?.id,
-      focusedWindow() == id
+    guard !settling, let (id, window) = try? focusedElement().get(), owners.contains(id.pid),
+      let app = apps[id.pid],
+      currentTile(window, in: app, acceptsAttached: { _ in true })?.id == id
     else { return }
     focus(id)
   }

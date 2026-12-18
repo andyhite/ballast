@@ -8,9 +8,40 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
   private var explicit = false
   private var polling = false
   private var previousFocus: Element?
+  private var focusOwners: [Int32] = []
+  private var focusTrace: InteractionTrace?
+  private var outlineCurrent = false
   package var activeWindow: Element?
 
   package init() {}
+
+  /// Workspace activation and AX focus can describe the same change, in either order.
+  package func requestFocus(from pid: Int32) {
+    if !focusOwners.contains(pid) { focusOwners.append(pid) }
+    focusTrace = InteractionTrace.current
+  }
+
+  /// Drain before commands as well as publication. Never carry a focus sample across turns.
+  package func resolveFocus(
+    known: (Int32) -> (WindowID, Element)?, focus: (WindowID) -> Void,
+    discover: ([Int32]) -> Void, refresh: ((WindowID, Element)?) -> Void
+  ) {
+    guard !focusOwners.isEmpty else { return }
+    InteractionTrace.interval(.focus, using: focusTrace) {
+      if focusOwners.count == 1, let owner = focusOwners.first, let sample = known(owner) {
+        activeWindow = sample.1
+        focus(sample.0)
+        refresh(sample)
+      } else {
+        discover(focusOwners)
+        // Discovery or placement may have changed the foreground window or its host.
+        refresh(nil)
+      }
+      outlineCurrent = true
+    }
+    focusOwners.removeAll(keepingCapacity: true)
+    focusTrace = nil
+  }
 
   package func poll(continuing: Bool = false, _ reconcile: () -> Void) {
     polling = true
@@ -20,6 +51,7 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
   }
 
   package func request() {
+    outlineCurrent = false
     pending = true
     pendingTrace = InteractionTrace.current
     // An action can finish a Space slide or resume observation with an identical snapshot.
@@ -47,7 +79,7 @@ package final class ObserverUpdates<State: Equatable, Element: Equatable> {
       previous = state
       onChange(state)
     }
-    if deliver || moved { refreshFocus() }
+    if !outlineCurrent && (deliver || moved) { refreshFocus() }
   }
 }
 

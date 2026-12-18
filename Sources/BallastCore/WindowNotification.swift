@@ -27,7 +27,7 @@ package enum WindowNotification: Equatable {
       case kAXApplicationHiddenNotification, kAXApplicationShownNotification:
         self = .application([.logApp, .reconcile, .visibilityChanged, .refreshOutline])
       case kAXFocusedWindowChangedNotification:
-        self = .application([.reconcile, .focus, .refreshOutline])
+        self = .application([.focus])
       case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
         self = .window(.minimize)
       case kAXTitleChangedNotification: self = .window(.title)

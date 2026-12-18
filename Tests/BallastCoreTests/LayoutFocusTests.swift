@@ -107,6 +107,7 @@ import Testing
     let target = scene.target
     let front = scene.front
     #expect(old.overflowed.contains(target))
+    #expect(!old.isPlainFocus(target) && !old.isPlainFocus(front))
     #expect(preview.last?.window == front)
     if layout == .scrolling {
       let strip = scene.windows[2]

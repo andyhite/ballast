@@ -15,9 +15,7 @@ private func route(_ name: String, paused: Bool = false) -> WindowNotification {
       #expect(
         route(name) == .application([.logApp, .reconcile, .visibilityChanged, .refreshOutline]))
     }
-    #expect(
-      route(kAXFocusedWindowChangedNotification)
-        == .application([.reconcile, .focus, .refreshOutline]))
+    #expect(route(kAXFocusedWindowChangedNotification) == .application([.focus]))
     #expect(route("AXSomethingNew") == .application([.logWindow]))
   }
 
