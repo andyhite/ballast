@@ -1140,6 +1140,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     restack(raised.map { [$0] } ?? [])
     if !failures.isEmpty {
+      InteractionTrace.current?.finish(.refused)
       self.report { label in failures.map { $0(label) }.joined(separator: "; ") }
     }
     publish()
@@ -2286,6 +2287,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
     }
     if raising, !stale(since: start) { restack(raised) }
+    if !failures.isEmpty { InteractionTrace.current?.finish(.refused) }
     func summary(_ label: (WindowID) -> String) -> String {
       ([report.summary] + failures.map { $0(label) }).joined(separator: "; ")
     }
@@ -2575,6 +2577,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// reported after `prefix`.
   private func showShownSpaces(failure prefix: String) -> Bool {
     guard case .failure(let refusal) = session.showShown(desktop: desktop()) else { return true }
+    InteractionTrace.current?.finish(.refused)
     report { "\(prefix): \(Self.describe(refusal, label: $0))" }
     return false
   }

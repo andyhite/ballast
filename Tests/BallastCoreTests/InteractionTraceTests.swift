@@ -71,6 +71,23 @@ private final class Recording: Sendable {
     }
   }
 
+  @Test func onlyCommandsReportRefusalFromSharedWork() {
+    var drag = DragActionGate()
+    drag.window = WindowID(pid: 1, number: 1)
+    let recording = Recording()
+    let trace = recording.trace()
+    func attempt() {
+      #expect(!drag.allows(report: { _ in }))
+    }
+    trace.measure(.poll, attempt)
+    #expect(recording.events == [.begin(.poll), .end(.poll, .init())])
+    trace.measure(.shortcut, attempt)
+    #expect(
+      recording.events.suffix(3) == [
+        .begin(.shortcut), .outcome(.refused), .end(.shortcut, .init()),
+      ])
+  }
+
   @Test func intervalsCountSubmittedMessagesNotCooldownSkips() {
     let recording = Recording()
     let trace = recording.trace()

@@ -99,8 +99,9 @@ package final class InteractionTrace: Sendable {
   private let record: @Sendable (Event) -> Void
   private let requests = Mutex(Counts())
   private let submitted = Atomic<Bool>(false)
-  private let waiting = Atomic<Bool>(false)
-  private let outcome = Mutex<Outcome?>(nil)
+  // Polls and notifications share placement code but have no command to refuse.
+  private enum CommandState { case inactive, queued, active }
+  private let command = Mutex(CommandState.inactive)
 
   package init(record: @escaping @Sendable (Event) -> Void) {
     self.record = record
@@ -136,6 +137,7 @@ package final class InteractionTrace: Sendable {
   }
 
   package func measure<T>(_ phase: Phase, _ work: () throws -> T) rethrows -> T {
+    if phase == .shortcut || phase == .command { command.withLock { $0 = .active } }
     let before = counts
     record(.begin(phase))
     defer { record(.end(phase, phase == .shortcut ? Counts() : counts.since(before))) }
@@ -144,30 +146,29 @@ package final class InteractionTrace: Sendable {
 
   package static func enqueue() -> InteractionTrace? {
     guard let trace = current ?? live() else { return nil }
-    trace.waiting.store(true, ordering: .relaxed)
+    trace.command.withLock { $0 = .queued }
     trace.record(.begin(.queue))
     return trace
   }
 
   package static func execute(_ trace: InteractionTrace?, _ work: () -> Void) {
     guard let trace else { return work() }
-    trace.waiting.store(false, ordering: .relaxed)
     trace.record(.end(.queue, Counts()))
     trace.measure(.command, work)
     trace.finish(.completed)
   }
 
   package func finish(_ result: Outcome) {
-    let first = outcome.withLock { value in
-      guard value == nil else { return false }
-      value = result
+    let first = command.withLock { state in
+      guard state == .active else { return false }
+      state = .inactive
       return true
     }
     if first { record(.outcome(result)) }
   }
 
   deinit {
-    if waiting.load(ordering: .relaxed) {
+    if command.withLock({ $0 == .queued }) {
       record(.end(.queue, Counts()))
       record(.outcome(.cancelled))
     }
