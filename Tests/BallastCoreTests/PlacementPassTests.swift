@@ -161,6 +161,34 @@ private func order(_ a: WindowID, _ b: WindowID) -> Bool { (a.pid, a.number) < (
     #expect(model.spaces.count == 4)
   }
 
+  /// Only a Space switch narrows its pass. A display change still reads and places every
+  /// shown Space, and moves no window between Spaces.
+  @Test func dockingStillPlacesEveryShownSpaceWithMembershipAndOrderUnchanged() throws {
+    let config = makeConfig()
+    let model = makeModel(config)
+    var session = SpaceSession(model: model)
+    let ids = model.spaces.flatMap(\.windows)
+    let client = ScriptedClient(
+      Dictionary(
+        uniqueKeysWithValues: ids.map { ($0, CGRect(x: 100, y: 40, width: 400, height: 300)) }))
+    var read: Set<WindowID> = []
+    client.onRead = { read.insert($0) }
+    let desktop = TestDesktop(client, screens: laptopOnly.screens)
+    for setup in [laptopOnly, docked, laptopOnly, docked] {
+      desktop.screens = setup.screens
+      session.setup.displaysChanged(setup.displays, model: session.model, saved: config.mappings)
+      _ = try session.showShown(desktop: desktop).get()
+      read = []
+      try tileShown(nil, &session, desktop)
+      let shown = Set(session.setup.visible.values)
+      #expect(shown.count == setup.displays.count, "\(setup.name)")
+      let members = Set(shown.flatMap { session.model.space($0)?.windows ?? [] })
+      #expect(!members.isEmpty && members.isSubset(of: read), "\(setup.name)")
+      #expect(session.model.spaceOrder == model.spaceOrder, "\(setup.name)")
+      #expect(session.model.spaces.map(\.windows) == model.spaces.map(\.windows), "\(setup.name)")
+    }
+  }
+
   @Test func aWindowOpenedOrClosedMidTransitionIsCountedOnce() throws {
     let config = makeConfig()
     var model = makeModel(config)

@@ -286,6 +286,21 @@ public struct SpaceSession: Sendable {
     space.map { setup.visible.values.contains($0) } ?? false
   }
 
+  /// The shown Spaces a committed switch left to arrange: those it selected or moved a window
+  /// between, any a display newly shows and any whose member it hid or showed. Every other
+  /// display keeps its arrangement, so its windows' owners are not asked again.
+  package func shownSpaces(
+    affectedBy report: SwitchReport, selecting spaces: [SpaceID],
+    since before: [ScreenRole: SpaceID]
+  ) -> Set<SpaceID> {
+    var affected = Set(spaces)
+    for (role, space) in setup.visible where before[role] != space { affected.insert(space) }
+    for id in report.concealed + report.revealed {
+      if let space = model.memberSpaceID(containing: id) { affected.insert(space) }
+    }
+    return affected.filter(isShown)
+  }
+
   private func layout(of space: SpaceID, on desktop: some SpaceDesktop) -> LayoutName {
     guard let resolved = setup.current?.resolution.spaces[space] else { return .stack }
     if let working = desktop.workingLayouts {

@@ -2636,11 +2636,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let desktop = desktop(slide: slide(to: target, from: rollback.visible), showing: target)
     let result = session.show(
       target, raise: raise, rollback: rollback, settling: settling, desktop: desktop)
-    finishSwitch(result, to: to, from: from)
+    finishSwitch(result, to: to, from: from, selecting: [target], since: rollback.visible)
   }
 
-  /// Once the switch commits, arrange the shown Spaces.
-  private func finishSwitch(_ result: TransitionResult, to target: Space?, from source: Space?) {
+  /// Once the switch commits, arrange the shown Spaces it affected.
+  private func finishSwitch(
+    _ result: TransitionResult, to target: Space?, from source: Space?, selecting spaces: [SpaceID],
+    since before: [ScreenRole: SpaceID]
+  ) {
     if case .failure = result { InteractionTrace.current?.finish(.refused) }
     switch result {
     case .failure(.settling): report("Displays are changing: stayed")
@@ -2658,7 +2661,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
           + "\(result.revealed.count) shown"
       }
       // A changed scrolling anchor must not install another mask over the Space slide.
-      tilePass(allowSlide: false)
+      tilePass(
+        only: session.shownSpaces(affectedBy: result, selecting: spaces, since: before),
+        allowSlide: false)
     }
   }
 
@@ -2704,7 +2709,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       for tile in placedFrames[space] ?? [] { applier.cancelMotion(tile.window) }
     }
     if let followed {
-      finishSwitch(followed, to: destination, from: source)
+      finishSwitch(
+        followed, to: destination, from: source, selecting: [target, from],
+        since: rollback.visible)
       return
     }
     if isShown(target) || isShown(from) { tilePass() }
@@ -3341,7 +3348,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     case .layout:
       focusLayout(id, rollback: rollback, focus: .observed)
     case .switched(let result):
-      finishSwitch(result, to: space.flatMap(model.space), from: from)
+      finishSwitch(
+        result, to: space.flatMap(model.space), from: from, selecting: space.map { [$0] } ?? [],
+        since: rollback.visible)
     case .focused where model.isAttached(id):
       // A hidden attached window of a shown Space comes back when the user focuses it.
       if concealer.concealed[id] != nil {
