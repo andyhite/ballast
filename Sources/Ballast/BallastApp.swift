@@ -1048,7 +1048,6 @@ final class Controller {
 
   private func finishQuit(_ kept: [String]?) {
     var phase = lifecycle.exit
-    let wasRestoring = phase == .menuRestore
     let decision = phase.finish(hidden: kept, mayHaveRecords: unmanagedRestoration() != .shown)
     lifecycle.exit = phase
     switch decision {
@@ -1063,8 +1062,9 @@ final class Controller {
       alert.addButton(withTitle: "Quit Anyway")
       alert.addButton(withTitle: "Cancel")
       NSApp.activate()
-      guard lifecycle.exit.confirm(quitAnyway: alert.runModal() == .alertFirstButtonReturn) else {
-        if wasRestoring { refreshTrust() }
+      let quitAnyway = alert.runModal() == .alertFirstButtonReturn
+      guard lifecycle.exit.confirm(quitAnyway: quitAnyway) else {
+        refreshTrust()
         return
       }
     case .notify(let text):

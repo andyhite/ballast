@@ -27,6 +27,10 @@ package struct ManagementLifecycle {
   package private(set) var update = UpdateRelaunch()
   package var exit = ExitPhase.idle
 
+  // The gate tracks live permission even during quit. A nil baseline means we stopped
+  // watching and must reconcile on Cancel, even if permission hasn't changed.
+  private var appliedTrust: Bool? = false
+
   package init() {}
 
   package enum Event {
@@ -74,9 +78,9 @@ package struct ManagementLifecycle {
     let step: UpdateRelaunch.Step
     switch event {
     case .trust(let trusted):
-      guard gate.update(trusted: trusted), exit == .idle, update.allowsManagement else {
-        return .none
-      }
+      _ = gate.update(trusted: trusted)
+      guard exit == .idle, update.allowsManagement, appliedTrust != trusted else { return .none }
+      appliedTrust = trusted
       if tiling != .active { return .shortcuts }
       if !trusted { return .stop }
       return holdReason == nil ? .start : .none
@@ -115,6 +119,7 @@ package struct ManagementLifecycle {
       step = update.cancelled()
     }
 
+    if step == .resume { appliedTrust = exit == .idle ? gate.isObserving : nil }
     guard exit == .idle else { return .none }
     switch step {
     case .install: return .install
@@ -131,6 +136,7 @@ package struct ManagementLifecycle {
   package mutating func requestQuit(system: Bool, trusted: Bool) -> QuitAction {
     if exit == .idle {
       if trusted {
+        appliedTrust = nil
         exit = system ? .systemRestore : .menuRestore
         return .restore
       }
