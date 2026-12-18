@@ -8,12 +8,16 @@ struct WindowMotion: Sendable {
   let start: CGRect
   let goal: CGRect
   let began: Double
+  var interval: Double?
   var resize: PendingAnchor?
   var retrying = false
 
   func frame(at now: Double) -> CGRect {
-    let t = (now - began) / Self.duration
-    if t <= 0 { return start }
+    let elapsed = now - began
+    if elapsed <= 0 { return start }
+    if elapsed >= Self.duration { return goal }
+    let sample = interval.map { (elapsed / $0).rounded() * $0 } ?? elapsed
+    let t = sample / Self.duration
     if t >= 1 { return goal }
     // Normalize the spring's tail so even a display-wide move lands exactly on time.
     let x = 8 * t

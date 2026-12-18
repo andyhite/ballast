@@ -2294,11 +2294,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// A repeating run-loop timer coalesces missed ticks on the AX thread. No main-thread
   /// window calls or queued frames when the owner of a window is slow to answer.
   private func startMotion() {
-    guard applier.isAnimating else { return }
+    guard let interval = applier.motionInterval else { return }
     motionTrace = InteractionTrace.current ?? motionTrace ?? InteractionTrace.live()
-    guard motionTimer == nil else { return }
-    motionEpoch = epoch.issued
-    let interval = 1.0 / 120
+    if let motionTimer {
+      guard CFRunLoopTimerGetInterval(motionTimer) != interval else { return }
+      CFRunLoopTimerInvalidate(motionTimer)
+    } else {
+      motionEpoch = epoch.issued
+    }
     let tick = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + interval, interval, 0, 0
     ) { [unowned self] _ in advanceMotion() }
@@ -2324,13 +2327,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard timer != nil, !settling, !stale(since: motionEpoch) else { return stopMotion() }
     var report = FrameReport()
     let focused = outline?.window
+    let reads = TickOwnerReads()
     applier.advance(
-      now: ProcessInfo.processInfo.systemUptime, client: axClient,
+      now: ProcessInfo.processInfo.systemUptime, client: axClient(reads: reads),
       report: &report, finish: finish, dragging: drag?.window
     ) { id in
       !self.stale(since: self.motionEpoch)
         && self.concealer.concealed[id] == nil && self.isShown(self.model.spaceID(containing: id))
-        && self.isTileable(id)
+        && self.isTileable(id, reads: reads)
     }
     if !stale(since: motionEpoch), session.scheduleReflow(after: &report) { scheduleReflow() }
     if report.hasCompletedResizes, !stale(since: motionEpoch) {
@@ -2552,7 +2556,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     for id in revealed { current[id] = try? desk.client.frame(of: id).get() }
     let outcome = applier.apply(
       pass, current: current, now: ProcessInfo.processInfo.systemUptime, client: desk.client,
-      report: &report, animated: animate && desk.slide == nil)
+      report: &report, animated: animate && desk.slide == nil, screens: desk.screens)
     startMotion()
     return outcome
   }
@@ -3216,35 +3220,37 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   func isPresent(_ id: WindowID) -> Bool { actionElement(id) != nil }
 
   /// Minimized and fullscreen windows and hidden apps keep their state.
-  private func isTileable(_ id: WindowID) -> Bool {
+  private func isTileable(_ id: WindowID, reads: TickOwnerReads? = nil) -> Bool {
     guard let element = actionElement(id) else { return false }
     let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
-    return minimized != true && isConcealable(id)
+    return minimized != true && isConcealable(id, reads: reads)
   }
 
   /// Windows Ballast may hide: present, named across sessions so the hide can be recovered,
   /// not fullscreen (macOS gives those their own Space), app not hidden by the user.
   /// Minimized ones are passed on; the concealer leaves them alone.
-  private func isConcealable(_ id: WindowID) -> Bool {
-    canRecordHide(id) && desktopPlacement(id) == .success(true)
+  private func isConcealable(_ id: WindowID, reads: TickOwnerReads? = nil) -> Bool {
+    canRecordHide(id) && desktopPlacement(id, reads: reads) == .success(true)
   }
 
   private func canRecordHide(_ id: WindowID) -> Bool {
     key(id) != nil && !hiddenByEarlierSession(id)
   }
 
-  private func desktopPlacement(_ id: WindowID) -> Result<Bool, FrameError> {
-    guard !isAppHidden(id.pid) else { return .success(false) }
+  private func desktopPlacement(_ id: WindowID, reads: TickOwnerReads? = nil) -> Result<
+    Bool, FrameError
+  > {
+    guard !isAppHidden(id.pid, reads: reads) else { return .success(false) }
     return gate.allowsDesktopPlacement(actionElement(id), owner: Self.owner) { element, value in
       AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &value)
     }
   }
 
-  private func isAppHidden(_ pid: pid_t) -> Bool {
+  private func isAppHidden(_ pid: pid_t, reads: TickOwnerReads? = nil) -> Bool {
     guard let app = apps[pid] else { return false }
     if app.info.running?.isHidden == true { return true }
-    let hidden: Bool? = attribute(app.element, kAXHiddenAttribute)
-    return hidden == true
+    func hidden() -> Bool? { attribute(app.element, kAXHiddenAttribute) }
+    return reads?.isHidden(pid, read: hidden) ?? (hidden() == true)
   }
 
   private static func readFrame(_ element: AXUIElement, gate: OwnerGate) -> Result<
@@ -3473,6 +3479,14 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch), target: verifiedTarget)
   }
 
+  private func axClient(reads: TickOwnerReads) -> RoutedClient<AXFrameClient> {
+    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch, reads: reads)) { id in
+      let target = self.verifiedTarget(id)
+      if target == nil { reads.forget(id.pid) }
+      return target
+    }
+  }
+
   private func gatedFrame(_ element: AXUIElement) -> Result<CGRect, FrameError> {
     Self.readFrame(element, gate: gate)
   }
@@ -3614,6 +3628,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let apps: [pid_t: App]
     let gate: OwnerGate
     let epoch: DisplayEpoch
+    /// Shared owner reads for one tick; without it every write asks its owner afresh.
+    var reads: TickOwnerReads?
 
     func isAvailable(_ pid: Int32) -> Bool { gate.isAvailable(pid) }
 
@@ -3628,8 +3644,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
 
     func frame(of window: WindowID) -> Result<CGRect, FrameError> {
-      guard let element = apps[window.pid]?.windows[window] else { return .failure(.rejected) }
-      return WindowObserver.readFrame(element, gate: gate)
+      guard let element = apps[window.pid]?.windows[window] else {
+        reads?.forget(window.pid)
+        return .failure(.rejected)
+      }
+      let result = WindowObserver.readFrame(element, gate: gate)
+      if case .failure = result { reads?.forget(window.pid) }
+      return result
     }
 
     func setFrame(_ target: CGRect, current: CGRect, of window: WindowID) -> Result<
@@ -3642,23 +3663,18 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       // Enhanced UI (set for assistive tech by Chrome and Electron apps) animates and
       // reverts programmatic frames; switch it off for the write only.
       let enhancedUI = "AXEnhancedUserInterface" as CFString
-      let read = gate.readAttribute(window.pid) {
-        AXUIElementCopyAttributeValue(app.element, enhancedUI, &$0)
-      }
-      if case .failure(.unresponsive) = read { return .failure(.unresponsive) }
-      func write() -> Result<Void, FrameError> {
-        gate.writeFrame(window.pid, target: target, current: current, epoch: epoch) {
-          AXUIElementSetAttributeValue(element, $0 as CFString, $1)
-        }
-      }
-      guard case .success(let enhanced) = read, enhanced as? Bool == true else { return write() }
-      return gate.withoutEnhancedUI(
-        window.pid,
-        set: {
+      return gate.writeWindowFrame(
+        window.pid, target: target, current: current, epoch: epoch, reads: reads,
+        readEnhanced: {
+          gate.readAttribute(window.pid) {
+            AXUIElementCopyAttributeValue(app.element, enhancedUI, &$0)
+          }.map { $0 as? Bool }
+        },
+        setEnhanced: {
           AXUIElementSetAttributeValue(
             app.element, enhancedUI, $0 ? kCFBooleanTrue : kCFBooleanFalse)
         },
-        write: write)
+        set: { AXUIElementSetAttributeValue(element, $0 as CFString, $1) })
     }
   }
 }

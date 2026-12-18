@@ -74,7 +74,7 @@ import Testing
         apply: { _ in
           outcome = applier.apply(
             pass, current: current, now: 1, client: desktop.client,
-            report: &report, animated: animated)
+            report: &report, animated: animated, screens: desktop.screens)
         })
       _ = try result.get()
       guard session.finishResizes(report, desktop: desktop) else {

@@ -1132,7 +1132,7 @@ final class Controller {
       return ScreenArea(
         id: (number as? NSNumber)?.uint32Value ?? 0, frame: screen.frame,
         visible: screen.visibleFrame, primaryHeight: primaryHeight, bars: true,
-        cutoutTop: screen.safeAreaInsets.top)
+        cutoutTop: screen.safeAreaInsets.top, maximumFramesPerSecond: screen.maximumFramesPerSecond)
     }
   }
 

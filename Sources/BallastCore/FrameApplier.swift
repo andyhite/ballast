@@ -12,6 +12,7 @@ public struct ScreenArea: Equatable, Sendable {
   /// The compact strip both Ballast bars share at the top of `visible`, below any camera
   /// housing. Nil without bars, or when reserving it would leave too small a work area.
   public let bar: CGRect?
+  package let motionInterval: Double
 
   /// A 34-point island with three points of breathing room above and below.
   public static let barHeight: CGFloat = 40
@@ -22,11 +23,13 @@ public struct ScreenArea: Equatable, Sendable {
   ///   - primaryHeight: the height of the display whose Cocoa origin is (0, 0).
   ///   - bars: reserve the bar strip.
   ///   - cutoutTop: `NSScreen.safeAreaInsets.top`, the camera housing's depth.
+  ///   - maximumFramesPerSecond: the refresh rate reported by `NSScreen`.
   public init(
     id: UInt32, frame: CGRect, visible: CGRect, primaryHeight: CGFloat, bars: Bool = false,
-    cutoutTop: CGFloat = 0
+    cutoutTop: CGFloat = 0, maximumFramesPerSecond: Int = 60
   ) {
     self.id = id
+    motionInterval = 1 / Double(maximumFramesPerSecond > 0 ? maximumFramesPerSecond : 60)
     self.frame = Self.flip(frame, primaryHeight)
     self.visible = Self.flip(visible, primaryHeight)
     bar = bars ? Self.strip(frame: self.frame, visible: self.visible, cutoutTop: cutoutTop) : nil
@@ -214,15 +217,18 @@ public struct FrameApplier: Sendable {
   /// Check the initiating window before moving any neighbour into the proposed space.
   package mutating func apply(
     _ pass: LayoutPass, current: [WindowID: CGRect], now: Double,
-    client: some FrameClient, report: inout FrameReport, animated: Bool
+    client: some FrameClient, report: inout FrameReport, animated: Bool, screens: [ScreenArea] = []
   ) -> FrameOutcome? {
+    let interval = screens.first { $0.id == pass.anchorArea.screen }?.motionInterval
     var outcome: FrameOutcome?
     if let resize = pass.resizedAnchor {
       let window = resize.window
       guard let target = pass.placed.first(where: { $0.window == window }),
         let frame = current[window]
       else { return nil }
-      apply(target, from: frame, now: now, client: client, report: &report, animated: animated)
+      apply(
+        target, from: frame, now: now, client: client, report: &report, animated: animated,
+        interval: interval)
       outcome = report.outcomes[window]
       switch outcome {
       case .animating: motion[window]?.resize = resize
@@ -240,14 +246,15 @@ public struct FrameApplier: Sendable {
       }
       apply(
         target, from: frame, now: now, client: client, report: &report, animated: animated,
-        reusing: pass.reusedResizes[target.window])
+        interval: interval, reusing: pass.reusedResizes[target.window])
     }
     return outcome
   }
 
   private mutating func apply(
     _ target: WindowFrame, from frame: CGRect, now: Double, client: some FrameClient,
-    report: inout FrameReport, animated: Bool, reusing resize: PendingAnchor? = nil
+    report: inout FrameReport, animated: Bool, interval: Double? = nil,
+    reusing resize: PendingAnchor? = nil
   ) {
     let window = target.window
     // Layouts align tiles themselves. Rounding outward would grow fractional floats.
@@ -264,6 +271,7 @@ public struct FrameApplier: Sendable {
     if animated, !Self.same(frame, goal) || move.resize != nil,
       client.isAvailable(window.pid), !isSettled(window, goal: goal, frame: frame)
     {
+      move.interval = interval
       motion[window] = move
       applied[window] = frame
       uncertain[window] = nil
@@ -275,6 +283,9 @@ public struct FrameApplier: Sendable {
   }
 
   public var isAnimating: Bool { !motion.isEmpty }
+
+  /// One worker timer serves the fastest active display. Slower tiles sample their own cadence.
+  package var motionInterval: Double? { motion.values.lazy.map { $0.interval ?? 1.0 / 60 }.min() }
 
   /// Ignore animation feedback locally, but let a hand drag take over from the live frame.
   package func isMotionEcho(
@@ -312,8 +323,9 @@ public struct FrameApplier: Sendable {
 
   /// At most one verified intermediate write per window. Only a final target may teach
   /// a minimum or trigger retries. A clamp skips straight to that final target.
+  /// Read monotonic time again after blocking AX work, not once for the whole batch.
   public mutating func advance(
-    now: Double, client: some FrameClient, report: inout FrameReport,
+    now: @autoclosure () -> Double, client: some FrameClient, report: inout FrameReport,
     finish: Bool = false, dragging: WindowID? = nil, canMove: (WindowID) -> Bool = { _ in true }
   ) {
     for (window, move) in motion {
@@ -321,10 +333,16 @@ public struct FrameApplier: Sendable {
         motion[window] = nil
         continue
       }
+      let sampled = now()
+      var next = finish ? move.goal : move.frame(at: sampled)
+      guard client.isAvailable(window.pid) else {
+        stop(window, move, error: .unresponsive, report: &report)
+        continue
+      }
+      if next == frame && next != move.goal { continue }
       // Eligibility itself can time out and put every sibling into cooldown.
       let eligible = canMove(window)
-      let available = client.isAvailable(window.pid)
-      guard available else {
+      guard client.isAvailable(window.pid) else {
         stop(window, move, error: .unresponsive, report: &report)
         continue
       }
@@ -332,8 +350,13 @@ public struct FrameApplier: Sendable {
         cancelMotion(window, report: &report)
         continue
       }
-      let next = finish ? move.goal : move.frame(at: now)
-      if next == frame && next != move.goal { continue }
+      if next != move.goal, let interval = move.interval {
+        let ready = now()
+        if ready - sampled >= interval {
+          next = move.frame(at: ready)
+          if next == frame && next != move.goal { continue }
+        }
+      }
       if next != move.goal {
         switch write(next, from: frame, to: window, client: client, report: &report) {
         case .failure(let error):
