@@ -85,6 +85,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     var notifications = AppNotifications()
     var windows: [WindowID: AXUIElement] = [:]
     var discovery = WindowDiscovery<AXUIElement>()
+    var discoveryRetryPending = false
     var routes: NativeTabRouting<AXUIElement>
     var pendingTargets: Set<WindowID> = []
     var excluded: Set<WindowID> = []
@@ -1790,6 +1791,28 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     if let retained { recovery.prune(started: Self.processStart, alive: retained) }
   }
 
+  /// Coalesce creation bursts and leave persistent failures to the normal poll.
+  private func retryDiscovery(_ app: App, delay: CFTimeInterval = 0.05) {
+    guard !app.discoveryRetryPending, delay <= 0.4 else { return }
+    app.discoveryRetryPending = true
+    let retry = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + delay, 0, 0, 0
+    ) { [weak self, weak app] _ in
+      guard let self, let app else { return }
+      guard self.timer != nil, self.apps[app.info.pid] === app, app.discovery.awaiting,
+        self.gate.isAvailable(app.info.pid)
+      else {
+        app.discoveryRetryPending = false
+        return
+      }
+      self.reconcile(app, alive: Self.aliveWindows())
+      self.refreshOutline()
+      app.discoveryRetryPending = false
+      if app.discovery.awaiting { self.retryDiscovery(app, delay: delay * 2) }
+    }
+    CFRunLoopAddTimer(runLoop, retry, .defaultMode)
+  }
+
   /// Discovers `app`'s windows. A listing in which any request timed out or was skipped counts
   /// as no answer: nothing is closed, unlisted, ignored or adopted on it.
   private func reconcile(
@@ -1842,23 +1865,32 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         let title: String? = attribute(element, kAXTitleAttribute)
         if added {
           let identity = WindowKey(pid: host.pid, started: app.started, number: host.number)
-          let resizable = isResizable(element)
+          let type = WindowClassifier.decision(for: attribute(element, kAXSubroleAttribute))
+          let resizable = type != .floating && isResizable(element)
           if !resizable { fixed.insert(id) }
-          let attachedBySubrole = WindowClassifier.attachesBySubrole(
-            attribute(element, kAXSubroleAttribute))
+          var home = model.focusedSpace
+          if type == .floating, case .success(let frame) = gatedFrame(element),
+            let space = shownSpace(at: frame)
+          {
+            home = space
+          }
           let decision = recovery.listingDecision(for: identity) {
-            if attachedBySubrole { return .attach }
+            if type == .attached { return .attach }
             let bundleID = app.info.bundleID
             let needsIdentifier = config.appRules.contains {
               $0.bundleID == bundleID && $0.match?.field == .identifier
             }
             let identifier: String? =
               needsIdentifier ? attribute(element, kAXIdentifierAttribute) : nil
-            return titles.opening(
+            let opening = titles.opening(
               id, config: config, bundleID: bundleID, resizable: resizable, title: title,
-              identifier: identifier, home: model.focusedSpace)
+              identifier: identifier, home: home)
+            if type == .floating, case .place(nil, _) = opening {
+              return .place(space: home, floating: true)
+            }
+            return opening
           }
-          decisions[id] = attachedBySubrole ? .attach : decision
+          decisions[id] = type == .attached ? .attach : decision
           // A new attached window belongs to the Space shown where it opened.
           if decisions[id] == .attach, case .success(let frame) = gatedFrame(element),
             let space = shownSpace(at: frame)
@@ -1897,6 +1929,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
     discovery.forget(change.closed)
     app.discovery = discovery
+    if !isPoll, direct != nil, discovery.awaiting { retryDiscovery(app) }
     if sessionStore.trackingGeneration != nil {
       for id in change.changedOwners { restart.edited(id) }
     }
@@ -3179,6 +3212,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let windows = discovery.windows(
       listed: elements, direct: direct, ownPID: ownPID, isPoll: isPoll,
       known: app.windows,
+      standalone: { host in
+        guard let tile = app.routes.tile(for: host) else { return false }
+        return !app.routes.isGrouped(tile)
+      },
       identify: { element in
         let id = self.windowID(element, pid: app.info.pid)
         if id == nil, element == direct {
@@ -3192,7 +3229,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         if decision == .unresolved { app.complete = false }
         if element == direct {
           switch decision {
-          case .standard: break
+          case .standard, .floating: break
           case .attached:
             windowLog.info("\(self.label(id), privacy: .public): attached to its Space")
           case .unresolved:
@@ -3242,9 +3279,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       app.info.running?.isHidden == false, WindowGeometry.isOrderedOut(host.number),
       let element = app.windows[host]
     else { return false }
-    let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
-    let fullscreen: Bool? = attribute(element, "AXFullScreen")
-    return minimized != true && fullscreen != true
+    let minimized: Result<Bool?, FrameError> = read(element, kAXMinimizedAttribute)
+    guard case .success(let value) = minimized, value != true else { return false }
+    let fullscreen: Result<Bool?, FrameError> = read(element, "AXFullScreen")
+    guard case .success(let value) = fullscreen else { return false }
+    return value != true
   }
 
   private func hiddenByEarlierSession(_ id: WindowID) -> Bool {

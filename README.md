@@ -229,6 +229,8 @@ Choose a running or installed app. Select **All Windows** for an app-wide defaul
 
 Ballast checks window rules in order, ignoring case regardless of your Mac’s language. For example, `STRASSE` matches `Straße`. The first match wins; otherwise the app default applies.
 
+Floating panels such as Crest’s Quick Window open as floating windows. They appear in the App Bar and keyboard navigation. Dialogs and windows matching **Ignore** follow their Space but stay out of the bar and navigation.
+
 If no specific rule matches when a standard window opens, Ballast checks title rules once more on the first title it receives or the first change to a placeholder like “New Tab”. Moving, floating, grouping or nicknaming the window cancels that check. Later title changes never move it.
 
 </details>

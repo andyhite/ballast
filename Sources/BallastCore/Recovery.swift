@@ -567,6 +567,14 @@ public struct Recovery: Sendable {
     {
       return true
     }
+    // A floating panel saved by an older build was attached, with no tile rank.
+    if let key, decision?.floating == true,
+      let index = leftover.spaces.firstIndex(where: { $0.attached.contains(key) }),
+      model.adopt(window, into: SpaceID(rawValue: leftover.spaces[index].id), floating: true)
+    {
+      leftover.spaces[index].consume { $0 == key }
+      return true
+    }
     if let source {
       if let decision, case .place(.some, _) = decision {
         return model.adopt(window, as: decision)

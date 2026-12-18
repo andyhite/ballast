@@ -50,8 +50,8 @@ extension Configuration {
   }
 
   /// Decides a new window of `bundleID`. A window that cannot be resized never tiles, whatever
-  /// the rule says, since a tile it cannot fill would only overlap its neighbours. Panels and
-  /// dialogs attach whatever the rule says: the observer decides that from the subrole.
+  /// the rule says, since a tile it cannot fill would only overlap its neighbours. The observer
+  /// treats floating panels as fixed and attaches dialogs regardless of rules.
   public func adoption(
     of bundleID: String?, resizable: Bool, title: String? = nil, identifier: String? = nil,
     ruleDefaultSpace: SpaceID? = nil

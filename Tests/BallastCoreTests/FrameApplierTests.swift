@@ -10,6 +10,7 @@ private let browser = WindowID(pid: 40, number: 401)
 private final class FakeClient: FrameClient {
   var frames: [WindowID: CGRect]
   var minimums: [WindowID: CGSize] = [:]
+  var shrinkStep: CGFloat?
   var unresponsive: Set<Int32> = []
   var calls = 0
   var writes = 0
@@ -28,7 +29,8 @@ private final class FakeClient: FrameClient {
     calls += 1
     writes += 1
     if unresponsive.contains(window.pid) { return .failure(.unresponsive) }
-    let minimum = minimums[window] ?? .zero
+    var minimum = minimums[window] ?? .zero
+    if let shrinkStep { minimum.width = max(minimum.width, current.width - shrinkStep) }
     frames[window] = CGRect(
       origin: target.origin,
       size: CGSize(
@@ -298,6 +300,31 @@ private func pass(
     applier.apply(
       tiles, current: client.frames, now: 1, client: gated, report: &report, animated: true)
     #expect(!applier.isAnimating && client.calls == calls)
+  }
+
+  @Test func aStackReturningFromFullWidthDoesNotLearnTransientMinimums() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 1200, height: 700)
+    let client = FakeClient([editor: bounds, terminal: bounds])
+    client.shrinkStep = 110
+    var applier = FrameApplier()
+    func tiles() -> [WindowFrame] {
+      StackLayout.arrange(
+        LayoutInput(bounds: bounds, windows: [editor, terminal], minimums: applier.learnedMinimums)
+      ).tiles
+    }
+    var report = FrameReport()
+    let initial = tiles()
+    applier.apply(initial, current: client.frames, now: 0, client: client, report: &report)
+    #expect(applier.learnedMinimums.isEmpty)
+    #expect(report.interrupted == [editor, terminal])
+    var correction = FrameReport()
+    correction.retrying = report.interrupted
+    let targets = tiles()
+    applier.apply(targets, current: client.frames, now: 1, client: client, report: &correction)
+    #expect(correction.interrupted.isEmpty)
+    let left = try #require(client.frames[editor])
+    let right = try #require(client.frames[terminal])
+    #expect(!left.intersects(right))
   }
 
   @Test func tilesAcrossNegativeAndStackedDisplaysThenWritesNothing() {

@@ -15,33 +15,36 @@ public struct WindowCandidate: Equatable, Sendable {
 
 /// Decides which windows Ballast manages. Titles and geometry play no part.
 public enum WindowClassifier {
-  /// Only standard document windows of other apps are managed. Dialogs and floating panels
-  /// attach to their Space instead; sheets, system windows and Ballast's own are left alone.
+  /// Standard windows and floating panels are managed. Dialogs attach to their Space;
+  /// sheets, system windows and Ballast's own windows are left alone.
   /// Launchers and agent apps are excluded earlier: Ballast observes only regular (Dock) apps.
   public static func isManageable(_ window: WindowCandidate, ownPID: Int32) -> Bool {
-    classify(window, ownPID: ownPID) == .standard
+    let decision = classify(window, ownPID: ownPID)
+    return decision == .standard || decision == .floating
   }
 
   package enum Decision {
-    case standard, unresolved, excluded
-    /// Tied to its Space and otherwise ignored: a dialog or floating panel.
-    case attached
+    case standard, floating, attached, unresolved, excluded
+
+    var tracked: Bool { self != .unresolved && self != .excluded }
   }
 
-  package static func attachesBySubrole(_ subrole: String?) -> Bool {
-    subrole == "AXDialog" || subrole == "AXFloatingWindow"
+  package static func decision(for subrole: String?) -> Decision {
+    switch subrole {
+    case "AXStandardWindow": .standard
+    case "AXFloatingWindow": .floating
+    case "AXDialog": .attached
+    case nil, "AXUnknown": .unresolved
+    default: .excluded
+    }
   }
 
   package static func classify(_ window: WindowCandidate, ownPID: Int32) -> Decision {
     if window.id.pid == ownPID { return .excluded }
     // AXUnknown can precede the real type. A definite exclusion still wins over an unknown.
     if let role = window.role, role != "AXWindow", role != "AXUnknown" { return .excluded }
-    if let subrole = window.subrole, subrole != "AXStandardWindow", subrole != "AXUnknown" {
-      guard attachesBySubrole(subrole) else { return .excluded }
-      return window.role == "AXWindow" ? .attached : .unresolved
-    }
-    return window.role == "AXWindow" && window.subrole == "AXStandardWindow"
-      ? .standard : .unresolved
+    let type = decision(for: window.subrole)
+    return window.role == "AXWindow" || type == .excluded ? type : .unresolved
   }
 }
 
@@ -105,6 +108,8 @@ package struct WindowDiscovery<Element: Hashable> {
   }
 
   package private(set) var listing: WindowListing = .failed
+  /// Direct evidence can precede both AX metadata and on-screen confirmation.
+  package private(set) var awaiting = false
 
   package init() {}
 
@@ -134,11 +139,12 @@ package struct WindowDiscovery<Element: Hashable> {
 
   package mutating func windows(
     listed: [Element]?, direct: Element?, ownPID: Int32, isPoll: Bool = true,
-    known: [WindowID: Element] = [:],
+    known: [WindowID: Element] = [:], standalone: (WindowID) -> Bool = { _ in false },
     identify: (Element) -> WindowID?, candidate: (WindowID, Element) -> WindowCandidate,
     confirmed: (WindowID, Element) -> Bool
   ) -> [(WindowID, Element)] {
     listing = listed == nil ? .failed : .complete
+    awaiting = false
     let elements = Set(listed ?? [])
     if isPoll { idlePolls += 1 }
     if idlePolls >= 4 {
@@ -147,6 +153,14 @@ package struct WindowDiscovery<Element: Hashable> {
     }
     if elements != listedElements {
       invalidateBars()
+      // A window first found by polling may never have sent a creation or focus event.
+      // Recheck its exact identity and visibility during gaps, just like a direct arrival.
+      for (element, observation) in resolved where !elements.contains(element) {
+        guard case .identified(let id, _) = observation, known[id] == element,
+          standalone(id), !references.contains(where: { $0.element == element })
+        else { continue }
+        references.append(Reference(element: element, id: id))
+      }
       listedElements = elements
       resolved = resolved.filter { elements.contains($0.key) }
     }
@@ -174,9 +188,7 @@ package struct WindowDiscovery<Element: Hashable> {
         observation = .identified(id, decision)
       } else {
         observation = observe(element, inList: true)
-        if case .identified(_, let decision) = observation,
-          decision == .standard || decision == .attached
-        {
+        if case .identified(_, let decision) = observation, decision.tracked {
           resolved[element] = observation
         } else {
           resolved[element] = nil
@@ -185,7 +197,7 @@ package struct WindowDiscovery<Element: Hashable> {
       if !references.isEmpty { observations[element] = observation }
       if case .identified(let id, let decision) = observation {
         if !references.isEmpty { claimed[id] = element }
-        if decision == .standard || decision == .attached { result.append((id, element)) }
+        if decision.tracked { result.append((id, element)) }
       }
     }
 
@@ -207,6 +219,7 @@ package struct WindowDiscovery<Element: Hashable> {
           references.remove(at: index)
         } else {
           references[index].missedNumber = true
+          awaiting = true
         }
       case .identified(let id, let decision):
         if claimed[id] == nil { claimed[id] = element }
@@ -219,10 +232,14 @@ package struct WindowDiscovery<Element: Hashable> {
         if reference.id == nil || reference.missedNumber {
           references[index] = Reference(element: element, id: id)
         }
-        if listing == nil, decision == .standard || decision == .attached,
-          confirmed(id, element)
-        {
-          result.append((id, element))
+        if decision == .unresolved {
+          awaiting = true
+        } else if listing == nil {
+          if confirmed(id, element) {
+            result.append((id, element))
+          } else if known[id] != element {
+            awaiting = true
+          }
         }
       }
     }

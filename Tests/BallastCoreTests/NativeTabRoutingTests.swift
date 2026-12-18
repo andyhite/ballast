@@ -281,6 +281,7 @@ extension SpaceSession {
 
   enum Arrival: CaseIterable {
     case neverListed, listCatchesUp, listedBeforeLeaving, listedWhileParked, delayedVisibility
+    case listedWithoutEvent
     case delayedSubrole, subroleGapBeforeLeaving, subroleGapWhileParked
     case delayedNumber, numberGapBeforeLeaving, numberGapWhileParked, incompleteCreation
   }
@@ -310,6 +311,7 @@ extension SpaceSession {
       }
       let windows = discovery.windows(
         listed: listed, direct: direct, ownPID: 1,
+        known: known, standalone: { desk.routes.tile(for: $0) != nil },
         identify: { element in
           identity.number(of: element, owner: a.pid, gate: gate).map {
             WindowID(pid: a.pid, number: $0)
@@ -347,7 +349,9 @@ extension SpaceSession {
 
     try observe([a], direct: c)
     try observe([a, c], direct: other)
-    if arrival == .incompleteCreation {
+    if arrival == .listedWithoutEvent {
+      try observe([a, b, c, other])
+    } else if arrival == .incompleteCreation {
       discovery.remember(b)
     } else {
       try observe(

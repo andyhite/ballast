@@ -14,10 +14,11 @@ private let editorB = WindowID(pid: 20, number: 202)
     WindowCandidate(id: id, role: role, subrole: subrole)
   }
 
-  @Test func managesOnlyStandardWindowsOfOtherApps() {
-    #expect(
-      WindowClassifier.isManageable(candidate(editorA, "AXWindow", "AXStandardWindow"), ownPID: 1))
-    for subrole in ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXUnknown", nil] {
+  @Test func managesStandardWindowsAndFloatingPanelsOfOtherApps() {
+    for subrole in ["AXStandardWindow", "AXFloatingWindow"] {
+      #expect(WindowClassifier.isManageable(candidate(editorA, "AXWindow", subrole), ownPID: 1))
+    }
+    for subrole in ["AXDialog", "AXSystemDialog", "AXUnknown", nil] {
       #expect(!WindowClassifier.isManageable(candidate(editorA, "AXWindow", subrole), ownPID: 1))
     }
     #expect(!WindowClassifier.isManageable(candidate(editorA, "AXSheet", nil), ownPID: 1))
@@ -27,11 +28,10 @@ private let editorB = WindowID(pid: 20, number: 202)
     )
   }
 
-  @Test func dialogsAndFloatingPanelsAttachWhileSystemWindowsStayExcluded() {
+  @Test func dialogsAttachAndPanelsFloatWhileSystemWindowsStayExcluded() {
     for subrole in ["AXDialog", "AXFloatingWindow"] {
-      #expect(
-        WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 1) == .attached)
-      // Ballast's own panels never attach.
+      let decision = WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 1)
+      #expect(decision == (subrole == "AXDialog" ? .attached : .floating))
       #expect(
         WindowClassifier.classify(candidate(editorA, "AXWindow", subrole), ownPID: 20) == .excluded)
       #expect(
@@ -165,6 +165,27 @@ private let editorB = WindowID(pid: 20, number: 202)
     let newTab = WindowID(pid: editorB.pid, number: 203)
     let opened = routes.reconcile(listed: [newTab], alive: [survivor, newTab]) { _ in 11 }
     #expect(opened.delta.detached[newTab] == editorA)
+  }
+
+  @Test func discoveryAwaitsUntilACreatedWindowResolves() {
+    var discovery = WindowDiscovery<Int>()
+    var subrole: String? = nil
+    func pass(number: Bool = true, visible: Bool = true) -> [WindowID] {
+      discovery.windows(
+        listed: [], direct: number ? nil : 2, ownPID: 1, isPoll: false,
+        identify: { _ in number ? editorB : nil },
+        candidate: { id, _ in candidate(id, "AXWindow", subrole) },
+        confirmed: { _, _ in visible }).map(\.0)
+    }
+    #expect(pass(number: false).isEmpty)
+    #expect(discovery.awaiting)
+    #expect(pass().isEmpty)
+    #expect(discovery.awaiting)
+    subrole = "AXStandardWindow"
+    #expect(pass(visible: false).isEmpty)
+    #expect(discovery.awaiting)
+    #expect(pass() == [editorB])
+    #expect(!discovery.awaiting)
   }
 
   @Test func unprovenControlsRetryEvenWhenTheChildrenStayTheSame() {

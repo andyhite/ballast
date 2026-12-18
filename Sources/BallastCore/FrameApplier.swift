@@ -368,7 +368,9 @@ public struct FrameApplier: Sendable {
     report: inout FrameReport
   ) {
     let animated = motion.removeValue(forKey: window) != nil
-    apply(window, goal: move.goal, from: frame, client: client, report: &report)
+    apply(
+      window, goal: move.goal, from: frame, client: client, report: &report,
+      retrying: move.retrying)
     // Keep a learned minimum, but a refused correction cannot schedule another pass.
     if move.retrying { report.raisedMinimums.remove(window) }
     if case .failed(let error) = report.outcomes[window] {
@@ -403,7 +405,7 @@ public struct FrameApplier: Sendable {
 
   private mutating func apply(
     _ window: WindowID, goal: CGRect, from initial: CGRect, client: some FrameClient,
-    report: inout FrameReport
+    report: inout FrameReport, retrying: Bool
   ) {
     var frame = initial
     // A one-point gap edit is a new target, not rounding noise from the previous write.
@@ -416,12 +418,14 @@ public struct FrameApplier: Sendable {
       report.outcomes[window] = .failed(.unresponsive)
       return
     }
+    var previousSize = initial.size
     for _ in 0..<Self.maxAttempts {
       switch write(goal, from: frame, to: window, client: client, report: &report) {
       case .failure(let error):
         fail(window, error, &report)
         return
       case .success(let readback):
+        previousSize = frame.size
         frame = readback
         if Self.same(frame, goal) {
           settled[window] = frame == goal ? nil : Settled(target: goal, actual: frame)
@@ -429,6 +433,12 @@ public struct FrameApplier: Sendable {
           return
         }
       }
+    }
+    // A size still changing between writes is not evidence of a minimum.
+    if frame.size != previousSize {
+      if !retrying { report.interrupted.insert(window) }
+      settle(window, at: frame, &report, .clamped(frame))
+      return
     }
     clamp(window, goal: goal, actual: frame, &report)
   }

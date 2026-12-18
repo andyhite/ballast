@@ -132,6 +132,19 @@ private func key(_ n: Int) -> WindowKey { WindowKey(pid: 1, started: 1000, numbe
     #expect(state.spaces[1].attached == [key(9), key(7)] && state.spaces[1].windows.isEmpty)
   }
 
+  @Test func formerlyAttachedPanelFloatsOnItsSavedSpace() {
+    var model = SpaceModel(names: ["One", "Two"])
+    let two = model.spaceOrder[1]
+    var saved = RecoveryState()
+    saved.spaces = [.init(id: two.rawValue, windows: [], attached: [key(9)])]
+    var recovery = Recovery(saved)
+    let placed = recovery.adopt(
+      w(9), key: key(9), as: .place(space: model.focusedSpace, floating: true), in: &model)
+    #expect(placed && model.memberSpaceID(containing: w(9)) == two)
+    #expect(model.space(two)?.floating.contains(w(9)) == true)
+    #expect(recovery.leftover.spaces[0].attached.isEmpty)
+  }
+
   @Test func aReturningAttachedWindowGoesBackToItsSavedSpaceAsAttached() {
     var model = SpaceModel(names: ["One", "Two"])
     let ids = model.spaceOrder
