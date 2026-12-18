@@ -68,8 +68,10 @@ extension View {
     _ pending: (some Equatable)?, adjustment: SettingsAdjustment? = nil,
     save: @escaping () -> Void
   ) -> some View {
-    let waiting = pending != nil
-    return task(id: pending) {
+    // Mouse release commits synchronously. Never schedule a second save for the drag.
+    let timed = adjustment?.dragging == true ? nil : pending
+    let waiting = timed != nil
+    return task(id: timed) {
       guard waiting else { return }
       repeat {
         try? await Task.sleep(for: .milliseconds(300))

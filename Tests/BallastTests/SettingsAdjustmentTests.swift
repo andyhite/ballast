@@ -11,6 +11,7 @@ import Testing
     for value in 14...44 {
       input.keyChanged(.rightArrow, down: true)
       input.sliderEditing(true, mouseDown: false) { writes.append(value) }
+      #expect(!input.dragging)
       input.sliderEditing(false, mouseDown: false) { writes.append(value) }
       #expect(input.isHeld(mouseDown: false))
     }
@@ -29,8 +30,10 @@ import Testing
     let input = SettingsAdjustment()
     var writes: [Int] = []
     input.sliderEditing(true, mouseDown: true) { writes.append(25) }
+    #expect(input.dragging)
     #expect(writes.isEmpty)
     input.sliderEditing(false, mouseDown: false) { writes.append(44) }
+    #expect(!input.dragging)
     input.sliderEditing(false, mouseDown: false) { writes.append(45) }
     #expect(writes == [44])
   }

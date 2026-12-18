@@ -1,12 +1,14 @@
 import AppKit
+import Observation
 
 /// SwiftUI can end a slider edit on every arrow repeat, and the first repeat can
 /// take longer than the save delay. Track the press independently of value changes.
 @MainActor
+@Observable
 final class SettingsAdjustment {
   private var monitor: Any?
   private var arrows: Set<NSEvent.SpecialKey> = []
-  private var dragging = false
+  private(set) var dragging = false
 
   func start() {
     guard monitor == nil else { return }
