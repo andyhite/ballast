@@ -45,6 +45,16 @@ final class WindowSnapshots {
     if owner(id) != nil { waiting[id] = update }
   }
 
+  /// An interrupted slide can lose proxies between worker routing and AppKit installation.
+  func discardUninstalledWindows() {
+    guard waiting.count < windows.count else { return }
+    owners.withLock { hosts in
+      for frame in windows where waiting[frame.window] == nil {
+        hosts[frame.window] = nil
+      }
+    }
+  }
+
   func receive(_ image: CGImage, for id: WindowID, from physical: WindowID) {
     guard owner(id) == physical else { return }
     waiting.removeValue(forKey: id)?(image)

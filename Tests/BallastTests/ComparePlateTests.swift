@@ -123,6 +123,50 @@ private func alpha(_ px: [UInt8], _ x: Int, _ y: Int, width: Int) -> UInt8 {
     }
   }
 
+  @Test(arguments: [true, false])
+  func reversalCapturesOnlyInstalledProxies(protected: Bool) throws {
+    let (left, area) = try frame()
+    let full = WindowFrame(WindowID(pid: id.pid, number: 2), area.frame)
+    let physical = WindowID(pid: id.pid, number: 3)
+    let reverse = try #require(WindowSlide(from: 1, to: 0, order: [0, 1], screen: area))
+    // Sample the same reversal on either side of the left window leaving the viewport.
+    func sample(_ offset: CGFloat) -> [WindowSlide.Proxy] {
+      reverse.proxies(
+        from: [full], to: [left],
+        continuing: [
+          id: left.frame.offsetBy(dx: -offset, dy: 0),
+          full.window: full.frame.offsetBy(dx: area.frame.width - offset, dy: 0),
+        ])
+    }
+    let routed = sample(left.frame.maxX - area.frame.minX - 1)
+    let installed = sample(left.frame.maxX - area.frame.minX + 1)
+    #expect(routed.map(\.start.window) == [full.window, id])
+    #expect(installed.map(\.start.window) == [full.window])
+    let batch = try #require(
+      WindowSnapshots(routed.map(\.start), target: { $0 == full.window ? physical : $0 }))
+    let o = SlideOverlay(ordersPanels: false)
+    defer { o.cancel() }
+    o.setCaptureEnabled(true)
+    o.show(
+      area, reservedTop: 0, proxies: installed, images: batch, destination: nil,
+      reduceMotion: false)
+    #expect(o.plates.count == 1)
+    let probe = SlideCaptureProbe()
+    batch.start(
+      using: WindowSnapshots.Source(
+        queue: probe.queue, available: probe.available, preflight: { true },
+        shareable: { !protected || $0 != physical }, discover: probe.source.discover))
+    let found = probe.discovery()
+    #expect((found == nil) == protected)
+    var requests: [WindowID] = []
+    found? { owner, _, done in
+      requests.append(owner)
+      done(nil)
+    }
+    #expect(requests == (protected ? [] : [physical]))
+    probe.expectReleasedOnce()
+  }
+
   @Test func interruptSamplesMovingAndResizingPlateFromWorker() async throws {
     let (f, area) = try frame()
     let o = SlideOverlay(ordersPanels: false)

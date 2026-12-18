@@ -165,6 +165,7 @@ final class SlideOverlay {
       root.addSublayer(layer)
       plates.append(layer)
     }
+    snapshots?.discardUninstalledWindows()
     let began = CACurrentMediaTime()
     for (proxy, layer) in zip(proxies, plates) {
       let end = proxy.end
