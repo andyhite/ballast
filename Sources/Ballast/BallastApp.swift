@@ -321,10 +321,9 @@ final class Controller {
     if isNewInstall { showWelcome() }
     refreshDisplays()
     refreshTrust()
-    let timer = TrustWatch.timer { [weak self] in
+    TrustWatch.scheduleFallback { [weak self] in
       MainActor.assumeIsolated { self?.refreshTrust() }
     }
-    RunLoop.main.add(timer, forMode: .default)
     DistributedNotificationCenter.default().addObserver(
       forName: TrustWatch.listChanged, object: nil, queue: .main
     ) { [weak self] _ in

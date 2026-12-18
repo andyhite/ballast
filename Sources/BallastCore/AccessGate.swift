@@ -103,9 +103,14 @@ package enum TrustWatch {
   package static let settle: TimeInterval = 1
   package static let fallback: TimeInterval = 10
 
-  package static func timer(_ check: @escaping @Sendable () -> Void) -> Timer {
-    let timer = Timer(timeInterval: fallback, repeats: true) { _ in check() }
-    timer.tolerance = fallback / 10
+  @discardableResult
+  package static func scheduleFallback(_ check: @escaping @Sendable () -> Void) -> CFRunLoopTimer {
+    let timer = CFRunLoopTimerCreateWithHandler(
+      nil, CFAbsoluteTimeGetCurrent() + fallback, fallback, 0, 0
+    ) { _ in check() }!
+    CFRunLoopTimerSetTolerance(timer, fallback / 10)
+    // Keep checking even while a menu is tracking and the default mode is idle.
+    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, .commonModes)
     return timer
   }
 }

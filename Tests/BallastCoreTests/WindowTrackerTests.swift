@@ -835,9 +835,11 @@ private let editorB = WindowID(pid: 20, number: 202)
   }
 
   @Test func theTrustWatchIsSlowAndTolerantButSettlesAListChangeWithinTwoSeconds() {
-    let timer = TrustWatch.timer { Issue.record("Unexpected trust check") }
-    #expect(timer.timeInterval == TrustWatch.fallback && TrustWatch.fallback == 10)
-    #expect(timer.tolerance > 0)
+    let timer = TrustWatch.scheduleFallback { Issue.record("Unexpected trust check") }
+    defer { CFRunLoopTimerInvalidate(timer) }
+    #expect(CFRunLoopTimerGetInterval(timer) == TrustWatch.fallback && TrustWatch.fallback == 10)
+    #expect(CFRunLoopTimerGetTolerance(timer) > 0)
+    #expect(CFRunLoopContainsTimer(CFRunLoopGetMain(), timer, .commonModes))
     #expect(TrustWatch.settle < 2)
   }
 }
