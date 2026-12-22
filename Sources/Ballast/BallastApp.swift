@@ -739,30 +739,34 @@ final class Controller {
   }
 
   func showGame(_ id: WindowID) {
-    guard managing, allowsCommand(), immersive.entries.contains(where: { $0.id == id }),
-      let app = NSRunningApplication(processIdentifier: id.pid), !app.isTerminated
+    guard managing, allowsCommand(), let game = immersive.entries.first(where: { $0.id == id }),
+      let app = NSRunningApplication(processIdentifier: id.pid), !app.isTerminated,
+      hideGames(immersive.gamesToHide(on: game.screen).filter { $0.pid != id.pid })
     else { return }
-    if app.isHidden { app.unhide() }
-    if app.activate() {
-      hiddenGames[id] = nil
-    } else {
-      commandNotice = "Couldn’t activate the game. Switch to it with Command-Tab."
+    if app.isHidden, !app.unhide() {
+      commandNotice = "Couldn’t show the game. Switch to it with Command-Tab."
+      return
     }
-    refreshNativeSpace()
+    hiddenGames[id] = nil
+    // Activation alone may bring up a launcher rather than the game. Keep it for games
+    // without Accessibility windows and explicitly raise the selected window when available.
+    app.activate()
+    observer?.activateGame(id, app: app)
   }
 
-  private func showDesktop(_ space: SpaceID, hiding game: WindowID?) {
-    if let game, let app = NSRunningApplication(processIdentifier: game.pid),
-      !app.isTerminated, !app.isHidden
-    {
-      // Never park a game's render surface offscreen or change its resolution.
+  @discardableResult
+  private func hideGames(_ games: [WindowID]) -> Bool {
+    for game in games {
+      guard let app = NSRunningApplication(processIdentifier: game.pid),
+        !app.isTerminated, !app.isHidden
+      else { continue }
       guard app.hide() else {
         commandNotice = "Couldn’t hide the game. Switch away with Command-Tab."
-        return
+        return false
       }
       hiddenGames[game] = app
     }
-    observer?.run(.showSpace(space))
+    return true
   }
 
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
@@ -775,7 +779,9 @@ final class Controller {
     }
     switch immersive.route(action, spaces: state.spaces, screens: Self.screens()) {
     case .game(let id): return showGame(id)
-    case .desktop(let space, let game): return showDesktop(space, hiding: game)
+    case .desktop(let space, let games):
+      if hideGames(games) { observer?.run(.showSpace(space)) }
+      return
     case .unavailable:
       InteractionTrace.current?.finish(.refused)
       return
@@ -1051,6 +1057,18 @@ final class Controller {
             self.immersive.desktopChanged()
           }
           if self.state != state {
+            // Overview, focus changes and send-and-follow can switch Spaces on the worker.
+            if self.managing, !self.immersive.entries.isEmpty {
+              for space in state.spaces where space.shown {
+                if let screen = space.screen,
+                  self.state.spaces.contains(where: {
+                    $0.screen == screen && $0.shown && $0.id != space.id
+                  })
+                {
+                  self.hideGames(self.immersive.gamesToHide(on: screen))
+                }
+              }
+            }
             self.bars.validateDrags(state)
             let comparing = self.state.comparison != nil || state.comparison != nil
             self.state = state
@@ -1214,20 +1232,16 @@ final class Controller {
     }
     if snapshot.suspended { return handle(.nativeFullScreen(true)) }
     var next = immersive
-    next.update(snapshot, spaces: state.spaces) { id in
+    for (id, app) in hiddenGames where app.isTerminated || !app.isHidden {
+      hiddenGames[id] = nil
+    }
+    next.update(snapshot, spaces: state.spaces, hidden: Set(hiddenGames.keys)) { id in
       NSRunningApplication(processIdentifier: id.pid)?.localizedName ?? "Game"
     }
     if next != immersive {
       immersive = next
-      for (id, app) in hiddenGames {
-        if app.isTerminated || !app.isHidden {
-          hiddenGames[id] = nil
-        } else if snapshot.spaces[id] == nil, app.unhide() {
-          hiddenGames[id] = nil
-        }
-      }
       if managing {
-        let windows = Set(snapshot.spaces.keys)
+        let windows = Set(next.entries.map(\.id))
         if windows != known { observer?.setImmersiveWindows(windows) }
         if snapshot.focused != nil {
           overview.panel?.dismiss(restore: false)

@@ -9,6 +9,8 @@ struct FullScreenSnapshot: Equatable {
   var focused: WindowID?
   /// Tracked windows currently showing on their display: not hidden, minimized or covered.
   var visible: Set<WindowID> = []
+  /// Includes games behind a desktop window. They still need hiding on a Space switch.
+  var onScreen: Set<WindowID> = []
 }
 
 extension CGRect {
@@ -137,7 +139,8 @@ enum WindowGeometry {
       if primary { frontDecided = true }
       guard let display, tracked || primary else { continue }
       out.spaces[id] = display
-      if onScreen, topCover[display] == id { out.visible.insert(id) }
+      if onScreen { out.onScreen.insert(id) }
+      if primary || (onScreen && topCover[display] == id) { out.visible.insert(id) }
       if primary { out.focused = id }
       if known.isEmpty, frontDecided { break }
     }

@@ -261,6 +261,31 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     mouseDown.withLock { $0 = point }
   }
 
+  /// Selecting a game is the only command allowed to raise its actual render window.
+  /// Games may not expose a standard AX window, so also check the owner's raw listing.
+  func activateGame(_ id: WindowID, app: NSRunningApplication) {
+    perform {
+      guard self.timer != nil, self.immersive.contains(id), !app.isTerminated else { return }
+      let application = self.apps[id.pid]?.element ?? AXUIElementCreateApplication(id.pid)
+      let element =
+        self.apps[id.pid]?.windows[id]
+        ?? {
+          let windows: [AXUIElement]? = self.attribute(application, kAXWindowsAttribute)
+          return windows?.first { self.windowID($0, pid: id.pid) == id }
+        }()
+      guard let element, self.windowID(element, pid: id.pid) == id, !app.isTerminated else {
+        return
+      }
+      if self.attribute(element, kAXMinimizedAttribute) as Bool? == true {
+        self.gate.send(id.pid, category: .action) {
+          AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+      }
+      guard !app.isHidden else { return }
+      _ = self.raise(host: id, element: element, application: application, confirming: nil)
+    }
+  }
+
   /// Shields these windows (actual CG ids) from tiling, parking, focus, drags, ring and frame
   /// writes. They stay Space members, so leaving restores their slot. Safe before `start`.
   func setImmersiveWindows(_ windows: Set<WindowID>) {
@@ -3245,8 +3270,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     guard !isImmersive(id), let app = apps[id.pid], let host = verifiedTarget(id),
       let element = app.windows[host]
     else { return false }
+    return raise(host: host, element: element, application: app.element, confirming: current)
+  }
+
+  private func raise(
+    host: WindowID, element: AXUIElement, application: AXUIElement,
+    confirming current: (() -> Bool)?
+  ) -> Bool {
     func accepted(_ request: () -> AXError) -> Bool {
-      let result = gate.ask(id.pid, category: .action) { () -> Result<Void, FrameError> in
+      let result = gate.ask(host.pid, category: .action) { () -> Result<Void, FrameError> in
         let error = request()
         return error == .success ? .success(()) : .failure(FrameError(error))
       }
@@ -3264,10 +3296,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     // A slow owner may have held the worker while the user switched applications.
     if let current, !main || !current() { return false }
     let front = accepted {
-      AXUIElementSetAttributeValue(app.element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+      AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
     guard current != nil else { return front && (raised || main) }
-    guard front, let focused: AXUIElement = attribute(app.element, kAXFocusedWindowAttribute)
+    guard front, let focused: AXUIElement = attribute(application, kAXFocusedWindowAttribute)
     else { return false }
     return CFEqual(focused, element)
   }

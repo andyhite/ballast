@@ -19,11 +19,12 @@ struct ImmersiveSpaces: Equatable {
     let screen: UInt32
     let name: String
     let visible: Bool
+    let onScreen: Bool
   }
 
   enum Route: Equatable {
     case game(WindowID)
-    case desktop(SpaceID, hiding: WindowID?)
+    case desktop(SpaceID, hiding: [WindowID])
     case ordinary, unavailable
   }
 
@@ -36,26 +37,35 @@ struct ImmersiveSpaces: Equatable {
     entries.first { $0.screen == screen && $0.visible }?.id
   }
 
+  func gamesToHide(on screen: UInt32) -> [WindowID] {
+    entries.compactMap { $0.screen == screen && $0.onScreen ? $0.id : nil }
+  }
+
   mutating func update(
-    _ snapshot: FullScreenSnapshot, spaces: [SpaceSummary], name: (WindowID) -> String
+    _ snapshot: FullScreenSnapshot, spaces: [SpaceSummary], hidden: Set<WindowID> = [],
+    name: (WindowID) -> String
   ) {
     let old = entries
-    let retained = old.map(\.id).filter { snapshot.spaces[$0] != nil }
+    // macOS can remove hidden render surfaces from the WindowServer list entirely.
+    let retained = old.map(\.id).filter { snapshot.spaces[$0] != nil || hidden.contains($0) }
     let added = snapshot.spaces.keys.filter { !retained.contains($0) }.sorted {
       $0.number < $1.number
     }
     entries = (retained + added).compactMap { id in
-      guard let screen = snapshot.spaces[id] else { return nil }
+      let existing = old.first { $0.id == id }
+      guard let screen = snapshot.spaces[id] ?? existing?.screen else { return nil }
+      let visible = !hidden.contains(id) && snapshot.visible.contains(id)
       return Entry(
-        id: id, screen: screen, name: old.first { $0.id == id }?.name ?? name(id),
-        visible: snapshot.visible.contains(id))
+        id: id, screen: screen, name: existing?.name ?? name(id), visible: visible,
+        onScreen: visible || (!hidden.contains(id) && snapshot.onScreen.contains(id)))
     }
-    if focused != snapshot.focused {
-      previousGame = focused.flatMap { snapshot.spaces[$0] == nil ? nil : $0 }
+    let next = snapshot.focused.flatMap { hidden.contains($0) ? nil : $0 }
+    if focused != next {
+      previousGame = focused
       previousDesktop = spaces.first(where: \.focused)?.id
-      focused = snapshot.focused
+      focused = next
     }
-    if let previousGame, snapshot.spaces[previousGame] == nil { self.previousGame = nil }
+    if let previousGame, !retained.contains(previousGame) { self.previousGame = nil }
   }
 
   mutating func desktopChanged() {
@@ -69,7 +79,7 @@ struct ImmersiveSpaces: Equatable {
   {
     guard !entries.isEmpty else { return .ordinary }
     func desktop(_ space: SpaceSummary) -> Route {
-      .desktop(space.id, hiding: space.screen.flatMap(covering))
+      .desktop(space.id, hiding: space.screen.map(gamesToHide) ?? [])
     }
     let current = spaces.first(where: \.focused)
     let screen = entries.first { $0.id == focused }?.screen ?? current?.screen

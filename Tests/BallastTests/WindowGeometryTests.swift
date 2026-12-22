@@ -65,6 +65,7 @@ import Testing
     let editor = window(7, 9, Self.right.insetBy(dx: 100, dy: 100))
     let behind = snap([editor, window(42, 1, Self.right)], front: 7, known: [game])
     #expect(behind.visible.isEmpty && behind.spaces[game] == 1)
+    #expect(behind.onScreen == [game])
     let launcher = window(42, 2, Self.right.insetBy(dx: 200, dy: 200))
     let background = snap([launcher, window(42, 1, Self.right)], known: [game])
     #expect(background.focused == nil && background.visible.isEmpty)

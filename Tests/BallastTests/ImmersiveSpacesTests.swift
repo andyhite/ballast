@@ -32,12 +32,12 @@ import Testing
     sessions.update(snapshot, spaces: spaces) { _ in "Game" }
     #expect(sessions.covering(1) == game)
     #expect(sessions.covering(2) == nil)
-    #expect(route(.showSpaceBefore) == .desktop(ids[1], hiding: game))
+    #expect(route(.showSpaceBefore) == .desktop(ids[1], hiding: [game]))
     #expect(route(.showSpaceAfter) == .unavailable)
-    #expect(route(.showPreviousSpace) == .desktop(ids[1], hiding: game))
-    #expect(route(.showSpaceAt(0)) == .desktop(ids[0], hiding: game))
-    #expect(route(.focusDisplay(.right)) == .desktop(ids[2], hiding: nil))
-    #expect(route(.showSpace(ids[2])) == .desktop(ids[2], hiding: nil))
+    #expect(route(.showPreviousSpace) == .desktop(ids[1], hiding: [game]))
+    #expect(route(.showSpaceAt(0)) == .desktop(ids[0], hiding: [game]))
+    #expect(route(.focusDisplay(.right)) == .desktop(ids[2], hiding: []))
+    #expect(route(.showSpace(ids[2])) == .desktop(ids[2], hiding: []))
     #expect(route(.toggleFloat) == .unavailable)
     snapshot.focused = nil
     snapshot.visible = []
@@ -52,6 +52,34 @@ import Testing
     sessions.update(snapshot, spaces: spaces) { _ in "Game" }
     #expect(sessions.entries.isEmpty)
     #expect(route(.showSpaceAfter) == .ordinary)
+  }
+
+  @Test func gameBehindAnotherWindowCannotFollowDesktopSwitches() {
+    var sessions = ImmersiveSpaces()
+    let snapshot = FullScreenSnapshot(
+      suspended: false, spaces: [game: 1], focused: nil, onScreen: [game])
+    sessions.update(snapshot, spaces: spaces) { _ in "Game" }
+    #expect(sessions.covering(1) == nil)
+    #expect(
+      sessions.route(.showSpace(ids[0]), spaces: spaces, screens: displays)
+        == .desktop(ids[0], hiding: [game]))
+    #expect(sessions.gamesToHide(on: 2).isEmpty)
+  }
+
+  @Test func hiddenGameRemainsSelectableWhenItsRenderSurfaceDisappears() {
+    var sessions = ImmersiveSpaces()
+    let active = FullScreenSnapshot(
+      suspended: false, spaces: [game: 1], focused: game, visible: [game])
+    sessions.update(active, spaces: spaces) { _ in "Game" }
+    let missing = FullScreenSnapshot(suspended: false, spaces: [:], focused: nil)
+    sessions.update(missing, spaces: spaces, hidden: [game]) { _ in "Unknown" }
+    #expect(sessions.entries.first?.name == "Game")
+    #expect(sessions.gamesToHide(on: 1).isEmpty)
+    #expect(sessions.route(.showPreviousSpace, spaces: spaces, screens: displays) == .game(game))
+    sessions.update(active, spaces: spaces) { _ in "Game" }
+    #expect(sessions.focused == game && sessions.covering(1) == game)
+    sessions.update(missing, spaces: spaces) { _ in "Unknown" }
+    #expect(sessions.entries.isEmpty)
   }
 
   @Test func anotherDisplayKeepsNormalCommandsWhileGameIsVisible() {
