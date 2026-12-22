@@ -486,4 +486,38 @@ struct AdoptionRulesTests {
     #expect(tiles(model, s[0]) == [mail, plain])
     #expect(recovery.leftover.hidden.map(\.window) == [key(calc)])
   }
+
+  @Test func immersiveRuleAdoptsFloatingAndValidatesAppWide() throws {
+    var config = configured()
+    config.appRules.append(.init(bundleID: "game", policy: .immersive))
+    #expect(config.validate().isEmpty)
+    #expect(config.adoption(of: "game", resizable: true) == .place(space: nil, floating: true))
+    let data = try JSONEncoder().encode(config)
+    #expect(String(decoding: data, as: UTF8.self).contains(#""immersive""#))
+    #expect(try Configuration.parse(data) == config)
+
+    let space = config.spaceOrder[0].rawValue
+    for bad in [
+      Configuration.AppRule(bundleID: "g2", space: space, policy: .immersive),
+      Configuration.AppRule(
+        bundleID: "g3", policy: .immersive,
+        match: .init(field: .title, comparison: .contains, value: "x")),
+    ] {
+      var invalid = configured()
+      invalid.appRules.append(bad)
+      #expect(invalid.validate().count == 1)
+    }
+
+    config.appRules.append(
+      .init(
+        bundleID: "com.apple.mail", policy: .tile,
+        match: .init(field: .title, comparison: .contains, value: "x")))
+    let windowRule = config.appRules.last!.id
+    #expect(throws: ConfigurationError.self) {
+      try config.editRule(windowRule, .policy(.immersive))
+    }
+    let mail = config.appRules.first { $0.bundleID == "com.apple.mail" && $0.match == nil }!.id
+    try config.editRule(mail, .policy(.immersive))
+    #expect(config.appRules.first { $0.id == mail }?.space == nil)
+  }
 }

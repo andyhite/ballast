@@ -56,9 +56,10 @@ struct RuleSettings: View {
             }
             GridRow {
               Text("Behavior")
-              policyPicker($draft.policy).pickerStyle(.segmented)
+              policyPicker($draft.policy, windowRule: draft.match != nil)
+                .pickerStyle(.segmented)
             }
-            if draft.policy != .ignore {
+            if draft.policy != .ignore && draft.policy != .immersive {
               GridRow {
                 Text("Open in")
                 spacePicker($draft.space).pickerStyle(.menu)
@@ -99,17 +100,25 @@ struct RuleSettings: View {
   private var saveRow: some View {
     let duplicate = config.appRules.contains { $0.id == draft.id }
     let empty = draft.match?.value.trimmingCharacters(in: .whitespacesAndNewlines) == ""
+    let invalid = draft.policy == .immersive && draft.match != nil
     return HStack {
-      Text(duplicate ? "This rule already exists." : "Applies to new windows only.")
+      Text(
+        duplicate
+          ? "This rule already exists."
+          : invalid
+            ? "Immersive applies to the whole app. Choose All Windows."
+            : "Applies to new windows only."
+      )
         .font(.callout)
         .foregroundStyle(.secondary)
       Spacer()
       Button("Add Rule", systemImage: "plus") {
-        let rule = draft
+        var rule = draft
+        if rule.policy == .immersive { rule.space = nil }
         edit { $0.setRule(rule) }
       }
       .buttonStyle(.borderedProminent)
-      .disabled(duplicate || empty)
+      .disabled(duplicate || empty || invalid)
     }
     .onChange(of: config.appRules) { previous, _ in
       if duplicate && !previous.contains(where: { $0.id == draft.id }) { select("") }
@@ -204,10 +213,12 @@ struct RuleSettings: View {
       }
       Spacer()
       spacePicker(Binding(get: { rule.space }, set: { change(.space($0)) }))
-        .disabled(rule.policy == .ignore)
+        .disabled(rule.policy == .ignore || rule.policy == .immersive)
         .frame(width: 180)
-      policyPicker(Binding(get: { rule.policy }, set: { change(.policy($0)) }))
-        .frame(width: 100)
+      policyPicker(
+        Binding(get: { rule.policy }, set: { change(.policy($0)) }), windowRule: rule.match != nil
+      )
+      .frame(width: 100)
       Button("Add Window Rule", systemImage: "plus.circle") {
         select(rule.bundleID)
         draft.match = .init(field: .title, comparison: .contains, value: "")
@@ -232,11 +243,12 @@ struct RuleSettings: View {
     .labelsHidden()
   }
 
-  private func policyPicker(_ policy: Binding<Rule.Policy>) -> some View {
+  private func policyPicker(_ policy: Binding<Rule.Policy>, windowRule: Bool) -> some View {
     Picker("Policy", selection: policy) {
       Text("Tile").tag(Rule.Policy.tile)
       Text("Float").tag(Rule.Policy.float)
       Text("Ignore").tag(Rule.Policy.ignore)
+      if !windowRule { Text("Immersive").tag(Rule.Policy.immersive) }
     }
     .labelsHidden()
   }
@@ -276,7 +288,7 @@ enum RuleLabels {
 
   static func summary(_ rule: Configuration.AppRule, in config: Configuration) -> String {
     let label = "\(rule.bundleID) — \(condition(rule)): \(rule.policy.rawValue.capitalized)"
-    guard rule.policy != .ignore else { return label }
+    guard rule.policy != .ignore, rule.policy != .immersive else { return label }
     let target = config.spaces.first { $0.id == rule.space }?.name ?? "Focused Space"
     return "\(label) in \(target)"
   }

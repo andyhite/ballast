@@ -195,6 +195,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private lazy var restart = SessionDiscovery(store: sessionStore)
   private var batchingDiscovery = false
   private var needsPlacement = false
+  /// Game windows Ballast must not touch. Kept after stop so an early set survives `start`.
+  private var immersive: Set<WindowID> = []
+  private var immersiveFrames: [WindowID: CGRect] = [:]
   /// Main records the original press before the first changed frame reaches the AX thread.
   private let mouseDown = Mutex<CGPoint?>(nil)
   /// One pointer, one source. The live preview never mutates the layout or Space order.
@@ -256,6 +259,41 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   func setMouseDown(_ point: CGPoint?) {
     mouseDown.withLock { $0 = point }
+  }
+
+  /// Shields these windows (actual CG ids) from tiling, parking, focus, drags, ring and frame
+  /// writes. They stay Space members, so leaving restores their slot. Safe before `start`.
+  func setImmersiveWindows(_ windows: Set<WindowID>) {
+    let generation = epoch.issue()
+    perform {
+      self.epoch.apply(generation)
+      let changed = self.immersive.symmetricDifference(windows)
+      guard !changed.isEmpty else { return }
+      for id in windows.subtracting(self.immersive) {
+        if let space = self.model.spaceID(containing: id) {
+          self.immersiveFrames[id] = self.placedFrames[space]?.first { $0.window == id }?.frame
+        }
+      }
+      self.immersive = windows
+      guard self.timer != nil else { return }
+      for id in changed { self.applier.cancelMotion(id) }
+      if let dragged = self.drag?.window, changed.contains(dragged) { self.clearDrag() }
+      self.refreshOutline()
+      guard !self.settling, self.plan() != nil else {
+        return self.publish()
+      }
+      self.applyPlacement()
+      self.publish()
+    }
+  }
+
+  /// The window itself, its tab host, or any window of an app with an app-wide immersive rule.
+  private func isImmersive(_ id: WindowID) -> Bool {
+    if immersive.contains(id) { return true }
+    guard let app = apps[id.pid] else { return false }
+    if let host = app.routes.recoveryTarget(of: id), immersive.contains(host) { return true }
+    return config.rule(for: app.info.bundleID)?.policy == .immersive
+      && app.info.running?.isActive == true && app.routes.name(of: id) != nil
   }
 
   /// Starts observing. `refused` gets why, on the worker thread, when the recovery state
@@ -1580,17 +1618,22 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       if restart.titleChanged(id, title: title, model: &model) { applyPlacement() }
       publish()
     case .checkParking(let id):
+      if isImmersive(id) { return }
       if case .success(let frame) = gatedFrame(element),
         concealer.noteParkedMove(id, frame: frame, screens: screens)
       {
         needsPlacement = true
       }
     case .readFrame(let id, let tryLiveDrag):
+      if isImmersive(id) { return }
       if tryLiveDrag, sampleDrag(notified: true) { return }
       let fullscreen: Bool? = attribute(element, "AXFullScreen")
       if event.checksFloatReturn(fullscreen: fullscreen) { noteFloatReturn(id) }
       guard case .success(let frame) = gatedFrame(element) else {
         return logWindow(app, element, notification)
+      }
+      if app.info.running?.isActive == true, screens.contains(where: { $0.frame == frame }) {
+        return
       }
       let before = applier.applied(id)
       if WindowEvent.recordsFrame(settling: settling, concealed: concealer.concealed[id] != nil),
@@ -1623,7 +1666,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// pointer can make. Programmatic moves, Ballast's own writes and windows of hidden Spaces
   /// never start one.
   private func noteDrag(_ id: WindowID, at frame: CGRect, from before: CGRect?) {
-    guard drag == nil, Self.buttonDown,
+    guard drag == nil, Self.buttonDown, !isImmersive(id),
       let pointer = CGEvent(source: nil)?.location,
       let space = model.spaceID(containing: id), isShown(space),
       let start = before ?? placedFrames[space]?.first(where: { $0.window == id })?.frame
@@ -1801,7 +1844,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func refreshOutline(_ sample: (WindowID, AXUIElement)? = nil) {
     guard timer != nil, !settling else { return setOutline(nil) }
     guard drag == nil else { return }
-    let focused = sample ?? (try? focusedElement().get())
+    let focused = (sample ?? (try? focusedElement().get())).flatMap {
+      isImmersive($0.0) ? nil : $0
+    }
     keyboardFocus.withLock { $0 = focused?.0 }
     guard !desktopOutline.exposed else { return setOutline(nil) }
     let next = FocusOutline.frame(
@@ -2218,6 +2263,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     for id in delta.replaced {
       if drag?.window == id { clearDrag() }
       applier.forget(id)
+      immersiveFrames[id] = nil
     }
     restart.discover(
       delta, decisions: decisions, fixed: fixed, recovery: recovery, key: key,
@@ -2244,6 +2290,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       windowLog.info("\(reason, privacy: .public): closed \(id.number)")
       if drag?.window == id { clearDrag() }
       applier.forget(id)
+      immersiveFrames[id] = nil
     }
     // Batch all resume deltas before resolving displays and making one placement pass.
     guard !paused else { return }
@@ -2543,6 +2590,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let desk = desktop()
     let candidates = space.windows.filter {
       !session.isComparing($0) && isPresent($0) && concealer.concealed[$0] == nil
+        && !isImmersive($0)
         && !desk.hasCarriedPark($0)
     }
     var current = applier.read(candidates, client: client, report: &report)
@@ -2558,6 +2606,15 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let members = space.windows.filter { current[$0] != nil }
     guard !members.isEmpty || focusing else { return nil }
     var input = layoutInput(screen, windows: members, floating: space.floating, frames: current)
+    if !immersiveFrames.isEmpty {
+      for id in members {
+        if let original = immersiveFrames.removeValue(forKey: id),
+          layout == .floating || space.floating.contains(id)
+        {
+          input.frames[id] = original
+        }
+      }
+    }
     for id in members where apps[id.pid]?.pendingTargets.contains(id) == true {
       if let previous = placedFrames[space.id]?.first(where: { $0.window == id }) {
         input.frames[id] = previous.frame
@@ -3185,7 +3242,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// explicit focus, Space switch or focus restore calls this; tile passes use `restack`.
   @discardableResult
   private func raise(_ id: WindowID, confirming current: (() -> Bool)? = nil) -> Bool {
-    guard let app = apps[id.pid], let host = verifiedTarget(id), let element = app.windows[host]
+    guard !isImmersive(id), let app = apps[id.pid], let host = verifiedTarget(id),
+      let element = app.windows[host]
     else { return false }
     func accepted(_ request: () -> AXError) -> Bool {
       let result = gate.ask(id.pid, category: .action) { () -> Result<Void, FrameError> in
@@ -3219,7 +3277,9 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func restack(_ raised: [WindowID]) {
     guard !raised.isEmpty, case .success(let focused) = focusedElement() else { return }
     for id in Arrangement.restack(raised, focused: focused?.0, model: model) {
-      guard let host = verifiedTarget(id), let element = apps[id.pid]?.windows[host] else {
+      guard !isImmersive(id), let host = verifiedTarget(id),
+        let element = apps[id.pid]?.windows[host]
+      else {
         continue
       }
       // Resolving a tab or raising the previous display's window can block on its owner.
@@ -3287,7 +3347,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   private func desktopPlacement(_ id: WindowID, reads: TickOwnerReads? = nil) -> Result<
     Bool, FrameError
   > {
-    guard !isAppHidden(id.pid, reads: reads) else { return .success(false) }
+    guard !isImmersive(id), !isAppHidden(id.pid, reads: reads) else { return .success(false) }
     return gate.allowsDesktopPlacement(actionElement(id), owner: Self.owner) { element, value in
       AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &value)
     }
@@ -3381,7 +3441,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func focus(_ id: WindowID) {
-    if session.isComparing(id) { return }
+    if session.isComparing(id) || isImmersive(id) { return }
     let space = model.spaceID(containing: id)
     let before = space.flatMap(model.space)?.lastFocus
     let rollback = ActionRollback(model: model, setup: setup)
@@ -3547,11 +3607,13 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
 
   /// Frames, hiding and recovery through the gate.
   private var axClient: RoutedClient<AXFrameClient> {
-    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch), target: verifiedTarget)
+    RoutedClient(
+      AXFrameClient(apps: apps, gate: gate, epoch: epoch, observer: self), target: verifiedTarget)
   }
 
   private func axClient(reads: TickOwnerReads) -> RoutedClient<AXFrameClient> {
-    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch, reads: reads)) { id in
+    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch, observer: self, reads: reads)) {
+      id in
       let target = self.verifiedTarget(id)
       if target == nil { reads.forget(id.pid) }
       return target
@@ -3637,7 +3699,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         )
       }, hidden: { apps[$0]?.info.running?.isHidden == true })
     return ObserverState(
-      windows: summaries.windows, spaces: summaries.spaces, placement: setup.current?.placement,
+      windows: summaries.windows.filter { !isImmersive($0.id) }, spaces: summaries.spaces,
+      placement: setup.current?.placement,
       moves: setup.moves, working: working,
       comparison: session.comparison.id == nil ? nil : session.comparison,
       comparisonRefusals: pickerRefusals(summaries.windows),
@@ -3654,6 +3717,7 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     let apps: [pid_t: App]
     let gate: OwnerGate
     let epoch: DisplayEpoch
+    weak var observer: WindowObserver?
     /// Shared owner reads for one tick; without it every write asks its owner afresh.
     var reads: TickOwnerReads?
 
@@ -3686,6 +3750,12 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
         return .failure(.rejected)
       }
       guard target != current else { return .success(()) }
+      // AX creation and resize callbacks can beat the main-thread WindowServer snapshot.
+      if let observer, observer.isImmersive(window)
+        || (app.info.running?.isActive == true && observer.screens.contains { $0.frame == current })
+      {
+        return .failure(.rejected)
+      }
       // Enhanced UI (set for assistive tech by Chrome and Electron apps) animates and
       // reverts programmatic frames; switch it off for the write only.
       let enhancedUI = "AXEnhancedUserInterface" as CFString

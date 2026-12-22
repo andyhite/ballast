@@ -24,7 +24,11 @@ struct BallastMenu: View {
       Divider()
     } else if controller.managing {
       Command("Pause Tiling", "pause") { controller.perform(.toggleTiling) }
-      Everyday(controller: controller)
+      if controller.immersive.focused == nil {
+        Everyday(controller: controller)
+      } else {
+        SpacesMenu(controller: controller)
+      }
       Divider()
     }
     Menu {
@@ -245,8 +249,14 @@ private struct SpacesMenu: View {
   var body: some View {
     Menu {
       ForEach(controller.state.spaces) { space in
-        Choice("Show \(space.name)", "rectangle.on.rectangle", on: space.shown) {
+        let covered = space.screen.flatMap(controller.immersive.covering) != nil
+        Choice("Show \(space.name)", "rectangle.on.rectangle", on: space.shown && !covered) {
           controller.perform(.showSpace(space.id))
+        }
+      }
+      ForEach(controller.immersive.entries) { game in
+        Choice("Show \(game.name)", "gamecontroller", on: game.visible) {
+          controller.showGame(game.id)
         }
       }
       Divider()

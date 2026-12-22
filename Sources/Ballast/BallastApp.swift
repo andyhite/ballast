@@ -141,6 +141,8 @@ final class Controller {
   var canToggle: Bool { lifecycle.canToggle(holdReason: settingsStatus.holdReason) }
   var managing: Bool { lifecycle.managing(holdReason: settingsStatus.holdReason) }
   private(set) var state = ObserverState()
+  private(set) var immersive = ImmersiveSpaces()
+  @ObservationIgnored private var hiddenGames: [WindowID: NSRunningApplication] = [:]
   /// Move the highlight with the overlay, before AX finishes moving the real windows.
   private(set) var slidingTo: SpaceID?
   /// The last tile pass or Space switch; a failed switch says why it stayed.
@@ -153,6 +155,7 @@ final class Controller {
   }
   @ObservationIgnored private var observer: WindowObserver?
   @ObservationIgnored private var workspaceTokens: [NSObjectProtocol] = []
+  @ObservationIgnored private var presentationWatch: AnyCancellable?
   @ObservationIgnored private var screenToken: NSObjectProtocol?
   @ObservationIgnored private var mouseMonitor: Any?
   @ObservationIgnored private let bars = BarHost()
@@ -312,6 +315,8 @@ final class Controller {
     if isNewInstall { showWelcome() }
     for name in [
       NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+      NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
+      NSWorkspace.didTerminateApplicationNotification,
       NSWorkspace.screensDidWakeNotification,
     ] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
@@ -319,6 +324,14 @@ final class Controller {
         MainActor.assumeIsolated { self?.refreshNativeSpace() }
       }
     }
+    presentationWatch = NSApp.publisher(for: \.currentSystemPresentationOptions, options: [.new])
+      .sink { [weak self] _ in self?.refreshNativeSpace() }
+    // A borderless game can change modes without activating an app or changing Spaces.
+    let fullScreenTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refreshNativeSpace() }
+    }
+    fullScreenTimer.tolerance = 0.1
+    RunLoop.main.add(fullScreenTimer, forMode: .common)
     refreshDisplays()
     refreshTrust()
     TrustWatch.scheduleFallback { [weak self] in
@@ -547,7 +560,11 @@ final class Controller {
       return releaseShortcuts(keepConflicts: tutorialKeys)
     }
     let before = hotKeys.bindings
-    shortcutConflicts = hotKeys.update(config.shortcuts, isEnabled: tiling.enablesShortcut)
+    shortcutConflicts = hotKeys.update(config.shortcuts) { name in
+      tiling.enablesShortcut(name)
+        && (immersive.focused == nil || tiling != .active
+          || ShortcutAction.named(name)?.action.navigatesSpaces == true)
+    }
     // A key that was unbound or moved never sends its release.
     for (name, combo) in before where hotKeys.bindings[name] != combo { held.release(name) }
   }
@@ -721,6 +738,33 @@ final class Controller {
     if managing, allowsCommand() { observer?.compare(.dismiss(id)) }
   }
 
+  func showGame(_ id: WindowID) {
+    guard managing, allowsCommand(), immersive.entries.contains(where: { $0.id == id }),
+      let app = NSRunningApplication(processIdentifier: id.pid), !app.isTerminated
+    else { return }
+    if app.isHidden { app.unhide() }
+    if app.activate() {
+      hiddenGames[id] = nil
+    } else {
+      commandNotice = "Couldn’t activate the game. Switch to it with Command-Tab."
+    }
+    refreshNativeSpace()
+  }
+
+  private func showDesktop(_ space: SpaceID, hiding game: WindowID?) {
+    if let game, let app = NSRunningApplication(processIdentifier: game.pid),
+      !app.isTerminated, !app.isHidden
+    {
+      // Never park a game's render surface offscreen or change its resolution.
+      guard app.hide() else {
+        commandNotice = "Couldn’t hide the game. Switch away with Command-Tab."
+        return
+      }
+      hiddenGames[game] = app
+    }
+    observer?.run(.showSpace(space))
+  }
+
   /// The one entry for window and Space actions, from the menu, the bars, keys and Settings.
   func perform(_ action: WindowAction) {
     guard allowsCommand() else { return }
@@ -728,6 +772,14 @@ final class Controller {
     guard managing else {
       InteractionTrace.current?.finish(.refused)
       return
+    }
+    switch immersive.route(action, spaces: state.spaces, screens: Self.screens()) {
+    case .game(let id): return showGame(id)
+    case .desktop(let space, let game): return showDesktop(space, hiding: game)
+    case .unavailable:
+      InteractionTrace.current?.finish(.refused)
+      return
+    case .ordinary: break
     }
     switch action {
     case .preserve(let target, let axes):
@@ -927,7 +979,7 @@ final class Controller {
     case .start: startObserving()
     case .suspend:
       observer?.suspendForFullScreen()
-      stopWatching()
+      stopWatching(keepGames: true)
       refreshBars()
     case .stop, .stopAndCheckRecords:
       stopWatching()
@@ -941,6 +993,7 @@ final class Controller {
       refreshBars()
     case .resume(let previous):
       let observer = makeObserver()
+      observer.setImmersiveWindows(Set(immersive.entries.map(\.id)))
       state = previous.stateOnResume
       report = nil
       slides.setCaptureEnabled(config.windowSnapshots)
@@ -994,6 +1047,9 @@ final class Controller {
       slides: slides, sessionStore: sessionPreferences.store, spaceBar: spaceBarTargets,
       onChange: { state in
         DispatchQueue.main.async { [trace = InteractionTrace.current] in
+          if self.focusedSpace != state.spaces.first(where: \.focused)?.id {
+            self.immersive.desktopChanged()
+          }
           if self.state != state {
             self.bars.validateDrags(state)
             let comparing = self.state.comparison != nil || state.comparison != nil
@@ -1028,6 +1084,7 @@ final class Controller {
   private func startObserving() {
     slides.setCaptureEnabled(config.windowSnapshots)
     let observer = makeObserver()
+    observer.setImmersiveWindows(Set(immersive.entries.map(\.id)))
     watchWorkspace(observer)
     observer.setConfiguration((config, nil, [:]))
     if let liveSetup { observer.syncWorking(setup: liveSetup) }
@@ -1041,7 +1098,7 @@ final class Controller {
 
   /// One bar panel per screen while observing; none otherwise.
   private func refreshBars() {
-    let screens = managing ? Self.screens() : []
+    let screens = managing ? Self.screens().filter { immersive.covering($0.id) == nil } : []
     bars.update(screens, primaryHeight: NSScreen.screens.first?.frame.height ?? 0, controller: self)
   }
 
@@ -1151,7 +1208,36 @@ final class Controller {
   }
 
   private func refreshNativeSpace() {
-    handle(.nativeFullScreen(WindowGeometry.inNativeFullScreen))
+    let known = Set(immersive.entries.map(\.id))
+    guard let snapshot = WindowGeometry.fullScreenSnapshot(config: config, known: known) else {
+      return
+    }
+    if snapshot.suspended { return handle(.nativeFullScreen(true)) }
+    var next = immersive
+    next.update(snapshot, spaces: state.spaces) { id in
+      NSRunningApplication(processIdentifier: id.pid)?.localizedName ?? "Game"
+    }
+    if next != immersive {
+      immersive = next
+      for (id, app) in hiddenGames {
+        if app.isTerminated || !app.isHidden {
+          hiddenGames[id] = nil
+        } else if snapshot.spaces[id] == nil, app.unhide() {
+          hiddenGames[id] = nil
+        }
+      }
+      if managing {
+        let windows = Set(snapshot.spaces.keys)
+        if windows != known { observer?.setImmersiveWindows(windows) }
+        if snapshot.focused != nil {
+          overview.panel?.dismiss(restore: false)
+          windowPreviews.dismiss()
+        }
+        refreshBars()
+        registerShortcuts()
+      }
+    }
+    handle(.nativeFullScreen(false))
   }
 
   private func refreshTrust() {
@@ -1163,7 +1249,11 @@ final class Controller {
   }
 
   /// Quit and loss of permission both release every global shortcut.
-  private func stopWatching() {
+  private func stopWatching(keepGames: Bool = false) {
+    if !keepGames {
+      for app in hiddenGames.values where !app.isTerminated && app.isHidden { app.unhide() }
+      hiddenGames.removeAll()
+    }
     commandNotice = nil
     bars.cancelDrags()
     slides.setCaptureEnabled(false)

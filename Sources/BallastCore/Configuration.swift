@@ -177,7 +177,8 @@ public struct Configuration: Codable, Equatable, Sendable {
     fileprivate static func recognizes(_ name: String) -> Bool {
       CodingKeys(stringValue: name) != nil
     }
-    public enum Policy: String, Codable, Sendable { case tile, float, ignore }
+    /// `immersive` is app-wide: it takes no Space and no match.
+    public enum Policy: String, Codable, Sendable { case tile, float, ignore, immersive }
 
     /// Narrows a rule to windows whose title or AXIdentifier satisfies the comparison.
     public struct Match: Hashable, Codable, Sendable {
@@ -434,6 +435,14 @@ public struct Configuration: Codable, Equatable, Sendable {
       }
       if let space = r.space, spaceIndex[space] == nil {
         issue("appRules[\(i)].space", "unknown Space ID \(space); not listed in spaces")
+      }
+      if r.policy == .immersive {
+        if r.match != nil {
+          issue("appRules[\(i)].match", "Immersive applies to the whole app; remove the match")
+        }
+        if r.space != nil {
+          issue("appRules[\(i)].space", "Immersive takes no Space; remove it")
+        }
       }
     }
     if let color = borderColor, !Self.isHexColor(color) {

@@ -107,7 +107,11 @@ Ballast starts with four Spaces. Number keys stay with the Spaces you bound them
 
 When you switch to an empty Space or move the last available window to a hidden Space, the parked window stops receiving keystrokes. Ballast skips minimized windows, full-screen windows and windows in hidden apps when choosing what to focus.
 
-When you switch to a native macOS full-screen Space, Ballast hides both bars, releases its shortcuts and stops managing windows. Return to a desktop to resume. If you paused tiling yourself, it stays paused.
+**Full-screen games.** A borderless game gets a temporary Space after the regular Spaces on its display. Both bars and the focus ring disappear there. Space and display shortcuts still work; other Ballast shortcuts are released while the game has focus. Other displays keep their bars.
+
+Switch to a regular Space on the same display to hide the game. Ballast uses macOS Hide, which hides all windows of that app rather than moving its render window offscreen. Select the game in the Space Bar or the Spaces menu to return. When the game leaves full screen, its temporary Space disappears and its window keeps its original place in the regular Space.
+
+If Ballast misses a game, choose **Immersive** for the app in **Settings → App Rules**. This treats the app as immersive even when windowed. Native macOS full-screen Spaces and games that capture a display instead suspend Ballast until you return.
 
 Updates leave existing shortcuts alone. New defaults apply only on first run or when you choose **Restore Default Shortcuts**.
 

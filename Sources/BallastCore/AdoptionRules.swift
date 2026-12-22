@@ -64,7 +64,7 @@ extension Configuration {
     _ rule: AppRule?, resizable: Bool, ruleDefaultSpace: SpaceID?
   ) -> Adoption {
     if rule?.policy == .ignore { return .attach }
-    let floating = rule?.policy == .float || !resizable
+    let floating = rule?.policy == .float || rule?.policy == .immersive || !resizable
     let space = rule.flatMap { $0.space.map(SpaceID.init(rawValue:)) ?? ruleDefaultSpace }
     return .place(space: space, floating: floating)
   }
@@ -94,7 +94,15 @@ extension Configuration {
     }
     switch edit {
     case .space(let space): appRules[index].space = space
-    case .policy(let policy): appRules[index].policy = policy
+    case .policy(let policy):
+      guard policy != .immersive || appRules[index].match == nil else {
+        throw ConfigurationError(issues: [
+          ConfigurationIssue(
+            path: "appRules", message: "Immersive applies to the whole app, not one window rule.")
+        ])
+      }
+      appRules[index].policy = policy
+      if policy == .immersive { appRules[index].space = nil }
     case .remove: appRules.removeAll { $0.id == id }
     }
   }

@@ -403,6 +403,7 @@ private struct SpaceBarRow: View {
 
   var body: some View {
     let destination = controller.slidingTo
+    let games = controller.immersive.entries.filter { $0.screen == entries.first?.space.screen }
     let selected =
       entries.first(where: { $0.id == destination })?.id ?? entries.first(where: \.space.shown)?.id
     let focused = destination ?? entries.first(where: \.space.focused)?.id
@@ -454,12 +455,25 @@ private struct SpaceBarRow: View {
             controller.spaceBarTargets.place(entry.id, in: presentation, at: nil)
           }
         }
+        ForEach(games) { game in
+          Button { controller.showGame(game.id) } label: {
+            Label(game.name, systemImage: "gamecontroller")
+              .lineLimit(1)
+              .frame(maxWidth: 140)
+              .padding(.horizontal, 9)
+          }
+          .buttonStyle(BarButtonStyle())
+          .help("Return to \(game.name)")
+        }
       }
       .fixedSize()
       .animation(reduceMotion ? nil : .easeOut(duration: SlideOverlay.duration), value: selected)
       Menu("Spaces") {
         ForEach(entries) { entry in
           SpaceMenu(entry: entry, controller: controller)
+        }
+        ForEach(games) { game in
+          Button(game.name) { controller.showGame(game.id) }
         }
       }
       .fixedSize()
