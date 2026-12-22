@@ -456,7 +456,9 @@ private struct SpaceBarRow: View {
           }
         }
         ForEach(games) { game in
-          Button { controller.showGame(game.id) } label: {
+          Button {
+            controller.showGame(game.id)
+          } label: {
             Label(game.name, systemImage: "gamecontroller")
               .lineLimit(1)
               .frame(maxWidth: 140)

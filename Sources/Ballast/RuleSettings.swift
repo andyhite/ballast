@@ -109,8 +109,8 @@ struct RuleSettings: View {
             ? "Immersive applies to the whole app. Choose All Windows."
             : "Applies to new windows only."
       )
-        .font(.callout)
-        .foregroundStyle(.secondary)
+      .font(.callout)
+      .foregroundStyle(.secondary)
       Spacer()
       Button("Add Rule", systemImage: "plus") {
         var rule = draft

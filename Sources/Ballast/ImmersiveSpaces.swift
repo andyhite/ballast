@@ -4,7 +4,8 @@ extension WindowAction {
   var navigatesSpaces: Bool {
     switch self {
     case .showSpace, .showSpaceAt, .showSpaceBefore, .showSpaceAfter, .showPreviousSpace,
-      .focusDisplay: true
+      .focusDisplay:
+      true
     default: false
     }
   }
@@ -35,10 +36,14 @@ struct ImmersiveSpaces: Equatable {
     entries.first { $0.screen == screen && $0.visible }?.id
   }
 
-  mutating func update(_ snapshot: FullScreenSnapshot, spaces: [SpaceSummary], name: (WindowID) -> String) {
+  mutating func update(
+    _ snapshot: FullScreenSnapshot, spaces: [SpaceSummary], name: (WindowID) -> String
+  ) {
     let old = entries
     let retained = old.map(\.id).filter { snapshot.spaces[$0] != nil }
-    let added = snapshot.spaces.keys.filter { !retained.contains($0) }.sorted { $0.number < $1.number }
+    let added = snapshot.spaces.keys.filter { !retained.contains($0) }.sorted {
+      $0.number < $1.number
+    }
     entries = (retained + added).compactMap { id in
       guard let screen = snapshot.spaces[id] else { return nil }
       return Entry(
@@ -57,7 +62,9 @@ struct ImmersiveSpaces: Equatable {
     if focused == nil { previousGame = nil }
   }
 
-  func route(_ action: WindowAction, spaces: [SpaceSummary], screens: @autoclosure () -> [ScreenArea])
+  func route(
+    _ action: WindowAction, spaces: [SpaceSummary], screens: @autoclosure () -> [ScreenArea]
+  )
     -> Route
   {
     guard !entries.isEmpty else { return .ordinary }
@@ -74,7 +81,8 @@ struct ImmersiveSpaces: Equatable {
     case .showPreviousSpace:
       if let previousGame { return .game(previousGame) }
       guard focused != nil else { return .ordinary }
-      let target = spaces.first { $0.id == previousDesktop }
+      let target =
+        spaces.first { $0.id == previousDesktop }
         ?? spaces.first { $0.screen == screen && $0.shown }
       return target.map(desktop) ?? .unavailable
     case .showSpaceBefore, .showSpaceAfter:

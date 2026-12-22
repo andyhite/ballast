@@ -11,8 +11,8 @@ struct FullScreenSnapshot: Equatable {
   var visible: Set<WindowID> = []
 }
 
-private extension CGRect {
-  var area: CGFloat { isNull ? 0 : width * height }
+extension CGRect {
+  fileprivate var area: CGFloat { isNull ? 0 : width * height }
 }
 
 /// Resolve private SkyLight queries and overlay positioning at runtime.
@@ -61,8 +61,9 @@ enum WindowGeometry {
     let screens = NSScreen.screens
     let height = screens.first?.frame.height ?? 0
     let displays: [(id: UInt32, frame: CGRect)] = screens.compactMap {
-      guard let id = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
-        .uint32Value
+      guard
+        let id = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+          .uint32Value
       else { return nil }
       return (id, ScreenArea.flip($0.frame, height))
     }
@@ -122,9 +123,11 @@ enum WindowGeometry {
       let tracked = known.contains(id)
       guard candidate || tracked || (onScreen && layer == 0) else { continue }
       let exact = displays.first { $0.frame == frame }
-      let overlap = exact ?? displays.max {
-        $0.frame.intersection(frame).area < $1.frame.intersection(frame).area
-      }.flatMap { $0.frame.intersects(frame) ? $0 : nil }
+      let overlap =
+        exact
+        ?? displays.max {
+          $0.frame.intersection(frame).area < $1.frame.intersection(frame).area
+        }.flatMap { $0.frame.intersects(frame) ? $0 : nil }
       let isForced = forced.contains(pid)
       let display = exact?.id ?? (isForced ? overlap?.id : nil)
       if onScreen, layer == 0 || exact != nil, let screen = overlap?.id, topCover[screen] == nil {

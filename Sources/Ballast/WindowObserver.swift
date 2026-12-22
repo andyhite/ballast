@@ -3612,7 +3612,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   }
 
   private func axClient(reads: TickOwnerReads) -> RoutedClient<AXFrameClient> {
-    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch, observer: self, reads: reads)) {
+    RoutedClient(AXFrameClient(apps: apps, gate: gate, epoch: epoch, observer: self, reads: reads))
+    {
       id in
       let target = self.verifiedTarget(id)
       if target == nil { reads.forget(id.pid) }
@@ -3751,8 +3752,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
       }
       guard target != current else { return .success(()) }
       // AX creation and resize callbacks can beat the main-thread WindowServer snapshot.
-      if let observer, observer.isImmersive(window)
-        || (app.info.running?.isActive == true && observer.screens.contains { $0.frame == current })
+      if let observer,
+        observer.isImmersive(window)
+          || (app.info.running?.isActive == true
+            && observer.screens.contains { $0.frame == current })
       {
         return .failure(.rejected)
       }
