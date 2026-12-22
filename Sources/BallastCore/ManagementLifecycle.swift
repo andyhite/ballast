@@ -26,6 +26,7 @@ package struct ManagementLifecycle {
   package private(set) var tiling = TilingMode.active
   package private(set) var update = UpdateRelaunch()
   package var exit = ExitPhase.idle
+  private var nativeFullScreen = false
 
   // The gate tracks live permission even during quit. A nil baseline means we stopped
   // watching and must reconcile on Cancel, even if permission hasn't changed.
@@ -37,6 +38,7 @@ package struct ManagementLifecycle {
 
   package enum Event {
     case trust(Bool)
+    case nativeFullScreen(Bool)
     case toggle, retry
     case pauseFinished([String])
     case hold(String)
@@ -48,7 +50,7 @@ package struct ManagementLifecycle {
   }
 
   package enum Action: Equatable {
-    case none, start, stop, shortcuts
+    case none, start, stop, suspend, shortcuts
     case pause
     case resume(TilingMode)
     case retryActive, retryPaused
@@ -72,7 +74,7 @@ package struct ManagementLifecycle {
   }
 
   private func nextTiling(holdReason: String?) -> TilingMode? {
-    guard exit == .idle, holdReason == nil else { return nil }
+    guard !nativeFullScreen, exit == .idle, holdReason == nil else { return nil }
     return tiling.toggled(access: gate, update: update)
   }
 
@@ -88,6 +90,12 @@ package struct ManagementLifecycle {
   package mutating func handle(_ event: Event, holdReason: String? = nil) -> Action {
     let step: UpdateRelaunch.Step
     switch event {
+    case .nativeFullScreen(let active):
+      guard active != nativeFullScreen else { return .none }
+      let wasManaging = managing(holdReason: holdReason)
+      nativeFullScreen = active
+      if wasManaging { return .suspend }
+      return managing(holdReason: holdReason) ? .start : .shortcuts
     case .trust(let trusted):
       _ = gate.update(trusted: trusted)
       guard exit == .idle else { return .none }
@@ -102,7 +110,7 @@ package struct ManagementLifecycle {
       appliedTrust = trusted
       if tiling != .active { return .shortcuts }
       if !trusted { return .stop }
-      return holdReason == nil ? .start : .none
+      return managing(holdReason: holdReason) ? .start : .none
     case .toggle:
       guard let next = nextTiling(holdReason: holdReason) else { return .none }
       let previous = tiling
@@ -150,7 +158,7 @@ package struct ManagementLifecycle {
     case .install: return .install
     case .resume:
       if tiling != .active { return .shortcuts }
-      return gate.isObserving && holdReason == nil ? .start : .none
+      return managing(holdReason: holdReason) ? .start : .none
     case .restore, .wait: return .none
     }
   }

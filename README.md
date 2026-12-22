@@ -107,6 +107,8 @@ Ballast starts with four Spaces. Number keys stay with the Spaces you bound them
 
 When you switch to an empty Space or move the last available window to a hidden Space, the parked window stops receiving keystrokes. Ballast skips minimized windows, full-screen windows and windows in hidden apps when choosing what to focus.
 
+When you switch to a native macOS full-screen Space, Ballast hides both bars, releases its shortcuts and stops managing windows. Return to a desktop to resume. If you paused tiling yourself, it stays paused.
+
 Updates leave existing shortcuts alone. New defaults apply only on first run or when you choose **Restore Default Shortcuts**.
 
 If an app stops responding, Ballast drops window commands that wait more than a second and reports the dropped commands in the menu. A held resize stops if its window or layout changes.

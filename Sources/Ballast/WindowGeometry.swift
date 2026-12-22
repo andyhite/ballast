@@ -28,6 +28,28 @@ enum WindowGeometry {
   private static let radii =
     load("SLSWindowIteratorGetResolvedCornerRadii", as: Radii.self)
     ?? load("SLSWindowIteratorGetCornerRadii", as: Radii.self)
+  private typealias ActiveSpace = @convention(c) (Int32) -> UInt64
+  private typealias SpaceType = @convention(c) (Int32, UInt64) -> Int32
+  private static let activeSpace = load("SLSGetActiveSpace", as: ActiveSpace.self)
+  private static let spaceType = load("SLSSpaceGetType", as: SpaceType.self)
+
+  /// SkyLight space type 4 is native full screen; AppKit's flag covers a missing or invalid lookup.
+  @MainActor static var inNativeFullScreen: Bool {
+    var type: Int32?
+    if let connection, let activeSpace, let spaceType {
+      let space = activeSpace(connection)
+      if space != 0 { type = spaceType(connection, space) }
+    }
+    return isNativeFullScreen(
+      spaceType: type, presentation: NSApplication.shared.currentSystemPresentationOptions)
+  }
+
+  static func isNativeFullScreen(
+    spaceType: Int32?, presentation: NSApplication.PresentationOptions
+  ) -> Bool {
+    guard let spaceType, spaceType >= 0 else { return presentation.contains(.fullScreen) }
+    return spaceType == 4
+  }
 
   /// A window on another desktop can still be ordered in despite not being on screen.
   static func isOrderedOut(_ number: Int) -> Bool {

@@ -310,6 +310,15 @@ final class Controller {
 
   func observePermissions() {
     if isNewInstall { showWelcome() }
+    for name in [
+      NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+      NSWorkspace.screensDidWakeNotification,
+    ] {
+      NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+        [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshNativeSpace() }
+      }
+    }
     refreshDisplays()
     refreshTrust()
     TrustWatch.scheduleFallback { [weak self] in
@@ -329,6 +338,7 @@ final class Controller {
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
+        self?.refreshNativeSpace()
         self?.refreshDisplays()
         self?.refreshBars()
       }
@@ -915,6 +925,10 @@ final class Controller {
     case .none:
       if case .toggle = event { InteractionTrace.current?.finish(.refused) }
     case .start: startObserving()
+    case .suspend:
+      observer?.suspendForFullScreen()
+      stopWatching()
+      refreshBars()
     case .stop, .stopAndCheckRecords:
       stopWatching()
       observer?.stop()
@@ -1136,7 +1150,12 @@ final class Controller {
     }
   }
 
+  private func refreshNativeSpace() {
+    handle(.nativeFullScreen(WindowGeometry.inNativeFullScreen))
+  }
+
   private func refreshTrust() {
+    refreshNativeSpace()
     windowPreviews.refresh()
     let trusted = AXIsProcessTrusted()
     overview.panel?.refreshPermissions(trusted: trusted)

@@ -68,6 +68,46 @@ private struct Row {
 }
 
 @Suite struct ManagementLifecycleTests {
+  @Test func fullScreenSuspendsWithoutRestoringParkedWindows() {
+    var session = ManagementLifecycle()
+    #expect(session.handle(.trust(true)) == .start)
+    #expect(session.handle(.nativeFullScreen(true)) == .suspend)
+    #expect(session.tiling == .active)
+    #expect(session.tracksLive)
+    #expect(!session.managing(holdReason: nil))
+    #expect(!session.canToggle(holdReason: nil))
+    #expect(session.handle(.toggle) == .none)
+    #expect(session.handle(.reloaded) == .none)
+    #expect(session.handle(.nativeFullScreen(true)) == .none)
+    #expect(session.handle(.nativeFullScreen(false)) == .start)
+    #expect(session.managing(holdReason: nil))
+    #expect(session.handle(.nativeFullScreen(false)) == .none)
+  }
+
+  @Test func launchInFullScreenWaitsForDesktopAndPermission() {
+    var session = ManagementLifecycle()
+    _ = session.handle(.nativeFullScreen(true))
+    #expect(session.handle(.trust(true)) == .none)
+    #expect(session.handle(.nativeFullScreen(false)) == .start)
+    #expect(session.handle(.nativeFullScreen(true)) == .suspend)
+    #expect(session.handle(.trust(false)) == .stop)
+    _ = session.handle(.nativeFullScreen(false))
+    #expect(!session.managing(holdReason: nil))
+    #expect(session.handle(.trust(true)) == .start)
+  }
+
+  @Test func fullScreenPreservesManualPause() {
+    var session = ManagementLifecycle()
+    _ = session.handle(.trust(true))
+    _ = session.handle(.toggle)
+    _ = session.handle(.pauseFinished(["Editor"]))
+    #expect(session.handle(.nativeFullScreen(true)) == .shortcuts)
+    #expect(!session.canToggle(holdReason: nil))
+    #expect(session.handle(.nativeFullScreen(false)) == .shortcuts)
+    #expect(session.canToggle(holdReason: nil))
+    #expect(session.tiling == .paused(["Editor"]))
+  }
+
   @Test func transitions() {
     for row in Row.all {
       for stage in Row.Stage.allCases {

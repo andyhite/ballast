@@ -105,8 +105,7 @@ final class BarHost {
 }
 
 /// A borderless panel that never becomes key or main, so clicking a bar leaves typing focus
-/// where it was. It joins every macOS Space but not as a fullscreen auxiliary, so it stays
-/// out of native fullscreen Spaces. Ballast never observes its own windows.
+/// where it was. The controller removes the panels while a native full-screen Space is active.
 private final class BarPanel: NSPanel {
   let presentation: BarPresentation
   var visibilityChanged: () -> Void = {}

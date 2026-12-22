@@ -274,6 +274,17 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     }
   }
 
+  /// Unlike a manual pause, leave parked windows where they are.
+  func suspendForFullScreen() {
+    let generation = epoch.issue()
+    perform {
+      defer { self.epoch.apply(generation) }
+      guard self.timer != nil else { return }
+      self.paused = true
+      self.suspend()
+    }
+  }
+
   func pause(
     screens: [ScreenArea], leaving: Bool = false, then done: @escaping @Sendable ([String]) -> Void
   ) {
@@ -850,6 +861,11 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// the update back, or nil when nothing was being observed.
   func restoreForUpdate(then done: @escaping @Sendable ([String]?) -> Void) {
     perform {
+      if self.paused {
+        let kept = self.restorePaused(leaving: true)
+        self.end()
+        return done(kept)
+      }
       guard self.timer != nil else { return done(nil) }
       self.prepareForRestore()
       self.session.endComparison(.interrupted, desktop: self.desktop(), revealingAll: true)
@@ -1180,6 +1196,10 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
     _ launched: [NSRunningApplication], generation: UInt64, refused: (String) -> Void
   ) {
     guard timer == nil else { return }
+    if paused {
+      epoch.apply(generation)
+      return resumeSession(launched)
+    }
     let alive = Self.aliveWindows()
     switch SessionStart.resume(
       store, config: config, identifies: systemIdentity.isAvailable, started: Self.processStart,
@@ -1294,7 +1314,8 @@ final class WindowObserver: WindowTracking, @unchecked Sendable {
   /// Stops observing. The recovery state is saved first, so the next observation session
   /// puts windows back into their Spaces instead of adopting them twice.
   private func end() {
-    guard timer != nil else { return }
+    guard timer != nil || paused else { return }
+    paused = false
     // Access may already be gone. Don't repeat a quit/update restore after revealing all.
     session.interruptComparison(desktop: desktop())
     save()
